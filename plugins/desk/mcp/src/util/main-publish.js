@@ -229,13 +229,12 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
  * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
  * `merge_note` names it.
- * `keepDrafts` publishes a `log.md` whose file also holds text that was not staged, and leaves that file as it is.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
  * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [], keepDrafts = false }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [] }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -266,9 +265,6 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null
   const joined = new Set()
-  // Published with newer text the file here does not have, so what the file was made from has not changed.
-  let kept = []
-  const taken = () => [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && !kept.includes(file))
   const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lineOf = (lines, file) => [lines].flat().find((line) => String(line).endsWith(`\t${file}`))
@@ -315,13 +311,12 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       // A bound worktree's pull request and an unchanged-only save have already checked the paths against the default branch.
       if (!lane && !requireUnchanged) {
-        const newer = takeNewerText({ top, gitDir, entries, full, onto, spawnGit, keepDrafts })
-        if (newer.failed) return fail(relPaths, newer.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
-        if (newer.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: newer.clash })
-        entries = newer.entries
-        kept = newer.kept
+        const taken = takeNewerText({ top, gitDir, entries, full, onto, spawnGit })
+        if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
+        if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash })
+        entries = taken.entries
         wanted = linesOf(entries)
-        for (const file of newer.joined) joined.add(file)
+        for (const file of taken.joined) joined.add(file)
       }
       // One index update for every path, so a big folder costs one Git call, not one per file.
       const input = [...new Set([...full, ...previous.map((line) => line.split("\t")[1]), ...entries.keys()])].map((file) =>
@@ -340,7 +335,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (tree === git(["rev-parse", `${onto}^{tree}`]).stdout.trim()) {
         if (lane) return { ok: true, stderr: "", commit: onto, ...readers }
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
-        rememberVersion({ top, files: taken(), commit: onto, spawnGit })
+        rememberVersion({ top, files: [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file)), commit: onto, spawnGit })
         return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, defaultBranch) }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
@@ -395,7 +390,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       git(["update-ref", remoteRef, target])
       const answer = publishedAnswer(git, target, localCapture(), commit)
       // The branch may stay behind what it just published, so the next save from here must know that version as its own.
-      const own = [...new Set([...guarded, ...taken()])]
+      const own = [...new Set([...guarded, ...[...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file))])]
       const landed = own.length > 0 ? treeLines(spawnGit, top, target, own) : []
       for (const file of own.filter((name) => lineOf(landed, name) === lineOf(wanted, name))) {
         if (NEWER_TEXT_FILE.test(file)) rememberVersion({ top, files: [file], commit: target, spawnGit })

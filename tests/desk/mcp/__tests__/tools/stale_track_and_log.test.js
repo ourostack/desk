@@ -8,9 +8,9 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { moveTaskWith, renameTrackWith } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
-import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { commitWaitingLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { holdsOtherText, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
-import { beforeWrite } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
+import { beforeWrite, logMadeFrom } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
 
@@ -422,16 +422,100 @@ for (const diverged of [false, true]) test(`a draft in a log main has newer entr
   await fs.mkdir(path.join(mine, "track/second"), { recursive: true })
   await fs.writeFile(path.join(mine, "track/second/task.md"), CARD)
   await task_update({ deskRoot: mine, input: { track: "track", slug: "second", log: "Second task entry" }, schedulePush: push })
-  const here = await fs.readFile(path.join(mine, LOG), "utf8")
   assert.equal(commitWaitingLogs(mine), "committed")
   assert.match(main("track/second/log.md"), /Second task entry/u)
-  assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), here)
+  assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /Their entry[\s\S]*Somebody's draft[\s\S]*My entry/u)
+  assert.equal(git(mine, "diff", "--cached", "--name-only"), "")
+  await theirs(LOG, (text) => text.replace("My entry", "My entry, redacted"))
   await log(mine, "My later entry")
   commitWaitingLogs(mine)
   commitWaitingLogs(mine)
-  for (const text of ["Seed entry", "Their entry", "My entry", "My later entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
-  assert.doesNotMatch(main(LOG), /draft/u)
+  for (const text of ["Seed entry", "Their entry", "My entry, redacted", "My later entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+  assert.doesNotMatch(main(LOG), /draft|My entry\n/u)
   assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /Somebody's draft/u)
+})
+
+test("a log committed on the branch keeps each entry once, here and on main, and keeps this branch's own text", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await fs.appendFile(path.join(mine, LOG), "\nMy own paragraph\n")
+  await log(mine, "Entry A")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  git(mine, "commit", "-qam", "Save the log here")
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "Entry B")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  const here = await fs.readFile(path.join(mine, LOG), "utf8")
+  for (const text of ["Seed entry", "Entry A", "Their entry", "Entry B"]) assert.deepEqual([count(here, `\n${text}\n`), count(main(LOG), `\n${text}\n`)], [1, 1], text)
+  assert.deepEqual([count(here, "My own paragraph"), count(main(LOG), "My own paragraph")], [1, 0])
+})
+
+test("text staged on the branch and committed there stays in the file", async () => {
+  const { mine, theirs, main } = await fixture()
+  await fs.appendFile(path.join(mine, LOG), "\nMy own paragraph\n")
+  git(mine, "add", LOG)
+  await log(mine, "Entry A")
+  assert.equal(commitWaitingLogs(mine), "stage_failed")
+  git(mine, "commit", "-qm", "My paragraph")
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  assert.equal(commitWaitingLogs(mine), "committed")
+  assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /My own paragraph/u)
+  assert.equal(git(mine, "diff", "--cached"), "")
+  assert.doesNotMatch(main(LOG), /My own paragraph/u)
+  assert.match(main(LOG), /Their entry[\s\S]*Entry A/u)
+})
+
+test("each entry is published once, and then nothing waits, when main started the log with another header", async () => {
+  const { mine, origin, theirs, main } = await fixture({ log: null })
+  await log(mine, "Entry A")
+  await fs.appendFile(path.join(mine, LOG), "\ndraft\n")
+  await log(mine, "Entry B")
+  await theirs(LOG, () => "# Notes\n\nStarted by hand\n")
+  const before = Number(git(origin, "rev-list", "--count", "main"))
+  assert.deepEqual([commitWaitingLogs(mine), waitingLogs(mine), commitWaitingLogs(mine)], ["committed", [], "empty"])
+  assert.equal(Number(git(origin, "rev-list", "--count", "main")), before + 1)
+  for (const text of ["Entry A", "Entry B"]) assert.equal(count(main(LOG), text), 1, text)
+  assert.doesNotMatch(main(LOG), /draft/u)
+})
+
+test("a branch that shares no commit with main has its log read from the branch itself", async () => {
+  const { mine } = await fixture()
+  git(mine, "switch", "-q", "--orphan", "unrelated")
+  git(mine, "commit", "-q", "--allow-empty", "-m", "Unrelated")
+  assert.equal(logMadeFrom({ top: mine, file: LOG, onto: "refs/remotes/origin/main", spawnGit: spawnSync }), "HEAD")
+})
+
+test("a draft over the same lines main changed waits, and nothing is written over", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, (text) => text.replace("Seed entry", "Seed entry, theirs"))
+  await fs.writeFile(path.join(mine, LOG), (await fs.readFile(path.join(mine, LOG), "utf8")).replace("Seed entry", "Seed entry, draft"))
+  await log(mine, "My entry")
+  const before = main(LOG)
+  assert.equal(commitWaitingLogs(mine), "commit_failed")
+  assert.equal(main(LOG), before)
+  assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /Seed entry, draft[\s\S]*My entry/u)
+  assert.equal(git(mine, "diff", "--cached"), "")
+})
+
+test("nothing is published when Git can't read the log a draft is in", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await fs.appendFile(path.join(mine, LOG), "\ndraft\n")
+  await log(mine, "My entry")
+  const before = main(LOG)
+  for (const nth of [1, 2]) {
+    let seen = 0
+    // The last two filtered reads are the staged log and the joined one.
+    const total = { reads: Infinity }
+    const counting = (command, args, options) => {
+      if (args.includes("cat-file") && args.includes("--filters")) seen += 1
+      if (seen === total.reads && args.includes("--filters")) return { status: 1, stdout: "", stderr: "no" }
+      return spawnSync(command, args, options)
+    }
+    total.reads = nth + 2
+    assert.equal(commitWaitingLogs(mine, counting), "commit_failed")
+    assert.equal(main(LOG), before)
+  }
+  assert.equal(commitWaitingLogs(mine), "committed")
 })
 
 test("text a save took in from main is not called somebody else's draft", async () => {

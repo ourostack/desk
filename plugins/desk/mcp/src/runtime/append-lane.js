@@ -93,11 +93,14 @@ function planLog(git, log, indexed, publishes) {
   return merged === null ? null : { wanted, staged: { ...indexed, sha: merged } }
 }
 
-function commitPlans(top, plans, message, head, target, spawnGit) {
+function commitPlans(top, plans, index, message, head, target, spawnGit) {
   const wanted = plans.map((plan) => plan.wanted)
   const rels = wanted.map((entry) => entry.path)
   if (target === null) return commitIndexPaths(top, rels, wanted, message, spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
-  return publishCardCommit({ root: top, relPaths: rels, message, defaultBranch: target, spawnGit, keepDrafts: true, expectedEntries: wanted.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort() })
+  const published = publishCardCommit({ root: top, relPaths: rels, message, defaultBranch: target, spawnGit, expectedEntries: wanted.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort() })
+  // Nothing went out, so nothing stays staged: this branch's own commits may hold text the staged log does not, and the next commit would take it out.
+  if (!published.ok) setIndexEntries(top, rels.map((file) => index.find((entry) => entry.path === file) ?? { mode: "0", sha: "0".repeat(wanted[0].sha.length), path: file }), spawnGit)
+  return published
 }
 
 /** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". Never throws. */
@@ -122,7 +125,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync) {
       const [logs, plans] = [built.map(({ log }) => log), built.map(({ plan }) => plan)]
       const rels = logs.map((log) => log.path)
       if (plans.length === 0 || !setIndexEntries(top, plans.flatMap((plan) => plan.staged ?? []), spawnGit)) return "stage_failed"
-      const committed = commitPlans(top, plans, commitMessage(rels), head, target, spawnGit)
+      const committed = commitPlans(top, plans, index, commitMessage(rels), head, target, spawnGit)
       if (committed.clashed !== undefined) {
         held.add(committed.clashed)
         again -= 1

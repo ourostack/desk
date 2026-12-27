@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { defaultBranchForPublication } from "../util/main-publish.js"
-import { madeFrom } from "../util/newer-text.js"
+import { logMadeFrom } from "../util/newer-text.js"
 
 const FOLDER = "desk-log-entries"
 const GIT_TIMEOUT_MS = 10_000
@@ -69,11 +69,11 @@ function stillInPlace({ top }, file) {
 
 /**
  * The commit each log's text here was made from, as a function of its path. That is `head`, except on a branch that publishes to the default
- * branch and stays behind it: a log there already holds the entries Desk published or took in, and HEAD does not.
+ * branch: there it is the version of the default branch the log was made from, which HEAD may lack and may have added other text to.
  */
 function baseCommit(top, head, spawnGit) {
-  const publishes = defaultBranchForPublication(top, spawnGit) !== null
-  return (file) => (publishes ? madeFrom({ top, file, head, spawnGit }) : head)
+  const target = defaultBranchForPublication(top, spawnGit)
+  return (file) => (target === null ? head : logMadeFrom({ top, file, onto: `refs/remotes/origin/${target}`, spawnGit }))
 }
 
 const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
