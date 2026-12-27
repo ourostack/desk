@@ -19,7 +19,7 @@
 // from this server and none to be added without its own approval.
 
 import { withStuckSaves } from "./runtime/unmerged-saves.js"
-import { logConflictFields } from "./runtime/log-conflicts.js"
+import { logConflictFields, rememberSiblingLog } from "./runtime/log-conflicts.js"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fileURLToPath } from "node:url"
@@ -41,7 +41,6 @@ import {
 } from "./tools/task.js"
 import { taskFocus, findCard } from "./tools/task-focus.js"
 import { validateWriteSegment } from "./util/paths.js"
-import { redactCredentialLikeText } from "./util/redact.js"
 import { taskSignoff } from "./tools/task-signoff.js"
 import { track_create, track_update } from "./tools/track.js"
 import { taskMoveRequested, moveTaskWith, trackRenameRequested, renameTrackWith } from "./tools/move.js"
@@ -381,8 +380,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       const { siblingLogs } = statusContext
       const log = result.log ?? result
       if (siblingLogs && name === "task_update" && target.deskRoot !== deskRoot && log.commit === "queued") {
-        if (!siblingLogs.has(target.deskRoot)) siblingLogs.set(target.deskRoot, { name: redactCredentialLikeText(desk), paths: new Set() })
-        siblingLogs.get(target.deskRoot).paths.add(log.path)
+        await rememberSiblingLog(siblingLogs, target.deskRoot, desk, log.path, signal)
       }
       result = { ...result, ...await logConflictFields({ root: target.deskRoot, env, person: targetPerson, signal, siblingLogs: target.deskRoot === deskRoot ? siblingLogs : undefined }) }
     }

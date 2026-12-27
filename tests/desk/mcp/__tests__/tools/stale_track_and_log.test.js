@@ -11,7 +11,7 @@ import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/
 import { commitWaitingLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { holdsOtherText, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { beforeWrite, logMadeFrom } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
-import { commitPendingLogs, runPushWorker, readSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { commitPendingLogs, logsMayBePending, runPushWorker, readSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { bootOnce } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
@@ -565,7 +565,7 @@ async function waitingConflict({ mine = "My ruling", other = "Their ruling", sec
     assert.ok(!reply.isError, reply.content[0].text)
     return JSON.parse(reply.content[0].text)
   }
-  return { root, main, read, env }
+  return { root, main, read, env, theirs }
 }
 
 test("unstaging or editing a waiting log keeps the warning but removes unsafe recovery advice", async () => {
@@ -599,8 +599,7 @@ test("a failed fetch after a recurring clash and a failed listing cannot erase u
   assert.deepEqual({ afterFetch, afterList: await paths() }, { afterFetch: expected, afterList: expected })
 })
 
-test("only the session that queued a sibling log gets a pointer back there on its next bound reply", async (t) => {
-  const { root } = await waitingConflict({ queue: false })
+async function siblingSessions(t, root) {
   const bound = await mkTempDeskRoot()
   const registry = path.join(bound, "desks.md")
   await fs.writeFile(registry, `| desk | local path | repo |\n|---|---|---|\n| sibling | ${root} | sample/sibling |\n`)
@@ -617,8 +616,12 @@ test("only the session that queued a sibling log gets a pointer back there on it
     await session.admission.refresh()
     return async (name, input) => JSON.parse((await session.callTool({ name, input })).content[0].text)
   }
-  const owner = await open()
-  const other = await open()
+  return { owner: await open(), other: await open(), bound, sessionEnv }
+}
+
+test("only the session that queued a sibling log gets a pointer back there on its next bound reply", async (t) => {
+  const { root } = await waitingConflict({ queue: false })
+  const { owner, other, bound, sessionEnv } = await siblingSessions(t, root)
   const queued = await owner("task_update", { desk: "sibling", track: "track", slug: "outcome", log: "New entry" })
   assert.equal(queued.commit, "queued", JSON.stringify(queued))
   await t.waitFor(() => assert.equal(readSyncStatus({ root, env: sessionEnv })?.log_conflicts?.length, 1), { timeout: 90_000, interval: 100 })
@@ -628,6 +631,25 @@ test("only the session that queued a sibling log gets a pointer back there on it
   assert.doesNotMatch(JSON.stringify(notice), /Their ruling|My ruling|New entry|restore/u)
   assert.equal(readSyncStatus({ root: bound, env: sessionEnv })?.log_conflicts, undefined)
   git(root, "restore", "--staged", "--worktree", "--", LOG)
+  assert.equal((await owner("desk_ready")).desk_log_conflicts, undefined)
+})
+
+test("a published sibling entry never attributes the next writer's conflict to the previous session", async (t) => {
+  const { root, main, theirs } = await waitingConflict({ queue: false })
+  git(root, "restore", "--", LOG)
+  const { owner, other, sessionEnv } = await siblingSessions(t, root)
+  const queue = (session, log) => session("task_update", { desk: "sibling", track: "track", slug: "outcome", log })
+  assert.equal((await queue(owner, "First entry")).commit, "queued")
+  const pending = { root, env: sessionEnv }
+  await t.waitFor(() => assert.equal(logsMayBePending(pending), false), { timeout: 90_000, interval: 100 })
+  assert.match(main(LOG), /First entry/u)
+  // The first session need not have made any call between the two workers.
+  await theirs(LOG, text => text.replace("Their ruling", "New ruling on main"))
+  const file = path.join(root, LOG)
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Their ruling", "Later local ruling"))
+  assert.equal((await queue(other, "Later entry")).commit, "queued")
+  await t.waitFor(() => assert.equal(readSyncStatus(pending)?.log_conflicts?.length, 1), { timeout: 90_000, interval: 100 })
+  assert.match((await other("desk_ready")).desk_log_conflicts[0].reason, /sibling/u)
   assert.equal((await owner("desk_ready")).desk_log_conflicts, undefined)
 })
 

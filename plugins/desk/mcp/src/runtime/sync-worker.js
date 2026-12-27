@@ -60,6 +60,7 @@ import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
+import { madeFromRef } from "../util/newer-text.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
@@ -216,13 +217,23 @@ export async function readLogStates(root, records, signal) {
   return logStates(await runAsync(root, logStatusArgs(records), signal, NO_NETWORK))
 }
 
+function readLogObjects(root, mode, input, signal) {
+  return gitReads.read({
+    root, args: ["cat-file", mode], input, encoding: "latin1", timeoutMs: GIT_TIMEOUT_MS,
+    env: { ...gitEnv(), ...NO_NETWORK, GIT_OPTIONAL_LOCKS: "0" },
+  }, { signal })
+}
+
+/** A successful publication can advance the log's remembered version without moving this checkout's HEAD. */
+export async function logVersion(root, file, signal) {
+  const read = await readLogObjects(root, "--batch-check", `HEAD:./${file}\n${madeFromRef(file)}:./${file}\n`, signal)
+  return read.status === 0 ? read.stdout : null
+}
+
 /** Read the two sides of all waiting log conflicts in one local Git call, off the thread serving desk_status. */
 export function readLogBlobs(root, records, signal) {
   const input = records.map(({ path, branch }) => `refs/remotes/${branch}:./${path}\n:./${path}\n`).join("")
-  return gitReads.read({
-    root, args: ["cat-file", "--batch"], input, encoding: "latin1", timeoutMs: GIT_TIMEOUT_MS,
-    env: { ...gitEnv(), ...NO_NETWORK, GIT_OPTIONAL_LOCKS: "0" },
-  }, { signal })
+  return readLogObjects(root, "--batch", input, signal)
 }
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.

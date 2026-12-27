@@ -44,6 +44,7 @@ function filesAt(spawnGit, top, commit, paths) {
 // HEAD has its commit.
 const MADE_FROM = "refs/worktree/desk-made-from/"
 const refFor = (file) => `${MADE_FROM}${createHash("sha1").update(file).digest("hex")}`
+export { refFor as madeFromRef }
 
 /** Remembers that the text in `files` here is, or was made from, the version in `commit`. */
 export function rememberVersion({ top, files, commit, spawnGit }) {

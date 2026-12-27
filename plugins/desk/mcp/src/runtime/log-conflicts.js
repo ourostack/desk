@@ -6,7 +6,7 @@ import { commitFailure } from "../util/route-around.js"
 import { attributeDeskPath } from "./admission-isolation.js"
 import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
-import { readLogBlobs, readLogStates, readSyncStatus } from "./sync-worker.js"
+import { logsMayBePending, logVersion, readLogBlobs, readLogStates, readSyncStatus } from "./sync-worker.js"
 
 function ownLog(record, person) {
   const file = record?.path
@@ -62,6 +62,14 @@ async function ownConflicts({ root, env, person = null, signal }) {
   return conflicts
 }
 
+export async function rememberSiblingLog(siblingLogs, root, desk, file, signal) {
+  if (typeof file !== "string" || /[\0\r\n]/u.test(file)) return
+  const version = await logVersion(root, file, signal)
+  if (version === null) return
+  if (!siblingLogs.has(root)) siblingLogs.set(root, { name: redactCredentialLikeText(desk), paths: new Map() })
+  siblingLogs.get(root).paths.set(file, version)
+}
+
 /** A sibling's log stays in that desk. Only the session that queued it gets a pointer back, without any excerpts. */
 export async function logConflictFields({ root, env, person, signal, siblingLogs }) {
   if (!root || isHosted(env) || startupChangesNothing(env)) return {}
@@ -69,8 +77,20 @@ export async function logConflictFields({ root, env, person, signal, siblingLogs
   for (const [sibling, { name, paths }] of siblingLogs ?? []) {
     if (sibling === root) continue
     const records = readSyncStatus({ root: sibling, env })?.log_conflicts
-    if (!Array.isArray(records)) continue
-    const ours = records.filter(record => paths.has(record?.path))
+    if (!Array.isArray(records)) {
+      if (!logsMayBePending({ root: sibling, env })) siblingLogs.delete(sibling)
+      continue
+    }
+    // A later worker can have published our entry and found a new conflict on the same path between replies.
+    const ours = []
+    for (const record of records) {
+      if (!paths.has(record?.path)) continue
+      const version = await logVersion(sibling, record.path, signal)
+      if (version === null) continue
+      if (version === paths.get(record.path)) ours.push(record)
+      else paths.delete(record.path)
+    }
+    if (!paths.size) siblingLogs.delete(sibling)
     if (!ours.length) continue
     const states = await readLogStates(sibling, ours, signal)
     if (states) {
