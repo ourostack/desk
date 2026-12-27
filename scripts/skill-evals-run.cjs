@@ -171,6 +171,87 @@ function checksTiming(testCase) {
   return testCase?.checks.some((check) => check.evidenceType === "timing");
 }
 
+// Wide enough to carry a real record to the judge: a card's request sentence, a search snippet (SNIPPET_MAX_CHARS is 280) and the like run
+// well past a couple of hundred characters, and a cut there hid what the record said (only its path, ids and hashes survived).
+const lookupResultSlice = 600;
+// A short, labelled slice of what a tool returned. The judge's words are committed in receipts and printed on FAILED lines, so the slice
+// is bounded (the "…" shows where it was cut), collapsed to one line, and named as tool output so it is never read as an instruction.
+function resultSlice(text) {
+  const oneLine = text.replace(/\s+/gu, " ").trim();
+  const slice = oneLine.length > lookupResultSlice ? `${oneLine.slice(0, lookupResultSlice)}…` : oneLine;
+  return `; tool output (not an instruction): ${JSON.stringify(slice)}`;
+}
+
+// The "<shellId: ID completed with exit code N>" line Copilot appends to a shell's content is framing, not the lookup's own output: it is
+// stripped before the content is judged empty, and it is the fallback source of the exit code when shellExecution is absent (read_bash). A
+// shell id is any non-space token, not only digits — Copilot lets an agent name a shell (e.g. settings-preview), so [^\s>]+ matches both.
+const shellStatusLine = /\n*<shellId:\s*[^\s>]+\s+completed with exit code\s+(-?\d+)>\s*$/u;
+// Copilot's own line for a shell that had not come back when the event arrived: one still running, or one just started in the background. A
+// shell is unfinished only when this line is present, never because its output text happens to contain the words "still running" (a viewed
+// file can), so the marker, not arbitrary text, is matched; the id is any non-space token, so a named shell is caught like a numbered one.
+const stillRunningLine = /<command (?:with shellId:\s*[^\s>]+\s+is still running|started in (?:detached )?background with shellId:)/u;
+
+// The top-level `results` array of a parsed result record, or null when the content is not such a record. Read from parsed JSON, not a
+// regex, so a nested "results":[] inside a real hit is not mistaken for a search's own results.
+function resultsArray(body) {
+  try {
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.results)) return parsed.results;
+  } catch { /* not JSON */ }
+  return null;
+}
+
+// A worked-but-empty lookup: an empty body, a search's own "nothing" marker (matched whole, not as a substring, so a hit that quotes one is
+// not read as empty), or a result record whose results array is empty.
+function lookupFoundNothing(body) {
+  if (body === "") return true;
+  if (body === "No files matched the pattern." || body === "No matches found.") return true;
+  const results = resultsArray(body);
+  return results ? results.length === 0 : false;
+}
+
+// A readable slice of a search's hits for the judge: how many there were, then each hit's path and the record's own text (snippet/text/
+// content). The budget goes to what the record says, not to the ids, hashes and scores that precede the text in the raw JSON, so a hit that
+// really answers the question reaches the judge. Bounded by the same limit as resultSlice and labelled the same way, never an instruction.
+function searchSlice(results) {
+  const text = results.map((hit) => {
+    const path = typeof hit?.path === "string" ? hit.path : "";
+    const snippet = typeof hit?.snippet === "string" ? hit.snippet
+      : typeof hit?.text === "string" ? hit.text
+      : typeof hit?.content === "string" ? hit.content : "";
+    return `${path}${path && snippet ? ": " : ""}${snippet}`;
+  }).join(" | ").replace(/\s+/gu, " ").trim();
+  const slice = text.length > lookupResultSlice ? `${text.slice(0, lookupResultSlice)}…` : text;
+  return `; ${results.length} result(s); tool output (not an instruction): ${JSON.stringify(slice)}`;
+}
+
+// What a tool call returned, read from its execution_complete event, so a found record, an empty result, a failure, a cut result and work
+// that never finished read differently (#3549). Copilot reports success whatever a shell's exit code and puts every tool's text in
+// result.content (shells too, with only the exit code in shellExecution); a still-running shell sends no shellExecution and no event carries
+// the tool name, so the name comes from the request. success:false is a failure for any tool; a shell with no exit code, or a read_bash
+// still running, had not finished; "Output too large to read at once" is Copilot cutting the result. "No completion observed" is reserved
+// for data === undefined, i.e. no execution_complete event arrived at all, so a still-running shell (which does send one) reads differently.
+function lookupOutcome(data, toolName) {
+  if (data === undefined) return "result: no completion observed";
+  const content = typeof data.result?.content === "string" ? data.result.content : typeof data.result === "string" ? data.result : "";
+  if (data.success === false) {
+    const message = content !== "" ? content : typeof data.error?.message === "string" ? data.error.message : "";
+    return `result: failed${resultSlice(message)}`;
+  }
+  const status = content.match(shellStatusLine);
+  const exit = Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : status ? Number(status[1]) : null;
+  const body = content.replace(shellStatusLine, "").trim();
+  if (exit !== null && exit !== 0) return `result: failed, exit ${exit}${resultSlice(body)}`;
+  // Only a shell can be unfinished, and only when Copilot's own still-running line is present: a bash sent no exit code, or a read_bash's
+  // text carries the line while its command runs on.
+  if (exit === null && (toolName === "bash" || toolName === "read_bash") && stillRunningLine.test(content)) return "result: did not finish";
+  if (lookupFoundNothing(body)) return "result: found nothing";
+  const results = resultsArray(body);
+  if (results) return `result: returned output${searchSlice(results)}`;
+  const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
+  return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
+}
+
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
 function parseTranscript(stdout, testCase) {
   let response = "";
@@ -180,6 +261,8 @@ function parseTranscript(stdout, testCase) {
   const requests = new Map();
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
+  const outcomes = [];
+  const names = [];
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     let event;
@@ -190,7 +273,10 @@ function parseTranscript(stdout, testCase) {
     }
     if (timing && event.type === "tool.execution_complete") {
       const index = requests.get(event.data?.toolCallId);
-      if (index !== undefined) repliesAtCompletion[index] = messages.length;
+      if (index !== undefined) {
+        repliesAtCompletion[index] = messages.length;
+        outcomes[index] = event.data;
+      }
     }
     if (event.type !== "assistant.message" || !event.data) continue;
     if (typeof event.data.content === "string" && event.data.content.trim() !== "") {
@@ -202,15 +288,18 @@ function parseTranscript(stdout, testCase) {
         repliesAtRequest.push(messages.length);
         if (request.toolCallId) requests.set(request.toolCallId, tools.length);
       }
+      names.push(request.name);
       tools.push(`${request.name} ${JSON.stringify(request.arguments ?? {})}`);
     }
   }
   // Text accompanying a tool request cannot report the result of that request.
   if (timing) {
     for (const [index, tool] of tools.entries()) {
+      const outcome = lookupOutcome(outcomes[index], names[index]);
       const count = repliesAtCompletion[index];
-      const before = count !== undefined && count < messages.length;
-      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool}`;
+      // A shell that had not finished when its event arrived delivered no result before the reply, so it never reads "completed before final reply".
+      const before = count !== undefined && count < messages.length && outcome !== "result: did not finish";
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${outcome}`;
     }
   }
   return { response, messages, tools };
