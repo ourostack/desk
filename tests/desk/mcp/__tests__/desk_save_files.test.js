@@ -34,6 +34,13 @@ const lastCommitFiles = (root) => git(root, ["show", "--name-only", "--format=",
 const committedContent = (root, rel) => git(root, ["show", `HEAD:${rel}`])
 const GOOD = { path: "track/task/notes/good.md", content: "Good.\n" }
 
+test("desk_save writes `files` outside Git without claiming a commit or scheduling a push", async () => {
+  const root = await mkTempDeskRoot()
+  const result = await save(root, { files: [GOOD], message: "save notes" }, { schedulePush: () => assert.fail("no push outside Git") })
+  assert.deepEqual(await fs.readFile(path.join(root, GOOD.path)), Buffer.from(GOOD.content))
+  assert.deepEqual(result, { status: "nothing_to_commit" })
+})
+
 test("desk_save writes and commits a new file from `files` with its exact content", async () => {
   const root = await gitDesk()
   const content = "# Notes\n\nLine with unicode: café ✓\n"
