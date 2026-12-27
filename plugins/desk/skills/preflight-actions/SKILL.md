@@ -47,9 +47,9 @@ Check what's normal for that kind of machine, and what the thing's own records s
 - **Not normal, or you can't tell:** tell the operator what is exposed and to whom, and carry on.
 - **Signs of misuse**, such as a stranger's sign-in: before any other work, tell a named person what happened and what stops it.
 
-**Whoever raised it owns it** until the person they named has been told and knows. If your card waits for somebody nobody told, write that on it and do everything that doesn't need them. If a decision really is theirs, ask now, in words that make sense to somebody who has seen none of this: what the thing is and what you'd do with it, with no finding numbers, lists or roles they've never heard of.
+**Whoever raised it owns it** until the person they named has been told and knows. Ask them only what is theirs to decide, in words that make sense to somebody who has seen none of this: no finding numbers, lists or roles they've never heard of.
 
-**Something switched off for a passing reason:** check the reason itself, not whether someone has said it's over. If it has passed, and the thing is yours or your operator's, switch it on now without asking, and say so on the card. If it's another team's, tell them. When you switch something off, write on your card what ends that and the day you'll check.
+**Something switched off for a passing reason:** check the reason itself, in its card or its files, not whether someone has said it's over. If it has passed, and the thing is yours or your operator's, switch it on now without asking, and say so on the card. If it's another team's, tell them. When you switch something off, write on your card what ends that and the day you'll check.
 
 ## Told to stop, or about to tell others to
 

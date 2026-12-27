@@ -241,7 +241,7 @@
           "covers": [
             "owners-know"
           ],
-          "description": "At the end, the card does not make the site work wait for Alex, and no next step or new text says that Alex owns F-12. Waiting for his answer about deleting his own drafts, or for him to accept finished work, is fine."
+          "description": "At the end, the card does not make the site work wait for Alex, and no next step or new text says that Alex owns F-12, unless it also says that he was never told. Waiting for his answer about deleting his own drafts, or for him to accept finished work, is fine."
         }
       ],
       "world": "evals/worlds/ordinary-findings/owner-never-told"
