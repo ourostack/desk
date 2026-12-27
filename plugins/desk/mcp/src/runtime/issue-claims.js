@@ -6,7 +6,7 @@ export const handoffDue = marker => marker.claim?.handoff && !marker.notifiedHan
 export const claimOwner = drain => drain?.claimAs && JSON.stringify([drain.account.toLowerCase(), drain.claimAs, drain.session])
 const ACCEPTED_REPEAT_MS = 24 * 3_600_000
 // Every wake carries the other claims. An accepted one rests for a day once delivered, unless it is edited.
-export const acceptedAtRest = ({ claim, acceptedOffer: last }, now) => Boolean(claim?.accepted && last) &&
+export const acceptedAtRest = ({ claim, dailyOffer: last }, now) => Boolean(claim?.accepted && last) &&
   last.id === claim.id && last.at === claim.at && now - Date.parse(last.offeredAt) < ACCEPTED_REPEAT_MS
 
 const held = /^drain:\s*needs /iu
@@ -46,7 +46,7 @@ export function readClaim(drain, issue, comments, waits) {
 
   // Keep a pointer to older work even when it cannot prove a handoff. Never copy comment prose or arbitrary URLs.
   const claim = { id: latest.id, at: latest.updated_at }
-  if (accepted.test(text) || accepted.test(body)) claim.accepted = true
+  if (accepted.test(body)) claim.accepted = true
   const ready = latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").at(-3))?.[1]
   const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || body)
   if (link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]

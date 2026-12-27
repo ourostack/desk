@@ -2331,14 +2331,15 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
   const [wake] = (await w.poll()).wakes
   assert.match(wake.message, /Carry on first: #7/u)
   for (const said of [
-    "If a newer claim on the issue is under another drain's or agent's name, release yours.",
+    "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
     "Confirm ownership and the saved copy. Do not start another writer.",
-    "Once it is accepted, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
+    "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
+    "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
-    "If an evaluation is outstanding, say so in the pull request and do not merge before its result.",
+    "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
     "write `Blocked: <reason, and who can clear it>` or `Waiting for <who or what>` on its own line in the claim.",
     "a role such as \"the release owner\" is nobody.",
-    "If you give the work up, release the claim.",
+    "If you give the work up, save it where another worker can reach it, then release the claim.",
   ]) assert.ok(wake.message.includes(said), said)
   assert.doesNotMatch(wake.message, /if accepted and authorized|name the blocker|another worker has it/u)
 
@@ -2398,7 +2399,7 @@ test("an accepted claim whose delivery failed is offered again until one arrives
   w.refuse = "not delivered"
   const lost = await w.wake(NOW)
   assert.deepEqual(lost.events.map(event => event.number), [7, 100])
-  assert.equal(w.state().seen[7].acceptedOffer, undefined)
+  assert.equal(w.state().seen[7].dailyOffer, undefined)
   const [retry] = (await w.poll(NOW + 60_000)).wakes
   assert.equal(retry.id, lost.id)
   assert.deepEqual(await w.carried(NOW + 120_000), [])
@@ -2442,6 +2443,14 @@ test("an accepted claim without the status marker is offered and rests the same 
   assert.match(message, /#7 \(accepted, needs a pull request; [^)]*\) \S+#issuecomment-71, #8 \(accepted, needs a pull request; [^)]*\) \S+#issuecomment-82\./u)
   assert.deepEqual(await w.carried(NOW + HOUR), [])
   assert.deepEqual(await w.carried(NOW + 24 * HOUR), [7, 8])
+})
+
+test("a newer progress report that asks for changes ends an older claim's acceptance", async () => {
+  const bare = { ...claim(71, ""), body: `${ACCEPTED}\n<!-- ouro-claim: ${owner.claimAs} -->` }
+  const w = await acceptedWorld({ 7: bare })
+  w.notes[7] = [bare, { ...statusComment(72, T(1)), body: `Changes needed: a second read found a fault.\n${DRAIN_STATUS_MARKER}` }]
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(1) })
+  assert.match((await w.wake(NOW)).message, /#7 \(check the handoff;/u)
 })
 
 test("a wake does not read an accepted claim that is at rest again; a reply on its issue still brings it", async () => {

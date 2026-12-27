@@ -272,17 +272,18 @@ const oneLine = (text) => {
 const wakePrefix = (repo) => `New or changed issues in ${repo}:`
 
 const CARRY_ACTION = [
-  "If a newer claim on the issue is under another drain's or agent's name, release yours.",
+  "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
   "Confirm ownership and the saved copy.",
   "Do not start another writer.",
   "Review the work.",
-  "Once it is accepted, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
+  "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
+  "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
   "If the claim says it belongs in another pull request, take it there.",
   "Publish only a clean copy without private history.",
-  "If an evaluation is outstanding, say so in the pull request and do not merge before its result.",
+  "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
   "If the work must wait, write `Blocked: <reason, and who can clear it>` or `Waiting for <who or what>` on its own line in the claim.",
   "Name a session, agent or person who can be reached and ask them where they will see it; a role such as \"the release owner\" is nobody.",
-  "If you give the work up, release the claim.",
+  "If you give the work up, save it where another worker can reach it, then release the claim.",
 ].join(" ")
 
 export function wakeMessage(repo, events, claimAs) {
@@ -1410,7 +1411,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     if (refresh) refresh.done[key] = false
     seen[key] = { updatedAt: issue.updated_at, digest, title: issue.title, ...(ignored ? { ignored } : {}), ...(before?.edits && before.digest === digest ? { edits: before.edits } : {}) }
     if (before?.notifiedHandoffs) seen[key].notifiedHandoffs = before.notifiedHandoffs
-    if (before?.acceptedOffer) seen[key].acceptedOffer = before.acceptedOffer
+    if (before?.dailyOffer) seen[key].dailyOffer = before.dailyOffer
     const baseline = !state.seeded || before?.updatedAt === issue.updated_at
     // Timestamps and counts cannot distinguish an in-place comment edit in the same second.
     // Recheck listed comments even on a refresh. A 304 still skips this path entirely.
@@ -2056,7 +2057,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
       if (event.lookAgain) recordReviewOffer(state, event.number, event.lookAgain, now)
       if (event.carryOn?.accepted) {
         const { id, at } = event.carryOn
-        state.seen[event.number].acceptedOffer = { id, at, offeredAt: new Date(now).toISOString() }
+        state.seen[event.number].dailyOffer = { id, at, offeredAt: new Date(now).toISOString() }
       }
       if (!event.carryOn?.handoff) continue
       const sent = state.seen[event.number].notifiedHandoffs ??= []
