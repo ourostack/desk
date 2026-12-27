@@ -1288,7 +1288,7 @@ export async function runPushWorker(options) {
   }
 }
 
-// Whether the checkout moved to another branch while this worker waited for its turn: that branch's commits are not the ones it was
+// Whether the checkout moved to another branch while this worker waited for its turn or for memory: that branch's commits are not the ones it was
 // started for. A Git read that failed says nothing about the branch, so the worker goes on. A save left behind is recorded, because its reply said a push was coming.
 function leftBranch({ root, env = process.env, spawnGit = spawnSync, branch }) {
   const head = run(spawnGit, root, ["symbolic-ref", "-q", "HEAD"])
@@ -1300,7 +1300,7 @@ function leftBranch({ root, env = process.env, spawnGit = spawnSync, branch }) {
     recordNotStarted({ root, env, error: deskFailure({
       code: "desk_push_left_branch",
       thing: "background push",
-      probably: `the checkout left branch ${branch} while this push waited for the one before it`,
+      probably: `the checkout left branch ${branch} while this push waited for the one before it, or for memory`,
       look: `git log '${branch}@{upstream}..${branch}'`,
       keepWorking: "the save is committed on that branch, so keep working",
       fix: `switch back to ${branch}, then run ${publicationRecovery(root)}`,

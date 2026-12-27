@@ -698,8 +698,9 @@ test("#3876: a start with a current cache does not unpack the archive, and still
     for (const [name, damage] of [
       ["made by an older Desk", () => rmSync(record)],
       ["unreadable", () => writeText(record, "{not json")],
-      ["for another pack", () => writeJson(record, { ...readJson(record), manifest_sha256: "0" })],
-      ["with a damaged list", () => writeJson(record, { ...readJson(record), entries: [null] })],
+      ["for another pack", () => writeJson(record, { ...readJson(record), sha256: "0" })],
+      ["with a shortened list", () => writeJson(record, { ...readJson(record), entries: readJson(record).entries.slice(1) })],
+      ["with no list", () => writeJson(record, { sha256: readJson(record).sha256 })],
     ]) {
       damage()
       const full = start()

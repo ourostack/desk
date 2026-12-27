@@ -620,10 +620,14 @@ export function restoreRuntimeDependencies({
 function readVerifiedEntries(runtimeCacheDir, manifest) {
   try {
     const verified = readJson(path.join(runtimeCacheDir, verifiedPackFile))
-    return verified.manifest_sha256 === sha256(JSON.stringify(manifest)) && verified.entries.every(hasText) ? verified.entries : undefined
+    return verified.sha256 === verifiedPackHash(manifest, verified.entries) ? verified.entries : undefined
   } catch {
     return undefined
   }
+}
+
+function verifiedPackHash(manifest, entries) {
+  return sha256(JSON.stringify([manifest, entries]))
 }
 
 function rememberVerifiedEntries(runtimeCacheDir, { manifest, archiveEntries }) {
@@ -631,7 +635,7 @@ function rememberVerifiedEntries(runtimeCacheDir, { manifest, archiveEntries }) 
   const file = path.join(runtimeCacheDir, verifiedPackFile)
   const staged = siblingWorkPath(file, "stage")
   try {
-    writeFileSync(staged, JSON.stringify({ manifest_sha256: sha256(JSON.stringify(manifest)), entries: archiveEntries }), "utf8")
+    writeFileSync(staged, JSON.stringify({ sha256: verifiedPackHash(manifest, archiveEntries), entries: archiveEntries }), "utf8")
     renameSync(staged, file)
   } catch {
     // A cache that cannot be written still works; the next start checks the archive in full.
