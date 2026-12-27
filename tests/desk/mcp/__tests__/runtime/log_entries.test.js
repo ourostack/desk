@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { appendFileSync, chmodSync, mkdirSync, promises as fs, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, mkdirSync, promises as fs, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -224,7 +224,8 @@ test("a log Git cannot read, stage or build is left waiting", async (t) => {
   assert.equal(commitWaitingLogs(root, failing("rev-parse", { status: 128, stdout: "", stderr: "" })), "commit_failed")
   assert.equal(commitWaitingLogs(root, failing("ls-tree")), "commit_failed")
   assert.equal(commitWaitingLogs(root, failing("cat-file")), "commit_failed")
-  assert.equal(commitWaitingLogs(root, failing("ls-files")), "stage_failed")
+  assert.equal(commitWaitingLogs(root, failing("ls-files")), "commit_failed")
+  assert.equal(commitWaitingLogs(root, (command, args, options) => args.includes("ls-files") && args.includes("-s") ? { status: 1, stdout: "", stderr: "" } : spawnSync(command, args, options)), "stage_failed")
   assert.equal(commitWaitingLogs(root, failing("hash-object")), "stage_failed")
   assert.equal(commitWaitingLogs(root, failing(theirs)), "stage_failed", "their staged version could not be read")
   let writes = 0
@@ -533,4 +534,88 @@ test("a log that is now ignored and staged for removal is not published before t
   await deskWrites(root, entry("Private."))
   assert.equal(commitWaitingLogs(root), "empty")
   assert.equal(git(root, ["show", `HEAD:${LOG}`]), "Earlier.\n")
+})
+
+test("a log named in another case is committed under the name Git has for it", async (t) => {
+  const { root } = await desk(t)
+  if (!existsSync(path.join(root, "TRACK"))) return t.skip("this file system tells the two names apart")
+  await deskWrites(root, entry("Folder in another case."), "Track/Work/log.md")
+  await fs.mkdir(path.join(root, "track/new"))
+  await deskWrites(root, `${logHeader("track", "new")}${entry("New log.")}`, "TRACK/new/log.md")
+  assert.equal(holdsOtherText(root, "Track/work/log.md", spawnSync), false)
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.deepEqual(waitingLogs(root), [])
+  const logs = git(root, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n").filter((file) => file.endsWith("log.md"))
+  assert.equal(new Set(logs.map((file) => file.toLowerCase())).size, logs.length)
+  assert.ok(logs.includes("track/new/log.md"))
+  assert.equal(git(root, ["show", `HEAD:${LOG}`]), `Earlier.\n${entry("Folder in another case.")}`)
+})
+
+test("Git's own spelling wins over the one on disk, and names that only look alike stay apart", async (t) => {
+  const { root } = await desk(t)
+  // Git's index holds another case than the folder on disk, as it does after a rename that only changed the case.
+  await fs.rename(path.join(root, "track/other"), path.join(root, "track/passing"))
+  await fs.rename(path.join(root, "track/passing"), path.join(root, "track/Other"))
+  const alike = existsSync(path.join(root, OTHER))
+  await deskWrites(root, entry("After the rename."), "track/Other/log.md")
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.match(git(root, ["show", `HEAD:${alike ? OTHER : "track/Other/log.md"}`]), /After the rename\./u)
+  assert.equal(git(root, ["ls-tree", "-r", "--name-only", "HEAD"]).includes("track/Other/log.md"), !alike)
+})
+
+test("an accent typed or stored in its other encoding still means the one file", async (t) => {
+  const { root } = await desk(t)
+  const [composed, decomposed] = ["caf\u00e9", "cafe\u0301"]
+  await fs.mkdir(path.join(root, decomposed, "work"), { recursive: true })
+  if (!existsSync(path.join(root, composed))) return t.skip("this file system tells the two encodings apart")
+  await fs.writeFile(path.join(root, decomposed, "work/log.md"), "Earlier.\n")
+  git(root, ["add", "-A"])
+  git(root, ["commit", "-qm", "accent"])
+  const names = () => git(root, ["-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "HEAD"])
+  const before = names()
+  await deskWrites(root, entry("One."), `${composed}/work/log.md`)
+  await deskWrites(root, entry("Two."), `${decomposed}/work/log.md`)
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.deepEqual(waitingLogs(root), [])
+  assert.equal(names(), before)
+})
+
+test("a Git that cannot list its files leaves every entry waiting", async (t) => {
+  const { root } = await desk(t)
+  await fs.mkdir(path.join(root, "track/new"))
+  await deskWrites(root, `${logHeader("track", "new")}${entry("New.")}`, "track/new/log.md")
+  for (const option of ["-z", "--others"]) {
+    const broken = (command, args, options) => args.includes("ls-files") && args.includes(option) ? { status: 128, stdout: "", stderr: "" } : spawnSync(command, args, options)
+    assert.equal(commitWaitingLogs(root, broken), "commit_failed")
+    assert.deepEqual(waitingLogs(root, broken), ["track/new/log.md"])
+    assert.equal(holdsOtherText(root, "track/new/log.md", broken), false)
+    assert.equal(adoptOlderEntries(root, broken), false)
+  }
+  assert.equal(commitWaitingLogs(root), "committed")
+})
+
+test("a Git folder that is a link works, and a desk folder that is gone throws nowhere", { skip: process.platform === "win32" && "links need rights on Windows" }, async (t) => {
+  const { root } = await desk(t)
+  await fs.rename(path.join(root, ".git"), `${root}-gitdir`)
+  symlinkSync(`${root}-gitdir`, path.join(root, ".git"))
+  assert.equal((await log(root, "Through a linked Git folder.")).status, "logged")
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.match(git(root, ["show", `HEAD:${LOG}`]), /Through a linked Git folder\./u)
+  const gone = `${root}-gone`
+  assert.deepEqual(waitingLogs(gone), [])
+  await settleLogs(gone, { sleep: () => Promise.resolve(), quietMs: 0 })
+  assert.equal(commitWaitingLogs(gone), "commit_failed")
+  assert.equal(holdsOtherText(gone, LOG, spawnSync), false)
+})
+
+test("a log in an ignored folder, and one whose folder is gone, are not committed", async (t) => {
+  const { root } = await desk(t)
+  await fs.writeFile(path.join(root, ".gitignore"), "/private/\n")
+  await fs.mkdir(path.join(root, "private/work"), { recursive: true })
+  await deskWrites(root, entry("Private."), "private/work/log.md")
+  await fs.mkdir(path.join(root, "track/Gone"))
+  await deskWrites(root, entry("Gone."), "track/Gone/log.md")
+  await removeTree(path.join(root, "track/Gone"))
+  git(root, ["update-index", "--add", "--cacheinfo", `100644,${git(root, ["rev-parse", `HEAD:${LOG}`]).trim()},track/gone/log.md`])
+  assert.equal(commitWaitingLogs(root), "empty")
 })

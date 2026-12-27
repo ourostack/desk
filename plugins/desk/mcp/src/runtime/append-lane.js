@@ -29,9 +29,18 @@ function headOf(top, spawnGit) {
   return result.stdout.trim()
 }
 
+// The checkout, or null when its folder cannot be read now, for example because it was moved while a worker waited.
+function checkoutNow(root) {
+  try {
+    return checkoutOf(root)
+  } catch {
+    return null
+  }
+}
+
 /** The task logs, relative to the checkout's top and with `/`, that hold an entry of Desk's HEAD lacks. When Git cannot say, every log with a recorded entry. */
 export function waitingLogs(root, spawnGit = spawnSync) {
-  const checkout = checkoutOf(root)
+  const checkout = checkoutNow(root)
   const records = checkout === null ? [] : readLogRecords(checkout)
   if (records.length === 0) return []
   const head = headOf(checkout.top, spawnGit)
@@ -42,7 +51,7 @@ export function waitingLogs(root, spawnGit = spawnSync) {
 /** Waits until no waiting log has changed for `quietMs`, at most `maxWaitMs`. `sleep` is the caller's clock. */
 export async function settleLogs(root, { sleep, spawnGit = spawnSync, quietMs = APPEND_QUIET_MS, maxWaitMs = APPEND_MAX_WAIT_MS, now = Date.now }) {
   const until = now() + maxWaitMs
-  const top = checkoutOf(root)?.top
+  const top = checkoutNow(root)?.top
   for (;;) {
     // A log removed since Git listed it has no time to wait for.
     const times = waitingLogs(root, spawnGit).map((rel) => statSync(path.join(top, rel), { throwIfNoEntry: false })).filter(Boolean).map((stats) => stats.mtimeMs)

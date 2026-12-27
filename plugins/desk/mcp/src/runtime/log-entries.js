@@ -6,7 +6,7 @@
 // The record sits in the Git folder because the commit needs that folder to be writable anyway, whatever state folder a process has.
 
 import { randomBytes } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 const FOLDER = "desk-log-entries"
@@ -37,12 +37,12 @@ function repositoryAt(dir) {
 
 /** `{ top, dir }`: the top folder of the checkout `root` is in (`root` itself as it was given, when it is the top) and that checkout's Git folder. Null outside Git. */
 export function checkoutOf(root) {
-  const real = realpathSync(root)
+  const real = realpathSync.native(root)
   const top = repositoryAt(real)
   if (top === null) return null
   const link = path.join(top, ".git")
   // A linked worktree's or submodule's `.git` is a file that names its Git folder.
-  const dir = lstatSync(link).isDirectory() ? link : path.resolve(top, readFileSync(link, "utf8").replace(/^gitdir: /u, "").trim())
+  const dir = statSync(link).isDirectory() ? link : path.resolve(top, readFileSync(link, "utf8").replace(/^gitdir: /u, "").trim())
   return { top: top === real ? root : top, dir }
 }
 
@@ -51,14 +51,71 @@ export function checkoutOf(root) {
  * no checkout or another one, such as a repository inside the desk: its logs are not the desk's to commit.
  */
 function placeInCheckout({ top }, root, rel) {
-  const folder = realpathSync(path.dirname(path.join(root, rel)))
-  const real = realpathSync(top)
+  const folder = realpathSync.native(path.dirname(path.join(root, rel)))
+  const real = realpathSync.native(top)
   return repositoryAt(folder) === real ? path.relative(real, path.join(folder, path.basename(rel))).split(path.sep).join("/") : null
 }
 
-// Whether a recorded log is still where it was recorded: its folder has not become a link or a repository of its own.
-function stillInPlace(checkout, file) {
-  return existsSync(path.dirname(path.join(checkout.top, file))) && placeInCheckout(checkout, checkout.top, file) === file
+// Whether a recorded log is still where it was recorded: no folder above it has become a link or a repository of its own.
+function stillInPlace({ top }, file) {
+  let at = top
+  return file.split("/").slice(0, -1).every((name) => {
+    at = path.join(at, name)
+    return lstatSync(at, { throwIfNoEntry: false })?.isDirectory() === true && !existsSync(path.join(at, ".git"))
+  })
+}
+
+const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
+
+function samePlace(top, a, b) {
+  try {
+    return realpathSync.native(path.join(top, a)) === realpathSync.native(path.join(top, b))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * How Git spells each of `paths`, as a function, or null when Git cannot list its files. A file system that ignores case, or how an accent is encoded, finds one file under
+ * several spellings, and Git would commit each as a file of its own.
+ */
+function gitSpelling(top, paths, spawnGit) {
+  const git = logGit(top, spawnGit)
+  const tracked = git(["ls-files", "-z"])
+  if (tracked === null) return null
+  const files = utf8Paths(tracked)
+  const known = new Set(files)
+  if (paths.every((file) => known.has(file))) return (file) => file
+  const untracked = git(["ls-files", "-z", "--others", "--exclude-standard"])
+  if (untracked === null) return null
+  // HEAD still has a file whose removal is only staged. An unborn branch has none.
+  files.push(...utf8Paths(git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]) ?? ""), ...utf8Paths(untracked))
+  const fold = (file) => file.normalize("NFC").toLowerCase()
+  const spellings = new Map()
+  for (const file of files) {
+    for (let end = file.length; end > 0; end = file.lastIndexOf("/", end - 1)) {
+      const part = file.slice(0, end)
+      if (!spellings.has(fold(part))) spellings.set(fold(part), part)
+    }
+  }
+  return (file) => {
+    if (known.has(file)) return file
+    // The longest part Git knows under another spelling: the log itself, or a folder above a new one.
+    for (let end = file.length; end > 0; end = file.lastIndexOf("/", end - 1)) {
+      const part = file.slice(0, end)
+      const hit = spellings.get(fold(part))
+      if (hit !== undefined && (hit === part || samePlace(top, hit, part))) return `${hit}${file.slice(end)}`
+    }
+    return file
+  }
+}
+
+/** The checkout's records with each `path` as Git spells it, or null when Git cannot list its files. */
+function spelledRecords(checkout, spawnGit) {
+  const records = readLogRecords(checkout)
+  if (records.length === 0) return records
+  const spell = gitSpelling(checkout.top, records.map((record) => record.path), spawnGit)
+  return spell === null ? null : records.map((record) => ({ ...record, path: spell(record.path) }))
 }
 
 /** The first lines of a new task log. */
@@ -153,22 +210,33 @@ function ignoredLogs(top, files, spawnGit) {
   const result = spawnGit("git", ["-C", top, "check-ignore", "-z", "--stdin"], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, input: files.join("\0") })
   if (result.error) return null
   if (result.status === 0 || result.status === 1) return new Set(result.stdout.split("\0"))
-  // An index Git cannot read is refused the same way, but says nothing about the file.
-  if (files.length === 1) return logGit(top, spawnGit)(["ls-files", "--unmerged"]) === null ? null : new Set(files)
+  if (files.length === 1) return new Set(files)
   const each = files.map((file) => ignoredLogs(top, [file], spawnGit))
   return each.includes(null) ? null : new Set(each.flatMap((found) => [...found]))
 }
 
-/** True when the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries. */
+/** True when the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries. False when that cannot be told. */
 export function holdsOtherText(root, rel, spawnGit) {
-  const checkout = checkoutOf(root)
-  const file = checkout === null ? null : placeInCheckout(checkout, root, rel)
-  if (file === null) return false
+  try {
+    const checkout = checkoutOf(root)
+    const place = placeInCheckout(checkout, root, rel)
+    return place !== null && otherTextIn(checkout, place, spawnGit)
+  } catch {
+    // Only a hint for the reply, so nothing here may keep the entry from being written.
+    return false
+  }
+}
+
+function otherTextIn(checkout, place, spawnGit) {
+  const records = readLogRecords(checkout)
+  const spell = gitSpelling(checkout.top, [place, ...records.map((record) => record.path)], spawnGit)
+  if (spell === null) return false
+  const file = spell(place)
   const disk = logOnDisk(checkout.top, file)
   if (disk === null) return false
   const head = logGit(checkout.top, spawnGit)(["cat-file", "--filters", `HEAD:${file}`])
   if (head === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
-  const texts = readLogRecords(checkout).filter((record) => record.path === file).flatMap((record) => record.texts)
+  const texts = records.filter((record) => spell(record.path) === file).flatMap((record) => record.texts)
   return compareLog(head ?? "", disk, texts).rest !== lf(head ?? "")
 }
 
@@ -181,7 +249,8 @@ export function holdsOtherText(root, rel, spawnGit) {
  */
 export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const git = logGit(checkout.top, spawnGit)
-  const records = readLogRecords(checkout)
+  const records = spelledRecords(checkout, spawnGit)
+  if (records === null) return null
   const paths = [...new Set(records.map((record) => record.path))]
   const entries = headEntries(git, head, paths)
   const ignored = entries === null ? null : ignoredLogs(checkout.top, paths, spawnGit)
@@ -243,8 +312,9 @@ export function adoptOlderEntries(root, spawnGit) {
   const git = logGit(checkout.top, spawnGit)
   const changed = git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", ":(glob)**/log.md"])
   if (changed === null) return false
-  const files = changed.split("\0").filter(Boolean).map((entry) => Buffer.from(entry.slice(3), "latin1").toString("utf8"))
-  const records = readLogRecords(checkout)
+  const files = utf8Paths(changed).map((entry) => entry.slice(3))
+  const records = spelledRecords(checkout, spawnGit)
+  if (records === null) return false
   for (const file of files) {
     const disk = logOnDisk(checkout.top, file)
     if (disk === null || logOnDisk(checkout.top, path.posix.join(path.posix.dirname(file), "task.md")) === null) continue
