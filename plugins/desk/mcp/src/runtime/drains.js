@@ -4,20 +4,21 @@
 //
 // `updated_at` alone is not a revision: the drain's own label edits and status comment move it too. An issue is news only when
 // something other than the drain changed it since the revision last recorded for that issue.
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as pause } from "node:timers/promises"
+import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { aliasFailures, CARRY, checkClaims, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, readClaim } from "./issue-claims.js"
 import { ackPickup, checkPickup, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { issueWaits, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, waitWarnings } from "./issue-waits.js"
-import { alertDestination, sameSession } from "./keepers.js"
+import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
@@ -1566,21 +1567,22 @@ function ago(iso, now) {
 
 const noticeFor = (state, watch) => state.wakeAlerts?.find(alert => alert.wake === watch.id && alert.session === watch.session)
 const waitingBatch = (watch, now) => `${watch.numbers.map(n => `#${n}`).join(", ")}: delivery unconfirmed for ${Math.max(0, Math.floor((now - watch.since) / 60_000))}m`
+const NEEDS_OWNER = "set alertSession to a different, reachable owner in the drain config"
 
 function wakeWarning(state, session, now) {
   const watch = state.wakeWatch
   if (!watch || watch.session !== session) return ""
   const notice = noticeFor(state, watch)
-  if (!notice && !watch.needsOwner && !watch.refusedAt) return ""
-  const action = notice
-    ? notice.deliveredAt ? "owner notified" : `owner alert unconfirmed; check session ${notice.recipient} before taking action`
-    : watch.needsOwner ? "set alertSession to a different, reachable owner in the drain config" : "check shepherd wakes status --json"
+  if (!notice && !watch.needsOwner && !watch.refusal) return ""
+  let action = "check shepherd wakes status --json"
+  if (watch.needsOwner || notice?.refused) action = NEEDS_OWNER
+  else if (notice) action = notice.deliveredAt ? "owner notified" : `owner alert unconfirmed; check session ${notice.recipient} before taking action`
   return `, ${waitingBatch(watch, now)}; ${action}`
 }
 
 // A runner can keep an old reservation without calling done at all. A second offer after
 // one drain turn warrants a check, never a new batch, a receipt or a successor.
-function watchWake(paths, drain, state, wake, now, done) {
+function watchWake({ paths, drain, state, wake, now, done, env, recovered }) {
   if (!state.pending.length) delete state.wakeWatch
   if (!wake) return
   const { repo, id, session, events } = wake
@@ -1589,20 +1591,32 @@ function watchWake(paths, drain, state, wake, now, done) {
     return
   }
   const watch = state.wakeWatch
-  if ((!watch.repeated && now - watch.since < TURN_MS) || noticeFor(state, watch)) return
+  // Throttled polls still offer a wake. Duplicate callbacks without another offer count only once.
+  if (watch.refusal === "first") watch.refusal = "reoffered"
+  const repeated = watch.refusal === "repeated"
+  if (!repeated && now - watch.since < TURN_MS) return
+  const prior = noticeFor(state, watch)
+  const home = drainsHome({ env })
+  const withheld = prior && withheldPoll(home, prior.runner, "issue")
+  if (prior && !prior.refused && !withheld) return
   const current = readDrainConfig(paths.config).find(entry => entry.repo === repo)
   if (current?.session !== drain.session || current.alertSession !== drain.alertSession) return
   const recipient = alertDestination(path.dirname(paths.config), drain.alertSession)
-  if (!recipient || sameSession(recipient, session) || sameSession(recipient, drain.session)) {
+  if (!recipient || sameSession(recipient, session) || sameSession(recipient, drain.session) ||
+      (prior?.refused && sameSession(recipient, prior.recipient))) {
     watch.needsOwner = true
     return
   }
   delete watch.needsOwner
-  const alert = `alert-${wakeId(repo, [session, id, recipient])}`
-  state.wakeAlerts = [...(state.wakeAlerts ?? []), { id: alert, wake: id, session, recipient }].slice(-HISTORY)
+  if (withheld) recovered.add(withheld)
+  // Each attempt has its own callback. An old refusal cannot release a replacement.
+  const alert = `alert-${randomUUID()}`
+  const runner = reservePoll(home, env.DESK_DRAINS_RUNNER)
+  const notices = (state.wakeAlerts ?? []).filter(entry => entry !== prior)
+  state.wakeAlerts = [...notices, { id: alert, wake: id, session, recipient, runner }].slice(-HISTORY)
   // Without a distinct prefix Shepherd holds a second notice behind any queued owner wake.
   const replaces = `Issue wake alert for ${repo} (batch ${id}):`
-  const reason = watch.repeated ? " Shepherd repeatedly held this batch as already claimed." : ""
+  const reason = repeated ? " Shepherd repeatedly held this batch as already claimed." : ""
   const review = events.some(event => event.lookAgain)
     ? " If a receipt is impossible, check current claims and have the existing owner review any still-due waits on GitHub and record the findings there."
     : ""
@@ -1852,14 +1866,22 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   // offer, and a competing poll or callback wins over this poll's proposed notice.
   const prepared = new Map()
   const notices = []
+  const recovered = new Set()
   for (const drain of named) {
     const state = polled[drain.repo]
     const wake = namedWake(drain, state, false)
     prepared.set(drain.repo, wake)
-    const notice = watchWake(paths, drain, state, wake, now, done)
+    const notice = watchWake({ paths, drain, state, wake, now, done, env, recovered })
     if (notice) notices.push(notice)
   }
   const { states, moved } = savePolled(paths.state, stored, polled, undefined, { keepRemovals: true })
+  if (recovered.size) {
+    // Other drains in this withheld poll may still need the very same proof.
+    for (const state of Object.values(states)) {
+      for (const notice of state?.wakeAlerts ?? []) recovered.delete(withheldPoll(drainsHome({ env }), notice.runner, "issue"))
+    }
+    for (const file of recovered) rmSync(file, { force: true })
+  }
   const offered = releases.filter(batch => !moved.has(batch.repo))
   const wakes = named.map(drain => moved.has(drain.repo) ? namedWake(drain, states[drain.repo], true) : prepared.get(drain.repo)).filter(Boolean)
   const errors = drains.filter((drain) => states[drain.repo]?.lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
@@ -1906,8 +1928,18 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
   if (state?.pickupPin) return { ok: true, changed: false, reason: "Shared pickup checks the issue itself. Run drains poll after posting the claim or answer." }
   if (wake.startsWith("alert-")) {
     const notice = state?.wakeAlerts?.find(alert => alert.id === wake && alert.recipient === expected)
-    if (!notice || notice.deliveredAt) return { ok: true, changed: false, reason: "no matching owner alert is waiting" }
-    if (error) return { ok: true, changed: false, reason: "Owner alert unconfirmed. Check the recipient before taking action." }
+    if (!notice || notice.deliveredAt || notice.refused) return { ok: true, changed: false, reason: "no matching owner alert is waiting" }
+    delete notice.runner
+    if (error) {
+      // A fallback failure can mean a second send. Only strip a fallback that never ran.
+      const primary = error.replace(/; fallback (?:unavailable|resolved to the same session) \(.+\)$/u, "")
+      if (!notice.uncertain && (primary === "session archived" || refusedBeforeDelivery(primary, expected))) {
+        notice.refused = true
+        return { ok: true, changed: true, reason: `Owner alert refused; ${NEEDS_OWNER}.` }
+      }
+      notice.uncertain = true
+      return { ok: true, changed: true, reason: "Owner alert unconfirmed. Check the recipient before taking action." }
+    }
     notice.deliveredAt = new Date(now).toISOString()
     return { ok: true, changed: true, reason: "recorded only the owner alert's delivery" }
   }
@@ -1944,8 +1976,8 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
   if (claimed) {
     const watch = state.wakeWatch
     if (watch?.id === wake && watch.session === session) {
-      watch.refusedAt ??= state.lastPollAt
-      if (watch.refusedAt !== state.lastPollAt) watch.repeated = true
+      watch.refusal ??= "first"
+      if (watch.refusal === "reoffered") watch.refusal = "repeated"
     }
     state.lastError = `wake delivery unconfirmed: ${error}`
     return { ok: true, changed: true, reason: "delivery unconfirmed; kept the original batch pending" }

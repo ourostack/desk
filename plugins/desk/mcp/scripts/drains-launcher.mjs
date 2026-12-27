@@ -32,9 +32,8 @@ const POLL_LIMIT = 10 * 1024 * 1024
 
 // Never infer non-delivery from a missing receipt or a dead launcher. Only the launcher that
 // discarded the entire poll before writing stdout can leave this positive proof.
-const withheldFile = (dir, runner) => path.join(dir, `.schedule-withheld-${runner}`)
-export function reserveSchedulePoll(dir) {
-  const runner = process.env.DESK_SCHEDULE_RUNNER
+const withheldFile = (dir, runner, kind) => path.join(dir, `.${kind}-withheld-${runner}`)
+export function reservePoll(dir, runner) {
   if (RUNNER.exec(runner)?.[1] !== String(process.ppid)) return
   const shown = path.join(dir, "runners", runner)
   if (!lstatSync(shown, { throwIfNoEntry: false })?.isFile()) return
@@ -42,9 +41,9 @@ export function reserveSchedulePoll(dir) {
   return runner
 }
 
-export function withheldSchedulePoll(dir, runner) {
+export function withheldPoll(dir, runner, kind = "schedule") {
   if (!RUNNER.test(runner)) return false
-  const file = withheldFile(dir, runner)
+  const file = withheldFile(dir, runner, kind)
   return lstatSync(file, { throwIfNoEntry: false })?.isFile() && file
 }
 
@@ -593,13 +592,16 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
   // Shepherd limits decoded UTF-16 units; each can take three UTF-8 bytes in spawnSync's buffer.
   const schedulePoll = poll && group === "schedule"
   const childEnv = { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) }
-  if (group === "poll") childEnv.DESK_DRAINS_POLL_STARTED_AT = String(started)
+  if (group === "poll") {
+    childEnv.DESK_DRAINS_POLL_STARTED_AT = String(started)
+    childEnv.DESK_DRAINS_RUNNER = runner
+  }
   if (schedulePoll) childEnv.DESK_SCHEDULE_RUNNER = runner
   const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: childEnv })
   if (poll) {
     const withheld = (status = 1) => {
       const shown = path.join(dir, "runners", runner)
-      if (schedulePoll && lstatSync(shown).size) renameSync(shown, withheldFile(dir, runner))
+      if ((schedulePoll || group === "poll") && lstatSync(shown).size) renameSync(shown, withheldFile(dir, runner, schedulePoll ? "schedule" : "issue"))
       return status
     }
     const output = String(result.stdout ?? "")

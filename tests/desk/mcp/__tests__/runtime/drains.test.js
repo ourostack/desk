@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { createHash, randomUUID } from "node:crypto"
 import childProcess, { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import * as os from "node:os"
 import path from "node:path"
@@ -16,6 +16,7 @@ import {
   readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf,
 } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
+import { launch } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 import { causeObservation } from "../../../../../plugins/desk/mcp/src/runtime/drain-causes.js"
 import { sessionSetup } from "../../../../../plugins/desk/mcp/src/runtime/successor-setup.cjs"
 
@@ -1120,9 +1121,11 @@ test("repeatedly refused reviews reach the owner once across restarts, without r
   const status = async () => (await w.run("status", 180 * 60)).status.join(" ")
   assert.match(await status(), /owner alert unconfirmed/iu)
   const report = (...args) => cli([...notice.done.slice(2), ...args], { now: () => NOW + 3 * HOUR })
-  const refused = JSON.parse((await report("--error", "session archived")).out)
-  assert.equal(refused.changed, false)
-  assert.equal(refused.recovery, undefined)
+  const uncertain = JSON.parse((await report("--error", "the app did not answer in time")).out)
+  assert.equal(uncertain.recovery, undefined)
+  assert.match(uncertain.reason, /unconfirmed/iu)
+  w.configure({ ...tracked, alertSession: "another-owner" })
+  await report("--error", "session archived")
   assert.equal(w.state().targetGone, undefined)
   assert.deepEqual((await w.run("poll", 181 * 60)).wakes.map(wake => wake.id), [original.id])
   assert.equal(JSON.parse((await report()).out).changed, true)
@@ -1139,6 +1142,117 @@ test("repeatedly refused reviews reach the owner once across restarts, without r
   assert.deepEqual(w.state().pending, [])
   assert.equal(w.state().lastWakeAt, undefined)
   assert.doesNotMatch(settled.status.join(" "), /owner notified|delivery unconfirmed/iu)
+})
+
+async function heldIssue(drain = {}) {
+  const w = await causeWorld([issue(4, T(0), "Wait", "Look again by: 2026-11-13T06:00Z")], { ...DRAIN, alertSession, ...drain })
+  const [wake] = (await w.run("poll", 0)).wakes
+  const refuse = () => cli([...wake.done.slice(2), "--error", claimed])
+  assert.equal((await refuse()).code, 0)
+  assert.deepEqual((await w.run("poll", 60)).wakes, [wake])
+  assert.equal((await refuse()).code, 0)
+  return { w, wake }
+}
+
+test("a throttled repository counts refused offers even when GitHub was read only once", async () => {
+  const { w, wake } = await heldIssue({ everySeconds: 3600 })
+  const { wakes } = await w.run("poll", 120)
+  assert.equal(w.state().lastPollAt, new Date(NOW).toISOString())
+  assert.deepEqual(wakes[0], wake)
+  assert.equal(wakes[1]?.session, alertSession)
+  assert.match(wakes[1].message, /2m.*already claimed/u)
+  assert.deepEqual((await w.run("poll", 180)).wakes, [wake])
+})
+
+test("only a proven refusal lets a corrected owner receive a held batch alert", async () => {
+  for (const [error, unsent] of [
+    ["session archived", true],
+    [`session "Alerts" (${alertSession.slice(0, 8)}) is archived; fallback unavailable (session is archived)`, true],
+    ["not delivered", true],
+    [`session ${alertSession} was deleted; fallback failed: delivery is unknown`, false],
+    ["session someone-else is archived", false],
+    ["session archived or missing", false],
+    ["delivery may have started", false],
+  ]) {
+    const { w, wake } = await heldIssue()
+    const [, notice] = (await w.run("poll", 120)).wakes
+    const report = (...extra) => cli([...notice.done.slice(2), ...extra])
+    const refusal = JSON.parse((await report("--error", error)).out)
+    assert.equal(refusal.recovery, undefined)
+    assert.equal(w.state().targetGone, undefined)
+    const blocked = await w.run("poll", 180)
+    assert.deepEqual(blocked.wakes, [wake])
+    assert.match(blocked.status.join(" "), unsent ? /alertSession/u : /owner alert unconfirmed/iu, error)
+    w.configure({ ...DRAIN, alertSession: "new-owner" })
+    const { wakes } = await w.run("poll", 240)
+    assert.deepEqual(wakes[0], wake)
+    assert.equal(wakes.length, unsent ? 2 : 1, error)
+    if (unsent) {
+      const retry = wakes[1]
+      assert.equal(retry.session, "new-owner")
+      assert.notEqual(retry.occurrence, notice.occurrence)
+      assert.equal(JSON.parse((await report()).out).changed, false)
+      assert.equal(JSON.parse((await cli(retry.done.slice(2))).out).changed, true)
+    }
+    assert.deepEqual((await w.run("poll", 300)).wakes, [wake])
+    assert.deepEqual(w.state().pending, wake.events)
+    assert.equal(w.state().lastWakeAt, undefined)
+  }
+})
+
+test("the launcher can restore an owner alert only when it withheld the entire issue poll", async () => {
+  const { w, wake } = await heldIssue()
+  const home = path.dirname(w.paths.state)
+  const env = { ...process.env, XDG_STATE_HOME: home }
+  const dir = drainsHome({ env })
+  const sha = "1".repeat(40)
+  const root = path.join(dir, "releases", sha)
+  const script = path.join(root, "plugins", "desk", "mcp", "scripts", "drains.js")
+  const history = path.join(root, ".drains-callbacks")
+  mkdirSync(path.dirname(script), { recursive: true })
+  writeFileSync(path.join(dir, "last-fetch"), sha)
+  writeFileSync(history, "not a directory")
+  writeFileSync(script, `import { runDrainsCli } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/runtime/drains-cli.js", import.meta.url).href)}
+    const connect = async () => ({ login: "maintainer", openIssues: async repo => repo === "${DRAIN.repo}" ? ${JSON.stringify(w.issues)} : [], comments: async () => [] })
+    process.exitCode = await runDrainsCli({ argv: process.argv.slice(2), script: process.argv[1], connect, now: () => Number(process.env.TEST_TIME) })`)
+  const original = { ...wake, done: [process.execPath, script, ...wake.done.slice(2)] }
+  const run = (seconds, discard) => {
+    const printed = [], errors = []
+    const status = launch({
+      argv: ["poll", "--config", w.paths.config, "--state", w.paths.state], env, home,
+      git: () => ({ status: 0, stdout: sha }),
+      spawn(node, argv, options) {
+        const result = spawnSync(node, argv, {
+          ...options, env: { ...options.env, XDG_STATE_HOME: home, TEST_TIME: String(NOW + seconds * 1000) }, timeout: 15_000,
+        })
+        assert.equal(result.status, 0)
+        if (discard) assert.equal(JSON.parse(result.stdout).wakes.length, 2)
+        return discard === "poll-output" ? { ...result, stdout: '{"wakes":[' } : result
+      },
+      stdout: { write: text => printed.push(JSON.parse(text)) }, stderr: { write: text => errors.push(text) },
+    })
+    if (discard) {
+      assert.equal(status, 1)
+      assert.ok(errors.join("").includes(discard), errors.join(""))
+      assert.deepEqual(printed, [])
+      return
+    }
+    assert.equal(status, 0, errors.join(" "))
+    return printed[0].wakes
+  }
+  run(120, "callback-unrecorded")
+  renameSync(history, `${history}.broken`)
+  mkdirSync(history)
+  run(150, "poll-output")
+  w.configure({ ...DRAIN, alertSession: "corrected" }, { repo: "acme/other", session: "other-drain" })
+  const restored = run(180)
+  assert.deepEqual(restored[0], original)
+  assert.equal(restored[1]?.session, "corrected")
+  assert.match(restored[1].message, /#4.*3m/u)
+  w.configure({ ...DRAIN, alertSession: "different" })
+  assert.deepEqual(run(240), [original], "printed with a lost receipt must stay reserved")
+  assert.deepEqual(w.state().pending, wake.events)
+  assert.deepEqual(readdirSync(dir).filter(file => file.includes("withheld")), [])
 })
 
 test("a silent reservation warns only on a repeat offer after a turn and accepts a late receipt for the original wake", async () => {

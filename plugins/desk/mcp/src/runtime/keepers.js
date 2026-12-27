@@ -407,6 +407,25 @@ export function sameSession(a, b) {
   return left === right || (Math.min(left.length, right.length) >= 8 && (left.startsWith(right) || right.startsWith(left)))
 }
 
+// Shepherd's "archived or missing" can also mean a live session absent from the sidebar.
+export function goneReason(error, session) {
+  // Shepherd reports a short id, sometimes as `"title" (id, project-session alias)` or `id (project-session alias)`.
+  const refusal = error.split("; fallback ", 1)[0].replace(/^the prompt was not delivered: /u, "")
+    .replace(/^Failed to send message: (?:invalid argument: )?/iu, "")
+    .replace(/^no such session:? ([\w-]+)\.?$/iu, "session $1 does not exist")
+    .replace(/^session ".+" \(([^)]+)\) /iu, "session $1 ")
+    .replace(/^session \S+ \(?project-session ([^ )]+)\)? /iu, "session $1 ")
+  const match = /^session ([\w-]+) (?:is |was |has been )?(archived|deleted|does not exist|no longer exists)[.!]?$/iu.exec(refusal)
+  return match && sameSession(match[1], session) ? match[2] : null
+}
+
+// An unfamiliar error can be a refused receipt for a successful send, not a refused send.
+export function refusedBeforeDelivery(error, session) {
+  if (error.includes("; fallback ")) return false
+  return /^(?:not delivered|busy|session is busy|the app is closed)$/iu.test(error) ||
+    /^[\w.-]+ refused it, nothing was sent: /u.test(error) || goneReason(error, session)
+}
+
 export function alertDestination(home, alertSession) {
   try {
     return alertSession ?? readKeeperConfig(path.join(home, "keepers.json")).session
