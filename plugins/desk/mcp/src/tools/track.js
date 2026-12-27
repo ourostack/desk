@@ -17,6 +17,7 @@ import { objectInput } from "../util/object-input.js"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitPaths } from "../util/git-stage.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { asPublished } from "../util/newer-text.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import {
   validateTrackName,
@@ -46,12 +47,14 @@ function relPath(deskRoot, absPath) {
 // 4), so the move tools treat that write as the current tidy's work in
 // progress rather than another session's. It stages only a file that held
 // no unstaged changes before the write, so it never adopts another
-// session's edit. Staging is best-effort: if `git add` fails the write still
-// stands, and a later move refuses that track.md, which is the safe side.
+// session's edit. A branch with its own commits stays behind what it
+// publishes, so its track.md differs from HEAD with nothing unsaved in it.
+// Staging is best-effort: if `git add` fails the write still stands, and a
+// later move refuses that track.md, which is the safe side.
 // `spawnGit` is a test-only seam over `spawnSync`.
 function stagingAllowed(filePath, spawnGit) {
   const dir = path.dirname(filePath)
-  return isGitRepository(dir, spawnGit) && !hasUnstagedWork(dir, [path.basename(filePath)], spawnGit)
+  return isGitRepository(dir, spawnGit) && (!hasUnstagedWork(dir, [path.basename(filePath)], spawnGit) || asPublished(filePath, spawnGit))
 }
 
 // After staging, commits exactly the one file staged (M4-6 Part 2: every
@@ -66,9 +69,9 @@ function stageAndCommitTrackCard(filePath, message, spawnGit, deskRoot) {
   const dir = path.dirname(filePath)
   const basename = path.basename(filePath)
   const staged = stagePaths(dir, [basename], spawnGit)
-  if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: [basename], message, readback: "absent", deskRoot }) }
+  if (!staged.ok) return { commit: { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: [basename], message, readback: "absent", deskRoot }) } }
   const committed = commitPaths(dir, [basename], message, spawnGit)
-  return committed.ok ? undefined : commitFailure({ root: dir, paths: [basename], message, committed, deskRoot })
+  return committed.ok ? { merge_note: committed.merge_note } : { commit: commitFailure({ root: dir, paths: [basename], message, committed, deskRoot }) }
 }
 
 /**
@@ -141,7 +144,7 @@ export async function track_create({ deskRoot, input, person = null, search, spa
   await writeMarkdown(filePath, data, values.body ?? "")
   let commit
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
-    commit = stageAndCommitTrackCard(filePath, `track_create: ${slug}`, spawnGit, deskRoot)
+    commit = stageAndCommitTrackCard(filePath, `track_create: ${slug}`, spawnGit, deskRoot).commit
     if (!commit) schedulePush({ root: deskRoot })
   }
   search?.noteChange(relPath(deskRoot, filePath))
@@ -175,7 +178,7 @@ export async function track_create({ deskRoot, input, person = null, search, spa
  * Errors:
  *   - refuses if the track doesn't exist.
  *
- * Returns: { status: "updated", path, scope_note? }
+ * Returns: { status: "updated", path, scope_note?, merge_note? }
  */
 export async function track_update({ deskRoot, input, person = null, search, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
@@ -225,11 +228,12 @@ export async function track_update({ deskRoot, input, person = null, search, spa
   worktreePublication()?.capture(filePath, serializeMarkdown(merged, newBody))
   const stage = stagingAllowed(filePath, spawnGit)
   await writeMarkdown(filePath, merged, newBody)
-  const commit = stage ? stageAndCommitTrackCard(filePath, `track_update: ${slug}`, spawnGit, deskRoot) : undefined
+  const { commit, merge_note } = stage ? stageAndCommitTrackCard(filePath, `track_update: ${slug}`, spawnGit, deskRoot) : {}
   if (stage && !commit) schedulePush({ root: deskRoot })
   search?.noteChange(relPath(deskRoot, filePath))
   const result = { status: "updated", path: relPath(deskRoot, filePath) }
   if (scopeNote !== undefined) result.scope_note = scopeNote
+  if (merge_note !== undefined) result.merge_note = merge_note
   if (commit) result.commit = commit
   return withNext(result)
 }

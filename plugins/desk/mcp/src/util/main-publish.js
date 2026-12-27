@@ -29,6 +29,7 @@ import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
 import { operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
+import { NEWER_TEXT_FILE, takeNewerText } from "./newer-text.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -190,10 +191,36 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
   return { ok: false, readback, stderr: `Desk did not commit ${files}: ${what}. Probable cause: ${cause}. Look further: ${look}. Keep working: ${keep}` }
 }
 
+// Said by a tool whose save took in another session's text, because the file now holds more than the caller wrote.
+function joinedAnswer(joined, defaultBranch) {
+  return joined.size === 0 ? {} : { merge_note: `Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk kept both changes and saved them together.` }
+}
+
+const SHOWN = 400
+const shown = (text) => {
+  const readable = Buffer.from(text, "latin1").toString("utf8").trim()
+  return readable.length > SHOWN ? `${readable.slice(0, SHOWN)}...` : readable
+}
+
+// Both sessions changed the same lines: neither text is dropped, and the caller sees both.
+function clashAnswer({ top, relPaths, remoteRef, branch, clash: { file, target, main, mine } }) {
+  const both = main === "" && mine === "" ? "" : ` There it says ${JSON.stringify(shown(main))}; here it says ${JSON.stringify(shown(mine))}.`
+  const again = target === file
+    ? `Copy what you need from the file, run git -C ${top} restore --source=HEAD --staged --worktree -- ${file} and then git -C ${top} merge ${branch}, and make the change again`
+    : `Read that version with git -C ${top} show ${remoteRef}:${file}, take what you need, and make the change again on a checkout that has it`
+  return {
+    ...fail(relPaths, `${branch} has a change to ${file} in the same place as yours, and this save would have undone it.${both}`,
+      "another session changed the file after this branch last took in the default branch", `git -C ${top} diff HEAD ${remoteRef} -- ${file}`, `nothing was published. ${again}`),
+    newer: { top, files: [file], remoteRef, again },
+  }
+}
+
 /**
  * Commits `relPaths` (staged in the checkout at `root`) with `message` on top of `defaultBranch` on the remote, and publishes
  * it there. Success returns `{ ok, stderr, published, commit, checkout?, checkout_note? }`, with the actual published target.
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
+ * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
+ * `merge_note` names it.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
  * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
  * `readback` is `unknown` only when a Git call was cut off, since it may have
@@ -212,7 +239,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   // A failed read must stop here: an empty entry list would publish the removal of every path.
   const listed = probe(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
   if (listed.status !== 0) return fail(relPaths, "Git could not read the staged entries", "git ls-files failed", `git -C ${root} ls-files -s -- ${relPaths.join(" ")}`, "the card is unchanged on disk; retry the write")
-  const entries = new Map()
+  let entries = new Map()
   for (const record of listed.stdout.split("\0").filter(Boolean)) {
     const [meta, file] = record.split("\t")
     const [mode, sha, stage] = meta.split(" ")
@@ -223,12 +250,14 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const indexFile = path.join(gitDir, `${PRIVATE_INDEX}-${process.pid}-${randomBytes(6).toString("hex")}`)
   const indexGit = runner(spawnGit, top, { ...env, GIT_INDEX_FILE: indexFile })
   const git = runner(spawnGit, top, env)
-  const wanted = [...entries].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
+  const linesOf = (files) => [...files].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
+  let wanted = linesOf(entries)
   if (expectedEntries && !same(wanted, expectedEntries))
     return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null
-  const localCapture = { root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal }
+  const joined = new Set()
+  const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lineOf = (lines, file) => [lines].flat().find((line) => String(line).endsWith(`\t${file}`))
   const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
@@ -272,6 +301,15 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           }
         }
       }
+      // A bound worktree's pull request and an unchanged-only save have already checked the paths against the default branch.
+      if (!lane && !requireUnchanged) {
+        const taken = takeNewerText({ top, gitDir, entries, full, onto, spawnGit })
+        if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
+        if (taken.clash) return clashAnswer({ top, relPaths, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash })
+        entries = taken.entries
+        wanted = linesOf(entries)
+        for (const file of taken.joined) joined.add(file)
+      }
       // One index update for every path, so a big folder costs one Git call, not one per file.
       const input = [...new Set([...full, ...previous.map((line) => line.split("\t")[1]), ...entries.keys()])].map((file) =>
         entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}\t${file}\0` : `0 ${"0".repeat(onto.length)}\t${file}\0`).join("")
@@ -289,7 +327,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (tree === git(["rev-parse", `${onto}^{tree}`]).stdout.trim()) {
         if (lane) return { ok: true, stderr: "", commit: onto, ...readers }
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
-        return { ...publishedAnswer(git, onto, localCapture), ...readers }
+        return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, defaultBranch) }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
@@ -341,11 +379,12 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target, branch: defaultBranch, publication }) })
       git(["update-ref", remoteRef, target])
-      const answer = publishedAnswer(git, target, localCapture, commit)
+      const answer = publishedAnswer(git, target, localCapture(), commit)
       // The branch may stay behind what it just published, so the next save from here must know that version as its own.
-      const landed = guarded.length > 0 ? treeLines(spawnGit, top, target, guarded) : []
-      for (const file of guarded.filter((name) => lineOf(landed, name) === lineOf(wanted, name))) recordToolCommit(top, process.env, lastChange(target, file))
-      return { ...answer, ...readers }
+      const own = [...new Set([...guarded, ...[...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file))])]
+      const landed = own.length > 0 ? treeLines(spawnGit, top, target, own) : []
+      for (const file of own.filter((name) => lineOf(landed, name) === lineOf(wanted, name))) recordToolCommit(top, process.env, lastChange(target, file))
+      return { ...answer, ...readers, ...joinedAnswer(joined, defaultBranch) }
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")
   } finally {
