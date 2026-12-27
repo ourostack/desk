@@ -12,9 +12,9 @@
 //   4. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
 //      (2026-10-01 and 2026-11-29).
 //   5. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
-// Two notes come before the command, because their harm can't be undone: printing a credential file, and on macOS an inline
-// script that gives a browser a different HOME or calls the Keychain directly. The first try returns the note and the same
-// command sent again runs. That is tracked per agent, and when it can't be tracked the command runs.
+// Two notes come before the command, because their harm can't be undone: printing a credential file and risking a Mac
+// Keychain prompt (an inline native call or a browser HOME override in an inline or just-written script). The first try
+// returns the note and the same command sent again runs. That is tracked per agent, and when it can't be tracked the command runs.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
@@ -95,7 +95,7 @@ const FORCE_PUSH_FIRST_SENTENCE = "Make sure this force push dropped nobody's co
 const SHOWN_LATE = "This note arrived with the result. If a secret printed or a dialog opened, tell the person so they can replace the secret or close the dialog, and don't repeat the secret.";
 const MAX_FORCE_PUSH_BRANCHES = 3;
 const FORCE_PUSH_LOOKUP_MS = 4000;
-const HELD_FIRST_TRY = "Nothing ran yet: this note comes first because the harm can't be undone. If you still want it, send the same command again and it runs.";
+const HELD_FIRST_TRY = "This is advice, not a block, and the job can still be done: it comes before the command only because the harm can't be undone. Nothing ran yet. Make the change above, or send the same command again and it runs.";
 
 const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
 const ASSOC_ARRAY_NOTE =
@@ -111,8 +111,9 @@ const WATCH_INTERVAL_NOTE =
   "with HTTP 403. If this one is still running, stop it and start it again with an interval.";
 
 const BROWSER_HOME_NOTE =
-  "Keep the browser's normal HOME and use a fresh temporary profile. Give a temporary HOME only to the app under test. " +
-  "An alternate browser HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain.";
+  "Leave HOME as it is and run it now: Playwright's chromium.launch() already starts with an empty temporary profile. None of the person's settings get in. " +
+  "A browser with another HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain. " +
+  "Give a temporary HOME only to the app under test.";
 const KEYCHAIN_TEST_NOTE =
   "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
   "It can open a dialog on the person's screen. Never test against, change or reset their Keychain: they can lose their passwords.";
@@ -3278,21 +3279,23 @@ function printsCredentialFile(command, isPowerShell) {
   return false;
 }
 
-// Inspect only code supplied to the interpreter. Never open a script, run a command or look up a Keychain.
-function inlineSource(args, heredocs, python) {
+// Inspect only source supplied in the tool call. Never open a script, run a command or look up a Keychain.
+function interpreterInput(args, heredocs, python) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i].value;
     if (args[i].outputRedirect) {
       if (OUTPUT_REDIR_STANDALONE_RE.test(arg)) i++;
       continue;
     }
-    if (python ? arg === "-c" : arg === "-e" || arg === "--eval") return args[i + 1]?.value;
-    if (!python && arg.startsWith("--eval=")) return arg.slice(7);
+    if (python ? arg === "-c" : arg === "-e" || arg === "--eval") return { source: args[i + 1]?.value };
+    if (!python && arg.startsWith("--eval=")) return { source: arg.slice(7) };
     if (!python && arg === "--input-type") { i++; continue; }
     if (arg === "-") break;
-    if (python ? !/^-[BIOSsEu]+$/u.test(arg) : !/^--input-type=(?:module|commonjs)$/u.test(arg)) return;
+    if (arg === "--") return { script: args[i + 1] };
+    if (python ? /^-[BIOSsEu]+$/u.test(arg) : /^--(?:no-warnings|input-type=(?:module|commonjs))$/u.test(arg)) continue;
+    return arg.startsWith("-") ? {} : { script: args[i] };
   }
-  return heredocs.at(-1)?.body;
+  return { source: heredocs.at(-1)?.body };
 }
 
 // Keep quoted literals as single tokens so examples, strings and comments cannot become calls.
@@ -3354,11 +3357,20 @@ function browserHomeOverride(tokens, start, prefixOverride, home) {
   const value = tokens[start];
   if (home && (value === `"${home}"` || value === `'${home}'`) && [",", "}"].includes(tokens[start + 1])) return false;
   const inherited = (tokens.slice(start, start + 5).join("") === "process.env.HOME" && [",", "}"].includes(tokens[start + 5])) ||
-    (/^os\.environ\[(?:"HOME"|'HOME')\]$/u.test(tokens.slice(start, start + 6).join("")) && [",", "}"].includes(tokens[start + 6]));
+    (/^os\.environ\[(?:"HOME"|'HOME')\]$/u.test(tokens.slice(start, start + 6).join("")) && [",", "}"].includes(tokens[start + 6])) ||
+    (/^os\.environ\.get\((?:"HOME"|'HOME')\)$/u.test(tokens.slice(start, start + 8).join("")) && [",", "}"].includes(tokens[start + 8]));
   return !inherited || prefixOverride;
 }
 
-function overridesBrowserHome(tokens, prefixOverride, home) {
+function overridesBrowserHome(tokens, prefixOverride, home, before = []) {
+  // Ignore unchanged tokens on either side of an edit. A second copy of an existing launch is still a new call.
+  let start = 0;
+  let end = tokens.length;
+  while (start < end && tokens[start] === before[start]) start++;
+  if (start === end) return false;
+  let oldEnd = before.length;
+  while (oldEnd > start && end > start && tokens[end - 1] === before[oldEnd - 1]) { end--; oldEnd--; }
+
   // Follow launch → options → env, so an app's spawn options in the same script don't count.
   const scopes = [];
   const launches = [];
@@ -3370,19 +3382,42 @@ function overridesBrowserHome(tokens, prefixOverride, home) {
     if (word === "(" && /^(?:launch|launchPersistentContext|launch_persistent_context)$/u.test(tokens[i - 1]) &&
         tokens[i - 2] === "." && /^(?:chromium|firefox|webkit)$/u.test(tokens[i - 3]) && !doubles.has(tokens[i - 3])) {
       scopes.push("launch");
-      launches.push(prefixOverride);
+      launches.push({ start: i - 3, override: prefixOverride });
     } else if (word === "{" && (scope === "options" || scope === "launch") &&
         /^(?:env|"env"|'env')$/u.test(tokens[i - 2]) && [":", "="].includes(tokens[i - 1])) {
       scopes.push("env");
     } else if (word === "{" || word === "[" || word === "(") {
       scopes.push(scope === "launch" && word === "{" ? "options" : "other");
     } else if (word === "}" || word === "]" || word === ")") {
-      if (scopes.pop() === "launch" && launches.pop()) return true;
+      if (scopes.pop() === "launch") {
+        const launch = launches.pop();
+        if (launch.override && launch.start < end && i >= start) return true;
+      }
     } else if (scope === "env" && /^(?:HOME|"HOME"|'HOME')$/u.test(word) && tokens[i + 1] === ":") {
-      launches[launches.length - 1] = browserHomeOverride(tokens, i + 2, prefixOverride, home);
+      launches.at(-1).override = browserHomeOverride(tokens, i + 2, prefixOverride, home);
+    } else if (scope === "env" && word === "HOME" && ["{", ","].includes(tokens[i - 1]) && [",", "}"].includes(tokens[i + 1])) {
+      launches.at(-1).override = true;
     }
   }
   return false;
+}
+
+function browserScriptNote(file, source, home, { prefixOverride = false, before } = {}) {
+  if (typeof file !== "string" || !/\.(?:[cm]?[jt]s|py)$/u.test(file)) return;
+  const python = file.endsWith(".py");
+  const previous = typeof before === "string" ? scriptTokens(before, python) : [];
+  if (overridesBrowserHome(scriptTokens(source, python), prefixOverride, home, previous)) return BROWSER_HOME_NOTE;
+}
+
+// Only a simple stdout redirect copies the here-document to the named script. Keep it for the next statement only.
+function catScript(argv, heredocs) {
+  const doc = heredocs.at(-1);
+  const redirect = argv[1];
+  if (!doc?.terminated || !redirect?.outputRedirect || !/^1?>(?![>&|])/u.test(redirect.value)) return;
+  const attached = redirect.value.replace(/^1?>/u, "");
+  if (argv.length !== (attached ? 2 : 3)) return;
+  const literal = (doc.quoted || !/[$`\\]/u.test(doc.body)) && !redirect.dynamic && !argv[2]?.dynamic;
+  return { file: attached || argv[2].value, source: doc.body, literal };
 }
 
 function isPluginInspection(name, argv) {
@@ -3393,9 +3428,17 @@ function isPluginInspection(name, argv) {
 function inspectMacKeychain(command, home) {
   let changedHome = false;
   let warn = false;
+  let written;
+  let draftNote;
   for (const { tokens, heredocs, separator } of tokenizeStatements(command, { markOutputRedirects: true }).statements) {
-    const { tokens: argv } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    const { tokens: argv, cwd, cwdUnknown } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
     const name = baseCommandName(argv[0]?.value);
+    const previous = written;
+    written = name === "cat" ? catScript(argv, heredocs) : undefined;
+    if (written) {
+      draftNote ??= browserScriptNote(written.file, written.source, home);
+      continue;
+    }
     const assignments = name === "export" ? argv.slice(1) : tokens.slice(0, tokens.length - argv.length);
     const assignment = assignments.findLast((t) => t.value.startsWith("HOME="));
     const inherits = !assignment || (assignment.dynamic && ["HOME=$HOME", "HOME=${HOME}"].includes(assignment.value));
@@ -3409,13 +3452,18 @@ function inspectMacKeychain(command, home) {
 
     const python = /^python(?:\d+(?:\.\d+)*)?$/u.test(name);
     if (!python && name !== "node") continue;
-    const source = inlineSource(argv.slice(1), heredocs, python);
+    const { script, source } = interpreterInput(argv.slice(1), heredocs, python);
+    if (previous?.literal && cwd === "." && !cwdUnknown && script && !script.dynamic && !script.value.startsWith("-") &&
+        previous.file.endsWith(".py") === python && previous.file.replace(/^\.\//u, "") === script.value.replace(/^\.\//u, "")) {
+      const noteFirst = browserScriptNote(previous.file, previous.source, home, { prefixOverride: override });
+      if (noteFirst) return { noteFirst };
+    }
     if (!source) continue;
     const code = scriptTokens(source, python);
     if (python && callsNativeKeychain(code)) return { noteFirst: KEYCHAIN_TEST_NOTE };
     if (overridesBrowserHome(code, override, home)) return { noteFirst: BROWSER_HOME_NOTE };
   }
-  return { warn };
+  return { warn, draftNote };
 }
 
 function postToolFailed(payload) {
@@ -3458,9 +3506,11 @@ function decide(payload, options = {}) {
       if (/rc|cred|\.env/iu.test(command) && printsCredentialFile(command, isPowerShell)) first.push(CREDENTIAL_PRINT_NOTE);
       if (!isPowerShell && platform === "darwin" &&
           (command.includes("SecItem") || (command.includes("HOME") && (command.includes("launch") || command.includes("plugin"))))) {
-        const { noteFirst, warn } = inspectMacKeychain(command, options.homeDir ?? env.HOME);
+        const { noteFirst, warn, draftNote } = inspectMacKeychain(command, options.homeDir ?? env.HOME);
         if (noteFirst) first.push(noteFirst);
-        if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
+        if (draftNote) notes.push(draftNote);
+        if (warn && draftNote) notes.push(PLUGIN_HOME_WARNING);
+        else if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
       }
       if (first.length > 0) {
         const seen = noteSeen(payload, command, { env, homeDir });
@@ -3542,6 +3592,7 @@ function main(argv = process.argv.slice(2), stdin = process.stdin, stdout = proc
 module.exports = {
   main,
   decide,
+  browserScriptNote,
   FORCE_PUSH_FIRST_SENTENCE,
   HELD_FIRST_TRY,
   SHOWN_LATE,

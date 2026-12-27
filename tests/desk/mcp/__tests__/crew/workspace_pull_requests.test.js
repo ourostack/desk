@@ -6,7 +6,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { CIT_SHAPED, ORIGIN, bareGit, fakeGh, git, mainFiles, noWait, onMain, plantPullRequest, pushFromElsewhere, startedTeamRepo, teamRepo } from "./_fixtures.js"
@@ -115,6 +115,23 @@ test("a branch name someone already took is never pushed over: the run picks the
   assert.equal(stopped.state, "failed")
   assert.equal(stopped.stage, "fetch")
   assert.match(stopped.reason, /could not reach origin: fatal: unable to access/u)
+})
+
+test("a squash of a commit with the line Copilot's cloud requires carries it once, and another merge keeps it in the commit", async () => {
+  const line = "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
+  for (const [methods, times] of [[{ squash: true }, 1], [{ merge: true }, 0]]) {
+    const repo = await teamRepo(CIT_SHAPED)
+    // The cloud's signer adds its line to a commit as it is made.
+    git(repo.clone, ["config", "core.hooksPath", path.join(repo.base, "hooks")])
+    mkdirSync(path.join(repo.base, "hooks"))
+    writeFileSync(path.join(repo.base, "hooks", "commit-msg"), `#!/bin/sh\nprintf '\\n%s\\n' '${line}' >>"$1"\n`, { mode: 0o755 })
+    const fake = fakeGh(repo.bare, { methods })
+    const result = await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh: fake.gh, wait: noWait, now: NOW, apply: true, tooling: TOOLING })
+    assert.equal(result.state, "published", result.message)
+    const body = fake.state.mergeArgs[fake.state.mergeArgs.indexOf("--body") + 1]
+    assert.equal(body.split(line).length - 1, times)
+    assert.ok(!fake.state.prs[0].body.includes(line), "the description never had it")
+  }
 })
 
 test("the merge uses a method the repository allows, and says so when it can tell none", async () => {
