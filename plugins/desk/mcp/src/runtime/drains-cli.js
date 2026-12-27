@@ -181,16 +181,20 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       }),
       command("why", { ...READ, summary: "Show an issue's wakes and merge decisions, every open issue waiting on a hold, or a relay's latest actions and waits.",
         args: [{ name: "target", description: "The issue, as owner/name#123.", unless: ["relay", "hold"], missing: WHY_NEEDS }],
-        flags: { state: STATE, relay: { type: "string", placeholder: "<relay name>", description: "A relay's name, instead of an issue." },
+        flags: { state: STATE, config: { ...CONFIG, description: "With --hold, use the same repository list as the poll." },
+          relay: { type: "string", placeholder: "<relay name>", description: "A relay's name, instead of an issue." },
           hold: { type: "string", placeholder: "<name>", description: "List all parts of this hold across the last issue inventory. Use the public alias alone, e.g. h7." } },
         examples: ["why owner/name#123", "why --hold h7", "why --relay <relay name>"] }, (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
         if (input.hold !== undefined) {
           if (input.target || input.relay || !validHoldName(input.hold)) throw usageError("why-target", WHY_NEEDS, "run drains why --hold h7 with just the public alias")
           const states = readDrainStates(paths.state, null)
-          if (!states || Object.values(states).some(state => !state?.seen)) throw new AxError({ code: "desk-drains-state-invalid", exit: 1, thing: "why", problem: "The wait inventory is unreadable", fix: "Restore the original --state file and retry drains why --hold h7." })
-          return waitsForHold(states, input.hold)
+          if (!states || Object.values(states).some(state => !state?.seen || typeof state.seen !== "object" || Array.isArray(state.seen))) throw new AxError({ code: "desk-drains-state-invalid", exit: 1, thing: "why", problem: "The wait inventory is unreadable", fix: "Restore the original --state file and retry drains why --hold h7." })
+          const result = waitsForHold(states, input.hold, readDrainConfig(paths.config))
+          if (!result) throw new AxError({ code: "desk-drains-state-invalid", exit: 1, thing: "why", problem: "The wait inventory is missing or incomplete", fix: "Use the same --config and --state as drains poll and let it finish reading every repository before retrying." })
+          return result
         }
+        if (input.config) throw usageError("why-target", "--config selects repositories only for a hold lookup", "run drains why --hold h7 --config <file>")
         const files = relayPaths({ env })
         const relays = readRelayConfig(files.config)
         const relayStates = readRelayStates(files.state)

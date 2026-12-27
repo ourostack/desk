@@ -183,7 +183,9 @@
       "effect": "read",
       "errors": [
         { "code": "why-target", "means": "The target is not one issue, hold or relay", "fix": "Pass owner/name#123, --hold h7 or --relay with a relay name" },
-        { "code": "desk-drains-state-invalid", "means": "The recorded issue waits could not be read", "fix": "Restore the original --state file and retry drains why --hold h7" },
+        { "code": "desk-drains-state-invalid", "means": "The recorded issue waits are unreadable or incomplete", "fix": "Use the same --config and --state as drains poll and let it finish before retrying drains why --hold h7" },
+        { "code": "desk-drains-config-invalid", "means": "The hold lookup cannot verify the configured repositories", "fix": "Repair the named config entry and retry drains why --hold h7" },
+        { "code": "desk-drains-config-unreadable", "means": "The hold lookup could not read the repository list", "fix": "Restore read access to the poll's config and retry drains why --hold h7" },
         { "code": "desk-relays-config-invalid", "means": "relays.json is malformed, and why reads it before answering about issues or relays", "fix": "Correct relays.json against docs/relays.md and ask again" },
         { "code": "desk-relays-config-unreadable", "means": "relays.json exists but cannot be read by this user", "fix": "Fix the file's permissions, then rerun why" }
       ]

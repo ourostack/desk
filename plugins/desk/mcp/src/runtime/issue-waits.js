@@ -66,15 +66,27 @@ export function issueWaits(issue, comments, login, previous) {
   return waits
 }
 
-export function waitsForHold(states, hold) {
+// Older inventories kept only the times. An empty holds list means the poll checked those lines.
+export const needsWaitInventory = entry => entry.goneAt === undefined && (!entry.lookAgain || (entry.lookAgain.times && !entry.lookAgain.holds))
+
+export function waitsForHold(states, hold, drains) {
+  if (!drains.length || drains.length !== Object.keys(states).length) return null
   const waits = []
-  for (const [repo, state] of Object.entries(states)) {
+  for (const { repo } of drains) {
+    const state = states[repo]
+    if (!state?.seeded || !state.syncedAt || !state.lastOkAt || state.refresh || state.seedRemaining || state.reviewChecks ||
+        state.lastErrorCode || state.lastOkAt !== state.lastPollAt || state.hold) return null
+    let open = 0
     for (const [number, marker] of Object.entries(state.seen)) {
+      if (!marker) return null
       if (marker.goneAt !== undefined) continue
-      for (const { key, time, offered } of marker.lookAgain?.holds ?? []) {
+      open++
+      if (needsWaitInventory(marker) || !validWaits(marker.lookAgain)) return null
+      for (const { key, time, offered } of marker.lookAgain.holds ?? []) {
         if (key.startsWith(`${hold}:`)) waits.push({ issue: `${repo}#${number}`, key, time, offered: Boolean(offered) })
       }
     }
+    if (open !== state.openCount) return null
   }
   return { hold, waits }
 }

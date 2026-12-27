@@ -2075,6 +2075,92 @@ test("a hold ending on a 304 admits one shared review and keeps the original rec
   assert.doesNotMatch(JSON.stringify(w.current), /private:unrelated|private\.invalid/u)
 })
 
+test("a second hold ending and a later clock never repeat an admitted part under a new pickup token", async () => {
+  const w = await localQueue()
+  const end = (...endedHolds) => writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding }], endedHolds }))
+  const time = "2026-12-01T01:04Z"
+  w.set(0)
+  w.issues[0].body = `Look again by: ${time}\nHold: h7:build\nLook again by: 2026-12-01T18:00Z\nHold: h7:delete`
+  w.api.changedIssues = async () => ({ notModified: true })
+  await w.poll(0, receipts)
+  end("h7:build")
+  const [build] = (await w.poll(1, receipts)).pickups
+  assert.deepEqual(build.endedHolds, ["h7:build"])
+  assert.deepEqual(await w.ack(build.pickupId), saved)
+  end("h7:build", "h7:delete")
+  const [remove] = (await w.poll(2, receipts)).pickups
+  assert.notEqual(remove.pickupId, build.pickupId)
+  assert.deepEqual(remove.endedHolds, ["h7:delete"])
+  assert.doesNotMatch(remove.message, /h7:build/u)
+  assert.deepEqual(await w.ack(remove.pickupId), saved)
+  const [clock] = (await w.poll(4, receipts)).pickups
+  assert.deepEqual(clock.lookAgain, [time])
+  assert.equal(clock.endedHolds, undefined)
+  assert.doesNotMatch(clock.message, /h7:/u)
+  assert.deepEqual((await w.poll(5, receipts)).pickups, [clock])
+})
+
+test("a hold pickup awaiting a runner save keeps its receipt while another review comes due", async () => {
+  const w = await localQueue()
+  w.set(0)
+  const time = "2026-12-01T01:02Z"
+  w.issues[0].body = `Look again by: ${time}\nHold: h7:build`
+  await w.poll(0, receipts)
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding }], endedHolds: ["h7:build"] }))
+  const [first] = (await w.poll(1, receipts)).pickups
+  assert.deepEqual((await w.poll(2, { ...receipts, peer: true })).pickups, [])
+  assert.deepEqual((await w.poll(2, receipts)).pickups, [first])
+  assert.deepEqual(await w.ack(first.pickupId), saved)
+  const [clock] = (await w.poll(3, receipts)).pickups
+  assert.deepEqual(clock.lookAgain, [time])
+  assert.equal(clock.endedHolds, undefined)
+})
+
+test("new work keeps an outstanding deadline without replaying a manually offered hold", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const time = "2026-12-01T01:01Z"
+  w.issues[0].body = `Look again by: ${time}\nLook again by: 2026-12-01T18:00Z\nHold: h7:build`
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding }], endedHolds: ["h7:build"] }))
+  const [first] = (await w.poll(1)).pickups
+  assert.deepEqual(first.endedHolds, ["h7:build"])
+  assert.deepEqual(first.lookAgain, [time])
+  w.issues[0].updated_at = at(2)
+  w.comments.push({ id: 2, user: { login: "reader" }, body: "New information", updated_at: at(2) })
+  const [changed] = (await w.poll(2, { peer: true })).pickups
+  assert.equal(changed.why, "comment 2 by reader")
+  assert.deepEqual(changed.lookAgain, [time])
+  assert.equal(changed.endedHolds, undefined)
+  assert.doesNotMatch(changed.message, /h7:build/u)
+})
+
+for (const news of [false, true]) test(`an unsaved hold survives ${news ? "ordinary news" : "another part being withdrawn"} on the same issue`, async () => {
+  const w = await localQueue()
+  const peer = { ...receipts, peer: true }
+  const wait = key => `Look again by: 2026-12-01T17:00Z\nHold: h7:${key}`
+  w.set(0)
+  const note = { id: 1, user: { login: "maintainer" }, body: `${wait("build")}\n${wait("delete")}\n<!-- ouro-drain-status -->`, updated_at: at(0) }
+  w.comments = [note]
+  await w.poll(0, receipts)
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding }], endedHolds: ["h7:build", "h7:delete"] }))
+  const [first] = (await w.poll(1, receipts)).pickups
+  assert.deepEqual(first.endedHolds, ["h7:build", "h7:delete"])
+  if (news) w.comments.push({ id: 2, user: { login: "reader" }, body: "New information", updated_at: at(2) })
+  else Object.assign(note, { body: `${wait("delete")}\n<!-- ouro-drain-status -->`, updated_at: at(2) })
+  w.set(2)
+  w.issues.push({ number: 8, title: "Also due", updated_at: at(2), created_at: at(2) })
+  const other = await w.poll(2, peer)
+  assert.deepEqual(other.pickups.map(event => event.number), [8])
+  const [replacement] = (await w.poll(3, receipts)).pickups
+  assert.deepEqual(replacement?.endedHolds, news ? ["h7:build", "h7:delete"] : ["h7:delete"])
+  assert.equal(replacement.why, news ? "comment 2 by reader" : "hold ended")
+  assert.deepEqual(await w.ack(first.pickupId), stale)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [replacement])
+  assert.deepEqual(await w.ack(replacement.pickupId), saved)
+  assert.deepEqual((await w.poll(5, receipts)).pickups, [])
+})
+
 test("two journal observers racing on an untouched look-again time admit one review per time", async t => {
   const w = await observers()
   const [a, b] = w.hosts

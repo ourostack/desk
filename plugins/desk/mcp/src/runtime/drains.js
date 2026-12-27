@@ -15,9 +15,9 @@ import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { aliasFailures, CARRY, checkClaims, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, readClaim } from "./issue-claims.js"
-import { ackPickup, checkPickup, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
+import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
+import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
 import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -788,9 +788,6 @@ function checkSeedListing(page, from) {
   }
 }
 
-// Older inventories kept only the times. An empty holds list means the poll checked those lines.
-const needsWaitInventory = entry => entry.goneAt === undefined && (!entry.lookAgain || (entry.lookAgain.times && !entry.lookAgain.holds))
-
 /** The issues to look at this poll: all the open ones, or, between full syncs, only those updated since the last change (a 304 means none). */
 async function listIssues(api, drain, state, now, saveSeed, progress, canRead) {
   if (drain.pickupJournal && !state.seeded) {
@@ -1276,6 +1273,15 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
     const retryFrom = confirmedAt ?? (unconfirmed ? undefined : now)
     if (retryFrom !== undefined && reviews?.length) recordReviewOffer(state, key, reviews, retryFrom)
   }
+  // A peer cannot tell whether to carry an unsaved hold or retire a saved one.
+  // Leave the change unread for the winner, without delaying other issues.
+  if (marker.goneAt === undefined && holdDelivery(state.pickupAttempts?.[key], pickup) === "unknown") {
+    const outstanding = reviewKeys(pickup)
+    const live = liveReviews(outstanding, marker.lookAgain)
+    if ((why || live.length !== outstanding.length) && live.some(validHoldKey)) {
+      throw Object.assign(new Error(`Run drains poll on the winning observer to check the pending hold receipt for #${key}.`), { code: "drains_issues_deferred" })
+    }
+  }
   seen[key] = marker
   return why
 }
@@ -1532,15 +1538,18 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
     const live = liveReviews(outstanding, marker.lookAgain)
     const withdrawn = live.length !== outstanding.length
     if (!due.length && !withdrawn && !(live.length && news.has(number))) continue
+    // A second reminder cannot supersede a still-unsaved hold pickup. The winner
+    // retries its original receipt first; new deadlines and parts stay due.
+    const delivery = holdDelivery(state.pickupAttempts?.[key], prior)
+    if (delivery && delivery !== "offered" && !withdrawn && !news.has(number)) continue
     const times = due.filter(time => marker.lookAgain.times.includes(time))
     if (times.length) {
       // `reviewed` stays compatible with older observers. It means offered, not answered.
       state.reviewed ??= {}
       state.reviewed[key] = [...new Set([...(state.reviewed[key] ?? []), ...times])]
     }
-    // Replacing even part of a shared offer fences its receipt. Keep the other live reasons
-    // until an issue-side claim or answer settles them, not merely until the runner saves.
-    const reviews = [...new Set([...live, ...due])]
+    // News or a withdrawal invalidates the old token. Carry only live deadlines and still-unsaved parts.
+    const reviews = [...new Set([...live.filter(key => delivery === "pending" || !validHoldKey(key)), ...due])]
     const ordinary = prior?.news ?? (prior && !hasReview(prior) ? "issue changed" : undefined)
     if (!reviews.length && !ordinary && !news.has(number)) {
       // Withdrawing a review fences its offer, not the last confirmed claimant.

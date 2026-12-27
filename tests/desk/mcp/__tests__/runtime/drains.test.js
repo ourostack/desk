@@ -3045,7 +3045,7 @@ test("why --hold lists only live, scoped waits across repositories without revea
   const report = await w.poll()
   assert.match(report.status.join(" "), /#3: invalid hold/u)
   const before = readFileSync(w.paths.state, "utf8")
-  const result = await cli(["why", "--hold", "h7", "--state", w.paths.state])
+  const result = await cli(["why", "--hold", "h7", "--config", w.paths.config, "--state", w.paths.state])
   assert.equal(result.code, 0, result.err)
   assert.deepEqual(JSON.parse(result.out).waits, [
     { issue: "acme/widgets#1", key: "h7:build", time, offered: false },
@@ -3054,6 +3054,7 @@ test("why --hold lists only live, scoped waits across repositories without revea
   assert.doesNotMatch(before + result.out + JSON.stringify(report), /private\/file/u)
   assert.doesNotMatch(result.out, /Private title/u)
   assert.equal(readFileSync(w.paths.state, "utf8"), before)
+  assert.equal((await cli(["why", "acme/widgets#1", "--config", w.paths.config])).code, 2)
   for (const invalid of ["private/file", "h7:build", "h7*"]) assert.equal((await cli(["why", "--hold", invalid])).code, 2)
   for (const invalid of ["h7", [null], ["h7"], ["h7:*"], ["private/file"]]) {
     assert.throws(() => parseDrainConfig(JSON.stringify({ drains: [DRAIN], endedHolds: invalid })), /endedHolds/u)
@@ -3064,6 +3065,57 @@ test("why --hold lists only live, scoped waits across repositories without revea
     assert.equal(unreadable.code, 1)
     assert.match(unreadable.err, /inventory is unreadable/u)
   }
+})
+
+test("why --hold distinguishes a complete empty inventory from absent, partial and time-only reads", async () => {
+  const w = await world([])
+  const lookup = () => cli(["why", "--hold", "h7", "--config", w.paths.config, "--state", w.paths.state])
+  const incomplete = async () => {
+    const result = await lookup()
+    assert.equal(result.code, 1)
+    assert.equal(result.out, "")
+    assert.match(result.err, /inventory.*drains poll/iu)
+    assert.doesNotMatch(result.err, /private read failure/u)
+  }
+  await incomplete()
+  await w.poll()
+  assert.deepEqual(JSON.parse((await lookup()).out).waits, [])
+  const complete = w.state()
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN, { ...DRAIN, repo: "acme/other" }] }))
+  writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: complete, "acme/removed": complete }))
+  await incomplete()
+  for (const partial of [
+    { seeded: false }, { refresh: { page: 2 } }, { seedRemaining: { 7: {} } }, { reviewChecks: [7] }, { openCount: 1 },
+    { seen: { 7: { lookAgain: { times: ["2026-12-01T01:02Z"] } } } }, { seen: { 7: {} } },
+    { seen: { 7: null } }, { seen: { 7: { lookAgain: { times: ["bad time"], holds: [] } } } },
+    { lastPollAt: T(17) }, { hold: "quota" }, { syncedAt: undefined },
+    { lastError: "private read failure", lastErrorCode: "drains_comments_incomplete" },
+  ]) {
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: complete, "acme/other": { ...complete, ...partial } }))
+    await incomplete()
+  }
+})
+
+test("why --hold does not certify a first poll that ran out of time before a configured repository", async () => {
+  const w = await world([])
+  const other = { ...DRAIN, repo: "acme/other" }
+  const env = { XDG_STATE_HOME: path.dirname(w.paths.state) }
+  Object.assign(w.paths, drainPaths({ env }))
+  mkdirSync(path.dirname(w.paths.state), { recursive: true })
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN, other] }))
+  let elapsed = 0
+  w.api.openIssues = async repo => {
+    elapsed = 89_000
+    return repo === DRAIN.repo ? [] : [issue(7, T(0), "Wait", "Look again by: 2026-11-13T19:00Z\nHold: h7:build")]
+  }
+  await pollDrains({ paths: w.paths, connect: w.connect, now: NOW, clock: () => elapsed, ackCommand: [] })
+  assert.deepEqual(Object.keys(readDrainStates(w.paths.state)), [DRAIN.repo])
+  const lookup = () => cli(["why", "--hold", "h7"], { env })
+  const partial = await lookup()
+  assert.equal(partial.code, 1)
+  assert.match(partial.err, /incomplete.*drains poll/iu)
+  await w.poll(NOW + 120_000)
+  assert.deepEqual(JSON.parse((await lookup()).out).waits.map(item => item.issue), ["acme/other#7"])
 })
 
 test("a claim drain verifies an ended hold before a retry and keeps a second wait with the same time", async () => {
@@ -3108,7 +3160,7 @@ test("a time-only inventory discovers hold keys on upgrade and combines endings 
   row.body = wait.replace("19:00", "20:00")
   w.delta = async () => ({ issues: [row] })
   assert.deepEqual((await w.poll(NOW + 180_000)).wakes, [])
-  const result = await cli(["why", "--hold", "h7", "--state", w.paths.state])
+  const result = await cli(["why", "--hold", "h7", "--config", w.paths.config, "--state", w.paths.state])
   assert.deepEqual(JSON.parse(result.out).waits, [{ issue: "acme/widgets#1", key: "h7:build", time: "2026-11-13T20:00Z", offered: true }])
 })
 
