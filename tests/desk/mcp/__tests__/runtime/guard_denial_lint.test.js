@@ -274,6 +274,8 @@ test("the pre-push open-PR force-push note opens with the fix", (t) => {
   assert.equal(res.status, 0, res.stderr)
   assertActionable(assert, res.stderr, "pre-push open-PR note")
   assert.match(res.stderr, /git rm --cached/u)
+  assert.doesNotMatch(res.stderr, /merge the base branch/u)
+  assert.match(res.stderr, /if the queue rebases.*git merge --squash/iu)
 })
 
 test("a successor note opens with the fix when usage is missing or differs from the requested model", () => scratch(async ctx => {

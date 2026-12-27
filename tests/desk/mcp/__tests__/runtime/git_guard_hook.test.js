@@ -5,6 +5,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
+import { assertActionable } from "./_guard_text.js"
 import { decide, FORCE_PUSH_FIRST_SENTENCE, HELD_FIRST_TRY, SHOWN_LATE, ASSOC_ARRAY_NOTE, WATCH_INTERVAL_NOTE, CREDENTIAL_PRINT_NOTE } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
@@ -232,6 +233,146 @@ test("hooks.json and copilot-hooks.json register git-guard.cjs for PreToolUse an
   assert.ok(claude.hooks.PostToolUse.some((g) => g.matcher === "Bash|PowerShell" && g.hooks.some((h) => h.command.includes("git-guard.cjs\" claude post"))))
   assert.ok(copilot.hooks.preToolUse.some((h) => h.matcher === "bash|powershell|Bash|PowerShell" && h.bash.includes("git-guard.cjs\" copilot pre")))
   assert.ok(copilot.hooks.postToolUse.some((h) => h.matcher === "bash|powershell|Bash|PowerShell" && h.bash.includes("git-guard.cjs\" copilot post")))
+})
+
+test("merging an open PR's base on a REBASE queue shows the fresh-branch fix without deciding permission", async () => {
+  const { dir } = await initRepo()
+  okGit(dir, ["update-ref", "refs/remotes/origin/release/next", "HEAD"])
+  okGit(dir, ["branch", "--set-upstream-to=origin/release/next"])
+  const prs = [{ number: 5810, headRefName: "fix-5810", baseRefName: "release/next" }]
+  const graphql = { data: { repository: { mergeQueue: { configuration: { mergeMethod: "REBASE" } } } } }
+  for (const payload of [
+    copilotCall("git fetch origin && git merge --no-edit origin/release/next", dir),
+    claudeCall(`git -C "${dir}" merge --no-ff release/next`, path.dirname(dir), "PowerShell"),
+    copilotCall("git merge", dir),
+  ]) {
+    const { spawnGh, calls } = fakeGh({ prs, graphql })
+    const out = decide(payload, { spawnGh })
+    const note = noteOf(out, JSON.stringify(payload))
+    assertActionable(assert, note)
+    assert.match(note, /#5810.*queue rebases/iu)
+    assert.match(note, /merge commit/u)
+    assert.match(note, /fresh branch.*release\/next/u)
+    assert.match(note, /git merge --squash fix-5810/u)
+    assert.match(note, /replacement PR/u)
+    assert.doesNotMatch(note, /force|\blease\b|permission/iu)
+    assert.ok(calls[0].includes("fix-5810"))
+    assert.match(calls[0][calls[0].indexOf("--json") + 1], /baseRefName/u)
+    assert.ok(calls[1].includes("base=release/next"))
+    assert.match(calls[1].join(" "), /mergeQueue\(branch: \$base\).*configuration.*mergeMethod/u)
+    assert.deepEqual(decide(payload, { phase: "post", spawnGh }), {})
+    assert.equal(calls.length, 2)
+  }
+  okGit(dir, ["config", "merge.defaultToUpstream", "false"])
+  assert.deepEqual(decide(copilotCall("git merge", dir), fakeGh({ prs, graphql })), {})
+})
+
+test("a merge after a branch switch never uses the pre-command HEAD for PR or squash advice", async () => {
+  const { dir } = await initRepo()
+  okGit(dir, ["branch", "feature"])
+  okGit(dir, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  okGit(dir, ["branch", "--set-upstream-to=origin/main", "feature"])
+  const prs = [
+    { number: 1, headRefName: "fix-5810", baseRefName: "main" },
+    { number: 2, headRefName: "feature", baseRefName: "main" },
+  ]
+  const graphql = { data: { repository: { mergeQueue: { configuration: { mergeMethod: "REBASE" } } } } }
+  for (const command of ["git switch feature && git merge origin/main", "git checkout feature && git merge"]) {
+    const { calls, spawnGh } = fakeGh({ prs, graphql })
+    const note = noteOf(decide(copilotCall(command, dir), { spawnGh }), command)
+    assert.equal(calls[0][calls[0].indexOf("--head") + 1], "feature")
+    assert.match(note, /#2.*git merge --squash feature/u)
+    assert.doesNotMatch(note, /fix-5810/u)
+  }
+  for (const change of ['git switch "$branch" &&', "git switch --detach feature &&", "git checkout -- README.md &&",
+    "git switch feature ||", "git switch feature;", "git status || git switch feature &&", "! git switch feature &&"]) {
+    const { calls, spawnGh } = fakeGh({ prs, graphql })
+    assert.deepEqual(decide(copilotCall(`${change} git merge origin/main`, dir), { spawnGh }), {}, change)
+    assert.equal(calls.length, 0, change)
+  }
+})
+
+test("merge advice follows the upstream PR's base and distinguishes an unavailable queue from a known answer", async () => {
+  const { dir } = await initRepo({ remoteUrl: "git@github.com:contributor/project.git" })
+  okGit(dir, ["remote", "add", "upstream", "https://github.com/team/project.git"])
+  const upstreamPrs = { "team/project": [{ number: 12, head: { ref: "fix-5810", repo: { full_name: "contributor/project" } }, base: { ref: "main" } }] }
+  const payload = copilotCall("git merge upstream/main", dir)
+  const queue = (mergeMethod) => ({ data: { repository: { mergeQueue: mergeMethod ? { configuration: { mergeMethod } } : null } } })
+  const prs = [{ number: 7, headRefName: "fix-5810", baseRefName: "main" }]
+  const { spawnGh, calls } = fakeGh({ prs, upstreamPrs, graphql: queue("REBASE") })
+  assert.match(noteOf(decide(payload, { spawnGh })), /#12.*queue rebases/u)
+  assert.ok(calls.at(-1).includes("owner=team"))
+  const fork = fakeGh({ prs, upstreamPrs, graphql: queue("REBASE") })
+  assert.match(noteOf(decide(copilotCall("git merge origin/main", dir), fork)), /#7.*queue rebases/u)
+  assert.ok(fork.calls.at(-1).includes("owner=contributor"))
+  for (const method of ["SQUASH", "MERGE", null]) {
+    assert.deepEqual(decide(payload, fakeGh({ upstreamPrs, graphql: queue(method) })), {})
+  }
+  for (const graphql of [
+    { status: 1, stderr: "unavailable" }, "bad JSON", { data: { repository: {} } },
+    { ...queue("REBASE"), errors: [{ message: "partial" }] }, queue("UNKNOWN"), queue("NONE"),
+  ]) {
+    const note = noteOf(decide(payload, fakeGh({ upstreamPrs, graphql })))
+    assertActionable(assert, note)
+    assert.match(note, /couldn't verify.*#12/u)
+    assert.match(note, /if .*rebases.*git merge --squash/iu)
+    assert.doesNotMatch(note, /#12.*queue rebases\.|force push/iu)
+  }
+})
+
+test("a local merge base uses its tracked repository and branch even when the fork has a same-head PR", async () => {
+  const { dir } = await initRepo({ remoteUrl: "git@github.com:contributor/project.git" })
+  okGit(dir, ["remote", "add", "upstream", "https://github.com/team/project.git"])
+  okGit(dir, ["update-ref", "refs/remotes/upstream/main", "HEAD"])
+  okGit(dir, ["branch", "--track", "main", "upstream/main"])
+  okGit(dir, ["branch", "--track", "local-base", "upstream/main"])
+  const prs = [{ number: 7, headRefName: "fix-5810", baseRefName: "main" }]
+  const upstreamPrs = { "team/project": [{ number: 12, head: { ref: "fix-5810", repo: { full_name: "contributor/project" } }, base: { ref: "main" } }] }
+  const graphql = { data: { repository: { mergeQueue: { configuration: { mergeMethod: "REBASE" } } } } }
+  for (const ref of ["main", "refs/heads/main", "local-base"]) {
+    const { spawnGh, calls } = fakeGh({ prs, upstreamPrs, graphql })
+    const note = noteOf(decide(copilotCall(`git merge ${ref}`, dir), { spawnGh }), ref)
+    assert.match(note, /#12.*queue rebases/u)
+    assert.ok(calls.at(-1).includes("owner=team"))
+    assert.ok(calls.at(-1).includes("base=main"))
+  }
+  assert.deepEqual(decide(copilotCall("git merge main", dir), fakeGh({ prs, graphql })), {}, "no upstream PR")
+  assert.match(noteOf(decide(copilotCall("git merge origin/main", dir), fakeGh({ prs, upstreamPrs, graphql }))), /#7.*queue rebases/u)
+})
+
+test("a topic tracking the PR base is not a base alias after it gains its own commit", async () => {
+  const { dir } = await initRepo()
+  okGit(dir, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  okGit(dir, ["checkout", "-q", "-b", "topic", "--track", "origin/main"])
+  writeFileSync(path.join(dir, "topic.txt"), "independent work\n")
+  okGit(dir, ["add", "topic.txt"])
+  okGit(dir, ["commit", "-qm", "independent work"])
+  okGit(dir, ["checkout", "-q", "fix-5810"])
+  const prs = [{ number: 7, headRefName: "fix-5810", baseRefName: "main" }]
+  const graphql = { data: { repository: { mergeQueue: { configuration: { mergeMethod: "REBASE" } } } } }
+  const { spawnGh, calls } = fakeGh({ prs, graphql })
+  assert.deepEqual(decide(copilotCall("git merge topic", dir), { spawnGh }), {})
+  okGit(dir, ["branch", "unverified"])
+  okGit(dir, ["config", "branch.unverified.remote", "origin"])
+  okGit(dir, ["config", "branch.unverified.merge", "refs/heads/unfetched"])
+  assert.deepEqual(decide(copilotCall("git merge unverified", dir), { spawnGh }), {})
+  assert.equal(calls.length, 0)
+})
+
+test("merge advice stays quiet without a matching open PR or a merge of its base", async () => {
+  const { dir } = await initRepo()
+  const pr = { number: 5810, headRefName: "fix-5810", baseRefName: "main" }
+  for (const opts of [{ prs: [] }, { prs: [{ ...pr, headRefName: "another" }] }, { exitCode: 1 }]) {
+    const { spawnGh, calls } = fakeGh(opts)
+    assert.deepEqual(decide(copilotCall("git merge origin/main", dir), { spawnGh }), {})
+    assert.ok(!calls.some((args) => args[1] === "graphql"))
+  }
+  for (const args of ["--squash origin/main", "--ff-only origin/main", "--abort", "--quit", "--continue", "--help", "topic", "topic/main", "-m origin/main topic"]) {
+    const { spawnGh, calls } = fakeGh({ prs: [pr] })
+    assert.deepEqual(decide(copilotCall(`git merge ${args}`, dir), { spawnGh }), {}, args)
+    assert.ok(!calls.some((argv) => argv[1] === "graphql"), args)
+    if (args.startsWith("--")) assert.equal(calls.length, 0, args)
+  }
 })
 
 test("shows a note for every force-push spelling on an open PR branch and names git rm --cached plus new commit and normal push", async () => {
@@ -1707,6 +1848,7 @@ test("shows a note on shared PRs, non-rebase queues, API errors, and protected d
     assert.ok(noteOf(out).startsWith(FORCE_PUSH_FIRST_SENTENCE), `must start with actionable lead for: ${label}`)
     assert.match(noteOf(out), expectedReason, `reason mismatch for: ${label}`)
     assert.match(noteOf(out), /replacement PR/u, `must name replacement-PR route for: ${label}`)
+    assert.doesNotMatch(noteOf(out), /merge the base branch/u, `cannot assume a merge preserves the resolution: ${label}`)
   }
 
   // Protected default branches `main` and `master` always get the note, even with `--force-with-lease=<branch>:<sha>` and zero open PRs!

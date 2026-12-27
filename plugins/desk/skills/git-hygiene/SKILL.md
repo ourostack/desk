@@ -22,12 +22,15 @@ These are the actual project repos where implementation happens (paths resolved 
 cd <repo-local-path>
 git fetch origin                          # ALWAYS first — see the stale-status trap below
 git rev-list --count HEAD..origin/main    # how far behind is the base you'd branch from?
-# If on a feature branch from prior work:
-git rebase origin/main   # or `git merge origin/main`, per repo convention
+# On a feature branch, use the queue advice below for conflicts on an open PR.
 # If on main:
 git pull origin main
 git status               # check for uncommitted changes; warn, don't silently overwrite
 ```
+
+**When you merge the base into an open PR**, Desk's Git hook checks the queue on the PR's target branch. Only if the hook is unavailable or reports an unknown method, run `gh api graphql --hostname HOST -f owner=OWNER -f repo=REPO -f base=BASE -f query='query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){mergeQueue(branch:$base){configuration{mergeMethod}}}}'` with the target repository's host, owner, name and PR base. An error leaves the method unknown. For `MERGE`, `SQUASH` or `mergeQueue: null` (no queue), follow the repository's update policy.
+
+**If the queue rebases (`REBASE`),** it replays commits without conflict fixes made only in a merge commit. Start a fresh branch from the latest fetched PR base, run `git merge --squash <old-branch>`, resolve conflicts, stage the resolved files, commit once and open a replacement PR. This leaves the old PR intact.
 
 ### The stale-status trap — `git status` lies without a fetch
 
@@ -254,9 +257,9 @@ After every commit and before pushing or claiming it shipped, run `git show --st
 
 ## Force-push — requires explicit operator permission
 
-Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. A version-file conflict between parallel PRs is also solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase").
+Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. For a version-file conflict between parallel PRs, follow the base branch's queue policy above.
 
-Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). Desk's git guard refuses open-PR and unknown-status force pushes unless the operator explicitly authorizes that exact destination in `DESK_ALLOW_OPEN_PR_FORCE_PUSH="<owner>/<repo>:<branch>"` (or `<host>/<owner>/<repo>:<branch>` for GHE, optionally `#<pr>`), without weakening server branch protections.
+Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). Desk's git guard gives advice, not permission. An operator can silence the note for an exact destination with `DESK_ALLOW_OPEN_PR_FORCE_PUSH="<owner>/<repo>:<branch>"` (or `<host>/<owner>/<repo>:<branch>` for GHE, optionally `#<pr>`). Server branch protections still apply.
 
 Even when a branch is confirmed to have no open pull request or the operator explicitly approves a force push, keep it safe:
 

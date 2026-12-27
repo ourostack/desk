@@ -55,6 +55,10 @@ function main() {
   }
   assert.doesNotMatch(codeRepos, /frozen (?:task )?refs?|frozen base|frozen SHA|pinned or frozen/iu, "Code repos must not treat a frozen ref as task authority");
 
+  const queueLookup = skill.split("\n").find((line) => line.includes("gh api graphql"));
+  assert.match(queueLookup, /(?:only if|only when|if .*unavailable).*gh api graphql/iu, "the manual lookup is a fallback for the hook");
+  assert.match(queueLookup, /gh api graphql .*--hostname HOST .*mergeQueue\(branch:\s*\$base\)/u, "the fallback must address the target host and base");
+
   const deliveryPolicy = skill.split("\n").find((line) => line.includes("Neither technical access nor a provider's finishing options extends publication authority"));
   assert.ok(deliveryPolicy, "git-hygiene must retain its publication-authority paragraph");
   assert.match(deliveryPolicy, /Where the recorded repository or task policy requires human approval, wait for it/u, "human gates must follow the recorded policy");

@@ -1,0 +1,1 @@
+When you merge the base into an open PR, Desk checks that branch's merge queue. If it rebases, Desk suggests `git merge --squash` on a fresh branch so the queue keeps your conflict fixes. The advice leaves the command and its permissions alone.

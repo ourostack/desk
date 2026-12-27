@@ -12,6 +12,7 @@
 //   4. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
 //      (2026-10-01 and 2026-11-29).
 //   5. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
+//   6. Merging an open PR's base into its head when the queue rebases or its method couldn't be verified.
 // Two notes come before the command, because their harm can't be undone: printing a credential file and risking a Mac
 // Keychain prompt (an inline native call or a browser HOME override in an inline or just-written script). The first try
 // returns the note and the same command sent again runs. That is tracked per agent, and when it can't be tracked the command runs.
@@ -71,11 +72,15 @@ const CD_COMMANDS = new Set(["cd", "pushd", "chdir", "set-location", "sl"]);
 const READONLY_GIT_SUBS = new Set(["status", "diff", "log", "branch", "rev-parse", "show", "ls-files", "remote", "config"]);
 const GIT_GLOBAL_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
 const PUSH_VALUE_OPTS = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"]);
+const MERGE_VALUE_OPTS = new Set(["-m", "--message", "-F", "--file", "-s", "--strategy", "-X", "--strategy-option", "--into-name"]);
 const ADD_VALUE_OPTS = new Set(["--chmod", "--pathspec-from-file"]);
 const PROTECTED_BRANCH_NAMES = new Set(["main", "master"]);
 const HEX_SHA_RE = /^[0-9a-f]{7,64}$/iu;
 const FULL_OID_RE = /^[0-9a-f]{40,64}$/iu;
 const GITHUB_WEB_FLOW_EMAIL_RE = /^noreply@(?:github\.com|[a-z0-9.-]+\.ghe\.com)$/iu;
+const BASE_QUEUE_QUERY =
+  "query($owner: String!, $repo: String!, $base: String!) { repository(owner: $owner, name: $repo) { " +
+  "mergeQueue(branch: $base) { configuration { mergeMethod } } } }";
 const REBASE_QUEUE_PR_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!) { " +
   "viewer { login } " +
@@ -1446,9 +1451,13 @@ function extractGitInvocations(
   }
 
   let sawMutatingCommand = preceded;
+  let andChain;
 
   for (let i = 0; i < statements.length; i += 1) {
     const stmt = statements[i];
+    // Track an uninterrupted && chain within this shell. An earlier || can skip a switch but still run the merge.
+    const before = statements[i - 1]?.separator;
+    if (before !== "&&") andChain = before === "||" ? null : stmt;
     const pipe = pipelineOf[i];
     const unwrapped = unwrapPrefixes(stmt.tokens, cwdState, homeDir);
     const tokens = unwrapped.tokens;
@@ -1557,6 +1566,7 @@ function extractGitInvocations(
       if (parsed) {
         invocations.push({
           ...parsed,
+          andChain: stmt.tokens[0]?.value === "!" ? null : andChain,
           precededByOtherCommand: sawMutatingCommand,
         });
         if (!READONLY_GIT_SUBS.has(parsed.subcommand)) {
@@ -2106,6 +2116,13 @@ function resolveHeadPushBranch(inv, curBranch, ctx) {
   return curBranch;
 }
 
+function defaultPushRemote(inv, branch, ctx) {
+  return (branch && gitText(inv, ["config", "--get", `branch.${branch}.pushRemote`], ctx)) ||
+    gitText(inv, ["config", "--get", "remote.pushDefault"], ctx) ||
+    (branch && gitText(inv, ["config", "--get", `branch.${branch}.remote`], ctx)) ||
+    "origin";
+}
+
 /**
  * Resolves the destination repository and every destination branch targeted by a force push.
  * Any unresolvable directory, remote, or branch yields an `unknown` target so the note says what could not be looked up.
@@ -2139,15 +2156,7 @@ function resolvePushTargets(inv, parsed, ctx) {
     return curBranchValue;
   };
 
-  let remoteName = parsed.remoteArg;
-  if (!remoteName) {
-    const curBranch = getCurBranch();
-    remoteName =
-      (curBranch && gitText(inv, ["config", "--get", `branch.${curBranch}.pushRemote`], ctx)) ||
-      gitText(inv, ["config", "--get", "remote.pushDefault"], ctx) ||
-      (curBranch && gitText(inv, ["config", "--get", `branch.${curBranch}.remote`], ctx)) ||
-      "origin";
-  }
+  const remoteName = parsed.remoteArg || defaultPushRemote(inv, getCurBranch(), ctx);
 
   let remoteUrl = null;
   if (/^(?:https?|ssh|git):\/\/|^[^/\s@]+@[^:\s]+:/iu.test(remoteName)) {
@@ -2401,7 +2410,7 @@ function lookupDestinationOpenPrs(repo, branch, ghEnv, { spawnGh }) {
       "--repo", repo.repoArg,
       "--head", branch,
       "--state", "open",
-      "--json", "number,url,headRefName,headRefOid,headRepositoryOwner,headRepository,isCrossRepository",
+      "--json", "number,url,baseRefName,headRefName,headRefOid,headRepositoryOwner,headRepository,isCrossRepository",
     ],
     { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: ghEnv },
   );
@@ -2422,6 +2431,7 @@ function lookupDestinationOpenPrs(repo, branch, ghEnv, { spawnGh }) {
     .map((pr) => ({
       number: pr.number,
       url: pr.url || pr.html_url || null,
+      baseRefName: pr.baseRefName,
       headRefName: pr.headRefName || pr.head?.ref || branch,
       headRefOid: pr.headRefOid || pr.head?.sha || null,
       repo,
@@ -2455,6 +2465,7 @@ function lookupUpstreamOpenPrs(upstreamRepo, sourceRepo, branch, ghEnv, { spawnG
     .map((pr) => ({
       number: pr.number,
       url: pr.html_url || pr.url || null,
+      baseRefName: pr.base?.ref,
       headRefName: pr.head?.ref || pr.headRefName || branch,
       repo: upstreamRepo,
     }));
@@ -2534,6 +2545,116 @@ function lookupOpenPrs(inv, repo, branch, ctx) {
   }
 
   return { state: "no_open_pr", prs: [] };
+}
+
+function lookupMergePr(inv, refs, repo, branch, ctx) {
+  const remotes = gitText(inv, ["remote"], ctx)?.split(/\r?\n/u) ?? [];
+  const ghEnv = buildGhEnv(repo, ctx);
+  for (const ref of refs) {
+    const name = ref.replace(/^refs\/remotes\//u, "");
+    let remote = remotes.find((r) => name.startsWith(`${r}/`));
+    let base = remote ? name.slice(remote.length + 1) : ref.replace(/^refs\/heads\//u, "");
+    if (!remote) {
+      // A local base can track another repository and need not share its branch name.
+      remote = gitText(inv, ["config", "--get", `branch.${base}.remote`], ctx);
+      if (remote) {
+        const tracked = gitText(inv, ["config", "--get-all", `branch.${base}.merge`], ctx);
+        if (!tracked?.startsWith("refs/heads/") || tracked.includes("\n")) continue;
+        if (tracked !== `refs/heads/${base}`) {
+          // A topic can still track the base after gaining commits that the suggested squash would omit.
+          const tips = gitText(inv, ["rev-parse", "--revs-only", "--end-of-options", `refs/heads/${base}`, `${base}@{upstream}`], ctx)?.split(/\r?\n/u);
+          if (tips?.length !== 2 || !FULL_OID_RE.test(tips[0]) || tips[0] !== tips[1]) continue;
+        }
+        base = tracked.slice("refs/heads/".length);
+      }
+    }
+    let lookup;
+    if (remote) {
+      // A fork may have its own PR from the same head. Ask the named base repository directly.
+      const target = parseGitHubRemote(gitText(inv, ["remote", "get-url", "--", remote], ctx));
+      if (!target || target.host !== repo.host) continue;
+      lookup = target.nwo.toLowerCase() === repo.nwo.toLowerCase()
+        ? lookupDestinationOpenPrs(repo, branch, ghEnv, ctx)
+        : lookupUpstreamOpenPrs(target, repo, branch, ghEnv, ctx);
+    } else {
+      lookup = lookupOpenPrs(inv, repo, branch, ctx);
+    }
+    const pr = lookup.prs?.find((p) => p.baseRefName === base && Number.isInteger(p.number) && p.number > 0);
+    if (pr) return pr;
+  }
+}
+
+// Queue policy belongs to the PR's base, independent of who can rewrite the head.
+// GitHub's explicit null means no queue; an unavailable answer stays undefined.
+function baseQueueMethod(pr, ghEnv, { spawnGh }) {
+  const { repo, baseRefName } = pr;
+  const result = spawnGh([
+    "api", "graphql", "--hostname", repo.host, "-f", `query=${BASE_QUEUE_QUERY}`,
+    "-f", `owner=${repo.owner}`, "-f", `repo=${repo.repo}`, "-f", `base=${baseRefName}`,
+  ], { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: ghEnv });
+  if (!result || result.error || result.status !== 0) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    return;
+  }
+  if (parsed?.errors && (!Array.isArray(parsed.errors) || parsed.errors.length)) return;
+  const queue = parsed?.data?.repository?.mergeQueue;
+  return queue === null ? null : queue?.configuration?.mergeMethod ?? undefined;
+}
+
+function mergeNote(inv, ctx, deadline, branchChange) {
+  if (inv.cwdUnknown || inv.subcommandDynamic) return null;
+  const refs = [];
+  for (let i = 0; i < inv.subArgs.length; i += 1) {
+    const { value, dynamic } = inv.subArgs[i];
+    if (MERGE_VALUE_OPTS.has(value)) { i += 1; continue; }
+    if (["--squash", "--ff-only", "--abort", "--quit", "--continue", "--help", "-h"].includes(value)) return null;
+    if (dynamic) return null;
+    if (!value.startsWith("-")) refs.push(value);
+  }
+  // The shell hasn't run yet. Only a successful switch to a known local branch predicts the new HEAD.
+  let branch;
+  if (branchChange) {
+    if (!branchChange.andChain || branchChange.andChain !== inv.andChain || branchChange.cwdUnknown || branchChange.cwd !== inv.cwd ||
+        branchChange.gitDir !== inv.gitDir || branchChange.workTree !== inv.workTree) return null;
+    const [target] = branchChange.subArgs;
+    if (branchChange.subArgs.length !== 1 || target.dynamic || target.value.startsWith("-")) return null;
+    branch = target.value;
+    if (!gitText(inv, ["show-ref", "--verify", `refs/heads/${branch}`], ctx)) return null;
+  } else {
+    branch = gitText(inv, ["symbolic-ref", "-q", "--short", "HEAD"], ctx);
+  }
+  if (!branch) return null;
+  if (!refs.length) {
+    if (gitText(inv, ["config", "--bool", "--get", "merge.defaultToUpstream"], ctx) === "false") return null;
+    const upstream = gitText(inv, ["rev-parse", "--symbolic-full-name", `${branch}@{upstream}`], ctx);
+    if (!upstream) return null;
+    refs.push(upstream);
+  }
+  const remote = defaultPushRemote(inv, branch, ctx);
+  const repo = parseGitHubRemote(gitText(inv, ["remote", "get-url", "--push", remote], ctx));
+  if (!repo) return null;
+
+  // All merge lookups in one shell command share a single gh timeout, including fork probes.
+  const bounded = {
+    ...ctx,
+    spawnGh(args, options) {
+      const timeout = deadline - Date.now();
+      return timeout > 0 ? ctx.spawnGh(args, { ...options, timeout }) : null;
+    },
+  };
+  const pr = lookupMergePr(inv, refs, repo, branch, bounded);
+  if (!pr) return null;
+  const method = baseQueueMethod(pr, buildGhEnv(repo, ctx), bounded);
+  if (method === null || method === "MERGE" || method === "SQUASH") return null;
+  const fix = `start a fresh branch from the latest ${shellWord(pr.baseRefName)}, run git merge --squash ${shellWord(branch)}, resolve conflicts, commit and open a replacement PR.`;
+  if (method !== "REBASE") {
+    return `Retry the queue lookup with gh api graphql. Desk couldn't verify the merge method for PR #${pr.number}. If the queue rebases, ${fix}`;
+  }
+  return `Use a fresh branch and git merge --squash: PR #${pr.number}'s queue rebases. It skips conflict fixes made only in a merge commit. ` +
+    `If this merge stopped with conflicts, save any edits before git merge --abort. To keep the fixes, ${fix}`;
 }
 
 function normalizeLogin(value) {
@@ -2844,7 +2965,7 @@ function undoForcePush({ repo, branch, oid, deletes }) {
 }
 
 const NEXT_NORMAL_PUSH =
-  "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If history must stay linear, a replacement PR from a fresh branch leaves this one intact.";
+  "Next time, add a commit and push normally (for a stray file, git rm --cached <path>). If the queue rebases, resolve conflicts with git merge --squash on a fresh branch from the latest base and open a replacement PR.";
 
 /** One note for the whole push: what each branch is, what may be lost, how to put it back, and what to do next time. */
 function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
@@ -3532,7 +3653,14 @@ function decide(payload, options = {}) {
 
     const invocations = extractGitInvocations(command, { isPowerShell, initialCwd, homeDir });
     if (phase === "pre") {
+      const mergeDeadline = Date.now() + GH_TIMEOUT_MS;
+      let branchChange;
       for (const inv of invocations) {
+        if (inv.subcommand === "switch" || inv.subcommand === "checkout") branchChange = inv;
+        if (inv.subcommand === "merge") {
+          const note = mergeNote(inv, ctx, mergeDeadline, branchChange);
+          if (note) notes.push(note);
+        }
         const pushNote = inv.subcommand === "push" ? forcePushNote(inv, ctx) : null;
         if (pushNote) notes.push(pushNote);
         if (inv.subcommand === "add" && !inv.precededByOtherCommand) {
