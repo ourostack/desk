@@ -73,6 +73,7 @@ async function observers() {
   const w = { issues: [], comments: [], events: [], journal, head, initialCommit, remote, env: { ...process.env, XDG_STATE_HOME: root } }
   const api = snapshotApi(w)
   w.api = api
+  w.connect = async () => api
   w.hosts = clones.map(clone => {
     const config = `${clone}.config.json`
     const state = `${clone}.state.json`
@@ -84,7 +85,7 @@ async function observers() {
       let err = ""
       const io = { stdout: { write: text => { out += text } }, stderr: { write: text => { err += text } } }
       const configFlags = args[0] === "why" ? [] : ["--config", config]
-      const code = await runDrainsCli({ argv: [...args, ...configFlags, "--state", state], script, io, env: w.env, now: () => Date.parse(at(minute)), connect: async () => api })
+      const code = await runDrainsCli({ argv: [...args, ...configFlags, "--state", state], script, io, env: w.env, now: () => Date.parse(at(minute)), connect: w.connect })
       assert.equal(code, 0, err)
       return JSON.parse(out)
     }
@@ -1474,9 +1475,7 @@ test("seed pagination brackets both membership passes with uncached server dates
   await assert.rejects(read([at(1), at(2), at(4), at(5)], [{ number: 7, updated_at: at(3), created_at: at(0) }]), { code: "drains_seed_time_unknown" })
 })
 
-test("shared CLI waits for a listed body edit's GraphQL evidence and explains the pickup across repository casing", async () => {
-  const w = await observers()
-  const [host] = w.hosts
+function issueEndpoint() {
   const issue = { id: 707, node_id: "I_7", number: 7, state: "open", title: "Repair", body: "Original",
     created_at: at(-1), updated_at: at(0), comments: 0, labels: [], assignees: [] }
   const edits = []
@@ -1501,6 +1500,68 @@ test("shared CLI waits for a listed body edit's GraphQL evidence and explains th
     assert.ok(["comments", "events", "timeline"].some(kind => pathname === `${route}/7/${kind}`))
     return Response.json([])
   }
+  return { issue, edits, fetchImpl }
+}
+
+test("shared pickup checks GH_TOKEN before offering or resuming work and pushes only to the file journal", async t => {
+  const w = await observers()
+  const [host] = w.hosts
+  const { issue, edits, fetchImpl } = issueEndpoint()
+  writeFileSync(host.config, JSON.stringify({ drains: [{ repo, account: "maintainer", useGhToken: true, pickupJournal: host.binding }] }))
+  Object.assign(w.env, { GH_TOKEN: "synthetic-only", GH_CONFIG_DIR: w.env.XDG_STATE_HOME, GIT_ALLOW_PROTOCOL: "file" })
+  let login = "maintainer"
+  const routes = []
+  w.connect = (account, options) => connectGithub(account, {
+    ...options, env: w.env, spawn: () => assert.fail("no saved login"),
+    fetchImpl: async (url, init) => {
+      const { pathname } = new URL(url)
+      routes.push(pathname)
+      assert.equal(init.headers.Authorization, "Bearer synthetic-only")
+      if (pathname === "/user") return Response.json({ login })
+      return fetchImpl(url, init)
+    },
+  })
+  const poll = async (...args) => {
+    routes.length = 0
+    const out = await host.run(3, "poll", ...args)
+    assert.equal(routes[0], "/user")
+    assert.equal(routes.filter(route => route === "/user").length, 1)
+    assert.doesNotMatch(JSON.stringify(out) + readFileSync(host.stateFile), /synthetic-only/u)
+    return out
+  }
+  assert.deepEqual((await poll()).errors, [])
+  const seeded = w.head()
+  assert.notEqual(seeded, w.initialCommit)
+  Object.assign(issue, { body: "Correction", updated_at: at(2) })
+  edits.push({ id: "E1", editedAt: at(2), deletedAt: null, editor: { __typename: "User", login: "reader" } })
+  const offered = await poll("--pickup-receipts")
+  const [offer] = offered.pickups
+  assert.equal(offer.number, 7)
+  t.diagnostic(offered.status.find(line => line.startsWith(`issue drain ${repo} `)))
+  const admitted = w.head()
+  assert.notEqual(admitted, seeded)
+  assert.doesNotMatch(JSON.stringify(await w.journal.read()), /synthetic-only/u)
+  const resume = ["--resume", check.resume]
+  for (const args of [["--pickup-receipts"], resume, ["--pickup-receipts", ...resume]]) {
+    login = "other"
+    const refused = await poll(...args)
+    assert.deepEqual(routes, ["/user"])
+    assert.deepEqual(refused.pickups, [])
+    assert.equal(refused.resumed, undefined)
+    assert.equal(refused.errors[0].code, "drains_gh_token_account")
+    assert.match(refused.errors[0].error, /GH_TOKEN/u)
+    if (args.includes("--resume") && args.includes("--pickup-receipts")) t.diagnostic(refused.errors[0].error)
+    assert.equal(w.head(), admitted)
+    login = "maintainer"
+    const retry = await poll(...args)
+    assert.deepEqual(args.includes("--resume") ? retry.resumed : retry.pickups[0], offer)
+  }
+})
+
+test("shared CLI waits for a listed body edit's GraphQL evidence and explains the pickup across repository casing", async () => {
+  const w = await observers()
+  const [host] = w.hosts
+  const { issue, edits, fetchImpl } = issueEndpoint()
   Object.assign(w.api, await connectGithub("maintainer", { login: "maintainer", spawn: () => ({ status: 0, stdout: "synthetic" }), fetchImpl }))
   assert.deepEqual((await host.poll(1)).errors, [])
   Object.assign(issue, { body: "Correction", updated_at: at(2) })

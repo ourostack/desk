@@ -4223,6 +4223,144 @@ test("the default CLI asks for sign-in only for a missing token and retries a ti
   assert.equal(network.mock.callCount(), 0)
 })
 
+test("poll with useGhToken checks the account even before repeating a pending wake, without a saved login", async t => {
+  const dir = await mkTempRoot("desk-drains-")
+  const config = path.join(dir, "config.json")
+  const state = path.join(dir, "state.json")
+  const drain = { ...DRAIN, useGhToken: true }
+  const configure = entry => writeFileSync(config, JSON.stringify({ drains: [entry] }))
+  configure(drain)
+  const env = { XDG_STATE_HOME: dir, GH_CONFIG_DIR: dir, GH_TOKEN: "synthetic-only", MS_DESK_QUOTA_DIR: dir }
+  const saved = t.mock.method(childProcess, "spawnSync", () => ({ status: 1, stderr: "no oauth token" }))
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const routes = []
+  const issues = []
+  let user = () => Response.json({ login: "Maintainer" })
+  let listing = () => Response.json(issues)
+  const now = Math.floor(Date.now() / 1000)
+  const rate = remaining => writeFileSync(path.join(dir, "personal.rate"), `${remaining} ${now + 3600} 5000 ${now}\n`)
+  rate(4000)
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const { pathname } = new URL(url)
+    routes.push(pathname)
+    assert.equal(init.headers.Authorization, "Bearer synthetic-only")
+    if (pathname === "/user") {
+      assert.equal(init.headers["Cache-Control"], "no-cache")
+      return user()
+    }
+    assert.equal(pathname, `/repos/${DRAIN.repo}/issues`)
+    return listing()
+  })
+  const poll = async (at = NOW) => {
+    routes.length = 0
+    const { code, out, err } = await cli(["poll", "--config", config, "--state", state], { env, now: () => at })
+    assert.equal(code, 0, err)
+    assert.equal(err, "")
+    assert.doesNotMatch(out + readFileSync(state), /synthetic-only/u)
+    return JSON.parse(out)
+  }
+  assert.deepEqual((await poll()).errors, [])
+  assert.deepEqual(routes, ["/user", `/repos/${DRAIN.repo}/issues`])
+  issues.push(issue(7, T(1)))
+  const offered = await poll()
+  assert.equal(offered.wakes[0].events[0].number, 7)
+  assert.equal(offered.calls, 2)
+  assert.deepEqual(routes, ["/user", `/repos/${DRAIN.repo}/issues`])
+  t.diagnostic(offered.wakes[0].message)
+  listing = () => { throw new Error("synthetic-only") }
+  const interrupted = await poll()
+  assert.deepEqual(interrupted.wakes, [])
+  assert.equal(interrupted.errors[0].code, "drains_gh_token_unverified")
+  listing = () => {
+    configure({ ...drain, account: "another" })
+    return Response.json(issues)
+  }
+  assert.deepEqual((await poll()).wakes, [])
+  configure(drain)
+  listing = () => Response.json(issues)
+  for (const [reply, code] of [
+    [() => Response.json({ login: "synthetic-only" }), "drains_gh_token_account"],
+    [() => Response.json({}), "drains_gh_token_account"],
+    [() => Response.json({ login: "maintainer" }, { headers: { age: "60" } }), "drains_gh_token_unverified"],
+    [() => Response.json({ message: "synthetic-only" }, { status: 401 }), "drains_gh_token_refused"],
+    [() => Response.json({}, { status: 403 }), "drains_gh_token_refused"],
+    [() => { throw new Error("synthetic-only") }, "drains_gh_token_unverified"],
+    [() => new Response("synthetic-only"), "drains_gh_token_unverified"],
+    [() => Response.json({}, { status: 429 }), "drains_rate_limited"],
+  ]) {
+    user = reply
+    const failed = await poll()
+    assert.deepEqual(failed.wakes, [])
+    assert.equal(failed.errors[0].code, code)
+    assert.deepEqual(routes, ["/user"])
+    if (code === "drains_gh_token_refused") t.diagnostic(failed.errors[0].error)
+  }
+  delete env.GH_TOKEN
+  const missing = await poll()
+  assert.deepEqual(missing.wakes, [])
+  assert.equal(missing.errors[0].code, "drains_gh_token_missing")
+  t.diagnostic(missing.errors[0].error)
+  assert.deepEqual(routes, [])
+  env.GH_TOKEN = "synthetic-only"
+  rate(100)
+  const held = await poll()
+  assert.deepEqual(held.wakes, [])
+  assert.equal(held.errors[0].code, "drains_rate_limited")
+  assert.deepEqual(routes, [])
+  rate(4000)
+  user = () => Response.json({ login: "Maintainer" })
+  configure({ ...drain, everySeconds: 180 })
+  assert.deepEqual((await poll()).wakes, [])
+  assert.deepEqual(routes, [])
+  assert.equal((await poll(NOW + 180_000)).wakes[0].id, offered.wakes[0].id)
+  const log = readFileSync(path.join(dir, "calls.log"), "utf8")
+  assert.match(log, /api user\t.*\trefused/u)
+  assert.doesNotMatch(log, /synthetic-only/u)
+  assert.equal(saved.mock.callCount(), 0)
+  configure(DRAIN)
+  assert.equal((await poll()).errors[0].code, "drains_sign_in_the_github_cli")
+  assert.equal(saved.mock.callCount(), 1)
+  assert.equal(Object.hasOwn(saved.mock.calls[0].arguments[2].env, "GH_TOKEN"), false)
+})
+
+test("a GH_TOKEN identity check that reaches the reserve holds this poll and the next without reading issues", async () => {
+  const w = await world([], { drain: { ...DRAIN, useGhToken: true } })
+  const headers = { "x-ratelimit-remaining": "25", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String((NOW + HOUR) / 1000) }
+  const calls = []
+  w.connect = (account, options) => connectGithub(account, {
+    ...options, clock: () => NOW, env: { GH_TOKEN: "synthetic-only" }, spawn: () => assert.fail("no saved login"),
+    fetchImpl: async url => { calls.push(url); return Response.json({ login: account }, { headers }) },
+  })
+  const result = await w.poll()
+  assert.equal(result.calls, 1)
+  assert.equal(result.errors[0].code, "drains_rate_limited")
+  assert.equal(w.state().quota.remaining, 25)
+  assert.equal((await w.poll(NOW + 60_000)).calls, 0)
+  assert.deepEqual(calls, ["https://api.github.com/user"])
+})
+
+test("useGhToken requires an explicit account and one unambiguous GH_TOKEN, including on Windows", async () => {
+  const config = entry => parseDrainConfig(JSON.stringify({ drains: [entry] }))
+  assert.throws(() => config({ ...DRAIN, useGhToken: "true" }), /useGhToken/u)
+  assert.throws(() => config({ ...DRAIN, useGhToken: true, account: undefined }), /account/u)
+  assert.deepEqual(config({ ...DRAIN, useGhToken: false }), [DRAIN])
+  const spawn = () => assert.fail("no saved login")
+  const connect = (env, platform = "win32") => connectGithub("maintainer", { env, platform, useGhToken: true, login: "maintainer", spawn,
+    fetchImpl: async (url, init) => {
+      assert.equal(url, "https://api.github.com/user")
+      assert.equal(init.headers.Authorization, "Bearer synthetic-only")
+      return Response.json({ login: "MAINTAINER" })
+    } })
+  const mixed = { Gh_ToKeN: "synthetic-only" }
+  assert.equal((await connect(mixed)).login, "MAINTAINER")
+  await assert.rejects(connect(mixed, "linux"), { code: "drains_gh_token_missing" })
+  await assert.rejects(connect({ GH_TOKEN: " " }), { code: "drains_gh_token_missing" })
+  await assert.rejects(connect({ GITHUB_TOKEN: "unselected" }), { code: "drains_gh_token_missing" })
+  await assert.rejects(connect({ ...mixed, GH_TOKEN: "second" }), { code: "drains_gh_token_ambiguous" })
+  await assert.rejects(connect({ ...mixed, Github_Token: "second" }), { code: "drains_gh_token_ambiguous" })
+})
+
 test("a state file that is not an object reads as no state", async () => {
   const dir = await mkTempRoot("desk-drains-")
   for (const text of ["[]", "null", "{", "7"]) {
