@@ -313,11 +313,10 @@ export function logCommitState(root, env, rel, head, probe = {}) {
   }
 }
 
-// The repo-relative paths whose content changed between two commits, read with literal pathspecs and no quoting. Only ever called with
-// two valid, distinct same-repo HEADs, so the diff always resolves; a failing git throws into runRecovery's catch rather than lying.
-function changedPaths(root, env, before, after) {
-  const r = spawnSync("git", ["-c", "core.quotePath=false", "--literal-pathspecs", "diff", "--name-only", `${before}..${after}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
-  return r.stdout.split("\n").map((p) => p.trim()).filter(Boolean)
+// Whether a commit is reachable from a ref: true yes, false no, null when Git could not decide (a bad object or a failed read).
+function commitReachable(root, env, commit, ref) {
+  const r = spawnSync("git", ["merge-base", "--is-ancestor", commit, ref], { cwd: root, env, timeout: 5000, windowsHide: true })
+  return r.status === 0 ? true : r.status === 1 ? false : null
 }
 
 /** One mutation at most, through the ordinary MCP bootstrap and admission. */
@@ -475,17 +474,21 @@ export async function runRecovery({
         report.queued = { path: queuedPath, state: logState, committer: waiting ? "next_session_start" : "background_worker" }
       }
     }
-    // A bare HEAD move does not prove the CARD committed: under deferred publication a log commit also moves HEAD (#3460). Credit the
-    // card only when the move touched a path other than the log; a move that changed only the log leaves the card not observed, so a
-    // card whose own worktree check failed while the log committed reads as incomplete publication, never a successful card write.
-    const cardMoved = !(report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter) ? false
-      : queuedPath === null ? true
-      : changedPaths(root, env, report.git.headBefore, report.git.headAfter).some((p) => p !== queuedPath)
+    // A HEAD move alone does not prove THIS card committed: a deferred log entry or a concurrent writer also moves HEAD (#3460). Credit
+    // the card only when the tool's own commit (result.desk_commit) is reachable from the new HEAD and was not reachable before the
+    // call. task_archive returns no desk_commit, so it keeps the plain HEAD-move reading; a Git check that cannot decide stays unknown.
+    const headsKnown = report.git.headBefore !== null && report.git.headAfter !== null
+    const cardCommit = typeof result.desk_commit === "string" ? result.desk_commit : null
+    const inAfter = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headAfter) : null
+    const inBefore = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headBefore) : null
     report.effects.commit = logOnly ? report.effects.log
       : result.commit?.status === "failed" ? "failed"
       : result.commit?.status === "unknown" ? "unknown"
-      : report.git.headBefore === null || report.git.headAfter === null ? "unknown"
-      : cardMoved ? "observed" : "not_observed"
+      : !headsKnown ? "unknown"
+      : report.operation === "task_archive" && report.git.headBefore !== report.git.headAfter ? "observed"
+      : cardCommit === null ? "not_observed"
+      : inAfter === null || inBefore === null ? "unknown"
+      : inAfter && !inBefore ? "observed" : "not_observed"
     const push = result.desk_push ?? queuedLog?.desk_push
     report.effects.push = published ? "pull_request"
       : result.desk_push === "published" && result.desk_pushed === true ? "published"

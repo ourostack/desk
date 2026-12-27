@@ -724,10 +724,18 @@ function commitCard(root) {
 }
 async function mixed(during, answer = MIXED, extra = []) {
   const root = fixture()
+  const cardCommit = () => git(root, "log", "-1", "--format=%H", "--", "work/one/task.md")
+  const seedCard = cardCommit()
+  const stamped = answer === MIXED ? { ...answer } : answer // clone only the shared MIXED constant; keep a test's own object identity
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
     argv: [...args(root), ...extra], env: env(), cwd: root, input: input(logOnly),
-    launch: fakeServer(root, { onDispatch: () => during(root), updateDelayMs: 0, result: answer }),
+    launch: fakeServer(root, { onDispatch: () => {
+      during(root)
+      // Mirror the real tool: a call that committed the card returns that commit's id, unless the test set its own desk_commit.
+      const now = cardCommit()
+      if (now !== seedCard && !("desk_commit" in answer)) stamped.desk_commit = now
+    }, updateDelayMs: 0, result: stamped }),
   })
   return { root, ...result }
 }
@@ -776,6 +784,49 @@ test("a card-only worktree-check failure with a committed log is not a card comm
   assert.equal(git(root, "show", "--format=", "--name-only", "HEAD"), "work/one/log.md")
   assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: drafting/u)
   assert.doesNotMatch(git(root, "show", "HEAD:work/one/task.md"), /next step stays on disk/u)
+})
+
+test("another writer's unrelated commit during a failed card update is not this card's commit (#3460)", async () => {
+  // The card's own Git worktree check fails, so no desk_commit is returned, but a concurrent writer commits an unrelated card in the
+  // same window. The HEAD move is the other writer's, not this card's, so the card must read not_observed, never a successful write.
+  const otherWriterCommits = (root) => {
+    mkdirSync(path.join(root, "work/two"), { recursive: true })
+    writeFileSync(path.join(root, "work/two/task.md"), "---\nname: Two\nstatus: processing\n---\n\n# Two\n")
+    git(root, "add", "work/two/task.md")
+    git(root, "commit", "-m", "another writer")
+  }
+  const answer = { status: "updated", log: { path: "work/one/log.md", commit: "queued" } } // card failed its worktree check: no desk_commit
+  const { report, exitCode, root } = await mixed(otherWriterCommits, answer)
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report))
+  assert.equal(report.code, "commit_not_observed")
+  assert.equal(report.status, "partial")
+  assert.equal(exitCode, 2)
+  assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: drafting/u) // this card's next step never reached HEAD
+  assert.equal(git(root, "show", "--format=", "--name-only", "HEAD"), "work/two/task.md") // only the other writer's commit landed
+})
+
+test("a desk_commit Git cannot resolve leaves the card unknown, not not_observed (#3460)", async () => {
+  // The card really committed, but the reachability check cannot decide (a missing commit object). Recovery must stay unknown rather
+  // than claim the card was not committed; a failed history read is not evidence of absence.
+  const answer = { status: "updated", desk_commit: "0".repeat(40), log: { path: "work/one/log.md", commit: "queued" } }
+  const { report, exitCode } = await mixed((root) => { commitCard(root) }, answer)
+  assert.equal(report.effects.commit, "unknown", JSON.stringify(report))
+  assert.equal(exitCode, 2)
+})
+
+test("a desk_commit already in HEAD before the call is not credited to this card (#3460)", async () => {
+  // The tool returns a commit that was already present before the call, and the card then commits. Reachable-now is not enough: it
+  // must not have been reachable before, or an older commit would read as this call's card write.
+  const root = fixture()
+  const seed = git(root, "rev-parse", "HEAD")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const answer = { status: "updated", desk_commit: seed, log: { path: "work/one/log.md", commit: "queued" } }
+  const { report, exitCode } = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input(logOnly),
+    launch: fakeServer(root, { onDispatch: () => commitCard(root), updateDelayMs: 0, result: answer }),
+  })
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report))
+  assert.equal(exitCode, 2)
 })
 
 test("a committed-log claim is unknown, not observed, when HEAD does not hold it", async () => {
