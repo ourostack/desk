@@ -1,0 +1,127 @@
+import { after, before, mock, test } from "node:test"
+import assert from "node:assert/strict"
+import { createRequire } from "node:module"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { mkTempRoot } from "../_temp_roots.js"
+
+const require = createRequire(import.meta.url)
+const childProcess = require("node:child_process")
+const account = require("../../../../../scripts/copilot-account.cjs")
+const { busyNumbers } = require("../../../../../scripts/skill-evals-busy.cjs")
+const skip = process.platform === "win32" ? "the runner stops before a case on Windows" : false
+const elsewhere = /another Mac, or GitHub's Macs/u
+let runCommand, hangs
+
+// Only the Copilot commands are stand-ins: whichever step a test names never ends, so its time limit is real.
+before(async () => {
+  const fake = path.join(await mkTempRoot("eval-busy-"), "copilot.cjs")
+  fs.writeFileSync(fake, `
+    const [hangs, ...args] = process.argv.slice(2)
+    const step = args.includes("--version") ? "extraction" : args.includes("-s") ? "judge" : "subject"
+    if (step === hangs) setTimeout(() => {}, 60000)
+    else if (step === "judge") console.log(JSON.stringify({ checks: [{ id: "ok", passed: true, evidence: "Synthetic answer." }] }))
+    else if (step === "subject") console.log(JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } }))
+  `)
+  const { spawn, spawnSync } = childProcess
+  mock.method(account, "copilotEnvironment", () => ({ PATH: process.env.PATH, COPILOT_GITHUB_TOKEN: "synthetic" }))
+  mock.method(childProcess, "spawnSync", (program, ...rest) => program === "copilot" ? { status: 0, stdout: "GitHub Copilot CLI 1.0.0" } : spawnSync(program, ...rest))
+  mock.method(childProcess, "spawn", (program, args, options) => program === "copilot" ? spawn(process.execPath, [fake, hangs, ...args], options) : spawn(program, args, options))
+  runCommand = require("../../../../../scripts/skill-evals-run.cjs").runCommand
+})
+after(() => mock.reset())
+
+function computer(t, { load, platform = "darwin", pressure = "1\n" }) {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform")
+  Object.defineProperty(process, "platform", { value: platform })
+  t.after(() => Object.defineProperty(process, "platform", descriptor))
+  t.mock.method(os, "loadavg", () => load)
+  t.mock.method(os, "cpus", () => Array(10).fill({}))
+  t.mock.method(childProcess, "execFileSync", () => {
+    if (pressure === null) throw new Error("no sysctl")
+    return pressure
+  })
+}
+
+async function run(t, step, { actions, args = ["--timeout-seconds", "1"] } = {}) {
+  hangs = step
+  const before = process.env.GITHUB_ACTIONS
+  if (actions) process.env.GITHUB_ACTIONS = "true"
+  else delete process.env.GITHUB_ACTIONS
+  t.after(() => { if (before === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = before })
+  const lines = []
+  t.mock.method(console, "log", (line) => { lines.push(String(line)) })
+  const suite = { id: "fixture", sources: [], cases: ["one", "two"].map((id) => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] })) }
+  const api = {
+    validateRepo: (root) => ({ entries: [{ file: path.join(root, "fixture.json"), fingerprint: "changed", suite }] }),
+    validateReasoningEffort() {}, contractFingerprint: () => "test", fail: (message) => { throw new Error(message) },
+  }
+  const error = await runCommand(["fixture", "--harness", "copilot", "--no-receipt", ...args], api).then(() => null, (reason) => reason.message)
+  return { error, output: lines.join("\n") }
+}
+
+const loaded = { load: [380, 240, 90] }
+const numbers = "load 380 over 1 minute and 240 over 5, on 10 processors; memory pressure normal"
+
+test("a case that times out on a busy computer shows the numbers and says it didn't run", { skip }, async t => {
+  computer(t, loaded)
+  const { error, output } = await run(t, "subject")
+  for (const id of ["one", "two"]) assert.ok(error.includes(`case ${id}: the subject process timed out while this computer was busy (${numbers}), so the case didn't run`), error)
+  assert.match(error, /These timeouts say nothing about the skill/u)
+  assert.match(error, elsewhere)
+  assert.doesNotMatch(error, /Fix the behavior|knownFailure/u)
+  assert.ok(output.includes(`This computer is already busy (${numbers}), so cases may time out.`), output)
+  assert.match(output, elsewhere)
+})
+
+test("the same timeout on a quiet computer prints nothing extra", { skip }, async t => {
+  computer(t, { load: [4, 5, 6] })
+  const { error, output } = await run(t, "subject")
+  assert.match(error, /suite\(s\) failed: fixture\.\nfixture: case one: the subject process timed out: /u)
+  assert.match(error, /Fix the behavior or the skill/u)
+  assert.doesNotMatch(error + output, /busy|didn't run|processors|memory pressure/u)
+})
+
+test("a busy computer never stops, queues or caps a run", { skip }, async t => {
+  computer(t, loaded)
+  const { error, output } = await run(t, "nothing", { args: [] })
+  assert.equal(error, null)
+  assert.match(output, /2\/2 check\(s\) passed across 2 case\(s\)/u)
+})
+
+test("a hosted run has no other Mac to suggest at the start", { skip }, async t => {
+  computer(t, loaded)
+  const { output } = await run(t, "nothing", { actions: true, args: [] })
+  assert.doesNotMatch(output, /already busy/u)
+})
+
+test("a case the suite had no time left to start shows the numbers too", { skip }, async t => {
+  computer(t, loaded)
+  const { error, output } = await run(t, "subject", { args: ["--concurrency", "1", "--suite-timeout-seconds", "2"] })
+  assert.ok(error.includes(`case two: fixture ran out of its 2 s while this computer was busy (${numbers}), so the case didn't run`), error)
+  assert.match(output, /raise --suite-timeout-seconds, or narrow/u)
+})
+
+test("runtime extraction that times out on a busy computer says no case ran", { skip }, async t => {
+  computer(t, loaded)
+  const { error } = await run(t, "extraction", { args: ["--suite-timeout-seconds", "2"] })
+  assert.ok(error.includes(`Copilot runtime extraction timed out while this computer was busy (${numbers}), so no case ran.`), error)
+  assert.match(error, elsewhere)
+  assert.doesNotMatch(error, /Check free space/u)
+})
+
+for (const [name, state, expected] of [
+  ["just under twice its processors is quiet", { load: [19, 19, 0] }, null],
+  ["a five-minute load counts after the last minute eased", { load: [6, 30, 0] }, /load 6 over 1 minute and 30 over 5/u],
+  ["memory pressure counts at a low load", { load: [1, 1, 1], pressure: "2\n" }, /memory pressure warning/u],
+  ["critical memory pressure is named", { load: [1, 1, 1], pressure: "4\n" }, /memory pressure critical/u],
+  ["an unreadable memory pressure isn't called normal", { load: [50, 50, 1], pressure: null }, /memory pressure not readable/u],
+  ["Linux has no memory pressure to read", { load: [50, 50, 1], platform: "linux" }, /memory pressure not readable/u],
+]) {
+  test(`busy numbers: ${name}`, t => {
+    computer(t, state)
+    if (expected === null) assert.equal(busyNumbers(), null)
+    else assert.match(busyNumbers(), expected)
+  })
+}

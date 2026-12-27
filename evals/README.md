@@ -54,6 +54,8 @@ With `--changed --case <id[,id...]>`, the runner selects matching cases across a
 
 `node scripts/skill-evals.cjs run <suite-file|suite-id|--changed>` runs each case through the GitHub Copilot CLI in headless mode and writes `evals/receipts/<suite id>.json`. Each case gets a fresh subject process that loads the plugin owning the suite's sources from your checkout and runs as that plugin's default agent, the way the app starts a session. A separate judge process then rules on every check from the subject's replies in order, its final response, its tool requests and the workspace state the harness collects afterwards. Earlier replies matter when a check requires something in the first reply. Run it from your own checkout on Linux or macOS with a signed-in `copilot`; it takes about 30 to 60 seconds per case. Suites run side by side, with up to 12 cases at a time across all of them (`--concurrency <n>`), and each line of progress carries the minutes and seconds since the run began, with a count of finished cases every 30 seconds. A suite that has not finished in 600 seconds (`--suite-timeout-seconds <n>`) stops, kills its running processes, writes no receipt and says how many cases finished; rerun it alone or narrow it with `--case`.
 
+If the computer is busy (a load at least twice its processors, or macOS reporting memory pressure), the run says so at the start and goes ahead. A case that times out while it's busy shows the load, processors and memory pressure at that moment and says it didn't run. That timeout is about the computer, not the wording. On a quiet computer nothing extra is printed.
+
 The subject works in a scratch desk that Desk binds through `$DESK`, so the startup text matches a bound session instead of the first-run setup path. A suite whose sources include `evals/fixtures/<name>/` also gets a scratch copy of that repository (frozen dependencies installed, one baseline commit) as the working folder. Each case gets its own copies, removed afterwards. The subject has shell and write tools, the built-in GitHub tools are off, and its home folder, GitHub, npm and Git credential files and Desk state are replaced with empty scratch ones.
 
 On native Windows, commands started without a shell can skip `.cmd` stand-ins and reach the real `.exe`, so the runner stops before starting the harness. You can still preview with `--dry-run` and validate suites.
@@ -107,6 +109,14 @@ Add scenarios from observed regressions, not to inflate counts.
 gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
   -f ref=<commit-or-branch> -f suites="evals/<suite>.json"
 ```
+
+Preview it first from a checkout of that `ref`, adding `--case <id>` if you'll set `cases`. It takes about a second and needs no login:
+
+```
+node scripts/skill-evals.cjs run evals/<suite>.json --isolated --dry-run
+```
+
+The workflow runs the same preview on Linux before it asks for a Mac, so a case the suite doesn't have, a missing world or an invalid suite stops the run early. A preview allows changed sources and doesn't start the Copilot CLI, so a stale fingerprint still shows only on the Mac.
 
 `ref` takes a full or short commit SHA, or a branch or tag name. `suites` is space-separated files or ids. The other inputs match the runner's flags: `plugins_from` / `suites_from` (`candidate`, the ref, or `main`), `allow_stale_sources` for a cross-version comparison, `subject_model` / `judge_model` / `reasoning_effort`, `concurrency`, `rounds`, the two timeouts, and `verify_receipts` to check a same-commit receipt before the runner is gone. `cases` runs only the case ids you list (comma-separated, as `--case` takes), so a single case runs hosted without hand-cutting a suite file; like any partial run it writes no receipt. The workflow runs only from `main` (any other dispatch ref is skipped and can't reach the model login), and the public log prints every failed check, so a red reads from the log alone.
 

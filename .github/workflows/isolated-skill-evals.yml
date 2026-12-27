@@ -71,8 +71,74 @@ permissions:
   contents: read
 
 jobs:
+  # The same command with --dry-run, on Linux, so a wrong case, a missing world or a suite that doesn't validate stops the run in
+  # about a minute, before it waits for a Mac (ourostack/desk#3842). It starts no model and is given no login. A preview allows
+  # changed sources and doesn't start the Copilot CLI, so a stale fingerprint is still found on the Mac.
+  preview:
+    name: Check the suites and cases exist
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the runner (this checkout = main)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.2"
+
+      # `actions/checkout` resolves a full SHA or a branch/tag name, but not an abbreviated (short) SHA (ourostack/desk#3460,
+      # run 51983002544). Expand a short SHA to its full one here, through the runner's checkout, so the ref input works as its
+      # description promises. The ref comes through an env var, never interpolated into the script.
+      - name: Resolve the ref (a short commit SHA becomes its full SHA)
+        id: resolveref
+        env:
+          REF: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu -o pipefail
+          full="$(node scripts/eval-ref.cjs "$REF")"
+          printf 'ref=%s\n' "$full" >> "$GITHUB_OUTPUT"
+          [ "$full" = "$REF" ] || echo "A short commit SHA was given; checking out $full."
+
+      - name: Check out the wording under test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolveref.outputs.ref }}
+          path: wording-under-test
+          persist-credentials: false
+
+      - name: Preview every suite
+        env:
+          SUITES: ${{ inputs.suites }}
+          CASES: ${{ inputs.cases }}
+          PLUGINS_FROM: ${{ inputs.plugins_from }}
+          SUITES_FROM: ${{ inputs.suites_from }}
+          SUBJECT_MODEL: ${{ inputs.subject_model }}
+          JUDGE_MODEL: ${{ inputs.judge_model }}
+          REASONING_EFFORT: ${{ inputs.reasoning_effort }}
+          CONCURRENCY: ${{ inputs.concurrency }}
+          CASE_TIMEOUT: ${{ inputs.case_timeout_seconds }}
+          SUITE_TIMEOUT: ${{ inputs.suite_timeout_seconds }}
+        run: |
+          set -u -o pipefail
+          second="$PWD/wording-under-test"
+          opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
+          [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$second")
+          [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$second")
+          [ -n "$CASES" ] && opts+=(--case "$CASES")
+          stopped=0
+          for suite in $SUITES; do
+            node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --dry-run || { stopped=1; echo "::error title=Suite can't start::$suite can't start (the line above says why). No Mac was used and no case ran."; }
+          done
+          exit "$stopped"
+
   run:
     name: Run suites under --isolated
+    needs: preview
     # Main only: a dispatch from any other ref is skipped, and could not reach the Environment's secret anyway.
     if: github.ref == 'refs/heads/main'
     runs-on: macos-latest
