@@ -80,7 +80,7 @@ import { openNotes } from "./inbox.js"
 import { runtimeResolverFailure } from "../desk/runtime-resolver.js"
 import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import { healthWord, syncDegradation } from "./health.js"
-import { pendingMigrations, migrationLine, bashHint, folderMissingReason, runnableRoot } from "./pending-migrations.js"
+import { pendingMigrations, migrationLine, bashHint, runnableRoot } from "./pending-migrations.js"
 import { runner } from "./deliver.js"
 import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
@@ -1519,7 +1519,7 @@ export async function bootOnce({
   for (const entry of migrationEntries) {
     if (entry.state === "unchecked") pending.push(`migration ${entry.id}: not checked in time`)
     if (entry.state === "bash_unavailable") degraded.push(`migration ${entry.id}: not checked, bash could not run (${bashHint(platform)})`)
-    if (entry.state === "folder_missing") degraded.push(`migration ${entry.id}: not checked, ${folderMissingReason(entry.folder)}`)
+    if (entry.state === "folder_unusable") degraded.push(`migration ${entry.id}: not checked, ${entry.reason}`)
     if (entry.state === "restart" || entry.state === "run") degraded.push(`migration ${entry.id}: ${entry.state === "restart" ? "needs a restart" : entry.reason}`)
   }
   const migrationSummary = migrationEntries.map((entry) => ({ id: entry.id, state: entry.state }))

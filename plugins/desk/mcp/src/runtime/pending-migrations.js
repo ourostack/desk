@@ -35,7 +35,7 @@
 // and imports nothing outside Node's built-ins, because the hooks run in
 // whatever Node the host puts first on PATH.
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { accessSync, constants, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { execFile as execFileChild, spawn as spawnChild, spawnSync } from "node:child_process"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -126,8 +126,8 @@ export function readMigrations(pluginRoot) {
  * all: no usable bash on the host (`bash` is `null`: on Windows only the WSL relay
  * exists), bash failed to start, or the WSL relay answered with its own error
  * instead of running the block (a distro-less relay exits 1, which a Detect would
- * otherwise read as "not needed"). When the block could not start because `cwd` is not a folder any more, `unavailable` comes with
- * `folderMissing: true`: Node reports that with the same ENOENT as a missing bash, and installing bash would not help. `timedOut` means the block ran out of time, and then its
+ * otherwise read as "not needed"). When the block could not start because of `cwd`, `unavailable` comes with `folderProblem`
+ * (see `folderProblem` below): Node reports a missing folder with the same ENOENT as a missing bash, and installing bash would not help. `timedOut` means the block ran out of time, and then its
  * whole process group is killed, so a `node` it started does not outlive it. On Windows the tree is ended with taskkill instead; when that is not
  * confirmed within `treeBudgetMs`, the timed-out result also carries `cleanup: "unqualified"`. It resolves in every case and never rejects.
  * Each stream stops growing once it reaches `outputChars`: the hooks keep a
@@ -156,6 +156,11 @@ export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_
   return new Promise((resolve) => {
     if (bash === null) {
       resolve({ status: null, stdout: "", stderr: "", timedOut: false, unavailable: true })
+      return
+    }
+    const unusable = folderProblem(cwd)
+    if (unusable !== null) {
+      resolve({ status: null, stdout: "", stderr: "", timedOut: false, unavailable: true, folderProblem: unusable })
       return
     }
     // On Windows there are no process groups: the tree is ended with taskkill, and only the launcher is killed if that cannot be confirmed.
@@ -232,8 +237,9 @@ export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_
       }
     }
     const onError = () => {
-      const folderMissing = typeof cwd === "string" && statSyncOrNull(cwd)?.isDirectory() !== true
-      finish({ status: null, stdout, stderr, timedOut: false, unavailable: true, ...(folderMissing ? { folderMissing } : {}) })
+      // The folder can go between the check above and the start.
+      const gone = folderProblem(cwd)
+      finish({ status: null, stdout, stderr, timedOut: false, unavailable: true, ...(gone === null ? {} : { folderProblem: gone }) })
     }
     const onClose = (code) => {
       closed = true
@@ -310,8 +316,8 @@ export function migrationCommand(pluginRoot, id, { tools = false } = {}) {
  *   "unchecked"   Detect did not finish in time
  *   "held"        Detect did not fire but printed `held: <reason>`
  *   "bash_unavailable"  bash could not run its Detect, so nobody knows whether it is needed
- *   "folder_missing"  its Detect could not start because `cwd`, given as `folder`, is gone. It is not run from another folder
- *                     instead, because a Detect may pick the desk to look at by the folder it starts in
+ *   "folder_unusable"  its Detect could not start because of `cwd`; `reason` says what is wrong with it. It is not run from
+ *                      another folder instead, because a Detect may pick the desk to look at by the folder it starts in
  * A migration whose Detect does not fire otherwise is left out.
  *
  * Index tracing (spec.md §3): none of these bash blocks is meant to touch the
@@ -371,7 +377,7 @@ export async function pendingMigrations({
       continue
     }
     if (detect.unavailable) {
-      pending.push(detect.folderMissing ? { id, state: "folder_missing", folder: cwd } : { id, state: "bash_unavailable" })
+      pending.push(detect.folderProblem ? { id, state: "folder_unusable", reason: folderReason(cwd, detect.folderProblem) } : { id, state: "bash_unavailable" })
       continue
     }
     if (detect.status !== 0) {
@@ -392,13 +398,21 @@ export async function pendingMigrations({
       continue
     }
     const safety = left() < 1 ? { timedOut: true } : await watchIndex(`${id}:safety-check`, () => runBlock(blocks["Safety check"], { env: blockEnv, cwd, timeoutMs: limit(), spawn }))
+    if (safety.folderProblem) {
+      pending.push({ id, state: "run", reason: folderReason(cwd, safety.folderProblem), changeFolder: true })
+      continue
+    }
     if (safety.timedOut || safety.status !== 0) {
-      pending.push({ id, state: "run", reason: safety.timedOut ? "its Safety check did not finish in time" : safety.folderMissing ? folderMissingReason(cwd) : `its Safety check stopped it: ${oneLine(safety.stdout || safety.stderr).slice(0, OUTPUT_MAX_CHARS) || "no reason given"}` })
+      pending.push({ id, state: "run", reason: safety.timedOut ? "its Safety check did not finish in time" : `its Safety check stopped it: ${oneLine(safety.stdout || safety.stderr).slice(0, OUTPUT_MAX_CHARS) || "no reason given"}` })
       continue
     }
     const migrate = left() < 1 ? { timedOut: true } : await watchIndex(`${id}:migrate`, () => runBlock(blocks.Migrate, { env: blockEnv, cwd, timeoutMs: limit(), spawn }))
+    if (migrate.folderProblem) {
+      pending.push({ id, state: "run", reason: folderReason(cwd, migrate.folderProblem), changeFolder: true })
+      continue
+    }
     if (migrate.timedOut || migrate.status !== 0) {
-      pending.push({ id, state: "run", reason: migrate.timedOut ? "its Migrate did not finish in time" : migrate.folderMissing ? folderMissingReason(cwd) : "its Migrate failed" })
+      pending.push({ id, state: "run", reason: migrate.timedOut ? "its Migrate did not finish in time" : "its Migrate failed" })
       continue
     }
     pending.push({ id, state: "ran", report: oneLine(migrate.stdout).slice(0, OUTPUT_MAX_CHARS), announce: oneLine(blocks.Announce) })
@@ -406,14 +420,25 @@ export async function pendingMigrations({
   return pending
 }
 
-/** Why a block could not start when the folder it starts in is gone. */
-export function folderMissingReason(folder) {
-  return `the folder this session started in is missing (${folder})`
+/** What stops a block from starting in `folder`, or null when nothing does or no folder is named. */
+function folderProblem(folder) {
+  if (typeof folder !== "string") return null
+  try {
+    if (!statSync(folder).isDirectory()) return "is not a folder any more"
+    accessSync(folder, constants.X_OK)
+    return null
+  } catch (error) {
+    return error.code === "ENOENT" ? "is missing" : "cannot be opened"
+  }
 }
 
-/** The folder this process runs in. When it was deleted, `process.cwd()` throws, and the shell's own `PWD` still names it. */
-export function currentFolder({ env = process.env, cwd = () => process.cwd() } = {}) {
-  try { return cwd() } catch { return env.PWD || "path unknown" }
+function folderReason(folder, problem) {
+  return `the folder this session started in ${problem} (${folder})`
+}
+
+/** The folder this process runs in. When it was deleted, `process.cwd()` throws, and this returns a name no block can start in. */
+export function currentFolder(cwd = () => process.cwd()) {
+  try { return cwd() } catch { return "path unknown" }
 }
 
 /** What to do when bash could not run: the Git for Windows hint belongs to Windows only; elsewhere the fix is to install bash. */
@@ -440,10 +465,10 @@ export function migrationLine(pending, pluginRoot, platform = process.platform, 
         return `${entry.id} ran at startup. Tell the human in one line: ${entry.report ? `${entry.report} ` : ""}${entry.announce}`
       case "bash_unavailable":
         return `${entry.id} could not be checked at startup because bash could not run (${bashHint(platform, true)}). Tell the human in one line that Desk's migrations are not being checked.`
-      case "folder_missing":
-        return `${entry.id} could not be checked at startup because ${folderMissingReason(entry.folder)}. Before other work, change to a folder that exists and ${run({ tools: true })}; it prints that nothing is needed when that is so, and otherwise what to do.`
+      case "folder_unusable":
+        return `${entry.id} could not be checked at startup because ${entry.reason}. Before other work, change to a folder you can open and ${run({ tools: true })}; it prints that nothing is needed when that is so, and otherwise what to do.`
       case "run":
-        return `${entry.id} is pending but did not run at startup because ${entry.reason}. Before other work, ${run()} and follow what it prints.`
+        return `${entry.id} is pending but did not run at startup because ${entry.reason}. Before other work, ${entry.changeFolder ? "change to a folder you can open, then " : ""}${run()} and follow what it prints.`
       default:
         return `${entry.id} could not be checked in time at startup. Before other work, ${run({ tools: true })}; it prints that nothing is needed when that is so, and otherwise what to do.`
     }
@@ -663,7 +688,7 @@ export async function runMigrationCli({ argv, env = process.env, io, pluginRoot,
     const run = (section) => watchIndex(`${args.id}:${blockTag[section]}`, () => runBlock(migration.blocks[section], { env: blockEnv, cwd, timeoutMs: 2 ** 31 - 1, outputChars: Infinity, spawn }))
 
     const needsFolder = (result) => {
-      if (result.folderMissing) throw new AxError({ code: "folder-missing", exit: 1, thing: cwd, problem: "the folder this command ran in is missing, so the migration could not start", fix: `change to a folder that exists, then run migrations run ${args.id} again with the same flags` })
+      if (result.folderProblem) throw new AxError({ code: "folder-unusable", exit: 1, thing: cwd, problem: `the folder this command ran in ${result.folderProblem}, so the migration could not start`, fix: `change to a folder you can open, then run migrations run ${args.id} again with the same flags` })
       return result
     }
     const detect = needsFolder(await run("Detect"))

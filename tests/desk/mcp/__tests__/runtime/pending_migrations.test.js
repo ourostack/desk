@@ -874,14 +874,14 @@ test("a deleted session folder is named as missing, never as a missing bash", as
   const root = await plugin([{ id: "01-a" }])
   const folder = path.join(root, "deleted project")
   const gone = await runBlock("exit 0", { env: process.env, cwd: folder, timeoutMs: 10_000 })
-  assert.deepEqual(gone, { status: null, stdout: "", stderr: "", timedOut: false, unavailable: true, folderMissing: true })
-  assert.equal((await runBlock("exit 0", { env: process.env, timeoutMs: 10_000, spawn: noBash })).folderMissing, undefined, "no folder was named, so none is missing")
+  assert.deepEqual(gone, { status: null, stdout: "", stderr: "", timedOut: false, unavailable: true, folderProblem: "is missing" })
+  assert.equal((await runBlock("exit 0", { env: process.env, timeoutMs: 10_000, spawn: noBash })).folderProblem, undefined, "no folder was named, so none is missing")
 
   const options = { pluginRoot: root, env: process.env, cwd: folder, budgetMs: 30_000 }
   const pending = await pendingMigrations(options)
-  assert.deepEqual(pending, [{ id: "01-a", state: "folder_missing", folder }])
+  assert.deepEqual(pending, [{ id: "01-a", state: "folder_unusable", reason: `the folder this session started in is missing (${folder})` }])
   const line = await startupMigrationLine(options)
-  assert.ok(line.startsWith(`Desk migrations: 01-a could not be checked at startup because the folder this session started in is missing (${folder}). Before other work, change to a folder that exists and run \`node `), line)
+  assert.ok(line.startsWith(`Desk migrations: 01-a could not be checked at startup because the folder this session started in is missing (${folder}). Before other work, change to a folder you can open and run \`node `), line)
   assert.match(line, / run 01-a --tools-root <root\.path> --tools-person <[^>]+>`; it prints that nothing is needed/u)
   assert.doesNotMatch(line, /bash/iu)
 })
@@ -891,7 +891,8 @@ test("a session folder deleted between two blocks is named as the reason the mig
     const root = await plugin([{ id: "01-a" }])
     const folder = await mkTempRoot("desk-pending-folder-")
     const pending = await pendingMigrations({ pluginRoot: root, cwd: folder, budgetMs: 30_000, spawn: deletingSpawn(folder, at) })
-    assert.deepEqual(pending, [{ id: "01-a", state: "run", reason: `the folder this session started in is missing (${folder})` }], `block ${at}`)
+    assert.deepEqual(pending, [{ id: "01-a", state: "run", reason: `the folder this session started in is missing (${folder})`, changeFolder: true }], `block ${at}`)
+    assert.match(migrationLine(pending, root), /Before other work, change to a folder you can open, then run `node [^`]+ run 01-a` and follow/u)
   }
 })
 
@@ -904,20 +905,39 @@ test("the migrations CLI names a deleted folder at every block and says to run i
     const code = await runMigrationCli({ argv: ["run", "01-a"], io, pluginRoot: root, cwd: folder, spawn: deletingSpawn(folder, at) })
     assert.equal(code, 1, `block ${at}`)
     assert.ok(out.stderr.includes(`${folder}: the folder this command ran in is missing`), out.stderr)
-    assert.match(out.stderr, /Fix: change to a folder that exists, then run migrations run 01-a again with the same flags/u)
+    assert.match(out.stderr, /Fix: change to a folder you can open, then run migrations run 01-a again with the same flags/u)
     assert.doesNotMatch(out.stderr, /bash/iu)
   }
 })
 
-test("currentFolder names a deleted folder by the shell's PWD instead of throwing", () => {
-  const deleted = () => { throw new Error("uv_cwd") }
+test("a session folder that was replaced by a file, or that Desk may not open, is named for what it is", async () => {
+  const root = await plugin([{ id: "01-a" }])
+  const file = path.join(root, "now a file")
+  writeFileSync(file, "")
+  assert.match(await startupMigrationLine({ pluginRoot: root, cwd: file, budgetMs: 30_000 }), /the folder this session started in is not a folder any more \(/u)
+  // Windows has no execute permission to take away, and root may open any folder.
+  if (process.platform === "win32" || process.getuid() === 0) return
+  const locked = path.join(root, "locked")
+  mkdirSync(locked)
+  chmodSync(locked, 0o000)
+  try {
+    const line = await startupMigrationLine({ pluginRoot: root, cwd: locked, budgetMs: 30_000 })
+    assert.match(line, /the folder this session started in cannot be opened \(/u)
+    assert.doesNotMatch(line, /bash/iu)
+  } finally {
+    chmodSync(locked, 0o700)
+  }
+})
+
+test("currentFolder returns a name no block can start in when the folder was deleted, instead of throwing", () => {
   assert.equal(currentFolder(), process.cwd())
-  assert.equal(currentFolder({ env: { PWD: "/gone" }, cwd: deleted }), "/gone")
-  assert.equal(currentFolder({ env: {}, cwd: deleted }), "path unknown")
+  assert.equal(currentFolder(() => { throw new Error("uv_cwd") }), "path unknown")
 })
 
 test("scripts/migrations.js run from a deleted folder says so instead of crashing", { skip: process.platform === "win32" }, async () => {
-  const folder = await mkTempRoot("desk-pending-folder-")
+  // Inside its own folder: looking up a deleted current folder is slow when the folder above it holds very many.
+  const folder = path.join(await mkTempRoot("desk-pending-folder-"), "project")
+  mkdirSync(folder)
   const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/migrations.js", import.meta.url))
   const run = spawnSync("bash", ["-c", 'cd "$1" && rmdir "$1" && "$2" "$3" run 02-tidy-desk', "bash", folder, process.execPath, script], { encoding: "utf8" })
   assert.equal(run.status, 1, run.stderr)
