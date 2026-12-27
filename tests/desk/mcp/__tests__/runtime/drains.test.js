@@ -2324,6 +2324,22 @@ test("generic same-login updates cannot replace a named handoff, its age or its 
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [1, 3])
 })
 
+test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
+  const w = await world([{ ...issue(7, T(0)), comments: 1 }], { drain: owner })
+  w.comments = async () => [claim(71, `Ready for review: ${work}`)]
+  w.api.claimChecks = async () => new Map([[7, false]])
+  const [wake] = (await w.poll()).wakes
+  assert.match(wake.message, /Carry on first: #7/u)
+  assert.match(wake.message, /Once it is accepted, deliver it: you or your worker open the pull request the repository's usual way; nobody else will\./u)
+  assert.match(wake.message, /name a session, agent or person who can be reached and ask them where they will see it; a role such as "the release owner" is nobody\./u)
+  assert.doesNotMatch(wake.message, /if accepted and authorized|who can clear it/u)
+  for (const kept of ["Confirm ownership and the saved copy.", "Do not start another writer.", "release the claim."]) assert.ok(wake.message.includes(kept), kept)
+
+  const fresh = [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }]
+  assert.equal(wakeMessage(DRAIN.repo, fresh), "New or changed issues in acme/widgets: #8 New (new issue). Drain them.")
+  assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /open the pull request|release owner/u)
+})
+
 test("dependency PR links are not a pull request for this claim", async () => {
   const w = await world([1, 2].map(number => ({ ...issue(number, T(0)), comments: 1 })), { drain: owner })
   w.comments = async (_, n) => [claim(n, `${n === 1 ? "Dependency" : "Pull request"}: https://github.com/acme/widgets/pull/43\nReady for review: ${work}`)]

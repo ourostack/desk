@@ -285,7 +285,7 @@ export function wakeMessage(repo, events, claimAs) {
   for (const event of overflow) if (event.endedHolds) shown.push(describe(event, ""))
   const extra = overflow.filter(event => !hasReview(event)).length
   const more = extra ? `, and ${extra} more` : ""
-  const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. Confirm ownership and the saved copy. Do not start another writer. Review the work, deliver if accepted and authorized, name the blocker and who can clear it, or release the claim.` : ""
+  const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. Confirm ownership and the saved copy. Do not start another writer. Review the work. Once it is accepted, deliver it: you or your worker open the pull request the repository's usual way; nobody else will. If it is blocked, name the blocker. To wait for someone, name a session, agent or person who can be reached and ask them where they will see it; a role such as "the release owner" is nobody. If you give the work up, release the claim.` : ""
   const work = ordinary.some(event => !reviewReason(event.why))
   const action = [work && "Drain them.", ordinary.some(event => event.endedHolds) && HOLD_ACTION,
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
