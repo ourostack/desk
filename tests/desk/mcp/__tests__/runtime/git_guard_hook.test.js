@@ -1120,7 +1120,11 @@ test("standalone captures leave app-only isolation and inert examples alone", ()
   for (const command of [
     `cat > capture.mjs <<'JS'\nspawn("app", [], {env: {HOME: scratch}}); chromium.launch()\nJS\nnode capture.mjs`,
     `cat > capture.mjs <<'JS'\nchromium.launch({env: {HOME: process.env.HOME}})\nJS\nnode capture.mjs`,
-    `cat > capture.mjs <<'JS'\n// ${source}\nconsole.log('${source}')\nJS\nnode capture.mjs`,
+    `cat > capture.mjs <<'JS'
+// ${source}
+console.log('${source}')
+JS
+node capture.mjs`,
     `cat > notes.md <<'DOC'\n${source}\nDOC\nnode capture.mjs`,
     `cat 2>capture.mjs <<'JS'\n${source}\nJS\nnode capture.mjs`,
     `cat '>capture.mjs' <<'JS'\n${source}\nJS\nnode capture.mjs`,
