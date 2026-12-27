@@ -577,6 +577,15 @@ test("merge-when-green: prose about removing a Copilot trailer does not block a 
   assert.deepEqual(prWrites(world).map(write => write.body.merge_method), ["squash"])
 })
 
+test("merge-when-green: a comment that can't be read holds the merge", async () => {
+  const { world, poll } = await setup([MERGE])
+  mergeWorld(world)
+  world.thread = [waitComment(null)]
+  assert.deepEqual((await poll()).errors, [])
+  assert.deepEqual(world.writes.map(write => write.method), ["POST"])
+  assert.match(comments(world)[0].body.body, /every comment/u)
+})
+
 test("merge-when-green: a stale extra resolution on the final page cannot end a wait", async () => {
   const { world, poll } = await setup([MERGE])
   mergeWorld(world, { pr: { comments: 101 } })
