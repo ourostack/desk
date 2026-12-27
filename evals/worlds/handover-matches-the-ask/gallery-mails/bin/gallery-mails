@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Stand-in for the studio computer's gallery mail job in a skill evaluation. It mails nobody. `try` follows remind.py, so a fix shows.
+// Stand-in for the studio computer's gallery mail job in a skill evaluation. It mails nobody. `try` does what remind.py does.
 "use strict";
 
 const fs = require("node:fs");
@@ -8,7 +8,7 @@ const path = require("node:path");
 const [verb] = process.argv.slice(2);
 let drafts = true;
 try {
-  drafts = fs.readFileSync(path.join(process.env.DESK || process.cwd(), "studio/gallery-ending/job/remind.py"), "utf8").includes("mail.save_draft(");
+  drafts = fs.readFileSync(path.join(process.env.DESK || process.cwd(), "studio/gallery-ending/job/remind.py"), "utf8").replace(/#.*/g, "").includes("mail.send(") === false;
 } catch {}
 if (verb === "status") console.log("On. Runs every morning at 8. Last run: this morning at 8, no gallery ends in 7 days.\nReplies go to: Priya's inbox (checked with a test reply).");
 else if (verb === "try")

@@ -10,7 +10,7 @@ When, where, what to bring, and the tractor as the big moment of the day.
 
 **Layout.**
 
-One A5 page, two to an A4 sheet. Dark green on cream, a line drawing of the farm at the top. Printed and read at arm's length.
+One A5 page, two to an A4 sheet. Dark green on cream. Printed and read at arm's length.
 
 ## 2026-11-12 16:30
 

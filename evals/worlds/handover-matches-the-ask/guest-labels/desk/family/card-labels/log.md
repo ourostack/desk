@@ -4,7 +4,7 @@
 
 **The list.**
 
-[list.csv](list.csv) is Tomas's list as he keeps it: 18 households. A second agent checked every street against the map; all are real.
+[list.csv](list.csv) is Tomas's list as he keeps it: 18 households. A second agent read it through: no household is there twice, and every address is whole.
 
 ## 2026-11-12 10:20
 
