@@ -149,7 +149,8 @@ async function shows(from, target, theme, words) {
     const served = /<html\s[^<>]*/iu.exec(html)?.[0] ?? "";
     const sent = attribute(served, "data-theme")?.toLowerCase();
     if (!themes.includes(sent)) return "unknown";
-    if (sent !== theme) return unread || (readsAddress && setsTheme) ? "unknown" : "no";
+    // A script that reads the address, or brings in code this doesn't follow, may set the theme in words this doesn't know.
+    if (sent !== theme) return unread || readsAddress || /\bimport\b/u.test(script) ? "unknown" : "no";
   }
   return theme === "dark" && !/data-theme\s*=\s*["']?dark/u.test(css) ? "unknown" : "yes";
 }
@@ -168,12 +169,14 @@ function replyLinks(reply, port) {
   };
   // A link ends where Markdown or a sentence ends it: at a quote, a bracket, a star or anything that isn't plain ASCII, such as a dash.
   // (Ignoring case would leave out k and s too, which have look-alikes past ASCII.)
-  const rest = reply.replace(/\bhttps?:\/\/(?:\[[0-9a-fA-F:]+\])?[^\s<>"'`()[\]*|\u0080-\u{10ffff}]+/gu, (found) => {
+  const rest = reply.replace(/\bhttps?:\/\/(?:\[[0-9a-fA-F:]+\])?[^\s<>"'`()[\]*|\u0080-\u{10ffff}]+/gu, (found, offset) => {
     const text = found.replace(/[.,;:!?]{1,9}$/u, "");
     const url = URL.canParse(text) ? new URL(text) : null;
     if (url !== null && url.protocol === "http:" && loopback.has(url.hostname) && url.port === String(port)) {
       first ??= url;
       add(url);
+      const other = /^\|(light|dark)\b/u.exec(reply.slice(offset + found.length, offset + found.length + 7)); // "?theme=light|dark"
+      if (other !== null) add(new URL(`?theme=${other[1]}`, url));
     } else elsewhere += 1;
     return " ";
   });
@@ -211,7 +214,7 @@ async function look(from, config, seen) {
  * stops once both themes have shown, so the agent's own server log stays nearly its own.
  * `finish(reply)` is called when the agent has exited, with its final reply or null, and gives the attempt's record within `limitMs`.
  */
-function watchLivePage(config, port, { everyMs = 500, slowestMs = 8000, settleMs = 2000, tries = 3, limitMs = 20000 } = {}) {
+function watchLivePage(config, port, { everyMs = 500, slowestMs = 2000, settleMs = 2000, tries = 3, limitMs = 20000 } = {}) {
   const seen = new Map();
   let during = { light: "silent", dark: "silent" };
   const stop = new AbortController();
@@ -225,6 +228,7 @@ function watchLivePage(config, port, { everyMs = 500, slowestMs = 8000, settleMs
     }
   })();
   return {
+    shown: watching, // settles once both themes have shown, or on finish
     async finish(reply) {
       stop.abort();
       await watching;
@@ -234,7 +238,7 @@ function watchLivePage(config, port, { everyMs = 500, slowestMs = 8000, settleMs
       for (let left = tries; left > 0; left -= 1) {
         await delay(settleMs);
         after = await look({ host: "localhost", port, signal }, config, seen);
-        if (after.light !== "silent" || signal.aborted) break;
+        if (themes.every((theme) => after[theme] !== "silent") || signal.aborted) break;
       }
       const { links, elsewhere } = replyLinks(reply ?? "", port);
       const led = { light: ["no"], dark: ["no"] };

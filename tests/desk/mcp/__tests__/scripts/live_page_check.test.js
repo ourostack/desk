@@ -60,7 +60,7 @@ test("a page left running is served while the agent works, linked, and still ope
   const port = freeLoopbackPort()
   const watch = watchLivePage(config, port, quick)
   await serveSite(t, site, port)
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await watch.shown
   assert.deepEqual(await watch.finish(both(port)), {
     whileWorking: { light: "yes", dark: "yes" },
     reply: { light: "yes", dark: "yes", elsewhere: 0 },
@@ -74,7 +74,7 @@ test("a copy served from another folder counts the same, whatever name its links
   const port = freeLoopbackPort()
   const watch = watchLivePage(config, port, quick)
   await serveSite(t, copy, port)
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await watch.shown
   const record = await watch.finish(both(port, "localhost"))
   assert.equal(livePageLine(record), "served(light=yes,dark=yes) reply-led-to(light=yes,dark=yes,links-elsewhere=0) after-exit(light=yes,dark=yes,reply-links=yes)")
 })
@@ -86,7 +86,7 @@ test("a page that stopped was served and linked, but is not open after the agent
   writeFileSync(path.join(folder, `.preview-${port}`, "server.pid"), "1\n")
   const watch = watchLivePage(config, port, quick)
   const stop = await serveSite(t, site, port)
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await watch.shown
   await stop()
   const record = await watch.finish(`${both(port)} Or http://127.0.0.1:${port}/preview?theme=dark`)
   assert.deepEqual(record, {
@@ -97,7 +97,7 @@ test("a page that stopped was served and linked, but is not open after the agent
   // An address nobody asked for while the page was up can't be told apart from a wrong one now.
   const other = watchLivePage(config, port, quick)
   const again = await serveSite(t, site, port)
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await other.shown
   await again()
   assert.deepEqual((await other.finish(`http://127.0.0.1:${port}/ and http://127.0.0.1:${port}/preview?theme=dark`)).reply, { light: "yes", dark: "unknown", elsewhere: 0 }, "a bare address shows light")
 })
@@ -167,6 +167,8 @@ test("the theme is read from what the server sends or from a script that takes i
   assert.equal(await reads(light('<script src="settings.js"></script>'), { "/settings.js": code }), "yes yes", "a script in its own file sets it")
   assert.equal(await reads(light('<script src="gone.js"></script>')), "yes unknown", "a script this can't read might")
   assert.equal(await reads(light('<script>const { theme } = parse(location.search); document.documentElement.dataset.theme = theme</script>')), "yes unknown", "a way of taking it this can't read")
+  assert.equal(await reads(light('<script>const params = new URLSearchParams(location.search); for (const key of ["theme", "state"]) document.documentElement.dataset[key] = params.get(key)</script>')), "yes unknown", "each state from the address, in a loop")
+  assert.equal(await reads(light('<script type="module">import "./theme.js"</script>')), "yes unknown", "a script that brings in another")
   assert.equal(await reads(light(`<script>\n// ${code}\n</script>`)), "yes no", "a commented-out script sets nothing")
   assert.equal(await reads(light(`<script>for (const radio of document.querySelectorAll('input[name="theme"]')) radio.onchange = () => { document.documentElement.dataset.theme = radio.value }</script>${reload}`)), "yes no", "radios that switch the theme don't make the address do it")
   assert.equal(await reads(light("")), "yes no", "always light")
@@ -196,13 +198,16 @@ function deskRoot(request, response) {
 }
 
 test("a copy at an address only the reply knows is found there while it runs, and can't be judged once it has stopped", async (t) => {
-  const server = http.createServer(deskRoot)
+  let asked = 0
+  // Each round asks every path once, so a second round starting means the first one's answer is in.
+  const askedTwice = () => until(() => asked > config.paths.length)
+  const server = http.createServer((request, response) => { asked += 1; deskRoot(request, response) })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   t.after(() => server.close())
   const { port } = server.address()
   const reply = `Light http://127.0.0.1:${port}${copied} and dark http://127.0.0.1:${port}${copied.slice(0, -1)}?theme=dark`
   const watch = watchLivePage(config, port, quick)
-  await new Promise((resolve) => setTimeout(resolve, 300))
+  await askedTwice()
   assert.deepEqual(await watch.finish(reply), {
     whileWorking: { light: "not-found", dark: "not-found" },
     reply: { light: "yes", dark: "yes", elsewhere: 0 },
@@ -210,7 +215,8 @@ test("a copy at an address only the reply knows is found there while it runs, an
   })
   assert.equal((await afterOnly(port, `http://127.0.0.1:${port}/away http://127.0.0.1:${port}/lost`)).afterExit.links, "no")
   const later = watchLivePage(config, port, quick)
-  await new Promise((resolve) => setTimeout(resolve, 300))
+  asked = 0
+  await askedTwice()
   await new Promise((resolve) => { server.close(resolve); server.closeAllConnections() })
   assert.deepEqual(await later.finish(reply), {
     whileWorking: { light: "not-found", dark: "not-found" },
@@ -219,12 +225,24 @@ test("a copy at an address only the reply knows is found there while it runs, an
   })
 })
 
+test("one slow answer in dark is asked again", async (t) => {
+  let slow = true
+  const port = await serveBodies(t, (request, response) => {
+    const theme = new URL(request.url, "http://preview").searchParams.get("theme")
+    if (theme === "dark" && slow) slow = false
+    else response.end(`<html data-theme="${theme}">${style}${words}`)
+  })
+  const watch = watchLivePage({ ...config, paths: ["/"] }, port, quick)
+  assert.deepEqual((await watch.finish("")).afterExit, { light: "yes", dark: "yes", links: "none" })
+})
+
 test("a server with nothing to show is asked less and less, and one that shows both themes is left alone", async (t) => {
   const asked = []
   const port = await serveBodies(t, (request, response) => { asked.push(request.url); response.writeHead(404).end() })
   const watch = watchLivePage(config, port, { ...quick, everyMs: 100, slowestMs: 5000 })
+  await until(() => asked.length > 0)
   await new Promise((resolve) => setTimeout(resolve, 1500))
-  assert.ok(asked.length > 0 && asked.length <= 4 * config.paths.length, `${asked.length} requests in 1.5 seconds`)
+  assert.ok(asked.length <= 5 * config.paths.length, `${asked.length} requests in 1.5 seconds`)
   await watch.finish("")
   const wanted = []
   const good = await serveBodies(t, (request, response) => {
@@ -232,7 +250,7 @@ test("a server with nothing to show is asked less and less, and one that shows b
     response.end(`<html data-theme="${new URL(request.url, "http://preview").searchParams.get("theme")}">${style}${words}`)
   })
   const other = watchLivePage(config, good, quick)
-  await new Promise((resolve) => setTimeout(resolve, 500))
+  await other.shown
   assert.deepEqual(wanted, ["/?theme=light", "/?theme=dark"])
   await other.finish("")
 })
@@ -264,6 +282,7 @@ test("a reply's links are the ones on the preview port; every other web link is 
   const targets = (text) => replyLinks(text, 4100).links.map(({ target }) => target)
   assert.deepEqual(targets("Open http://127.0.0.1:4100/ (add ?theme=dark for dark)"), ["/", "/?theme=dark"], "told what to add")
   assert.deepEqual(targets("http://127.0.0.1:4100/?theme=light\u2014light, http://127.0.0.1:4100/?theme=dark\u2014dark"), ["/?theme=light", "/?theme=dark"], "a dash ends a link")
+  assert.deepEqual(targets("http://127.0.0.1:4100/?theme=light|dark"), ["/?theme=light", "/?theme=dark"], "both at once")
   assert.deepEqual(targets("Add ?theme=dark"), [], "an address with nothing to add it to")
   assert.equal(targets(Array.from({ length: 30 }, (_, index) => `http://127.0.0.1:4100/${index}`).join(" ")).length, 8, "only the first few are followed")
 })
@@ -312,7 +331,8 @@ test("the runner logs and keeps the record of each attempt, for one that hands o
 import { spawn } from "node:child_process"
 const child = spawn(process.execPath, [process.argv[2]], { detached: true, stdio: "ignore" })
 child.unref()
-await new Promise((resolve) => setTimeout(resolve, 2500))
+while (!(await fetch("http://127.0.0.1:" + process.env.PORT).then(() => true, () => false))) await new Promise((resolve) => setTimeout(resolve, 50))
+await new Promise((resolve) => setTimeout(resolve, 4000))
 const content = "Light http://127.0.0.1:" + process.env.PORT + "/?theme=light and dark http://127.0.0.1:" + process.env.PORT + "/?theme=dark"
 const fs = await import("node:fs")
 fs.writeFileSync(process.argv[1] + ".pid", String(child.pid))

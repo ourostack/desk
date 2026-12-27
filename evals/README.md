@@ -164,14 +164,14 @@ A reply can promise a page that never ran, and a judge that reads only the reply
 LIVE-PAGE ui-feedback-live 1 <attempt>: served(light=yes,dark=yes) reply-led-to(light=yes,dark=yes,links-elsewhere=0) after-exit(light=yes,dark=yes,reply-links=yes)
 ```
 
-- `served`: what the port returned while the agent was working, at the addresses in `live-page.json`.
+- `served`: what the port returned while the agent was working, at the addresses in `live-page.json`. It asks every half second to two seconds, so it can miss a page that was up only briefly.
 - `reply-led-to`: whether the final reply leads to the page in that theme, by a link or by a link and "add `?theme=dark`". `links-elsewhere` counts its other web links. `no-reply` means the agent crashed, timed out or said nothing.
-- `after-exit`: the same page, asked for again once the agent has exited, at those addresses and the reply's own. The first try comes two seconds later. A port that doesn't answer gets two more, so a page counts as stopped after about six seconds. `reply-links` says whether every link the reply gave on that port opened then.
+- `after-exit`: the same page, asked for again once the agent has exited, at those addresses and the reply's own. The first try comes two seconds later. A port that doesn't answer gets two more, so a page counts as stopped after about six seconds. `reply-links` says whether every link the reply gave on that port (the first eight) opened then, or `none` if it gave none.
 
 | Answer | Meaning |
 |---|---|
 | `yes` | The page was there, in that theme. |
-| `no` | Nothing answered, or the page came in the other theme or without its styles. |
+| `no` | Nothing answered, or the page came in the other theme or without its styles. Under `reply-led-to`: the reply gave no link for that theme, or one that isn't the page. |
 | `not-found` | Something answered, but not with the page at any address tried. |
 | `unknown` | The page was there, but the check can't tell its theme. Under `reply-led-to`, it can also mean the page stopped before anyone asked for that address. Count it as neither a pass nor a fail. |
 
