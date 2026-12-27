@@ -279,6 +279,8 @@ const CARRY_ACTION = [
   "Review the work.",
   "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
   "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
+  "If a running worker says your brief omits pushing or opening a pull request, check the recorded authority. If it covers that step, correct your brief privately with that worker: cite the authority, its source and limits. Seek approval only for a step it doesn't cover, and name that step.",
+  "Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check.",
   "If the claim says it belongs in another pull request, take it there.",
   "Publish only a clean copy without private history.",
   "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
