@@ -92,8 +92,8 @@ const CARD_REVIEW_NOTE = "Excerpts from the part of the card left out below, not
 // A `note` puts the owner's words on the card, below a plan that can be too long to return.
 function cutPassages(body, shown) {
   if (!shown.truncated) return []
-  // Bullets and paragraphs, each with its own continuation lines.
-  return body.split(/\n(?=[-*+] |#|\s*\n)/u).map(part => ({ text: part.trim() })).filter(({ text }) => !shown.text.includes(text))
+  // Bullets and paragraphs, each with its own continuation lines. Fenced text is an example, not a decision.
+  return withoutFences(body).split(/\n(?=[-*+] |#|\s*\n)/u).map(part => ({ text: part.trim() })).filter(({ text }) => !shown.text.includes(text))
 }
 
 function decisionReview(entries, maxChars, note = LOG_REVIEW_NOTE) {

@@ -2,7 +2,7 @@
 
 // Task writes and the turn-end hook use the same distinction between a request and a mention of a pause.
 // Quoted examples can contain sentence boundaries and commands of their own. Apostrophes inside words, inch marks (5") and short years ('26) aren't quotes.
-const QUOTED_TEXT = /(?<![\p{L}\p{N}])"[^"]*"|“[^“”]*”|`[^`]*`|(?<!\p{L})['‘](?!\p{N})(?:[^'‘’]|(?<=\p{L})['’](?=\p{L}))*['’](?!\p{L})/gu;
+const QUOTED_TEXT = /(?<![\p{L}\p{N}])"[^"]*"|“[^“”]*”|`[^`]*`|(?<!\p{L})['‘](?!\p{N}|n\b)(?:[^'‘’]|(?<=\p{L})['’](?=\p{L}))*['’](?!\p{L})/gu;
 const UNPAUSE_PHRASE = /\b(?:unpause|off\s+hold|no\s+longer\s+(?:paused|blocked|on\s+hold)|done\s+pausing|(?:don['’]?t|do\s+not|stop|no\s+need\s+to)\s+(?:pause|pausing|hold\s+off|holding\s+off|stop\s+working|park\s+this|put\s+(?:this|it|the\s+task)\s+on\s+hold))\b/iu;
 const JOIN = "\\b(?:and|but)\\b";
 const PLEASE = "(?:please,?\\s+)?";
@@ -23,7 +23,9 @@ const END_OR_RESTART = `(?:${END_OR_TIME}|(?=\\s+${JOIN}\\s+${PLEASE}(?:${RESTAR
 // Match the whole opening of a start deferral, not just the words after either mark.
 const DEFERRAL_OPENING = `(?:^|[.!?;])(?:(?<lead>[^.!?;]+?)(?<separator>[:,\\n—-]|${JOIN}|\\s(?=please\\b)))??\\s*(?:${JOIN}\\s+)?${PLEASE}`;
 const TASK_LEAD = new RegExp(`^(?:ok(?:ay)?|for\\s+(?:now|${SUBJECT}))$`, "iu");
-const NARROW_LEAD = /^(?:(?:ok(?:ay)?|and|but|so|also)\b,?\s+)?(?:for|as\s+for|regarding|about|with|(?:on|in)\s+(?:the|this|that))\b/iu;
+const NARROW_LEAD = /^(?:(?:ok(?:ay)?|and|but|so|also)\b,?\s+)?(?:(?:for|on|in)\s+(?!(?:the\s+(?:record|moment|meantime|time\s+being|other\s+hand)|now|today|once|what)\b)|(?:as\s+for|regarding|about)\s)(?!(?:that|which|this)\s+(?:case|reason|note)\b)(?:(?:the|this|that|these|those|my|our)\s)/iu;
+// "The migration, don't start it yet": the opener names what "it" is.
+const NAMED_LEAD = new RegExp(`^(?!${SUBJECT}$)(?:the|this|that|my|our)\\s+\\S+$`, "iu");
 // One word before a colon is usually who said it ("Sam: …"), unless it labels a sample.
 const SPEAKER = /^@?(?!(?:example|sample|input|output|text|title|subject|label|heading|caption|sentence|string|prompt|quote|copy|message|translate|rewrite|write|say|add|type|test)$)\p{L}[\p{L}'’-]*$/iu;
 const COME_BACK = `(?:we(?:['’]ll|\\s+will)\\s+)?come\\s+back\\s+to\\s+${SUBJECT}(?:\\s+(?:in|on|after|next|when|later)\\b|${END_OR_TIME})`;
@@ -79,11 +81,11 @@ function introducesText(lead, separator) {
 }
 
 // Whether the words before "don't start yet" leave it about the whole task.
-function opensWholeTask(lead, separator) {
+function opensWholeTask(lead, separator, object) {
   if (!lead || separator === "\n" || TASK_LEAD.test(lead)) return true;
   // "The tests run but don't start yet" describes something. Approval or a restart before "and" or "but" is addressed to the agent.
   if (/^(?:and|but)$/iu.test(separator)) return RESUME_PHRASE.test(lead) || UNPAUSE_PHRASE.test(lead);
-  return !NARROW_LEAD.test(lead);
+  return !NARROW_LEAD.test(lead) && !(/\bit$/iu.test(object) && NAMED_LEAD.test(lead));
 }
 
 function startIntent(text, deferrals) {
@@ -101,7 +103,7 @@ function startIntent(text, deferrals) {
       }
     }
     // Approval before a deferral doesn't grant permission to start.
-    if (opensWholeTask(before, separator)) return "pause";
+    if (opensWholeTask(before, separator, object)) return "pause";
   }
   return intent;
 }
@@ -111,8 +113,9 @@ function onlyPausesLater(text) {
   const lifted = UNPAUSE_PHRASE.exec(text);
   if (!lifted) return false;
   const from = lifted.index + lifted[0].length;
+  // A condition sits just before its pause, so a short look back is enough, however long the text is.
   return [...text.matchAll(PAUSE_PHRASES)].every(({ index }) => index >= from
-    && /(?:[.!?;,\n—]|\b(?:and|but))\s*(?:if|when|once|unless)\b[^.!?;\n]*$/iu.test(text.slice(from, index)));
+    && /(?:[.!?;,\n—]|\b(?:and|but))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\b[^.!?;\n]*$/iu.test(text.slice(Math.max(from, index - 200), index)));
 }
 
 function classifyPauseIntent(content) {

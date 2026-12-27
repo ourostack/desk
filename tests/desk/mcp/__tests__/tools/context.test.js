@@ -228,7 +228,7 @@ test("a legacy log keeps the date in the quote; the budget never cuts off a cond
 test("a go saved with a note stays in view when a long plan pushes it out of the card's excerpt", async () => {
   const deskRoot = await mkTempDeskRoot()
   const input = { track: "garden", slug: "spring-plan" }
-  await task_create({ deskRoot, input: { ...input, title: "Garden", status: "processing", body: `## Plan\n\n${"Lay the next path. ".repeat(800)}\n` } })
+  await task_create({ deskRoot, input: { ...input, title: "Garden", status: "processing", body: `## Plan\n\n${"Lay the next path. ".repeat(800)}\n\n\`\`\`text\n\nGO from Example: "yes"\n\`\`\`\n` } })
   await task_update({ deskRoot, input: { ...input, note: 'GO from Sam, 3 March: "yes, check 192.0.2.1 and build all of it"' } })
   const { task, budget } = await desk_context({ deskRoot, input })
   assert.equal(task.truncated, true)

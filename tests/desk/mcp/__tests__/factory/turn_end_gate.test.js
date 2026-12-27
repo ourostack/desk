@@ -1274,6 +1274,7 @@ test("identical free-text waiting labels bind distinct canonical condition IDs a
 test("classifyPauseIntent reads long blank stretches without slowing down", () => {
   const started = performance.now()
   assert.equal(classifyPauseIntent(`Here is the file.${"\n".repeat(50_000)}${" ".repeat(50_000)}Pause this task.`), "pause")
+  assert.equal(classifyPauseIntent(`Unpause this${". if b, pause it".repeat(6_000)}`), "resume")
   assert.ok(performance.now() - started < 2_000)
 })
 
@@ -1291,6 +1292,11 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Stop working on this for now.",
     "Please do not start work on this task yet.",
     "Actually, don't start yet",
+    "In that case, don't start yet",
+    "With that in mind, don't start yet",
+    "For the record, don't start yet",
+    "Ok, for now, don't start yet",
+    "Rock 'n roll. Pause this task. It's the users' call.",
     "No, don't start yet",
     "Looks good, don't start yet",
     "I like it, please don't start yet",
@@ -1363,6 +1369,9 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Unpause and continue.",
     "Please unpause it now.",
     "Unpause this. If CI fails again, pause it.",
+    "Unpause this. As soon as CI fails, pause it.",
+    "Unpause this. After step 3, pause.",
+    "Unpause this.\n- If CI fails, pause it.",
     "Take it off hold. If you get stuck, stop for now and tell me.",
     "Don't pause this; if you hit a blocker, hold off until I'm back.",
     "Approved and please proceed.",
@@ -1414,6 +1423,7 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Don't start this server yet.",
     "The tests run but don't start yet.",
     "Example: don't start yet",
+    "The migration, don't start it yet",
     "For the upload, please don’t start it yet.",
     "For the print job, don’t start it yet; resume work on it in March.",
     "Translate this: don’t start execution yet; resume work in March.",
