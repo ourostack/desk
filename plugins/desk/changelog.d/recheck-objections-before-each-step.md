@@ -1,0 +1,1 @@
+An objection can arrive as an edit to an old reply while a job is running. The [preflight guidance](skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to) now calls for the job itself to reread the discussion before each irreversible step. If anything changed or the read fails, only that job pauses and it tells its coordinator why.
