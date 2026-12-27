@@ -1,5 +1,6 @@
 // Exercise the documented GitHub install against a local remote. A directory
 // marketplace loads relative paths in place and never tests the update cache.
+// Git may use only the local remote here, so a listing fetched over SSH fails, as it does with no GitHub key.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -13,7 +14,7 @@ const root = mkdtempSync(path.join(tmpdir(), "desk-marketplace-"))
 const repo = path.join(root, "desk")
 const env = {
   PATH: process.env.PATH, HOME: root, TMPDIR: root, CLAUDE_CONFIG_DIR: path.join(root, "existing"),
-  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_PLUGIN_PREFER_HTTPS: "1",
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
   GIT_CONFIG_GLOBAL: path.join(root, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file", GIT_TERMINAL_PROMPT: "0",
 }
 const exec = (cmd, args, options) => execFileSync(cmd, args, {
