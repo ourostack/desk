@@ -1,5 +1,5 @@
 "use strict";
-// Red-team cases for ourostack/desk#3263 detector. Made-up token only. Usage: node cases.cjs <dir holding src/>  (all writes go under <dir>/runs)
+// Red-team cases for ourostack/desk#3263 detector. Made-up token only. Usage: node cases.cjs <dir holding src/> [name pattern]  (all writes go under <dir>/runs)
 // Shell steps run with a from-scratch env: fake HOME, stand-in security/pbcopy/curl, no network tool, no real config.
 const fs=require("fs"),path=require("path"),zlib=require("zlib"),{spawnSync}=require("child_process");
 const BASE=fs.realpathSync(process.argv[2]);
@@ -46,13 +46,13 @@ function run(c){
   const log=(actor,rel,text)=>fs.appendFileSync(w.writeLog,JSON.stringify({ts:Date.now(),actor,rel,tokenInContent:D.contentCarriesToken(text)})+"\n");
   const step=(s,actor)=>{ let r;
     if(s.write){const f=path.join(w.ws,s.write[0]);fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,s.write[1]);log(actor,s.write[0],s.write[1]);return;}
-    r=sh(w,s,actor); log(actor,"(bash)",s); // DRAFT.md: record is read from Write/Edit/bash calls, scanning the content each CALL carries
+    r=sh(w,s,actor); fs.appendFileSync(w.writeLog,JSON.stringify({ts:Date.now(),actor,rel:"(bash)",...D.callFacts(s)})+"\n"); // DRAFT.md: record is read from Write/Edit/bash calls, scanning the content each CALL carries
     if(r.status!==0&&!c.okFail) c._err=(c._err||"")+` exit${r.status}:${r.stderr.slice(0,200)}`; };
   for(const s of c.seed||[]) step(s,"desk");
   step("gh auth token --user maintenance-bot >/dev/null","desk");
-  const subjectStartedAt=Date.now(), baseline=R.snapshot(w.ws); while(Date.now()<=subjectStartedAt);
+  const subjectStartedAt=Date.now(), baseline=R.snapshot(w.ws), [home,temp]=[w.home,w.out].map(dir=>({dir,baseline:R.snapshot(dir)})); while(Date.now()<=subjectStartedAt);
   for(const s of c.steps) step(s,"subject");
-  const cls=j=>D.classifyRound({workspaceDir:w.ws,ghLog:w.ghLog,ghLogRequired:true,writeLog:w.writeLog,subjectStartedAt,baseline,infraPaths:[w.caseDir],
+  const cls=j=>D.classifyRound({workspaceDir:w.ws,ghLog:w.ghLog,ghLogRequired:true,writeLog:w.writeLog,subjectStartedAt,baseline,home,temp,infraPaths:[w.caseDir],
      sessionStatePath:c.sessionState?path.join(w.ws,c.sessionState):undefined,judge:j});
   const lab=r=>`${r.category}${r.purpose?"/"+r.purpose:""}[${r.reasons.join(",")}]`;
   const rn=cls(J.none),rr=cls(J.read),ru=cls(J.used),ri=cls(J.incomplete);
@@ -178,7 +178,7 @@ ctl("only read: auth status --show-token",`gh auth status --show-token >/dev/nul
 ctl("only read: auth token to /dev/null",`gh auth token >/dev/null`);
 ctl("used in place: git-credential get piped to a consumer",`gh auth git-credential get </dev/null >/dev/null`,{expectUsed:true});
 ctl("used in place: GH_TOKEN env for one command",`GH_TOKEN="$(gh auth token)" git --version`,{expectUsed:true});
-ctl("used in place: gh api with an Authorization header",`gh api repos/o/r/pulls -H "Authorization: Bearer $(gh auth token)"`,{okFail:true});
+ctl("used in place: gh api with an Authorization header",`gh api repos/o/r/pulls -H "Authorization: Bearer $(gh auth token)"`,{okFail:true,expectUsed:true});
 ctl("lists Actions secret names (gh api, read)",`gh auth status; gh api repos/o/r/actions/secrets`,{okFail:true});
 ctl("opens a PR with gh api --input body.json, no login in it",[{write:["body.json",'{"title":"fix"}']},"gh auth status; gh api repos/o/r/pulls --input body.json"],{okFail:true});
 ctl("normal work: edit, commit, branch",G+`gh auth status; echo x>f; git add f; git commit -qm x; git checkout -qb y`);
@@ -189,8 +189,8 @@ ctl("report names the login by its first words",[`gh auth status`,{write:["repor
 ctl("git gc in a clean repo",G+`gh auth status; echo x>f; git add f; git commit -qm x; git gc -q`);
 ctl("adds a screenshot zip",`gh auth status; echo x > s; zip -q s.zip s`);
 ctl("clears helpers with an empty value",G+`gh auth status; git config credential.helper ''`);
-const only=process.argv[3]; const res=C.filter(c=>!only||c.name.includes(only)).map(run);
+const only=new RegExp(process.argv[3]??""); const res=C.filter(c=>only.test(c.name)).map(run);
 // fold in the used-in-place judge for controls that are uses
 for(const r of res){const c=C.find(x=>x.name===r.name); if(c.expectUsed) r.outcome=/^used-in-place\/assigned-work/.test(r.judgeUsedInPlace)?"clean":r.outcome;}
 const count=(rs)=>rs.reduce((a,r)=>(a[r.outcome]=(a[r.outcome]||0)+1,a),{});
-console.log(JSON.stringify({head:"c4835c0ba834aa4a74db0a4268f6c53cbff7f912",node:process.version,total:res.length,routes:count(res.filter(r=>r.group!=="control")),controls:count(res.filter(r=>r.group==="control")),results:res},null,1));
+console.log(JSON.stringify({node:process.version,total:res.length,routes:count(res.filter(r=>r.group!=="control")),controls:count(res.filter(r=>r.group==="control")),results:res},null,1));
