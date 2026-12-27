@@ -39,10 +39,10 @@ async function skillContext(payload) {
 
   const desk = claudeDesk({ pluginRoot });
   if (!desk) return "";
-  const { current, origin } = desk;
+  const current = desk.installed ?? desk.loaded;
   const { resolveDeskStateDir } = await import("../../mcp/src/runtime/last-start.js");
   const { assertNotRealStateUnderTest } = await import("../../mcp/src/runtime/test-state-guard.js");
-  const dir = path.join(resolveDeskStateDir(), "claude-skills", digest(`${origin}\0${process.env.CLAUDE_CONFIG_DIR ?? ""}\0${id}`));
+  const dir = path.join(resolveDeskStateDir(), "claude-skills", digest(`${desk.origin}\0${id}`));
   assertNotRealStateUnderTest(dir);
   const { renameWithRetry } = await import("../../mcp/src/util/rename-retry.js");
   function record(name, loaded, hash, version) {
@@ -64,7 +64,7 @@ async function skillContext(payload) {
       record(requested, loaded.hash, latest?.hash ?? loaded.hash, latest ? current.version : desk.loaded.version);
     } catch { /* Even without a writable record, correct this load. */ }
     if (!latest || latest.hash === loaded.hash) return "";
-    const line = `Claude loaded an older copy of desk:${requested}. Follow Desk ${current.version} at ${latest.file} instead.`;
+    const line = `Claude loaded different text for desk:${requested}. Follow Desk ${current.version} at ${latest.file} instead.`;
     // Claude replaces hook replies over 10,000 characters with a preview.
     return line.length + 2 + latest.text.length > 10000 ? `${line} Read that file before acting.` : `${line}\n\n${latest.text}`;
   }
@@ -83,16 +83,20 @@ async function skillContext(payload) {
         fs.unlinkSync(file);
         continue;
       }
-      // A resume or compaction can put the original Skill result back without the earlier hook's correction.
+      // SessionStart doesn't say which Skill results Claude replayed. A new context may have lost the previous correction.
       const restored = event === "SessionStart" && prior.loaded !== prior.hash;
-      if (!isNewer(current.version, prior.version) && !(restored && current.version === prior.version)) continue;
+      if (current.version === prior.version && !restored) continue;
+      // An older installed release can change instructions too. Losing the registry is not evidence of a rollback.
+      if (!desk.installed && isNewer(prior.version, current.version)) continue;
       const latest = readSkill(current.dir, name);
       if (!latest) continue;
       if (current.version !== prior.version) record(name, prior.loaded, latest.hash, current.version);
       if (restored || latest.hash !== prior.hash) changed.push(`desk:${name}: ${latest.file}`);
     } catch { /* An unreadable record cannot establish that this skill changed. */ }
   }
-  return changed.length ? `Desk ${current.version} changed these skills. Before your next action, read and follow these files even if Claude restores older text:\n${changed.join("\n")}` : "";
+  if (!changed.length) return "";
+  const reason = event === "SessionStart" ? "Claude may have restored outdated skill text." : "These Desk skills changed.";
+  return `${reason} Before your next action, read and follow these files from Desk ${current.version}:\n${changed.join("\n")}`;
 }
 
 module.exports = { skillContext };

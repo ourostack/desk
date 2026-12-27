@@ -110,12 +110,12 @@
     {
       "id": "hook:desk claude PostToolUse claude-skill-current.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "After Claude Code loads a Desk skill: records the text fingerprint for this session and supplies the current instructions if a newer installed version changed them",
+      "when": "After Claude Code loads a Desk skill: records the text fingerprint for this session and supplies the current instructions if the installed version differs in text",
       "effect": "write",
       "errors": [
         {
-          "code": "older-copy",
-          "means": "The session's Skill tool returned text from an earlier Desk release.",
+          "code": "different-copy",
+          "means": "The session's Skill tool returned text that differs from the installed Desk release.",
           "fix": "Follow the current instructions in the hook reply. If they are too long to include, read the SKILL.md file it names."
         }
       ],

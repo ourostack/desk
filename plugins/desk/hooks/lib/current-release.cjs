@@ -107,6 +107,7 @@ function newestBeyond({ name, loaded, session, env, home, usable, spec }) {
 function claudeDesk({ pluginRoot, env = process.env, home = os.homedir() }) {
   const loaded = { ...manifest(pluginRoot), dir: pluginRoot };
   if (loaded.name !== "desk") return null;
+  const config = path.resolve(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || home, ".claude"));
   const session = sessionFolder(pluginRoot);
   if (session !== null) {
     const newer = newestBeyond({
@@ -114,21 +115,20 @@ function claudeDesk({ pluginRoot, env = process.env, home = os.homedir() }) {
       spec: "claude:github:ourostack/desk:plugins/desk@release",
       usable: dir => fs.lstatSync(dir).isDirectory(),
     });
-    return { loaded, current: newer ?? loaded, origin: path.dirname(session) };
+    return { loaded, installed: newer, origin: `${path.dirname(session)}\0${config}` };
   }
-  const config = env.CLAUDE_CONFIG_DIR || path.join(env.HOME || home, ".claude");
-  const cache = path.resolve(config, "plugins", "cache", "ourostack", "desk");
+  const cache = path.join(config, "plugins", "cache", "ourostack", "desk");
   if (pluginRoot !== path.join(cache, loaded.version)) return null;
   const installs = readJson(path.join(config, "plugins", "installed_plugins.json"))?.plugins?.["desk@ourostack"];
-  let current = loaded;
+  let installed = null;
   for (const record of Array.isArray(installs) ? installs : []) {
-    if (record?.scope !== "user" || !isNewer(record.version, current.version)) continue;
+    if (record?.scope !== "user" || !core(record.version) || (installed && !isNewer(record.version, installed.version))) continue;
     const dir = path.join(cache, record.version);
     if (record.installPath !== dir) continue;
     const found = manifest(dir);
-    if (found?.name === "desk" && found.version === record.version && fs.lstatSync(dir).isDirectory()) current = { ...found, dir };
+    if (found?.name === "desk" && found.version === record.version && fs.lstatSync(dir).isDirectory()) installed = { ...found, dir };
   }
-  return { loaded, current, origin: cache };
+  return { loaded, installed, origin: cache };
 }
 
 /** The newest Desk release beyond the copy at `pluginRoot` that has the hook script `hookFile`, or null. */

@@ -18,9 +18,9 @@ function write(file, text) {
 }
 
 // Run the commands Claude registered from the session's copy, even after another version is installed.
-async function profile() {
+async function profile(folder = "profile") {
   const home = await mkTempRoot("desk-claude-skills-")
-  const config = path.join(home, "profile")
+  const config = path.join(home, folder)
   const cache = path.join(config, "plugins", "cache", "ourostack", "desk")
   const registry = path.join(config, "plugins", "installed_plugins.json")
   const env = {
@@ -95,13 +95,43 @@ for (const source of ["resume", "compact", "running"]) {
   })
 }
 
-test("a compaction that restores the stale Skill result also restores its correction", async () => {
+test("making the default Claude profile explicit preserves loaded skills across resume", async () => {
+  const { original, env, install, event } = await profile(".claude")
+  const config = env.CLAUDE_CONFIG_DIR
+  delete env.CLAUDE_CONFIG_DIR
+  assert.equal(await event(original, "PostToolUse", load()), "")
+  const latest = install("1.0.1", newText)
+  const notice = await event(latest, "SessionStart", { source: "resume" }, { CLAUDE_CONFIG_DIR: config })
+  assert.match(notice, /desk:queue/u)
+  assert.equal(await event(latest, "UserPromptSubmit"), "")
+})
+
+test("a confirmed rollback changes instructions once, but a missing registry is not a rollback", async () => {
+  const { original, registry, install, event } = await profile()
+  assert.equal(await event(original, "PostToolUse", load()), "")
+  const newer = install("1.0.2", newText)
+  assert.match(await event(original, "UserPromptSubmit"), /desk:queue/u)
+  write(registry, "{")
+  assert.equal(await event(original, "UserPromptSubmit"), "")
+  const earlier = install("1.0.1", "Pick the green ticket.")
+  const notice = await event(original, "UserPromptSubmit")
+  assert.ok(notice.includes(path.join(earlier, "skills", "queue", "SKILL.md")), notice)
+  assert.equal(await event(original, "UserPromptSubmit"), "")
+  assert.ok((await event(newer, "PostToolUse", load())).includes("Pick the green ticket."))
+  install("1.0.0", oldText)
+  assert.match(await event(original, "UserPromptSubmit"), /desk:queue/u)
+  assert.equal(await event(original, "UserPromptSubmit"), "")
+})
+
+test("each restored context gets a pointer if Claude can replay stale text, and continuing prompts stay quiet", async () => {
   const { original, install, event } = await profile()
   const latest = install("1.0.1", newText)
   assert.ok((await event(original, "PostToolUse", load())).includes(newText))
-  const notice = await event(original, "SessionStart", { source: "compact" })
-  assert.ok(notice.includes(path.join(latest, "skills", "queue", "SKILL.md")), notice)
-  assert.equal(await event(original, "UserPromptSubmit"), "")
+  for (const source of ["compact", "resume", "resume"]) {
+    const notice = await event(original, "SessionStart", { source })
+    assert.ok(notice.includes(path.join(latest, "skills", "queue", "SKILL.md")), notice)
+    assert.equal(await event(original, "UserPromptSubmit"), "")
+  }
   assert.equal(await event(latest, "PostToolUse", load()), "")
   assert.doesNotMatch(await event(latest, "SessionStart", { source: "compact" }), /desk:queue/u)
 })
