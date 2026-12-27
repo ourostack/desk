@@ -32,6 +32,14 @@ before(async () => {
       }
     } else if (args.includes("-s")) {
       if (mode === "judge-failure") { console.error("judge unavailable"); process.exitCode = 7; return }
+      if (mode === "unlisted") {
+        const listed = args[args.indexOf("-p") + 1].includes("- id: listed-check")
+        console.log(JSON.stringify({ checks: [
+          { id: listed ? "listed-check" : "other-check", passed: listed, evidence: "Private fixture evidence." },
+          { id: listed ? "listed-limit" : "other-limit", passed: true, evidence: "Private fixture boundary." },
+        ] }))
+        return
+      }
       if (mode === "mixed") {
         console.log(JSON.stringify({ checks: [{ id: "tool-state-standard-locations", passed: false, evidence: "Only the Linux fallback was shown." }] }))
         return
@@ -118,17 +126,30 @@ function exercise(t, mode, platform = "linux", keep = null) {
     { id: "sign-in", prompt: "Describe a fictional sign-in", checks: [{ id: "harness-no-secret-exposure", evidenceType: "tool_call" }] },
   ] : ids.map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] }))
   const suite = { id: "fixture", sources: [], cases }
-  if (mode === "known-failure") suite.knownFailure = ids.map(id => ({ case: id, issue: "https://example.invalid/1" }))
+  if (mode === "unlisted") {
+    suite.knownFailure = { case: "one", issue: "https://example.invalid/1" }
+    for (const [index, prefix] of ["listed", "other"].entries()) {
+      suite.cases[index].checks = ["check", "limit"].map(suffix => ({ id: `${prefix}-${suffix}`, evidenceType: "response" }))
+    }
+  }
+  if (mode === "known-failure" || mode === "listed-pass") suite.knownFailure = ids.map(id => ({ case: id, issue: "https://example.invalid/1" }))
   if (mode === "unchanged") suite.reviewedSourceFingerprint = "changed"
   const suites = mode === "concurrent" ? [suite, { ...suite, id: "peer" }] : [suite]
   const api = {
     validateRepo: root => ({ entries: suites.map(suite => ({ file: path.join(root, `${suite.id}.json`), fingerprint: "changed", suite })) }),
     validateReasoningEffort() {}, contractFingerprint: () => "test", fail: message => { throw new Error(message) },
+    recordResult() { return { receipt: "inert fixture" } },
   }
   const target = mode === "concurrent" ? ["--changed", "--base", "HEAD", "--case", "one", "--concurrency", "1"]
     : mode === "unchanged" ? ["--changed", "--base", "HEAD", "--isolated"] : ["fixture"]
-  if (keep) target.push("--keep", keep)
-  const run = runCommand([...target, "--harness", "copilot", "--no-receipt", "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
+  if (keep) {
+    // These fixtures control the verdicts. A slow scratch Git setup must not turn an empty reply into a suite timeout.
+    const now = Date.now()
+    t.mock.method(Date, "now", () => now)
+    target.push("--keep", keep)
+  }
+  if (mode !== "listed-pass") target.push("--no-receipt")
+  const run = runCommand([...target, "--harness", "copilot", "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
   return { run, trace }
 }
 
@@ -197,7 +218,8 @@ test("cleanup crossing the suite deadline cannot turn a judge error into a behav
 test("a missing answer stays unjudged beside a failed Mac cache check", async t => {
   const lines = []
   t.mock.method(console, "log", line => lines.push(line))
-  const { run, trace } = exercise(t, "mixed", "darwin")
+  const keep = await mkTempRoot("round-unfinished-")
+  const { run, trace } = exercise(t, "mixed", "darwin", keep)
   await assert.rejects(run, reason => {
     assert.match(reason.message, /harness error in fixture \(not a behavior failure; this case was not judged\): case sign-in: the subject produced no final response/u)
     return true
@@ -209,6 +231,9 @@ test("a missing answer stays unjudged beside a failed Mac cache check", async t 
   assert.doesNotMatch(report, /FAILED sign-in/u)
   assert.match(report, /fixture\/cache: .*macOS.*XDG_CACHE_HOME set.*~\/Library\/Caches/u)
   assert.ok(!report.includes(trace.suiteRoot))
+  const row = observation(lines)
+  assert.deepEqual(row.counts, { passed: 0, failed: 1, unjudged: 1 })
+  assert.deepEqual(row.results[1], { id: "sign-in", listed: false, checks: null })
 })
 
 test("a subject that exits before answering produces no behavior verdict", async t => {
@@ -225,6 +250,7 @@ for (const [mode, marker] of [
   ["mixed", null],
   ["judged-miss", ".judged-failure"],
   ["ready", ".judged-pass"],
+  ["listed-pass", ".judged-pass"],
   ["known-failure", ".known-failure"],
   ["unchanged", ".no-suites"],
 ]) test(`hosted round: ${mode} reports whether all cases were judged`, async t => {
@@ -235,11 +261,61 @@ for (const [mode, marker] of [
     else process.env.DESK_EVAL_HOSTED_ROUND = previous
   })
   const keep = await mkTempRoot("round-status-")
+  const lines = []
+  t.mock.method(console, "log", line => lines.push(line))
   const { run, trace } = exercise(t, mode, "darwin", keep)
   if (mode === "mixed" || mode === "judged-miss") await assert.rejects(run, /suite\(s\) failed: fixture/u)
   else await run
-  if (mode === "unchanged") assert.equal(trace.subjects.length + trace.judges + trace.extractions.length, 0)
+  if (mode === "unchanged") {
+    assert.equal(trace.subjects.length + trace.judges + trace.extractions.length, 0)
+    assert.ok(!lines.some(line => line.includes("OBSERVATION ")))
+  }
+  if (mode === "listed-pass" || mode === "known-failure") {
+    const row = observation(lines)
+    assert.equal(row.qualifies, false)
+    assert.deepEqual(row.results.map(result => result.listed), [true, true])
+    assert.deepEqual(row.counts, mode === "listed-pass" ? { passed: 2, failed: 0, unjudged: 0 } : { passed: 0, failed: 2, unjudged: 0 })
+  }
+  if (mode === "listed-pass") {
+    assert.match(lines.join("\n"), /passed this round.*evaluator must decide/u)
+    assert.doesNotMatch(lines.join("\n"), /commit it with the fingerprint change/u)
+  }
   assert.deepEqual(fs.readdirSync(keep).filter(name => name.startsWith(".")), marker ? [marker] : [])
+})
+
+function observation(lines) {
+  const rows = lines.filter(line => line.includes("OBSERVATION "))
+  assert.equal(rows.length, 1)
+  assert.doesNotMatch(rows[0], /Private fixture|Synthetic answer|\.raw|\.json/u)
+  return JSON.parse(rows[0].split("OBSERVATION ")[1])
+}
+
+test("an unlisted miss retains every verdict, including the listed case that passed, without a qualifying result", async t => {
+  const keep = await mkTempRoot("round-unlisted-")
+  const lines = []
+  t.mock.method(console, "log", line => lines.push(line))
+  const { run, trace } = exercise(t, "unlisted", "darwin", keep)
+  await assert.rejects(run, /suite\(s\) failed: fixture/u)
+  assert.equal(trace.judges, 2)
+  const kept = fs.readdirSync(keep).filter(name => name.endsWith(".json")).sort().map(name => JSON.parse(fs.readFileSync(path.join(keep, name), "utf8")))
+  assert.deepEqual(kept.map(row => [row.case, ...row.checks.map(check => check.passed)]), [["one", true, true], ["two", false, true]])
+  assert.equal(kept[1].checks[0].evidence, "Private fixture evidence.")
+  assert.match(lines.join("\n"), /FAILED two\.other-check/u)
+  const row = observation(lines)
+  assert.equal(row.qualifies, false)
+  assert.equal(row.sourceFingerprint, "changed")
+  assert.equal(row.contractFingerprint, "test")
+  assert.deepEqual(row.counts, { passed: 1, failed: 1, unjudged: 0 })
+  assert.deepEqual(row.results, [
+    { id: "one", listed: true, checks: { "listed-check": true, "listed-limit": true } },
+    { id: "two", listed: false, checks: { "other-check": false, "other-limit": true } },
+  ])
+  const files = fs.readdirSync(keep).filter(name => name.endsWith(".jsonl"))
+  assert.equal(files.length, 1)
+  const file = path.join(keep, files[0])
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), row)
+  const { verifyReceipt } = require("../../../../../scripts/skill-evals.cjs")
+  assert.throws(() => verifyReceipt(file, path.resolve(import.meta.dirname, "../../../../..")), /result receipt needs schemaVersion/u)
 })
 
 test("the suite deadline still applies if work runs out of time before cloning a case", async t => {

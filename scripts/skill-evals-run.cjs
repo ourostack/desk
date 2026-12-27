@@ -2221,6 +2221,30 @@ function isolatedSuite(directory, suite, context) {
   };
 }
 
+// Keep verdicts, not the agent's or judge's text. The per-attempt files stay private and a hosted runner is temporary.
+function retainObservation(entry, context, settled, known, counts) {
+  const { options, suiteFingerprint, log } = context;
+  if (options.keep === null) return;
+  const results = entry.selectedCases.map(({ id }, index) => {
+    const result = settled[index];
+    const checks = result.status === "fulfilled" ? Object.fromEntries(result.value.checks.map((check) => [check.id, check.passed])) : null;
+    return { id, listed: known.some((item) => item.case === id), checks };
+  });
+  const round = crypto.randomUUID();
+  const observation = JSON.stringify({
+    schema: "desk.skill-eval.observation/1", qualifies: false, round, suite: entry.suite.id,
+    sourceFingerprint: entry.fingerprint, contractFingerprint: suiteFingerprint,
+    runnerFingerprint: sha256(fs.readFileSync(__filename, "utf8")), runtimeFingerprint: context.version === null ? null : sha256(context.version),
+    subjectModel: options.subjectModel, judgeModel: options.judgeModel,
+    reasoningEffort: { subject: options.subjectReasoningEffort, judge: options.judgeReasoningEffort },
+    isolated: options.isolated, filtered: options.cases !== null, suiteCases: entry.suite.cases.length, counts, results,
+  });
+  log(`OBSERVATION ${observation}`);
+  // Preserve the original storage error if the keep directory became unavailable during a case.
+  if (settled.some((result) => result.status === "rejected" && result.reason.storage)) return;
+  fs.writeFileSync(path.join(options.keep, `round-${round}.jsonl`), `${observation}\n`, { mode: 0o600, flag: "wx" });
+}
+
 async function runSuite(entry, context, api) {
   const { options, root, inputRoot, command, log } = context;
   const { suite, selectedCases } = entry;
@@ -2268,6 +2292,8 @@ async function runSuite(entry, context, api) {
   const passed = cases.reduce((sum, testCase) => sum + testCase.checks.filter((check) => check.passed).length, 0);
   const failures = cases.flatMap((testCase) => testCase.checks.filter((check) => !check.passed).map((check) => ({ case: testCase.id, ...check })));
   const known = [suite.knownFailure ?? []].flat();
+  const passedCases = cases.filter((testCase) => testCase.checks.every((check) => check.passed)).length;
+  retainObservation(entry, suiteContext, settled, known, { passed: passedCases, failed: cases.length - passedCases, unjudged: rejected.length });
   const unexpected = failures.filter((failure) => !known.some((entry) => entry.case === failure.case));
   const summary = `${suite.id}: ${passed}/${total} check(s) passed across ${cases.length} case(s)`;
   const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${failure.evidence}`).join("\n");
@@ -2300,7 +2326,7 @@ async function runSuite(entry, context, api) {
     judgeModel: options.judgeModel,
     reasoningEffort: options.subjectReasoningEffort,
     judge,
-    counts: { cases: { total: cases.length, passed: cases.filter((testCase) => testCase.checks.every((check) => check.passed)).length }, checks: { total, passed } },
+    counts: { cases: { total: cases.length, passed: passedCases }, checks: { total, passed } },
   };
   // The receipt keeps a known failure's failed checks, so validate can still hold every other case to a pass.
   const reproduced = known.filter((entry) => failures.some((failure) => failure.case === entry.case));
@@ -2313,7 +2339,10 @@ async function runSuite(entry, context, api) {
   // Record against the tree the suite and plugins came from (this repo by default, or the one named checkout for a same-commit run),
   // so the receipt lands beside that commit's suite and its fingerprint is computed from the sources that actually ran.
   const result = api.recordResult(label, { run, cases }, inputRoot, { ignoreKnownFailure: known.length > 0 });
-  log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}; commit it with the fingerprint change.${known.length > 0 && reproduced.length === 0 ? ` The suite now passes: delete its knownFailure from ${label}.` : ""}`);
+  const next = known.length > 0 && reproduced.length === 0
+    ? `. The listed cases passed this round. One round does not establish improvement. Before verification, the evaluator must decide whether to delete its knownFailure from ${label}.`
+    : "; commit it with the fingerprint change.";
+  log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}${next}`);
   return { suite: suite.id, outcome };
 }
 

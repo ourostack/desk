@@ -69,7 +69,7 @@ The runner sets reasoning effort to `medium` for both the subject and judge, reg
 
 To reproduce a trial whose prompt or files can't be published, keep its suite in a folder outside the repository, under its own `evals/`, and pass that folder with `--input-root <directory>`. The plugins still come from this checkout, and the run writes no receipt. A case with `"verbatimPrompt": true` sends its prompt with nothing added. In a world, `home/` is laid over the subject's home folder, where each folder in `home/Projects/` becomes its own Git repository, and `desk-remove` lists desk paths, one per line, that are committed and then removed before the subject starts.
 
-The receipt's `run` records the harness command and version, the plugins loaded, the models, whether the judge was independent, and the case and check pass counts, beside the per-check evidence. A run with a failed check writes no receipt and exits non-zero. A suite with a `knownFailure` still runs: while only the named cases fail it exits zero, writes the receipt with those failures in it and keeps the annotation; once everything passes it writes the receipt and tells you to delete the annotation.
+The receipt's `run` records the harness command and version, the plugins loaded, the models, whether the judge was independent, and the case and check pass counts, beside the per-check evidence. An unlisted miss exits non-zero and writes no receipt. A suite with a `knownFailure` still runs: while only the named cases fail it exits zero, writes the receipt with those failures in it and keeps the annotation. If everything passes, the runner records that round. The evaluator decides whether to remove the annotation. Until then `verify` rejects the all-pass receipt.
 
 `--case <id[,id...]>` runs only those cases and never writes a receipt, and `--keep <directory>` saves each case's ordered replies, final response, tool requests, workspace evidence and verdicts there as JSON, so a case that passes only some runs can be read run by run. Each subject attempt also gets a sibling `<attempt>.raw/` directory (private modes on POSIX) holding the subject's buffered `stdout.jsonl`, `stderr.txt` and a `run.json` with the source head, dirty flag, runner and suite fingerprints (the suite's before `--case` filtering), runtime revision, models, timestamps, exit status and output hashes; the judged `<attempt>.json` shares its basename. Attempts that fail before judging (nonzero exit, timeout, no final response, a judge that never returned a verdict) keep their raw directory and have no `.json`. Each judge reply that could not be read is saved there as `unreadable-judge-reply-<n>.txt`. This is configured evidence, not delivered evidence: offline tests establish retention, fingerprints and error behavior, not native stdout event coverage, whether a rule reached the model, or any cure. Raw output can hold prompts, paths and tool data, so review it locally before sharing or committing it. `--harness <command>` replaces `copilot` with another command that accepts the same flags (a `.js`, `.cjs` or `.mjs` path runs under Node), which is how `scripts/test-skill-evals.cjs` tests the runner with a fake. `--base <ref>` changes the `--changed` comparison point from `origin/main`, then `main`.
 
@@ -82,6 +82,29 @@ Tool requests retain their complete arguments in the transcript and judge eviden
 In cases with a `timing` check, `[replies at request: 1; at completion: 2]` means the runner saw one nonempty reply by the request, including any text in that message, and two by the matching `tool.execution_complete` event. Only reply 3 onward can report that result. The runner marks `[completed before final reply]` only when a distinct nonempty reply followed the completion. A missing match reads `unobserved`. Completion alone says nothing about success; check the resulting state too.
 
 Add scenarios from observed regressions, not to inflate counts.
+
+## Comparing case results offline
+
+With `--keep`, the [runner](../scripts/skill-evals-run.cjs) prints an `OBSERVATION` line and saves its JSON in `round-<id>.jsonl` after the selected cases finish or stop. This happens before an unexpected failure can stop the suite. Each row records the models, effort, isolation, fingerprints and case counts. `results` keeps every selected case, whether it was listed in `knownFailure`, and each check's verdict. `checks: null` means no judgment. A missing row is not a pass. The private per-attempt files still hold the explanations.
+
+For a hosted run copy only the JSON from the runner's `OBSERVATION` lines. Keep `main` and change rows separate. Match the cases, checks, models, effort, runner, runtime and isolation before comparing. Check that each expected round appears once. Count one case across both sets of saved rounds without opening transcripts:
+
+```sh
+for arm in main change; do
+  jq -s --arg arm "$arm" --arg id 'one-off-slip-just-fixed' '
+    if any(.[]; .schema != "desk.skill-eval.observation/1" or .qualifies != false) then error("expected observations") else . end
+    | if length != (unique_by(.round) | length) then error("duplicate round") else . end
+    | group_by([.suite, .sourceFingerprint, .contractFingerprint, .subjectModel, .judgeModel, .reasoningEffort, .isolated, .filtered, .runnerFingerprint, .runtimeFingerprint])[]
+    | (.[0] | del(.results, .round, .counts)) + {arm: $arm, rounds: length,
+       outcomes: (map([.results[] | select(.id == $id)] | first
+         | if . == null then "notSelected" elif .checks == null then "unjudged"
+           elif (.checks | type != "object" or length == 0 or any(.[]; type != "boolean")) then error("invalid checks")
+           elif any(.checks[]; . == false) then "failed" else "passed" end)
+         | group_by(.) | map({key: .[0], value: length}) | from_entries)}' "$arm"/round-*.jsonl
+done
+```
+
+Count a case once per round, even if multiple checks failed. Keep a listed case's passing rounds alongside its misses. A single pass does not settle whether it improved. These observations never qualify a change or replace a receipt. The [verification rules](../scripts/skill-evals.cjs) still apply.
 
 ## Reading the collaboration results
 
