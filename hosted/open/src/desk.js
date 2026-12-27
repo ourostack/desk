@@ -541,8 +541,14 @@ export class Desk extends DurableObject {
     try {
       // A desk held in part asks GitHub for these, so it takes one lot.
       let step = STEP;
+      let few = 5;
       for (let room = part ? 0 : PORTION; next.length; next = room > 0 ? some() : []) for await (const [path, oid, body] of this.#bodies(next, true)) {
-        if (body === null && this.#maybe(oid)) continue;
+        // To learn of each of these it had to be asked again, so a few are enough at a time, and one that someone waits for is asked for only once.
+        if (body === null && this.#maybe(oid)) {
+          if (!one && (few -= 1) && !this.#hurry()) continue;
+          room = 0;
+          break;
+        }
         const [title, long] = body === null ? [nameOf(path), true] : [titleOf(body), body.length > LONGEST];
         this.ctx.storage.transactionSync(() => {
           this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here, or damaged. All that there is of it is in the desk's repository${this.#fact("github") ? "" : ", and in a copy downloaded from the account page"}.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
