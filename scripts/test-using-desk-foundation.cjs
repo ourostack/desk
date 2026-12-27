@@ -514,7 +514,7 @@ function main() {
 
   const stack = section(skill, "Own the stack");
   assert.ok(
-    stack.startsWith("Typo or tiny mismatch? Fix it. No new rule or check.\n\nLate or broken? **Fix the line**."),
+    stack.startsWith("Typo or tiny mismatch? Only fix it. No new process.\n\nLate or broken? **Fix the line**."),
     "give isolated corrections a stopping point before telling agents to change how work ships",
   );
   assertSectionPhrases(stack, "using-desk Own the stack", [

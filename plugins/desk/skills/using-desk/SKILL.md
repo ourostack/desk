@@ -41,7 +41,7 @@ Every factual claim, drafts included, carries an inline link to its primary sour
 
 ## Own the stack
 
-Typo or tiny mismatch? Fix it. No new rule or check.
+Typo or tiny mismatch? Only fix it. No new process.
 
 Late or broken? **Fix the line**. When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof. Stop harm by hand first; say so. Requested review, hunt or drain: skip all that and just do it, no go needed.
 
