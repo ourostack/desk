@@ -275,11 +275,12 @@ function carryAction(claims) {
   const kinds = new Set(claims.map(event => claimKind(event.carryOn)))
   return [
     "If the worker has the only copy, save and verify it elsewhere first. Confirm ownership. Do not start another writer. If ownership changed, link the saved work to the new owner, then release your claim.",
-    "If neither a person nor a rule requires approval, don't wait for it. Never override a hold or explicit stop. Never bypass a refusal from a tool, sandbox, host or permission check. Send its exact words privately to whoever can clear it. Record the reason, contact, channel and next UTC check.",
+    "If neither a person nor a rule requires approval, don't wait for it. Never override a hold or explicit stop. Never bypass a refusal from a tool, sandbox, host or permission check. Send its exact words privately to whoever can clear it.",
     kinds.has("plain") && "Check progress with the original worker. Review the saved work. Before giving up a claim, make the work available to the next owner.",
     kinds.has("ready") && "Verify each ready handoff and get an independent review now. Send any requested changes back to the same worker.",
-    kinds.has("accepted") && "For accepted work, if your brief omitted pushing or opening a pull request, check the recorded authority. If it covers that step, correct the brief privately with the same worker, citing the authority, its source and limits. Seek approval only for a named step it excludes.",
-    kinds.has("waiting") && "Recheck each wait. If still blocked, ask the person who can clear it directly, not a role. Write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
+    (kinds.has("accepted") || kinds.has("waiting")) && "If your brief omitted pushing or opening a pull request, check the recorded authority. If it covers that step, correct the brief privately with the same worker, citing the authority, its source and limits. Seek approval only for a named step it excludes.",
+    kinds.has("waiting") && "Recheck each wait. If still blocked, ask the person who can clear it directly, not a role.",
+    "If refused or still blocked, write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "Use the intended pull request if one exists. Record `Pull request: <URL>` on its own claim line instead of opening another.",
     "Otherwise, once review accepts the whole current change and nothing blocks it, you or your worker open one protected pull request this turn. Publish only a clean copy without private history. If evaluation is pending, say so, keep auto-merge off and do not merge before the result.",
   ].filter(Boolean).join(" ")

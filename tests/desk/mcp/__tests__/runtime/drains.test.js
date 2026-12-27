@@ -2329,7 +2329,7 @@ test("generic same-login updates cannot replace a named handoff, its age or its 
 const carrySteps = {
   plain: ["check the handoff", "Check progress with the original worker"],
   ready: ["review the handoff", "Verify each ready handoff and get an independent review"],
-  accepted: ["accepted, needs a pull request", "if your brief omitted pushing or opening a pull request"],
+  accepted: ["accepted, needs a pull request", "If your brief omitted pushing or opening a pull request"],
   waiting: ["blocked or waiting, with no time to look again", "Recheck each wait"],
 }
 for (const row of carryCases) test(`carry instructions: ${row[0]}`, async () => {
@@ -2345,15 +2345,18 @@ for (const row of carryCases) test(`carry instructions: ${row[0]}`, async () => 
   assert.ok(guidance.split(/\s+/u).length < 377, "shorter than the reviewed full guidance")
   for (const [i, { kind }] of items.entries()) assert.ok(message.includes(`#${i + 7} (${carrySteps[kind][0]};`))
   for (const [kind, [, action]] of Object.entries(carrySteps)) {
-    assert.equal(message.split(action).length - 1, items.some(item => item.kind === kind) ? 1 : 0, action)
+    const needed = items.some(item => item.kind === kind || (kind === "accepted" && item.kind === "waiting"))
+    assert.equal(guidance.split(action).length - 1, needed ? 1 : 0, action)
   }
   assert.match(guidance, /^If the worker has the only copy, save and verify it elsewhere first/u)
   assert.match(message, /Confirm ownership.*Do not start another writer.*link.*new owner.*release/u)
-  assert.match(message, /neither a person nor a rule.*approval.*never override a hold or explicit stop.*never bypass a refusal from a tool, sandbox, host or permission check.*exact words.*next UTC check/iu)
+  assert.match(guidance, /neither a person nor a rule.*approval.*never override a hold or explicit stop.*never bypass a refusal from a tool, sandbox, host or permission check.*exact words/iu)
+  assert.match(guidance, /If refused or still blocked, write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next/u)
+  assert.equal(guidance.match(/Look again by:/gu).length, 1)
   assert.match(message, /review accepts the whole current change.*nothing blocks it.*open one protected pull request this turn/iu)
   assert.match(message, /Pull request: <URL>.*clean copy without private history.*keep auto-merge off.*do not merge/u)
   if (items.some(item => item.kind === "waiting")) {
-    assert.match(message, /ask.*directly.*not a role.*Blocked:.*worker's reason.*who.*where.*Look again by: YYYY-MM-DDTHH:MMZ/iu)
+    assert.match(guidance, /Recheck each wait.*ask.*directly.*not a role/iu)
   }
 })
 
@@ -2385,6 +2388,15 @@ async function acceptedWorld(notes) {
   return w
 }
 const ACCEPTED = "Review accepted at 01:00 UTC."
+
+test("a wait for approval caused only by a narrow brief still gets private correction, not an accepted label", async () => {
+  const w = await acceptedWorld({ 7: claim(71, `${ACCEPTED}\nWaiting for approval: my brief doesn't cover pushing.`) })
+  const { message } = await w.wake(NOW + 24 * HOUR)
+  assert.match(message, /#7 \(blocked or waiting,/u)
+  assert.doesNotMatch(message, /accepted, needs a pull request/u)
+  assert.match(message, /If your brief omitted pushing or opening a pull request.*check the recorded authority.*covers.*correct.*privately.*same worker.*source and limits/u)
+  assert.match(message, /Seek approval only for a named step it excludes/u)
+})
 
 test("a carry wake tells the drain to correct its own narrow brief without overriding a real refusal", async () => {
   const brief = `${ACCEPTED}\nWorker: My brief doesn't cover pushing.`

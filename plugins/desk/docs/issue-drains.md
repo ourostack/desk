@@ -200,7 +200,7 @@ The next full poll checks all open issues. A wake puts your claims first, with t
 - **Accepted, with no pull request:** first with the next wake after it is new or edited.
 - **Blocked or waiting, with no valid `Look again by:` time:** first with the next wake a day after it is new or edited.
 
-The wake gives each next step once, even when several claims need it. Check work in progress with its writer, get ready work reviewed, correct a narrow brief for accepted work, and recheck waits. Apply each step only to the claims it fits. A refusal, hold or explicit stop still stands regardless of the label.
+The wake gives each next step once, even when several claims need it. Check work in progress with its writer, get ready work reviewed, and recheck waits. A wait can hide an accepted review, so check for a narrow brief on both accepted and waiting claims. A refusal, hold or explicit stop still stands regardless of the label. Record a time to look again for every refusal.
 
 1. Check the current issue, linked pull requests, [saved checkpoint and writer](../skills/session-resumption/SKILL.md#checkpoint-before-handoff). An older claim can have a separate status comment and no handoff line. Follow its evidence. Neither an idle worker nor a missing pull request proves the work finished or explains why it stopped.
 2. If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours. Several agents can share one GitHub login, so go by the names in the claims. Otherwise keep the same task and writer. Review the saved change.
