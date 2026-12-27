@@ -2336,7 +2336,8 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
-    "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
+    "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
+    "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result.",
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
@@ -2346,7 +2347,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
 
   const fresh = [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }]
   assert.equal(wakeMessage(DRAIN.repo, fresh), "New or changed issues in acme/widgets: #8 New (new issue). Drain them.")
-  assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /open the pull request|release owner/u)
+  assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /open the pull request|release owner|your brief/u)
 })
 
 // Each `wake` files a new issue, so the poll always has other news to deliver.
@@ -2371,6 +2372,22 @@ async function acceptedWorld(notes) {
   return w
 }
 const ACCEPTED = "Review accepted at 01:00 UTC."
+
+test("a carry wake tells the drain to correct its own narrow brief without overriding a real refusal", async () => {
+  const brief = `${ACCEPTED}\nWorker: My brief doesn't cover pushing.`
+  const w = await acceptedWorld({ 7: claim(71, brief) })
+  const accepted = await w.wake(NOW)
+  assert.match(accepted.message, /#7 \(accepted, needs a pull request;/u)
+  assert.match(accepted.message, /running worker says your brief omits pushing or opening a pull request, check the recorded authority/u)
+  assert.match(accepted.message, /If it covers that step, correct your brief privately with that worker: cite the authority, its source and limits/u)
+  assert.match(accepted.message, /Seek approval only for a step it doesn't cover, and name that step/u)
+
+  w.edit(7, `${brief}\nBlocked: The host also refused the push.`, 1)
+  const blocked = await w.wake(NOW + 24 * HOUR)
+  assert.match(blocked.message, /#7 \(blocked or waiting,/u)
+  assert.doesNotMatch(blocked.message, /accepted, needs/u)
+  assert.match(blocked.message, /Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check/u)
+})
 
 test("an accepted claim with no pull request is offered once, then after an edit or a day; other claims come with every wake", async () => {
   const w = await acceptedWorld({ 7: claim(71, ACCEPTED), 8: claim(81, "Working on it.") })

@@ -69,15 +69,6 @@ function treeLines(spawnGit, root, commit, paths, failure = {}) {
   return [...lines]
 }
 
-/** Whether HEAD advanced by one non-merge commit touching just this path, or null if Git could not say. */
-function singlePathAdvance(spawnGit, root, before, head, file) {
-  const parents = git(spawnGit, root, ["rev-list", "-1", "--parents", head])
-  if (!parents.ok || parents.cut) return null
-  if (parents.stdout.trim() !== `${head} ${before}`) return false
-  const changed = git(spawnGit, root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", before, head])
-  return changed.ok && !changed.cut ? changed.stdout === `${file}\0` : null
-}
-
 /**
  * Writes the tree `from` holds ("" for none) once `changes` are made: `[path, "<mode> <sha>"]`, or null to remove that file. Only the folders a
  * change is in are read and written, so one save costs the same on a desk of any size. Returns `{ tree }` ("" for a folder `inside` another with nothing left in it), or `{ failure }`.
@@ -345,4 +336,4 @@ function builtAgainst({ spawnGit, root, head, tree, paths, wanted, scope }) {
   return outside.length === 0 ? null : `outside the captured paths: ${outside.join(", ")}`
 }
 
-export { GIT_MAX_OUTPUT, git, treeLines, singlePathAdvance, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }
+export { GIT_MAX_OUTPUT, git, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }
