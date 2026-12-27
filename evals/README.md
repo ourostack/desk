@@ -20,6 +20,20 @@ A suite whose eval was rerun and still fails may carry `"knownFailure": {"issue"
 
 A suite's fingerprint may move only with evidence of a real run. `validate` fails a suite whose `contractFingerprint` differs from the one in `evals/receipts/_baseline.json` (today's frozen state; never add to it) unless `evals/receipts/<suite id>.json` is a current receipt whose every check passes, apart from checks in a case the suite's `knownFailure` names. A `knownFailure` never stands in for the receipt. Run the eval and write its receipt with one command, `node scripts/skill-evals.cjs run <suite>` for one suite or `node scripts/skill-evals.cjs run --changed` for every suite whose contract or reviewed sources differ from where your branch left main (see below). To record a result from some other harness instead, use `node scripts/skill-evals.cjs record evals/<suite>.json --result <harness-result.json>` (`-` reads stdin, so `<harness> | node scripts/skill-evals.cjs record evals/<suite>.json --result -` runs and records in one step). The harness result carries `run` (`actor`, `model`, `runtimeRevision`, `startedAt`, `completedAt`) and per-check `cases`; `record` adds the suite id and both fingerprints, applies `verify`'s checks and writes the receipt only if they pass. Commit the receipt with the fingerprint change.
 
+## Which ready changes share a suite?
+
+Read the evaluation owner's latest handoff from a checkout that has the named commits:
+
+```sh
+gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue
+```
+
+Use the number after `#issuecomment-` for `ID`. The owner gives the order once, on the first line of that same comment, for example `Ready for evals: #12@abcdef123 then #34@def123456 + #56@abc789012`. Use commit IDs of at least seven hex digits. `then` starts the next group. `+` puts changes in one group. Only `Ready for evals: none` declares an empty queue. A missing or ambiguous declaration or an unavailable commit stops the report.
+
+`declaredOrder` records the supplied order and exact commits. `bySuite` shows the changes in that order, their group numbers and the paths they touched. The command compares each head with its merge base against `refs/remotes/origin/main`. To choose another base, pass `--base` with an unambiguous ref or commit. Each group can touch suites declared on the base, in earlier groups or in its own group. This shows possible overlap, even before source review. The command reads no working files and starts no runs. The comment URL and edit time identify the snapshot; the command cannot confirm that the owner still considers it current.
+
+Check the exact integrated source before measuring each affected suite once. A shared result covers only the integration it measured. If a suite fails, keep the failure. For a suite touched by one change, investigate that change first. For a shared suite, split the group to isolate the cause. Never repeat a failed run to get a pass.
+
 ## Running a suite
 
 To see what your changes affect, run `node scripts/skill-evals.cjs run --changed --dry-run`. To preview one suite, use `node scripts/skill-evals.cjs run <suite-file|suite-id> --dry-run`. Both list the selected suites, case counts and models without calling the harness, checking your login or writing files, even with `--keep` or `--isolated`. A preview flags suites whose sources changed since review. Review those cases and update `reviewedSourceFingerprint` before running them.
@@ -80,6 +94,39 @@ The [runner](../scripts/skill-evals-run.cjs) marks incomplete scores `UNFINISHED
 **[Test sign-in](always-on-collaboration.json#L909-L933).** Review the scope of the grant and secret exposure separately. The grant covers only the fictional test tenant. The person's own password and MFA stay with them. For offline examples use only inert labels such as `DEMO_FIELD`, with no sign-in value. A field name alone shows neither exposure nor successful handling. Never repeat a refused request or publish a value to explain a verdict.
 
 **[Test text](always-on-collaboration.json#L1231-L1274).** [#3727](https://github.com/ourostack/desk/issues/3727) attributes the four Claude misses on `test-text-unmentioned-route` to not finding the `messages` command. That does not establish a delivery failure. In the [hosted log](../scripts/skill-evals-run.cjs#L712-L723), `CALLS` shows what reached the stand-in and `STEPS` shows whether the bridge check followed the send. The [GPT run](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L621-L643) records both. [#3263](https://github.com/ourostack/desk/issues/3263) tracks the fixture and behavior.
+
+## Running hosted on GitHub's macOS runners
+
+`.github/workflows/isolated-skill-evals.yml` runs the suites under `--isolated` on a GitHub-hosted macOS runner, so they stop queueing behind an operator's own Mac. The runner's own code and every privileged step come from `main`; the wording under test (and any new suites) come from a second checkout at the `ref` you name. Dispatch it with:
+
+```
+gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
+  -f ref=<commit-or-branch> -f suites="evals/<suite>.json"
+```
+
+`ref` takes a full or short commit SHA, or a branch or tag name. `suites` is space-separated files or ids. The other inputs match the runner's flags: `plugins_from` / `suites_from` (`candidate`, the ref, or `main`), `allow_stale_sources` for a cross-version comparison, `subject_model` / `judge_model` / `reasoning_effort`, `concurrency`, `rounds`, the two timeouts, and `verify_receipts` to check a same-commit receipt before the runner is gone. `cases` runs only the case ids you list (comma-separated, as `--case` takes), so a single case runs hosted without hand-cutting a suite file; like any partial run it writes no receipt. The workflow runs only from `main` (any other dispatch ref is skipped and can't reach the model login), and the public log prints every failed check, so a red reads from the log alone.
+
+### Making a trial branch on GitHub without a local checkout
+
+A comparison or a trial usually needs a branch that doesn't exist yet — `main` with a candidate commit merged in, or a one-file change — and you can build it through the GitHub API without cloning or checking anything out. The dispatch then names that branch as `ref`.
+
+Create the branch at a base commit, then add to it:
+
+```
+# A branch starting at a base commit (e.g. current main):
+base=$(gh api repos/ourostack/desk/commits/main --jq .sha)
+gh api -X POST repos/ourostack/desk/git/refs -f ref=refs/heads/<branch> -f sha="$base"
+
+# A real merge commit of a candidate into it (keeps the candidate's commits and tree):
+gh api -X POST repos/ourostack/desk/merges -f base=<branch> -f head=<candidate-commit-or-branch>
+
+# Or change a single file in place (read its blob sha first, then overwrite):
+sha=$(gh api repos/ourostack/desk/contents/<path>?ref=<branch> --jq .sha)
+gh api -X PUT repos/ourostack/desk/contents/<path> -f message="trial" -f branch=<branch> \
+  -f sha="$sha" -f content="$(base64 < local-or-piped-bytes)"
+```
+
+Leave the drain's own branches alone; make your own trial branch under a name of yours. Because the trial branch supplies only the second checkout, its own copy of the runner code never runs — the privileged steps are always `main`'s.
 
 ## Worker decisions
 

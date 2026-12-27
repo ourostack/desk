@@ -19,7 +19,7 @@ import { settledLinks } from "./settled-links.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer } from "./task-archive-due.js"
-import { committedArchiveBlock } from "./committed-card.js"
+import { committedReaders } from "./committed-card.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { logSummary } from "./task-log.js"
 import { otherDeskHoldingCard } from "../util/desk-owner.js"
@@ -139,10 +139,15 @@ export async function shelvedLessons({ deskRoot, person, task }) {
 const BEFORE_HANDOVER =
   "The next step is an earlier note, not a check of the work. Before you send the person word that it's ready, log (task_update) each thing they asked for, in their own words (later ones replace earlier; \"Done means\" may have dropped some), beside what they will really get. Where the two differ, fix it, or tell them plainly in that message that it isn't what they asked for yet."
 
-/** The reminder that goes beside a card's next step wherever a tool returns one, or nothing when no handover is ahead. */
+// evals/ordinary-findings.json measures this line; run it before changing the words.
+const STILL_WAITING =
+  "This card mentions a wait, a hold or something switched off. Before you follow it or leave it, read the `preflight-actions` skill: it says who can stop work, who owns a finding and what to switch back on."
+const WAITS = /\b(?:hold|wait(?:s|ing)?|awaiting|blocked on|(?:switched|turned)\b.{0,60}\boff|stays? off|paused|disabled)\b/iu
+
+/** The reminders that go beside a card's next step wherever a tool returns one, or nothing when no handover is ahead. */
 export function beforeHandover({ found, card }) {
   const ahead = nextStepOf(card.content) !== null && !found.archived && card.data.status !== "cancelled"
-  return ahead ? { before_handover: BEFORE_HANDOVER } : {}
+  return ahead ? { ...(WAITS.test(card.content) ? { still_waiting: STILL_WAITING } : {}), before_handover: BEFORE_HANDOVER } : {}
 }
 
 /**
@@ -150,7 +155,7 @@ export function beforeHandover({ found, card }) {
  *
  * Input: { track, slug } or { clear: true }
  *
- * Returns: { status: "focused", track, slug, task_status, title, recent_progress: [string], next_step: string | null, before_handover?: string, archived?: true,
+ * Returns: { status: "focused", track, slug, task_status, title, recent_progress: [string], next_step: string | null, still_waiting?: string, before_handover?: string, archived?: true,
  * shelved_lessons?: { path, lessons: [string], not_shown } } or { status: "cleared" }. `shelved_lessons` carries the
  * person's shelved lessons (see `shelvedLessons`) when they have any, those closest to this task first. `title` is the card's title (null when it has none), which names the session's Orca tab (runtime/orca-session-title.js). A card found only under `_archive/` is still focused (a session may be wrapping up or
  * reopening finished work) and the answer says `archived: true`. `log` names the task's `log.md` with its entry count and newest entry when it has one. `recent_progress` is the last PROGRESS_ENTRIES entries
@@ -226,7 +231,7 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
   const proposal = makeSessionLabelProposal({ task: { track: targetTrack, slug: targetSlug }, displayLabel })
   if (proposal.code !== "missing_safe_label") result.session_label = proposal
   Object.assign(result, archiveDueAnswer({ track: targetTrack, slug: targetSlug, data: card.data, archived: found.archived,
-    committedBlock: () => committedArchiveBlock(found.file) }))
+    committedReaders: () => committedReaders(found.file) }))
   return result
 }
 

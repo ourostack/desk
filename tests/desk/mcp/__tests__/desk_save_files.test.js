@@ -34,6 +34,13 @@ const lastCommitFiles = (root) => git(root, ["show", "--name-only", "--format=",
 const committedContent = (root, rel) => git(root, ["show", `HEAD:${rel}`])
 const GOOD = { path: "track/task/notes/good.md", content: "Good.\n" }
 
+test("desk_save writes `files` outside Git without claiming a commit or scheduling a push", async () => {
+  const root = await mkTempDeskRoot()
+  const result = await save(root, { files: [GOOD], message: "save notes" }, { schedulePush: () => assert.fail("no push outside Git") })
+  assert.deepEqual(await fs.readFile(path.join(root, GOOD.path)), Buffer.from(GOOD.content))
+  assert.deepEqual(result, { status: "nothing_to_commit" })
+})
+
 test("desk_save writes and commits a new file from `files` with its exact content", async () => {
   const root = await gitDesk()
   const content = "# Notes\n\nLine with unicode: café ✓\n"
@@ -118,7 +125,7 @@ async function assertRefused(root, bad, { input = {}, extra = {}, names = bad.pa
   assert.equal(git(root, ["rev-parse", "HEAD"]).trim(), head)
 }
 
-for (const bad of ["../x.md", "/abs.md", ".git/hooks/post-commit", ".GIT/config", "sub/.git/config", ".state/x", ".github/workflows/x.yml", ".GitHub/Workflows/x.yml", "track/task/task.md", "track/task/TASK.md", "a/./../../x.md", "a\\..\\..\\x.md", "bad\0name.md", "", "*.md", "notes?.md", "a[b].md", ":(top)x.md"]) {
+for (const bad of ["../x.md", "/abs.md", ".git/hooks/post-commit", ".GIT/config", "sub/.git/config", ".state/x", ".github/workflows/x.yml", ".GitHub/Workflows/x.yml", "a/./../../x.md", "a\\..\\..\\x.md", "bad\0name.md", "", "*.md", "notes?.md", "a[b].md", ":(top)x.md"]) {
   test(`desk_save refuses \`files\` path ${JSON.stringify(bad)} and writes nothing`, async () => {
     const root = await gitDesk()
     await assertRefused(root, { path: bad, content: "x" }, { names: bad.includes("\0") || bad === "" ? null : bad })
@@ -163,11 +170,13 @@ test("desk_save refuses a `files` path through a symlink inside the desk that le
   assert.equal(await exists(path.join(root, ".git/hooks/post-commit")), false)
 })
 
-test("desk_save refuses a `files` path through a symlink that leads to a live task card", async () => {
+test("desk_save refuses a `files` path through a symlink that leads to a task card nobody has committed", async () => {
   const root = await gitDesk()
   await fs.mkdir(path.join(root, "track/task"), { recursive: true })
+  await fs.writeFile(path.join(root, "track/task/task.md"), "Another session's words\n")
   await fs.symlink("track/task", path.join(root, "alias"))
   await assertRefused(root, { path: "alias/task.md", content: "---\nstatus: done\n---\n" })
+  assert.equal(await fs.readFile(path.join(root, "track/task/task.md"), "utf8"), "Another session's words\n")
 })
 
 test("desk_save refuses a `files` target that is an existing symlink", async () => {
@@ -208,9 +217,10 @@ test("desk_save refuses malformed `files` entries", async () => {
   assert.equal(await exists(path.join(root, "a.md")), false)
 })
 
-test("the desk_save schema declares `files` and requires only `message`", () => {
+test("the desk_save schema declares `desk` and `files` and requires only `message`", () => {
   const schema = TOOL_INPUT_SCHEMAS.desk_save
   assert.deepEqual(schema.required, ["message"])
+  assert.equal(schema.properties.desk?.type, "string")
   assert.equal(schema.properties.files.type, "array")
   assert.deepEqual(schema.properties.files.items.required, ["path", "content"])
 })

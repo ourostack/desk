@@ -20,11 +20,15 @@
 import * as path from "node:path"
 import { existsSync, mkdirSync, writeFileSync, statSync, lstatSync, realpathSync, readFileSync, readlinkSync, constants as fsConstants, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
-import { personPrefix, isPathContained, resolveWriteTarget } from "../util/paths.js"
+import { canonicalPath, personPrefix, isPathContained, resolveWriteTarget } from "../util/paths.js"
 import { otherDeskOwning, otherDeskContaining } from "../util/desk-owner.js"
+import { readMachineDesks } from "../desk/machine-desks.js"
 import { isLiveCardPath } from "../desk/card-commit-guard.js"
 import { commitHashAnswer, headSha } from "./task.js"
+import { readCommittedCard } from "./committed-card.js"
+import { parseMarkdownText } from "../util/fm.js"
 import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, indexEntries, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
+import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
@@ -36,11 +40,11 @@ import { handoffReference, isHandoffPath } from "../desk/handoff-reference.js"
 import { readableFile, readablePath } from "../indexer/discover.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
-// Every field desk_save reads off `input`, kept next to the handler so a
+// `desk` is resolved by callTool. Keep the fields next to the handler so a
 // field added to its reads is a field added here in the same diff.
 // __tests__/tool_schema_parity.test.js checks this against the tool's
 // declared schema in tool-schemas.js.
-export const DESK_SAVE_FIELDS = ["paths", "files", "message", "tidy", "content_home", "expected_hash", "expected_mtime"]
+export const DESK_SAVE_FIELDS = ["desk", "paths", "files", "message", "tidy", "content_home", "expected_hash", "expected_mtime"]
 
 const TIDY_TRAILER = "Desk-Tidy: true"
 
@@ -104,7 +108,6 @@ function pathRefusal(relativePath) {
   if (parts.includes(".git")) return "it is inside a .git folder"
   if (parts[0] === ".state") return "it is inside .state/, which Desk keeps for itself"
   if (parts[0] === ".github" && parts[1] === "workflows") return "it is a GitHub Actions workflow, which the desk's push credentials cannot push"
-  if (isLiveCardPath(relativePath)) return "it is a task card; write it with task_update, task_create or task_archive"
   return null
 }
 
@@ -120,7 +123,7 @@ function inspectTarget(absolute) {
 
 // Every `files` entry, checked before any is written. Returns each entry's absolute target. Containment and symbolic links
 // are resolveWriteTarget's job (the one confined-write helper the other write tools use); the checks here are the ones it lacks.
-async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel) {
+async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel, spawnGit) {
   const realRoot = realpathSync.native(deskRoot)
   const sharedRoot = path.resolve(deskRoot, "_shared")
   const seen = new Set()
@@ -147,33 +150,43 @@ async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel) {
     const { resolved, existing } = inspectTarget(absolute)
     if (existing?.isSymbolicLink()) throw refuse("the file there is a symbolic link", { code: "desk_save_target_symlink" })
     if (existing !== undefined && !existing.isFile()) throw refuse("what is there is not a file", { code: "desk_save_target_not_file" })
-    const leads = pathRefusal(path.relative(realRoot, resolved).split(path.sep).join("/"))
+    const real = path.relative(realRoot, resolved).split(path.sep).join("/")
+    const leads = pathRefusal(real)
     if (leads !== null) throw refuse(`it leads through a symbolic link to a path where ${leads}`, { code: "desk_save_path_via_symlink" })
     if (shared && !isPathContained(path.join(realRoot, "_shared"), resolved)) throw Object.assign(new Error(`desk_save: Pass the real path of ${relativePath}: a symbolic link takes it out of _shared/, so nothing was written`), { code: "desk_save_path_via_symlink" })
-    if (shared) await checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known: [expected_hash, expected_mtime, topLevel.expected_hash, topLevel.expected_mtime].some((value) => value !== undefined) })
-    checked.push({ absolute, content, relativePath, created: existing === undefined, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })
+    const known = [expected_hash, expected_mtime, topLevel.expected_hash, topLevel.expected_mtime].some((value) => value !== undefined)
+    const hidden = shared && await checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known })
+    // Many sessions write one card, so its uncommitted text may be another session's only copy.
+    if (!shared && isLiveCardPath(real) && existing !== undefined && !known && readFileSync(resolved, "utf8") !== content &&
+      (hasUnstagedWork(deskRoot, [real], spawnGit) || stagedChanges(deskRoot, [real], spawnGit)?.length !== 0)) {
+      throw Object.assign(new Error(`desk_save: Read the card with desk_search {"path":${JSON.stringify(relativePath)}}, keep its uncommitted changes, and pass its \`hash\` as that entry's \`expected_hash\`: ${relativePath} holds changes nobody has committed, so nothing was written`), { code: "desk_save_card_uncommitted" })
+    }
+    checked.push({ absolute, content, relativePath, hidden, created: existing === undefined, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })
   }
   return checked
 }
 
-// Everyone in a Crew edits `_shared/`, and `content` replaces the whole file: it must be one others can read back, and one this agent has read.
+// Everyone in a Crew edits `_shared/`, and `content` replaces the whole file, so it must be one this agent has read. Returns whether search will skip the file because of its name.
 async function checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known }) {
   const rel = path.relative(deskRoot, absolute).split(path.sep).join("/")
-  if (!(await (existing === undefined ? readablePath : readableFile)(deskRoot, rel, { person }))) {
-    throw Object.assign(new Error(`desk_save: Give ${relativePath} a name ending in .md, without words such as "secret" or "private", and spell an existing file as desk_search lists it: desk_search skips any other name, which would hide this file from everyone, so nothing was written`), { code: "desk_save_shared_file_unreadable" })
+  const hidden = !(await readablePath(deskRoot, rel, { person }))
+  if (existing !== undefined && !hidden && !(await readableFile(deskRoot, rel, { person }))) {
+    throw Object.assign(new Error(`desk_save: Pass the path as desk_search lists it, not ${relativePath}: the file there goes by another spelling or is linked from elsewhere, so nothing was written`), { code: "desk_save_shared_file_unreadable" })
   }
-  if (existing !== undefined && !known && readFileSync(resolved, "utf8") !== content) throw unreadShared(relativePath)
+  if (existing !== undefined && !known && readFileSync(resolved, "utf8") !== content) throw unreadShared(relativePath, hidden)
+  return hidden
 }
 
-const unreadShared = (relativePath) => Object.assign(new Error(`desk_save: Read the file with desk_search {"path":${JSON.stringify(relativePath)}}, keep what others wrote, and pass its \`hash\` as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })
+const unreadShared = (relativePath, hidden) => Object.assign(new Error(`desk_save: Read the file ${hidden ? "in the repository, since desk_search skips its name" : `with desk_search {"path":${JSON.stringify(relativePath)}}`}, keep what others wrote, and pass its ${hidden ? "SHA-256" : "\`hash\`"} as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })
 
 // O_NOFOLLOW: a symbolic link put at the target after the check fails the open instead of being written through.
-async function writeFiles(checked) {
+async function writeFiles(checked, deskRoot, search) {
+  for (const { absolute } of checked) beforeWrite(absolute, { rewrite: true })
   // Another person's save may have landed since the check. This look and the writes below are one step for this process, with nothing awaited between.
-  for (const { absolute, before, relativePath } of checked) {
+  for (const { absolute, before, relativePath, hidden } of checked) {
     if (before === undefined) continue
     const now = existsSync(absolute) ? readFileSync(absolute) : null
-    if (before === null ? now !== null : now === null || !before.equals(now)) throw unreadShared(relativePath)
+    if (before === null ? now !== null : now === null || !before.equals(now)) throw unreadShared(relativePath, hidden)
   }
   for (const { absolute, content } of checked.filter((each) => each.before !== undefined)) {
     mkdirSync(path.dirname(absolute), { recursive: true })
@@ -188,6 +201,7 @@ async function writeFiles(checked) {
       await handle.close()
     }
   }
+  for (const { absolute } of checked) search?.noteChange(path.relative(deskRoot, absolute))
 }
 
 /**
@@ -202,9 +216,8 @@ async function writeFiles(checked) {
  *   }
  *
  * `tidy: true` commits housekeeping that moved task cards. `paths` are the old and new path of every move, plus any file the tidy fixed or recorded
- * (`_meta/organization.json`). Moves and renames are already staged by task_update, track_update or `git mv`; files that are not task cards and hold
- * unstaged changes are staged here. A task card is never staged here, and it is accepted only as a staged pure rename (`R100`) or deletion, so a
- * card edit cannot ride through. The commit is limited to `paths`, so other staged work stays staged, and the message ends with the
+ * (`_meta/organization.json`). Moves and renames are already staged by task_update, track_update or `git mv`; files that hold
+ * unstaged changes are staged here. A task card that was edited, not only moved, is committed too, and `card_note` names it. The commit is limited to `paths`, so other staged work stays staged, and the message ends with the
  * `Desk-Tidy: true` trailer (added when missing) so reports count it as housekeeping. The same call commits the undo of a tidy after
  * `git revert --no-commit` once a revert that applied cleanly is ended with `git revert --quit`; while the revert is still in progress, or a listed
  * path is in conflict, it holds and commits nothing (#632).
@@ -213,7 +226,7 @@ async function writeFiles(checked) {
  * write prefix — a crew participant can commit only their own paths.
  *
  * `files` (refused with `tidy: true`) are written before staging and join `paths` in the commit. Each path must be
- * relative, with no `..`, `.git`, a leading `.state/` or `.github/workflows/` (any case), no live task card, no Git
+ * relative, with no `..`, `.git`, a leading `.state/` or `.github/workflows/` (any case), no Git
  * pathspec pattern characters, content of at most 1 MiB, no symbolic link at the target, and must lead, through the
  * real path of its deepest existing folder, inside the desk and the write prefix. Any failure refuses the whole call
  * before a byte is written.
@@ -229,6 +242,8 @@ async function writeFiles(checked) {
  * to commit" as a Git-level failure from the benign case above. On a
  * non-Git desk, or when the desk root isn't a Git repository, there is
  * nothing desk_save can do, so it reports `nothing_to_commit` too.
+ *
+ * A task card saved here is committed as it is written, and `card_note` names it and says when it is done without evidence.
  *
  * Returns: { status: "committed" | "nothing_to_commit" | "commit_failed" | "commit_unknown", commit?, desk_commit?, desk_pushed?, desk_note? }: a commit made here reports
  * its short sha as `desk_commit` (left out when Git cannot say). `desk_push` distinguishes pending, deferred, blocked and local saves.
@@ -268,16 +283,36 @@ function misdirectedPath(deskRoot, relativePath) {
     ? otherDeskOwning(deskRoot, path.relative(deskRoot, absolute))
     : otherDeskContaining(deskRoot, absolute)
   if (owner === null) return
-  const inOwner = path.isAbsolute(relativePath) ? path.relative(owner.root, absolute) : relativePath
+  const inOwner = isPathContained(owner.root, absolute) ? path.relative(owner.root, absolute) : relativePath
   const code = "desk_save_path_belongs_to_another_desk"
   throw Object.assign(new Error(deskFailure({
     code,
     thing: "desk_save: path",
-    probably: `${relativePath} belongs to the ${owner.name} desk at ${owner.root}, not the ${path.resolve(deskRoot)} desk this session is bound to; nothing was written or committed`,
-    look: `call desk_status to see which desk this session is bound to and why`,
-    keepWorking: `save paths that live in the bound desk, and commit ${inOwner} in ${owner.root} with Git`,
-    fix: `start the session from a repository that desk owns, or pass --root ${owner.root}, then save ${inOwner} again`,
+    probably: `${relativePath} belongs to the ${owner.name} desk at ${owner.root}, not the selected desk at ${path.resolve(deskRoot)}; nothing was written or committed`,
+    look: "check `machine_desks` in desk_status",
+    keepWorking: "save paths in the selected desk separately",
+    fix: `if the other desk is registered on this machine, call desk_save with \`desk\` set to ${JSON.stringify(owner.root)} and the relative path ${inOwner}; otherwise start a session with --root ${owner.root} and save ${inOwner} there`,
   })), { code, owner_desk: owner.root })
+}
+
+// A registered desk can itself contain another desk. A directory save must not sweep it into the parent's commit.
+function checkNestedDesks(deskRoot, env, paths) {
+  const root = canonicalPath(deskRoot)
+  const nested = readMachineDesks({ homeDir: env.HOME, env, machineOnly: true })
+    .map(desk => canonicalPath(desk.path))
+    .filter(folder => path.relative(root, folder) !== "" && isPathContained(root, folder))
+  if (!nested.length) return
+  const overlaps = target => nested.some(folder => isPathContained(folder, target) || isPathContained(target, folder))
+  for (const relativePath of paths) {
+    // Git patterns can reach any descendant of their fixed directory prefix.
+    const pattern = relativePath.search(PATHSPEC_SPECIAL)
+    const prefix = pattern < 0 ? relativePath : relativePath.slice(0, relativePath.lastIndexOf("/", pattern) + 1)
+    const absolute = path.resolve(root, prefix)
+    const resolved = existsSync(absolute) ? realpathSync.native(absolute) : inspectTarget(absolute).resolved
+    if (overlaps(absolute) || overlaps(resolved)) {
+      throw Object.assign(new Error(`desk_save: Give exact paths outside nested desks or select the nested desk with \`desk\`: ${relativePath} could include another registered desk. Nothing was saved.`), { code: "desk_save_nested_desk" })
+    }
+  }
 }
 
 async function saveDesk({ deskRoot, input, person = null, search = null, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
@@ -285,7 +320,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (values.paths === undefined && values.files === undefined) {
     throw Object.assign(new Error("desk_save: pass `paths` (a non-empty array of path strings), `files`, or both"), { code: "desk_save_pass_paths_a_non_empty" })
   }
-  const paths = values.paths === undefined ? [] : pathsInput(values.paths)
+  const paths = values.paths === undefined ? [] : [...pathsInput(values.paths)]
   const files = values.files === undefined ? [] : filesInput(values.files)
   const { message } = values
   if (!message || typeof message !== "string") {
@@ -297,21 +332,18 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     throw Object.assign(new Error("desk_save: Pass only `paths` with tidy: true: `files` cannot be combined with tidy: true; a tidy commits moves already staged, so pass only `paths`"), { code: "desk_save_true_files_cannot_be_combined" })
   }
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
-  for (const relativePath of [...paths, ...files.map((file) => file.path)]) misdirectedPath(deskRoot, relativePath)
+  const targets = [...new Set([...paths, ...files.map((file) => file.path)])]
+  for (const relativePath of targets) misdirectedPath(deskRoot, relativePath)
   for (const relativePath of paths) {
     const absolute = path.resolve(deskRoot, relativePath)
     if (!isPathContained(effectiveRoot, absolute)) {
       throw Object.assign(new Error(`desk_save: Pass only paths inside the write prefix: \`paths\` includes a path outside the resolved write prefix: ${relativePath}`), { code: "desk_save_paths_includes_a_path_outside" })
     }
-    // Desk's commit path is the one the desk's pre-commit hook trusts, so a card must not be able to ride through it.
-    if (!tidy && isLiveCardPath(path.relative(deskRoot, absolute).split(path.sep).join("/"))) {
-      throw Object.assign(new Error(`desk_save: remove ${relativePath} from \`paths\` and write the task card with task_update, task_create or task_archive, which commit it; to commit a tidy that moved cards, pass tidy: true`), { code: "desk_save_true" })
-    }
   }
-  const checked = files.length > 0 ? await checkFiles(deskRoot, person, effectiveRoot, files, values) : []
+  const checked = files.length > 0 ? await checkFiles(deskRoot, person, effectiveRoot, files, values, spawnGit) : []
   const expectedRevision = parseExpectedRevision({ tool: "desk_save", expectedHash: values.expected_hash, expectedMtime: values.expected_mtime })
+  checkNestedDesks(deskRoot, env, targets)
   if (expectedRevision.hash !== undefined || expectedRevision.mtime_ms !== undefined) {
-    const targets = [...new Set([...paths, ...files.map((file) => file.path)])]
     if (targets.length !== 1) {
       throw Object.assign(new Error("desk_save: Pass top-level `expected_hash` or `expected_mtime` with a single target path, or set them per entry in `files`: multiple paths cannot share one expected revision, so nothing was written or committed."), { code: "desk_save_expected_revision_single_path" })
     }
@@ -363,17 +395,12 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     },
   })
   for (const { absolute } of checked) assertCleanContentTarget(deskRoot, path.relative(deskRoot, absolute), contentAdmission, "desk_save")
-  if (files.length > 0) {
-    await writeFiles(checked)
-    for (const { absolute } of checked) search?.noteChange(path.relative(deskRoot, absolute))
-    paths.push(...files.map((file) => file.path).filter((p) => !paths.includes(p)))
-  }
+  paths.push(...files.map((file) => file.path).filter((p) => !paths.includes(p)))
 
   if (!isGitRepository(deskRoot, spawnGit)) {
+    if (checked.length) await writeFiles(checked, deskRoot, search)
     return { status: "nothing_to_commit" }
   }
-  // Hosted Desk's clone leaves evidence files out, and Git there passes over one that comes back (hosted/src/clone.js) until told. Git refuses a file it does not hold yet, which needs no telling.
-  if (isHosted(env)) for (const file of checked.filter((each) => each.created)) spawnGit("git", ["-C", deskRoot, "update-index", "--no-skip-worktree", "--", file.relativePath], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
 
   if (tidy) {
     const result = commitTidy({ deskRoot, paths, message, spawnGit })
@@ -382,11 +409,11 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     return result
   }
 
-  // Directory or pattern paths must not sweep a live task card through Desk's trusted commit path (#2680).
-  const coveredCard = findCoveredLiveCard(deskRoot, paths, spawnGit)
-  if (coveredCard !== null) {
-    throw Object.assign(new Error(`desk_save: Pass only non-card file paths in \`paths\` (remove ${coveredCard} from this save) and write the task card with task_update, task_create or task_archive, which commit it; to commit a tidy that moved cards, pass tidy: true`), { code: "desk_save_live_card_under_path" })
-  }
+  assertNoCardConflict(deskRoot, paths, spawnGit)
+
+  if (checked.length) await writeFiles(checked, deskRoot, search)
+  // Hosted Desk's clone leaves evidence files out, and Git there passes over one that comes back (hosted/src/clone.js) until told. Git refuses a file it does not hold yet, which needs no telling.
+  if (isHosted(env)) for (const file of checked.filter((each) => each.created)) spawnGit("git", ["-C", deskRoot, "update-index", "--no-skip-worktree", "--", file.relativePath], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
 
   // No unstaged change, no untracked file and no staged change at any of these paths means there is nothing here to commit:
   // most often a path that was never actually written. Checking this before staging means a caller's typo never becomes an
@@ -429,7 +456,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const { unchanged, unsaved } = classifyPaths(deskRoot, paths, new Set(changed), spawnGit)
   const unknown = unclassified(deskRoot, paths, message, unsaved)
   if (unknown !== null) return unknown
-  const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true })
+  const changes = stagedChanges(deskRoot, changed, spawnGit)
+  if (changes === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, "git could not list the staged changes") }
+  const cards = savedCards(deskRoot, changes, spawnGit)
+  const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, keepNewer: changes.flatMap((change) => change.paths).filter(isLiveCardPath) })
   if (!committed.ok) {
     return commitNotMade(commitFailure({ root: deskRoot, paths: listed, message, committed }))
   }
@@ -438,6 +468,9 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? "HEAD")
   const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE, published,
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
+  Object.assign(answer, cards)
+  const skipped = checked.filter((each) => each.hidden).map((each) => each.relativePath)
+  if (skipped.length > 0) answer.name_note = `Rename ${skipped.join(", ")} if others in this Crew should find it: desk_search skips the name. It finds names that end in .md and don't hold a word such as "secret" or "private".`
   if (unchanged.length > 0) answer.unchanged_paths = unchanged
   if (unsaved.length > 0) {
     answer.partial = true
@@ -448,6 +481,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     answer.checkout = committed.checkout
     answer.checkout_note = committed.checkout_note
   }
+  if (committed.merge_note !== undefined) answer.merge_note = committed.merge_note
   if (contentAdmission !== null) answer.content_admission = contentAdmission
   return deskCommit === null ? answer : {
     ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }),
@@ -457,27 +491,36 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
 
 const UNSAVED_NOTE = "This save did not commit the paths in unsaved_paths: this checkout's Git does not track them (ignored, or not in Git), so Desk cannot show them on the remote either; verify any you need there. Screenshots and recordings in an evidence/ folder stay out of Git on purpose: link them from the card. To protect anything else, save a copy under a name no ignore rule covers (a .txt suffix, say), or ask the owner to change the ignore rule."
 
-// A directory or glob entry in `paths` can cover a live task card whose edit would otherwise ride through `desk_save`
-// via Desk's trusted commit path; check unstaged, untracked, and staged changes under such entries before staging anything.
-function findCoveredLiveCard(deskRoot, paths, spawnGit) {
-  const wide = paths.filter((p) => PATHSPEC_SPECIAL.test(p) || lstatSync(path.resolve(deskRoot, p), { throwIfNoEntry: false })?.isDirectory() === true)
-  if (wide.length === 0) return null
-  for (const args of [
-    ["diff", "--name-only", "-z", "--", ...wide],
-    ["ls-files", "--others", "--exclude-standard", "-z", "--", ...wide],
-  ]) {
-    const result = spawnGit("git", ["-C", deskRoot, ...args], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
-    if (result.status !== 0) continue
-    const card = String(result.stdout).split("\0").find((name) => name !== "" && isLiveCardPath(name))
-    if (card !== undefined) return card
+// What the answer says beside a save that changes live task cards: which ones, and which of them now say done without evidence.
+// Called with what is staged, before the commit, so a card HEAD already holds as done without evidence isn't named again.
+function savedCards(deskRoot, changes, spawnGit) {
+  const cards = changes.filter((change) => change.status !== "D" && change.status !== "R100").map((change) => change.paths.at(-1)).filter(isLiveCardPath)
+  if (cards.length === 0) return {}
+  const unproven = (data) => data?.status === "done" && !data.evidence
+  const unread = []
+  const bare = []
+  for (const card of cards) {
+    try {
+      const file = path.join(deskRoot, card)
+      if (unproven(parseMarkdownText(readFileSync(file, "utf8"), file).data) && !unproven(readCommittedCard(file, spawnGit).data)) bare.push(card)
+    } catch {
+      unread.push(card)
+    }
   }
-  const staged = stagedChanges(deskRoot, wide, spawnGit)
-  for (const change of staged ?? []) {
-    if (change.status === "D" || change.status === "R100") continue
-    const card = change.paths.find(isLiveCardPath)
-    if (card !== undefined) return card
+  const parts = ["Use task_update for the next change to a task card; it also records the change and updates the track's table.", `This save committed ${cards.join(", ")} as written.`]
+  if (unread.length > 0) parts.push(`Desk can't read the front matter of ${unread.join(", ")}, so its tools can't use that card until it is fixed.`)
+  if (bare.length > 0) {
+    const [track, slug] = bare[0].split("/").slice(-3)
+    parts.push(`${bare.join(", ")} now says done without evidence. If the work is finished, add it with task_update ${JSON.stringify({ track, slug, frontmatter: { evidence: { kind: "pr", ref: "<pull request URL>" } } })}; the kind can also be commit, ci_run or non_code. If it isn't, call task_update with the status it is really in.`)
   }
-  return null
+  return { card_note: parts.join(" ") }
+}
+
+// Staging a card Git holds in conflict would mark it resolved and publish its markers, and Desk couldn't read the card again.
+function assertNoCardConflict(deskRoot, paths, spawnGit) {
+  const held = spawnGit("git", ["-C", deskRoot, "diff", "--name-only", "--relative", "--diff-filter=U", "-z", "--", ...paths], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
+  const card = String(held.stdout).split("\0").find((name) => isLiveCardPath(name))
+  if (card !== undefined) throw Object.assign(new Error(`desk_save: Resolve the merge conflict in ${card}, then save again: Git holds the card in conflict, so nothing was committed`), { code: "desk_save_card_in_conflict" })
 }
 
 function classifyPaths(deskRoot, paths, changedSet, spawnGit) {
@@ -543,9 +586,9 @@ function notCommitted(deskRoot, paths, message, reason) {
 // Said in the answer so no agent pushes by hand or reads `desk_pushed: false` as a failure.
 const DESK_SAVE_NOTE = "Desk committed these files and is pushing them in the background, so run no git for them."
 
-// The tidy commit. Task cards must already be staged as pure renames or deletions; every other path is staged here when it holds unstaged work.
+// The tidy commit. Every path that holds unstaged work is staged here.
 // What is committed is what was judged: the index at `paths`, through a temporary index (commitIndexPaths), never the working tree. `_archive/**` is not a live
-// card path (isLiveCardPath, like the pre-commit hook), so a card moved into `_archive/` is checked as the move it is and an archived card is never judged as one.
+// card path (isLiveCardPath, like the pre-commit hook), so an archived card is never judged as one.
 const TIDY_DIRECTORY_OR_GLOB = /[*?[]/u
 
 function commitTidy({ deskRoot, paths, message, spawnGit }) {
@@ -566,14 +609,8 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
   // anyway, and staging first would leave this tidy's files in the index for that operation's own commit.
   const operation = operationAnswer(spawnGit, deskRoot)
   if (operation) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), operation.reason) }
-  const isCard = (p) => isLiveCardPath(p)
-  const cards = rels.filter(isCard)
-  const others = rels.filter((p) => !isCard(p))
-  if (cards.length > 0 && hasUnstagedWork(deskRoot, cards, spawnGit)) {
-    throw Object.assign(new Error("desk_save: Run task_update for a card edit, or restore the card and pass only moved cards: a task card in `paths` has an unstaged change, is untracked, or git could not check it; run task_update for a card edit, or unstage and restore the card, and pass only cards that task_update, track_update or a Git move staged as moves"), { code: "desk_save_a_task_card_in_paths_2" })
-  }
   // Only the paths that hold unstaged work are staged. The old side of a move `git mv` already staged is neither on disk nor in the index, and `git add` refuses the whole call for one such path.
-  const unstaged = others.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit))
+  const unstaged = rels.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit))
   if (unstaged.length > 0) {
     const staged = stagePaths(deskRoot, unstaged, spawnGit)
     if (!staged.ok) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), staged.stderr) }
@@ -589,18 +626,13 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
   }
   const changes = everything.filter((change) => change.paths.some((p) => listed.has(p)))
   if (changes.length === 0) return { status: "nothing_to_commit" }
-  for (const change of changes) {
-    const card = change.paths.find(isCard)
-    if (card !== undefined && change.status !== "R100" && change.status !== "D") {
-      throw Object.assign(new Error(`desk_save: unstage ${card} and change that task card with task_update; a tidy commits a task card only as a move or a delete, not an edit`), { code: "desk_save_unstage_git_restore_staged_path" })
-    }
-  }
   const entries = indexEntries(deskRoot, rels, spawnGit)
   if (entries === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not read the index") }
-  if (entries.filter((entry) => isCard(entry.path)).some((entry) => entry.mode !== "100644" && entry.mode !== "100755")) {
+  if (entries.filter((entry) => isLiveCardPath(entry.path)).some((entry) => entry.mode !== "100644" && entry.mode !== "100755")) {
     throw Object.assign(new Error("desk_save: Unstage and restore the card, then pass only the moved cards: a task card in `paths` is not a regular file (a link, for example); unstage and restore it, then pass only the moved cards"), { code: "desk_save_a_task_card_in_paths" })
   }
+  const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitIndexPaths(deskRoot, rels, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
   if (!committed.ok) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
-  return { status: "committed" }
+  return { status: "committed", ...cards }
 }

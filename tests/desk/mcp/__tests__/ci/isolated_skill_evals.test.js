@@ -30,7 +30,8 @@ test("hosted comparisons are marked Partial: and run from main, and the title na
   assert.equal(job.if, "github.ref == 'refs/heads/main'")
   const [runner, wording] = job.steps.filter(({ uses }) => uses?.startsWith("actions/checkout@"))
   assert.equal(runner.with.ref, undefined)
-  assert.equal(wording.with.ref, "${{ inputs.ref }}")
+  // The wording is checked out at the resolved ref (a short SHA expanded), not the raw input.
+  assert.equal(wording.with.ref, "${{ steps.resolveref.outputs.ref }}")
   assert.equal(wording.with.path, "wording-under-test")
   assert.equal(step.env.SUITES_FROM, "${{ inputs.suites_from }}")
   assert.equal(step.env.PLUGINS_FROM, "${{ inputs.plugins_from }}")
@@ -44,6 +45,25 @@ test("print_replies is an opt-in that wires --print-replies into the run", () =>
   // Off by default, the flag is never added — a plain run keeps replies out of the public log.
   assert.equal(parseOptions([file, "--print-replies"], api).printReplies, true)
   assert.equal(parseOptions([file], api).printReplies, false)
+})
+
+test("a short commit SHA is expanded to its full SHA before the wording checkout", () => {
+  // actions/checkout can't resolve a short SHA, so the wording checkout uses the resolved ref, and the resolve step takes the
+  // raw input through an env var (never interpolated into the script) and expands it with scripts/eval-ref.cjs.
+  const resolve = job.steps.find(({ id }) => id === "resolveref")
+  assert.ok(resolve, "a resolve-ref step exists")
+  assert.equal(resolve.env.REF, "${{ inputs.ref }}")
+  assert.match(resolve.run, /node scripts\/eval-ref\.cjs "\$REF"/u)
+  assert.match(resolve.run, /GITHUB_OUTPUT/u)
+  // Node is set up before the resolve step, since the step runs it.
+  const names = job.steps.map(({ name }) => name)
+  assert.ok(names.indexOf("Set up Node") < names.indexOf("Resolve the ref (a short commit SHA becomes its full SHA)"), "Node is set up before the resolve step")
+})
+
+test("the cases input is declared optional and wired into the run step's env", () => {
+  assert.equal(workflow.on.workflow_dispatch.inputs.cases.required, false)
+  assert.equal(workflow.on.workflow_dispatch.inputs.cases.default, "")
+  assert.equal(step.env.CASES, "${{ inputs.cases }}")
 })
 
 function runArguments(t, { main, candidate }, suites, plugins) {
@@ -141,6 +161,37 @@ test("verify_receipts stays green for a comparison run that writes no receipt", 
     const result = stepResult(main, { stub, env: { PLUGINS_FROM: "candidate" } })
     assert.equal(result.status, 0, `a mixed comparison legitimately writes no receipt:\n${result.stdout}\n${result.stderr}`)
     assert.match(result.stdout, /every case's checks passed/u)
+  } finally {
+    removeTreeSync(main)
+  }
+})
+
+test("the cases input passes --case through to the run, and a plain run adds none", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "cases-"))
+  try {
+    // Echo each node invocation's argv so --case can be seen reaching the run call.
+    const stub = `node() { : > "$keep/.judged-pass"; command node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$@"; }`
+    const runCallFrom = (result) => result.stdout.split("\n").filter((l) => l.startsWith("[")).map((l) => JSON.parse(l)).find((a) => a[1] === "run")
+    const chosen = stepResult(main, { stub, env: { CASES: "one,two", VERIFY_RECEIPTS: "false" } })
+    assert.equal(chosen.status, 0, chosen.stderr)
+    const runCall = runCallFrom(chosen)
+    assert.ok(runCall, `a run call was captured:\n${chosen.stdout}`)
+    const at = runCall.indexOf("--case")
+    assert.ok(at >= 0 && runCall[at + 1] === "one,two", `--case one,two must pass through: ${JSON.stringify(runCall)}`)
+    // With no cases, --case is never added — a full suite run is unchanged.
+    const plain = stepResult(main, { stub, env: { VERIFY_RECEIPTS: "false" } })
+    assert.equal(runCallFrom(plain).includes("--case"), false, `a plain run adds no --case: ${JSON.stringify(runCallFrom(plain))}`)
+  } finally {
+    removeTreeSync(main)
+  }
+})
+
+test("verify_receipts does not red a partial (cases) run that legitimately writes no receipt", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "cases-receipt-"))
+  try {
+    const stub = `node() { : > "$keep/.judged-pass"; }`
+    const result = stepResult(main, { stub, env: { CASES: "one" } })
+    assert.equal(result.status, 0, `a partial run writes no receipt by design and must not red:\n${result.stdout}\n${result.stderr}`)
   } finally {
     removeTreeSync(main)
   }

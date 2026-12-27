@@ -256,6 +256,6 @@ test("evidence a hosted desk's sparse checkout leaves off its disk is still list
   const { artifacts } = await desk_context({ deskRoot: root, input: { track: "ops", slug: "job" } })
   assert.deepEqual(artifacts.files, ["ops/job/evidence/notes.md", "ops/job/evidence/shot.png"])
   const done = { track: "ops", slug: "job", status: "done", evidence: { kind: "non_code", ref: "ops/job/evidence/shot.png", screenshot: "ops/job/evidence/shot.png" } }
-  await assert.rejects(task_update({ deskRoot: root, input: { ...done, evidence: { ...done.evidence, ref: "ops/job/evidence/none.png" } } }), "a file the desk doesn't have is still refused")
-  await task_update({ deskRoot: root, input: done })
+  assert.match((await task_update({ deskRoot: root, input: { ...done, evidence: { ...done.evidence, ref: "ops/job/evidence/none.png" } } })).done_gaps.join(), /can't check this reference/u, "a file the desk doesn't have is still a gap")
+  assert.equal((await task_update({ deskRoot: root, input: done })).done_gaps, undefined)
 })

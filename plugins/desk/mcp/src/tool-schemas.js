@@ -64,18 +64,18 @@ const CARD_UPDATE = {
 
 const TASK_MOVE = {
   handle: text("Only with a move: the task's handle from active_tasks, desk_status `detail: true` or a desk_doctor finding, in place of track and slug; use it for a name shown as <redacted segment>."),
-  to_track: text("Move the task to an existing track. Archived tasks stay archived unless you pass unarchive. Send the move separately from other updates."),
+  to_track: text("Move the task to an existing track. Archived tasks stay archived unless you pass unarchive."),
   to_slug: text("Rename the task to this name, an outcome name."),
   unarchive: flag("Restore an archived task and its track row without changing its status. On Git desks, unrelated local files stay in place. If a path conflicts, inspect it or pass an unused to_slug. A conflict blocks the restore even with allow_dirty."),
-  into_task: text("Merge this duplicate task into the named keeper task, under the keeper's _iterations/ folder; nothing is deleted. A live task cannot merge into a done or cancelled one."),
+  into_task: text("Merge this duplicate task into the named keeper task, under the keeper's _iterations/ folder; nothing is deleted. Merging live work into a done or cancelled task takes it off the active list, so reopen that task if work is left."),
   allow_dirty: flag("With a move: move even though the folder has unstaged or untracked changes, which a Git desk otherwise refuses."),
 }
 
-const REPOS_REMOVED_REASON = text("One line on why. Required to remove every repo from a card; not with `status: done`, and not needed with `status: cancelled`.")
+const REPOS_REMOVED_REASON = text("One line on why every repo is being removed from the card, such as work that turned out to touch none of them. The card keeps it, and evidence is then judged without those repos.")
 
 const PAUSE_REASON = {
   type: "object",
-  description: "Only with `status: paused`. Give one reason for this pause. Without an explicit request or verified blocker, keep working.",
+  description: "Why this pause: goes with `status: paused`. Give one. Without an explicit request or verified blocker, keep working instead; a pause without one goes ahead and the reply says so.",
   minProperties: 1,
   maxProperties: 1,
   additionalProperties: false,
@@ -100,7 +100,7 @@ const PAUSE_REASON = {
 const RETURN_REASON = {
   type: "string",
   enum: ["agent_error", "changed_ask", "new_information", "external"],
-  description: "Required when the task goes backwards (out of `done`, or below its furthest stage), refused otherwise: agent_error is your mistake, changed_ask the operator's new ask, new_information something nobody knew, external an outside break.",
+  description: "Give it when the task goes backwards (out of `done`, or below its furthest stage); without it the return is recorded with no reason, and a later call with only this fills it in. agent_error is your mistake, changed_ask the operator's new ask, new_information something nobody knew, external an outside break.",
 }
 
 // Mirrors STEP_STATES in src/desk/steps.js (this file stays free of imports).
@@ -108,9 +108,9 @@ const STEP = {
   type: "object",
   properties: {
     id: text("The step's name: short kebab-case, unique on the card, never renamed. An unknown name adds a row."),
-    state: { type: "string", enum: ["pending", "in progress", "blocked", "in review", "merged", "delivered", "dropped"], description: "A new step starts pending. `blocked` and `dropped` need `reason`. Desk sets `in review`, `merged` and `delivered` itself from a GitHub PR URL or `task:<track>/<slug>` in `evidence`; a step that shipped without one (a commit pushed to a default branch, a run receipt, an Azure DevOps PR) is yours to set to `merged` or `delivered`, with that proof in `evidence`." },
-    depends_on: list("Steps that must be delivered or dropped first; empty for none. Needed for a new step; changes only while pending."),
-    repo: text("One of the card's repos, or \"—\" for none. Needed for a new step; changes only while pending."),
+    state: { type: "string", enum: ["pending", "in progress", "blocked", "in review", "merged", "delivered", "dropped"], description: "A new step starts pending. Give `reason` with `blocked` and `dropped`. Desk reads `in review`, `merged` and `delivered` itself from a GitHub PR URL or `task:<track>/<slug>` in `evidence`; for a step that shipped without one (a commit pushed to a default branch, a run receipt, an Azure DevOps PR), set `merged` or `delivered` with that proof in `evidence`." },
+    depends_on: list("Steps that must be delivered or dropped first; empty for none."),
+    repo: text("The repo it's in, best one of the card's repos, or \"—\" for none."),
     evidence: text("The PR URL that backs the step, `task:<track>/<slug>` for a step delegated to its own card, or a line on where it stands."),
     reason: text("Why the step is blocked or dropped. If a person must do it, say what you tried and where that stopped."),
     expect: text("The state you last saw; if the step is in another state, nothing is written."),
@@ -125,10 +125,10 @@ const STEP = {
 const RESOURCE = {
   type: "object",
   properties: {
-    identity: text("`worktree:<absolute path>` or `branch:<owner/repo>#<name>` (`<org/project/repo>` for Azure DevOps) that you created. A known identity updates its row."),
+    identity: text("What you created: `worktree:<absolute path>` or `branch:<owner/repo>#<name>` (`<org/project/repo>` for Azure DevOps), which Desk reminds you to clean up, or your own name for anything else. A known identity updates its row."),
     step: text("The step in the card's `## Steps` table that owns it; cleanup is due when that step is delivered or dropped."),
     intended: text("What you intend to do with it, in a few words."),
-    disposition: { type: "string", enum: ["removed-and-absent", "named transfer", "retained-with-trigger"], description: "Record once the resource is dealt with; needs `details`. Desk removes nothing." },
+    disposition: text("Record once the resource is dealt with: `removed-and-absent`, `named transfer`, `retained-with-trigger`, or your own words. Desk removes nothing."),
     details: text("With `disposition`: the readback that it is gone; who took it and acknowledged; or why it stays, who owns it and what triggers its cleanup."),
     migrate: { type: "object", additionalProperties: true, description: "Legacy Resources table recovery with this row write: map owner, writers, intended, evidence and terminal to existing column names (case-insensitive) or null; task-card-format has the rules. Live cards only." },
   },
@@ -138,7 +138,7 @@ const RESOURCE = {
 }
 
 const TASK_PROGRESS = {
-  note: text("One line of progress, appended as `- <date>: <note>` under `## Progress log`. Say only what happened; completion needs `status: done` with `evidence`."),
+  note: text("One line of progress, appended as `- <date>: <note>` under `## Progress log`. Say only what happened; finishing is `status: done` with `evidence`."),
   next_step: text("Replaces the card's `**Next step:**` paragraph. If a person must do it, say what you tried and where that stopped. Finished work waits on nobody: move it to done, not to a step that waits for acceptance."),
 }
 
@@ -177,10 +177,10 @@ const TASK_DONE_EVIDENCE = {
   properties: {
     kind: { type: "string", enum: ["pr", "commit", "ci_run", "non_code", "steps"], description: "What kind of reference this is. `steps` closes a card that has a `## Steps` table and needs no `ref`." },
     ref: text("Not needed for `steps`. A PR URL for pr; a 7-40 character hex commit sha (optionally with repo/branch) or commit URL for commit; the run's https URL for ci_run; an https URL or desk-relative path to the proof for non_code."),
-    screenshot: text("Required for non_code: a screenshot of the primary source, an https URL or a desk-relative path to an existing .png, .jpg, .jpeg, .gif or .webp file in the desk."),
+    screenshot: text("For non_code: a screenshot of the primary source, an https URL or a desk-relative path to an existing .png, .jpg, .jpeg, .gif or .webp file in the desk."),
   },
   required: ["kind"],
-  description: "Required when this call moves a task into `done` (task_update), or archives one not already `done` or `cancelled` without `outcome: \"cancelled\"` (task_archive). A card with `## Steps` finishes only with `{ kind: \"steps\" }`; one listing `repos` only with `pr` or a pushed `commit` (task-card-format has the rules). A refusal says what to supply.",
+  description: "What shows the task is finished. Give it when a call moves a task to `done`, archives an unfinished one, or adds what an earlier call was missing. Use `{ kind: \"steps\" }` for a card with `## Steps`, and `pr` or a pushed `commit` for one listing `repos`. The task finishes either way; whatever Desk can't confirm goes on the card and to the person as a gap, and `done_gaps` says how to fill it.",
 }
 
 const TASK_ARCHIVE_OUTCOME = {
@@ -197,7 +197,7 @@ const REVISION_GUARD = {
 const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
   task_create: schema({ desk: SIBLING_DESK,
     ...TASK_TARGET,
-    slug: text("The task folder name: an outcome name, 1-6 lowercase kebab-case words, at most 48 characters."),
+    slug: text("The task folder name, best as an outcome name: 1-6 lowercase kebab-case words, at most 48 characters."),
     title: text("The task title."),
     status: text("Initial status; defaults to drafting. One of drafting, processing, validating, collaborating, paused, blocked, done, cancelled."),
     pause_reason: PAUSE_REASON,
@@ -253,9 +253,9 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     predecessor: { type: "object", additionalProperties: true, description: "The task this one continues, such as { track, slug }." },
     initiated_by: { type: "string", enum: ["operator", "agent"], description: "Who started the task: the operator asked, or the agent recognized the work." },
     origin_note: text("When the agent started the task: one line on what it noticed."),
-    steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. A new step needs `id`, `repo` and `depends_on`." },
+    steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. Each needs an `id`; give `repo` and `depends_on` where they apply." },
   }, ["track", "slug", "title"]),
-  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. Moving to `done` needs `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
+  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. For `done`, give `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
   task_archive: schema({
     ...TASK_TARGET,
     file: text("Optional path of a superseded sibling file inside <track>/<slug>/ (for example `old-script-draft.md`) to archive into <track>/<slug>/_archive/<file> while keeping the task active. Omit to archive the whole task."),
@@ -269,24 +269,24 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     slug: text("The task folder name."),
     outcome: { type: "string", enum: ["accepted", "refused"], description: "The operator's answer; refused sends the task back to processing." },
     // Mirrors REFUSAL_REASONS in src/factory/outcome.js (this file stays free of imports).
-    reason: { type: "string", enum: ["not_what_was_asked", "defect", "changed_ask", "incomplete", "other"], description: "Required when refused, not allowed when accepted: the operator's reason, mapped from what they said." },
-    return_reason: { ...RETURN_REASON, description: "Required when refused, not allowed when accepted: your own reading of the cause. agent_error is your mistake, changed_ask the operator's new ask, new_information something nobody knew, external an outside break." },
+    reason: { type: "string", enum: ["not_what_was_asked", "defect", "changed_ask", "incomplete", "other"], description: "For a refusal: the operator's reason, mapped from what they said." },
+    return_reason: { ...RETURN_REASON, description: "For a refusal: your own reading of the cause. agent_error is your mistake, changed_ask the operator's new ask, new_information something nobody knew, external an outside break." },
   }, ["track", "slug", "outcome"]),
   track_create: schema({
-    slug: text("The track folder name: an outcome name, 1-6 lowercase kebab-case words, at most 48 characters."),
+    slug: text("The track folder name, best as an outcome name: 1-6 lowercase kebab-case words, at most 48 characters."),
     title: text("The track title."),
-    scope: text("One line, at most 240 characters: \"<what belongs>; not <what doesn't>\"."),
+    scope: text("How agents tell what goes here, best in one line of at most 240 characters: \"<what belongs>; not <what doesn't>\"."),
     status: text("Initial status; defaults to active."),
     body: text("Markdown body, without frontmatter."),
     predecessor: { type: "object", additionalProperties: true, description: "The track this one continues: { slug, title, status }." },
     adopted_from: { type: "object", additionalProperties: true, description: "Where the track was adopted from: { source_path, source_sha, adopted_at, adopted_by }." },
     planning: text("Path to the track's planning document."),
-  }, ["slug", "title", "scope"]),
+  }, ["slug", "title"]),
   track_update: schema({
     slug: text("The track folder name."),
     handle: text("The track's handle from the boot result's active_tasks, desk_status with detail: true, or a desk_doctor finding, in place of slug; use it for a name shown as <redacted segment>. Only with rename_to."),
     ...CARD_UPDATE,
-    rename_to: text("Rename the track to this name, a valid track name that doesn't exist yet, instead of updating it; give nothing else but slug or handle. Rewrites `track:` in every task.md under the moved tree, live and archived, stages those cards and commits the moved directory."),
+    rename_to: text("Rename the track to this name, which no track has yet; other changes in the call go to the renamed track. Rewrites `track:` in every task.md under the moved tree, live and archived, stages those cards and commits the moved directory."),
     allow_dirty: flag("With rename_to: rename even though the track has unstaged changes or untracked, non-ignored files, which a Git desk otherwise refuses because another session may be working there."),
   }),
   friction_add: schema({
@@ -299,7 +299,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
       description: "\"setup\" (default): this desk's own setup, kept on the desk. \"system\": a tool, Desk's own or one owned in ourostack; the answer carries the issue link on that tool's repo.",
     },
     title: text("Required when about is \"system\": the card's title, on one line."),
-    plugin: text("For \"system\": the plugin the friction is in; defaults to \"desk\". desk, superpowers, m365crawl, shepherd, housesitter, hackamore and ouroboros file `title` and `body` as an issue on the tool's repo for its drain: put the evidence in `body`. Home paths become `<home>` and email addresses `<email>` before filing, and `rewrote` says so; a credential is never filed. A failed filing is an error."),
+    plugin: text("For \"system\": the plugin the friction is in; defaults to \"desk\". desk, superpowers, m365crawl, shepherd, housesitter, hackamore and ouroboros file `title` and `body` as an issue on the tool's repo for its drain: put the evidence in `body`. Home paths become `<home>`, other machine paths `<path>` and email addresses `<email>` before filing, and `rewrote` says so; text that looks like it holds a credential is shown to you first. A failed filing is an error."),
     friction_class: {
       type: "string",
       // Mirrors FRICTION_CLASSES in src/factory/kaizen-file.js.
@@ -315,37 +315,38 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     scope: {
       type: "string",
       enum: ["personal", "desk", "team"],
-      description: "Whose behaviour the lesson changes. \"personal\": this person's preference, on their LESSONS.md shelf. \"desk\": how Desk's tools or an installed plugin's skills behave; needs `owner`. \"team\": every teammate's agents in a shared repository; needs `source`.",
+      description: "Whose behaviour the lesson changes. \"personal\": this person's preference, on their LESSONS.md shelf. \"desk\": how Desk's tools or an installed plugin's skills behave; name its `owner`. \"team\": every teammate's agents in a shared repository; needs `source`.",
     },
-    topic: text("The rule's short name, on one line; a later lesson with the same topic replaces it."),
-    body: text("The rule, on one line."),
-    owner: text("Required for \"desk\": skill:<plugin>:<skill>, tool:<Desk tool name>, brief (the brief every child agent gets) or foundation (the always-on using-desk text)."),
+    topic: text("The rule's short name (line breaks are joined); a later lesson with the same topic replaces it."),
+    body: text("The rule (line breaks are joined)."),
+    owner: text("For \"desk\", where the lesson takes effect: skill:<plugin>:<skill>, tool:<Desk tool name>, brief (the brief every child agent gets) or foundation (the always-on using-desk text). Any other is kept as text."),
     repo: text("For \"team\": the path of your local clone of the team's repository. Defaults to the desk in a shared workspace."),
-    source: text("Required for \"team\": where the lesson comes from, on one line: the decision record's path where the repository has _shared/decisions/, else who said it, where and when (YYYY-MM-DD)."),
+    source: text("Required for \"team\": where the lesson comes from, best as the decision record's path where the repository has _shared/decisions/, else who said it, where and when (YYYY-MM-DD)."),
   }, ["scope", "topic", "body"]),
   note: schema({
     to: text("The alias of the member the note is for, as in the roster (_meta/desks.md). Required unless `ack` is given."),
-    subject: text("What the note is about, on one line of at most 120 characters. Required with `to`."),
-    body: text("The note, in your own voice, at most 8000 characters. Relay someone else's thinking as your understanding of it, never in their words. Everyone in the workspace can read it. Required with `to`."),
-    related: list("Up to 10 links: https URLs, or paths relative to the workspace root."),
+    subject: text("What the note is about; session start shows the first 120 characters. Required with `to`."),
+    body: text("The note, in your own voice; over 8000 characters is seldom read. Relay someone else's thinking as your understanding of it, never in their words. Everyone in the workspace can read it. Required with `to`."),
+    related: list("Links, best at most 10: https URLs, or paths relative to the workspace root."),
     ack: text("To acknowledge a note instead of leaving one: its path as session start listed it, or its file name."),
   }),
   desk_save: schema({
+    desk: text("To save in another desk for this call, pass its registered name, repo or absolute folder from `desk_status` under `machine_desks`. A Crew requires membership there. When set, the reply includes `desk_root`. Omit to save in this session's desk."),
     content_home: CONTENT_HOME,
-    paths: list("The paths to commit, relative to the desk root. Required unless `files` is given."),
+    paths: list("The paths to commit, relative to the selected desk root. Required unless `files` is given."),
     files: {
       type: "array",
       items: {
         type: "object",
         properties: {
-          path: text("Where to write the file, relative to the desk root. To pass an artifact to another session, write it under the task's `handoffs/` folder: the reply gives the repository URL to hand over, never a path in a session or temp folder."),
+          path: text("Where to write the file, relative to the selected desk root. To pass an artifact to another session, write it under the task's `handoffs/` folder: the reply gives the repository URL to hand over, never a path in a session or temp folder."),
           content: text("The file's full content, as UTF-8 text (at most 1 MiB)."),
           ...REVISION_GUARD,
         },
         required: ["path", "content"],
         additionalProperties: false,
       },
-      description: "For a client with no filesystem: files to write, then commit with `paths`. In a Crew, write to your own desk or `_shared/`. A refused entry (outside the desk or write prefix, in .git, .state/ or .github/workflows/, a task card or link) refuses the call before anything is written. Not with `tidy: true`. Required unless `paths` is given.",
+      description: "For a client with no filesystem: files to write, then commit with `paths`. In a Crew, write to your own desk or `_shared/`. A refused entry (outside the desk or write prefix, in .git, .state/ or .github/workflows/, a link, or a task card someone else is editing) refuses the call before anything is written. Not with `tidy: true`. Required unless `paths` is given.",
     },
     ...REVISION_GUARD,
     message: text("The commit message."),
@@ -354,20 +355,20 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
   improvement_open: schema({
     source: { type: "string", enum: ["andon", "friction_candidate", "reconcile_class", "desk_problem", "store_build", "evaluator", "loop_alarm", "flush_health"], description: "Where the card comes from; the card key is <source>:<id>." },
     id: text("The case's id: owner/repo#number for andon and store_build, ourostack/desk#number for desk_problem, 32 hex for friction_candidate, else a code from the source's closed list."),
-    title: text("Refused as `title_not_allowed`: Desk builds every title."),
+    title: text("Leave out: Desk builds every title, and one given is not used."),
     evidence: list("Up to 10 pointers: job:<32 hex>, issue:<owner/repo>#<n>, pr:<owner/repo>#<n>, reconcile:<reason>@<count>, fingerprint:<hex>."),
     plugin: text("The plugin the improvement is in; defaults to \"desk\"."),
     signal: text("The rollups measure the improvement moves, when known."),
   }, ["source", "id"]),
   improvement_update: schema({
     key: text("The card's key, as improvement_next returned it."),
-    claim_id: text("The claim_id improvement_next returned."),
+    claim_id: text("The claim_id improvement_next returned, if you took the card."),
     state: { type: "string", enum: ["shipped", "open", "closed_unverified"], description: "shipped (with countermeasure; may be omitted then), open (release the claim) or closed_unverified (with close_reason)." },
-    countermeasure: text("The pull request URL that ships the fix: https://github.com/<owner>/<repo>/pull/<n>."),
-    close_reason: { type: "string", enum: ["wont_fix", "duplicate", "not_reproducible", "reconciled"], description: "Why you close the card; required with state closed_unverified." },
+    countermeasure: text("The fix: its pull request, https://github.com/<owner>/<repo>/pull/<n>, or else what it was in words, which closes the card unchecked."),
+    close_reason: { type: "string", enum: ["wont_fix", "duplicate", "not_reproducible", "reconciled"], description: "Why you close the card; required with state closed_unverified. A repeated close replaces it." },
     card_keys: list("Optional sibling card keys in the same cluster to ship or close alongside `key` in one atomic commit (up to 50)."),
     archive_friction: flag("Pass true to also mark and archive matching open friction log entries in the same atomic commit."),
-  }, ["key", "claim_id"]),
+  }, ["key"]),
 })
 
 export const TOOL_INPUT_SCHEMAS = Object.freeze({

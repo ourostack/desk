@@ -78,7 +78,7 @@ test("controlled factory: policy checks precede capture, and archived/interrupte
   const f = await fixture("processing")
   let captures = 0
   const openArchiveMove = async () => { captures++; assert.fail("not a fresh admitted relocation") }
-  await assert.rejects(call(f, { openArchiveMove }))
+  await assert.rejects(call(f, { input: { track: "t", slug: "s", outcome: "unknown" }, openArchiveMove }))
   assert.equal(captures, 0)
   const setupTrace = []
   const openSetupMove = async pair => {

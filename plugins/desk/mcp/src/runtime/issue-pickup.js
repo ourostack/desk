@@ -5,7 +5,7 @@ import { foldPath } from "./native-path.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
 import { validSnapshot } from "./issue-snapshot.js"
-import { REVIEW, REVIEW_ACTION, REVIEW_ONLY, validTimes, validWaits } from "./issue-waits.js"
+import { HOLD_ACTION, holdText, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewReason, validHoldKey, validTimes, validWaits } from "./issue-waits.js"
 
 const SCHEMA = "desk.issue-pickup/1"
 const cardOf = repo => `issue-pickup:github.com/${repo.toLowerCase()}`
@@ -74,6 +74,7 @@ function validRecord(record, card, policy) {
       (value.news === undefined || value.news === newsKind(value.news)) &&
       (value.priorClaim === undefined || (value.status === "unconfirmed" && commentId(value.priorClaim))) &&
       (value.lookAgain === undefined || (validTimes(value.lookAgain) && value.lookAgain.every(time => record.reviewed?.[number]?.includes(time)))) &&
+      (value.endedHolds === undefined || (Array.isArray(value.endedHolds) && value.endedHolds.length && value.endedHolds.every(validHoldKey))) &&
       digest(record.seen[number]?.change) && Date.parse(record.seen[number].updatedAt) >= Date.parse(value.updatedAt) &&
       (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && commentId(value.commentId))))
 }
@@ -168,9 +169,17 @@ function receiptOffer(context, attempt) {
 const pending = attempt => attempt.receipt?.saved === false
 const owns = (attempt, entry) => entry?.owner === hash(attempt.token) && entry.status === "unconfirmed" && entry.updatedAt === attempt.event.updatedAt
 
-// Peers cannot tell whether the winner printed the pickup or is still waiting for its runner.
+// Admission precedes release. Only the winner can see whether it offered a manual pickup or its runner saved one.
+const pickupDelivered = (attempt, entry) => attempt?.offered && owns(attempt, entry) && !pending(attempt)
+
+export function holdDelivery(attempt, entry) {
+  if (entry?.status !== "unconfirmed" || !entry.endedHolds) return
+  if (!attempt || !owns(attempt, entry)) return "unknown"
+  return pickupDelivered(attempt, entry) ? "offered" : "pending"
+}
+
 export function retryPickupReview(attempt, entry, cutoff) {
-  if (!attempt?.offered || !owns(attempt, entry) || pending(attempt)) return false
+  if (!pickupDelivered(attempt, entry)) return false
   return (attempt.receipt?.savedAt ?? attempt.releasedAt ?? Date.parse(entry.offeredAt)) <= cutoff
 }
 
@@ -254,13 +263,14 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     if (offered && (!verified.has(event.number) || (issue !== resume && !(pickupReceipts && pending(attempt))))) continue
     const review = event.why === REVIEW ? ` The ${REVIEW}. ${REVIEW_ONLY} ${REVIEW_ACTION}` :
       event.lookAgain ? ` Also review the passed look-again time. ${REVIEW_ACTION}` : ""
+    const hold = event.endedHolds ? ` Check what changed (${holdText(event)}). ${HOLD_ACTION}` : ""
     const existing = event.priorClaim
       ? ` Check with the existing owner at https://github.com/${repo}/issues/${key}#issuecomment-${event.priorClaim}. Do not start another writer.`
       : ""
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
       code: "drains_pickup_unconfirmed",
-      message: `Read ${issue} and check who is working on it.${existing}${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
+      message: `Read ${issue} and check who is working on it.${existing}${hold}${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
     }
     if (!offered) {
       const next = { ...attempt, offered: true }
@@ -327,6 +337,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       if (attempt.receipt && issues[key].status === "unconfirmed") localOffer(context, previous, key)
       if (eligible(attempt)) delete state.syncedAt
     }
+    state.pickupAttempts = attempts
     const validate = next => {
       if (!validRecord(next, current.card, policy)) throw invalid()
       // work-journal.js reads record.json through a 1 MiB Git output buffer, including its final newline.
@@ -376,7 +387,8 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       attempts[key] = attempt
       issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed",
         ...(priorClaim && { priorClaim }),
-        ...(event.why !== REVIEW && { news: newsKind(event.why) }), ...(event.lookAgain && { lookAgain: event.lookAgain }) }
+        ...(!reviewReason(event.why) && { news: newsKind(event.why) }), ...(event.lookAgain && { lookAgain: event.lookAgain }),
+        ...(event.endedHolds && { endedHolds: event.endedHolds }) }
     }
     const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues, reviewed: state.reviewed, reviewOffers: state.reviewOffers }
     const pickupWriter = state.pending.length ? await claim() : undefined
@@ -413,7 +425,6 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       }
     }
     state.pending = []
-    state.pickupAttempts = attempts
     state.pickupState = publicState(next, attempts, context)
     if (!state.seeded) return { state, observation }
     const releasing = Object.entries(attempts).some(([key, attempt]) =>

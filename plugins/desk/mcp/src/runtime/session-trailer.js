@@ -17,8 +17,10 @@
 // for `Co-authored-by`, `Generated with` and `...-by:` lines that name an AI tool or a bot).
 
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs"
 import * as path from "node:path"
+
+import { writeHookAtomic } from "../util/write-hook.js"
 
 const SESSION_MARKER = "# desk-session-trailer"
 const HOOK_VERSION = 6
@@ -243,8 +245,7 @@ function installHook(dir, name, wanted) {
         chmodSync(chainedFile, 0o755)
         return { name, state: "current" }
       }
-      writeFileSync(chainedFile, wanted)
-      chmodSync(chainedFile, 0o755)
+      writeHookAtomic(chainedFile, wanted)
       return { name, state: "updated" }
     } else {
       if (existsSync(chainedFile)) renameSync(chainedFile, `${chainedFile}.bak-${new Date().toISOString().replace(/\D/gu, "").slice(0, 14)}`)
@@ -254,8 +255,7 @@ function installHook(dir, name, wanted) {
   } else {
     mkdirSync(dir, { recursive: true })
   }
-  writeFileSync(file, wanted)
-  chmodSync(file, 0o755)
+  writeHookAtomic(file, wanted)
   return chained ? { name, state, chained } : { name, state }
 }
 

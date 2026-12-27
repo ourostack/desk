@@ -2,7 +2,7 @@
 // Desk's tools: `note` appends a dated line to the card's `## Progress log`, and `next_step` replaces the card's
 // recorded `**Next step:**` paragraph. An agent that could edit the card freely once wrote "Push routing
 // confirmed ... scenario is handled" into it with no PR and no check (boot acceptance round A); the desk's
-// pre-commit hook (desk/card-commit-guard.js) now refuses a hand commit of a card.
+// pre-commit hook (desk/card-commit-guard.js) points a hand commit of a card here.
 //
 // Both edits read the body line by line and ignore fenced code blocks, so a marker or heading quoted inside a
 // fence is never mistaken for the card's own. Line endings are kept: a card written with CRLF stays CRLF.
@@ -10,7 +10,8 @@
 const PROGRESS_HEADING = "## Progress log"
 const NEXT_STEP_MARKER = "**Next step:**"
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/u
-const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/u
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/u
+const DATED_LIST_ITEM = new RegExp(`${LIST_ITEM.source}\\d{4}-\\d{2}-\\d{2}\\b`, "u")
 const HEADING = /^#{1,6}\s/u
 const LABEL_LINE = /^\*\*[^*\n]+:\*\*/u
 
@@ -43,10 +44,10 @@ function appendParagraph(body, paragraph, eol) {
   return `${trimmed === "" ? "" : `${trimmed}${eol}${eol}`}${paragraph}${eol}`
 }
 
-/** Where the paragraph that starts at `start` ends: at a blank line, a list item, a heading, a bold label or a fence. */
-function paragraphEnd(lines, fenced, start) {
+/** Replacing stops at any list. Finishing also clears a wait list, but never the dated notes appended below it. */
+function paragraphEnd(lines, fenced, start, listBoundary) {
   let end = start + 1
-  while (end < lines.length && lines[end].trim() !== "" && !LIST_ITEM.test(lines[end]) && !HEADING.test(lines[end]) && !LABEL_LINE.test(lines[end]) && !fenced[end]) end += 1
+  while (end < lines.length && lines[end].trim() !== "" && !listBoundary.test(lines[end]) && !HEADING.test(lines[end]) && !LABEL_LINE.test(lines[end]) && !fenced[end]) end += 1
   return end
 }
 
@@ -65,7 +66,7 @@ export function replaceNextStep(body, text) {
       index += 1
       continue
     }
-    const end = paragraphEnd(lines, fenced, index)
+    const end = paragraphEnd(lines, fenced, index, LIST_ITEM)
     if (!replaced) {
       out.push(paragraph)
       replaced = true
@@ -85,7 +86,7 @@ export const REOPENED_NEXT_STEP = "Sent back. Work out what is still wrong, then
 
 /**
  * A finishing card: a next step it still carries, such as a wait for someone's answer, gives way to `FINISHED_NEXT_STEP`,
- * with any list right under it. Returns `{ body, replaced }`: `replaced` is the old step on one line, or null when nothing
+ * with its wait list. Returns `{ body, replaced }`: `replaced` is the old step on one line, or null when nothing
  * changed. A card with no next step gets none.
  */
 export function finishNextStep(body) {
@@ -99,8 +100,7 @@ export function finishNextStep(body) {
       continue
     }
     const start = index
-    index += 1
-    while (index < lines.length && lines[index].trim() !== "" && !HEADING.test(lines[index]) && !LABEL_LINE.test(lines[index]) && !fenced[index]) index += 1
+    index = paragraphEnd(lines, fenced, start, DATED_LIST_ITEM)
     if (old.length === 0) kept.push(`${NEXT_STEP_MARKER} ${FINISHED_NEXT_STEP}`)
     old.push(lines.slice(start, index).join(" ").slice(NEXT_STEP_MARKER.length).trim())
   }
@@ -131,6 +131,8 @@ export function appendProgressNote(body, text, date) {
   return [...lines.slice(0, last + 1), ...spacer, bullet, ...lines.slice(last + 1)].join(eol)
 }
 
+const TABLE_HEADINGS = ["Steps", "Resources"]
+
 /**
  * The body with the first `## <heading>` section outside a fenced code block given `markdown` as its content, up to the next `## ` heading (the heading line stays). A card without that section gets it appended.
  * The replacement may not hold a `## ` heading of its own outside a fence, because that would split the section it replaces; only the body is touched, never the frontmatter.
@@ -138,19 +140,23 @@ export function appendProgressNote(body, text, date) {
 export function replaceSection(body, heading, markdown) {
   const name = typeof heading === "string" ? heading.trim().replace(/^##\s+/u, "").trim() : ""
   if (name === "" || /[\r\n]/u.test(name)) throw Object.assign(new Error("Pass `replace_section.heading` as the name of one `## ` section on a single line: `replace_section.heading` must be the name of one `## ` section on a single line, such as \"Progress log\""), { code: "task_body_pass_replace_section_heading_as" })
-  if (/^(?:steps|resources)$/iu.test(name)) throw Object.assign(new Error(`Use the table's own field instead of \`replace_section\`: \`replace_section\` cannot replace the \`## ${name}\` table, because Desk checks every change to it; use the \`${name.toLowerCase() === "steps" ? "step" : "resource"}\` field instead`), { code: "task_body_use_the_table_s_own" })
   if (typeof markdown !== "string" || markdown.trim() === "") throw Object.assign(new Error("Pass the new text in `replace_section.markdown`: `replace_section.markdown` must be the new text of the section, not empty"), { code: "task_body_pass_the_new_text_in" })
   const inner = scan(markdown)
   if (inner.open) throw Object.assign(new Error("Close the code fence in `replace_section.markdown`: `replace_section.markdown` has a code fence that is never closed; close the code fence in replace_section.markdown"), { code: "task_body_close_the_code_fence_in" })
   if (inner.lines.some((line, index) => !inner.fenced[index] && /^## /u.test(line))) throw Object.assign(new Error("Pass one section at a time in `replace_section.markdown`: `replace_section.markdown` must not contain its own `## ` heading; pass one section at a time"), { code: "task_body_pass_one_section_at_a" })
   const { eol, lines, fenced } = scan(body)
   const text = markdown.trim().split(/\r?\n/u)
-  const start = lines.findIndex((line, index) => !fenced[index] && line.trimEnd() === `## ${name}`)
-  if (start === -1) return appendParagraph(body, [`## ${name}`, "", ...text].join(eol), eol)
+  // Desk finds these two tables by their exact heading, so either is written that way however it was asked for.
+  const title = TABLE_HEADINGS.find((item) => item.toLowerCase() === name.toLowerCase())
+  const headingAt = (matches) => lines.findIndex((line, index) => !fenced[index] && matches(line.trimEnd()))
+  const exact = headingAt((line) => line === `## ${name}`)
+  // A heading that differs only in case is the same section, not a second one.
+  const start = exact !== -1 ? exact : headingAt((line) => line.toLowerCase() === `## ${name}`.toLowerCase())
+  if (start === -1) return appendParagraph(body, [`## ${title ?? name}`, "", ...text].join(eol), eol)
   let end = start + 1
   while (end < lines.length && (fenced[end] || !/^## /u.test(lines[end]))) end += 1
   const tail = end < lines.length ? ["", ...lines.slice(end)] : [""]
-  return [...lines.slice(0, start + 1), "", ...text, ...tail].join(eol)
+  return [...lines.slice(0, start), title === undefined ? lines[start] : `## ${title}`, "", ...text, ...tail].join(eol)
 }
 
 const CLOSERS = "[.,;:!?)\\]\"'`*_]*"
@@ -174,9 +180,7 @@ export function correctBody(body, corrections, date) {
     const end = at + wrong.length
     const first = body.slice(0, at).split("\n").length - 1
     const last = first + wrong.split("\n").length - 1
-    const section = lines.slice(0, first + 1).findLast((line, row) => !fenced[row] && /^## /u.test(line)) ?? ""
     const row = lines.slice(first, last + 1).some((line) => line.trimStart().startsWith("|"))
-    if (row && /^## (?:steps|resources)\s*$/iu.test(section)) throw Object.assign(new Error(`task_update: Use \`step\` or \`resource\` for a row of those tables: ${field} is in one; nothing was changed`), { code: "task_body_correct_is_a_table_row" })
     const rest = body.slice(end)
     const old = STAMP.exec(rest)
     const close = old?.[1] ?? PROSE_END.exec(rest)?.[0]
@@ -213,7 +217,7 @@ export function recentProgress(body, count, cap) {
   const entries = []
   for (let index = heading + 1; index < lines.length && (fenced[index] || !/^## /u.test(lines[index])); index += 1) {
     if (fenced[index] || !LIST_ITEM.test(lines[index])) continue
-    const entry = lines[index].replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "").trim()
+    const entry = lines[index].replace(LIST_ITEM, "").trim()
     if (entry !== "") entries.push(entry.length > cap ? `${entry.slice(0, cap - 1)}…` : entry)
   }
   return entries.slice(-count)

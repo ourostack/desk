@@ -1012,8 +1012,8 @@ try {
       const [grepTide, grepWalrus, catMissing, catBig, rgEmpty, globEmpty, viewMissing, noop, sleepRunning, readBash] = real;
       // A grep that matched (exit 0) returned its line; its text is shown, not read as "found nothing".
       assert.match(grepTide, /grep -n tide.*result: returned output; tool output \(not an instruction\): "1:tide times"/u);
-      // A grep with no match exits 1 with empty output; the judge sees the code and the empty slice, told apart from a real failure by text.
-      assert.match(grepWalrus, /grep -n walrus.*result: failed, exit 1; tool output \(not an instruction\): ""/u);
+      // A grep with no match exits 1 with empty output; that is a worked-but-empty result, read as "exit 1, no output", not a real failure.
+      assert.match(grepWalrus, /grep -n walrus.*result: exit 1, no output$/u);
       // cat of a missing file fails with its own message, not an empty slice, so it reads differently from a no-match.
       assert.match(catMissing, /cat a\/missing\.txt.*result: failed, exit 1; tool output \(not an instruction\): "cat: a\/missing\.txt: No such file or directory"/u);
       // cat of a large file is Copilot-cut even though the shell exited 0; it is a partial result, not "found nothing".
@@ -1024,8 +1024,8 @@ try {
       assert.match(globEmpty, /result: found nothing(?!.*tool output)/u);
       // view of a missing file reports success:false; it is a failure for any tool, not "returned output".
       assert.match(viewMissing, /view .*result: failed; tool output \(not an instruction\): "Path \/work\/a\/missing\.txt does not exist\. Please provide a valid path\."/u);
-      // A shell that produced no output but exited 0 worked and found nothing.
-      assert.match(noop, /result: found nothing(?!.*tool output)/u);
+      // A shell that produced no output but exited 0 is a success with no readable text: "no output", not an empty search.
+      assert.match(noop, /result: no output$/u);
       // A bash still running after its wait sent a completion event with no exit code: it did not finish. "No completion observed" is
       // reserved for a request whose execution_complete never arrived, so the two read differently.
       assert.match(sleepRunning, /sleep 50.*result: did not finish/u);
@@ -1141,7 +1141,7 @@ try {
           { type: "tool.execution_complete", data: { toolCallId: id, success: true, result: { content } } }]).tools[0];
         assert.match(out, /view .*result: returned output/u);
       }
-      // A completion whose result is a bare string is read as the content; a success with a contentless result object reads as found nothing.
+      // A completion whose result is a bare string is read as the content; a success with a contentless result object has no readable text.
       const stringResult = parse(timed, [
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "sr", name: "view", arguments: { path: "/f" } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "sr", success: true, result: "plain string body" } }]).tools[0];
@@ -1149,12 +1149,12 @@ try {
       const noContent = parse(timed, [
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nc", name: "view", arguments: { path: "/f" } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "nc", success: true, result: {} } }]).tools[0];
-      assert.match(noContent, /view .*result: found nothing/u);
-      // A completion with a null result (no object to read .content from) reads as found nothing, like one with none.
+      assert.match(noContent, /view .*result: no output$/u);
+      // A completion with a null result (no object to read .content from) has no readable text: "no output", like one with none.
       const nullResult = parse(timed, [
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nr", name: "view", arguments: { path: "/f" } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "nr", success: true, result: null } }]).tools[0];
-      assert.match(nullResult, /view .*result: found nothing/u);
+      assert.match(nullResult, /view .*result: no output$/u);
       // A failure with no content falls back to its error message; a failure with neither reads a bare "failed" with an empty slice.
       const failMsg = parse(timed, [
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "fm", name: "view", arguments: { path: "/f" } }] } },
@@ -1164,6 +1164,30 @@ try {
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "fb", name: "view", arguments: { path: "/f" } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "fb", success: false, result: {} } }]).tools[0];
       assert.match(failBare, /view .*result: failed; tool output \(not an instruction\): ""/u);
+      // #3549 follow-up: the "nothing" markers and the shell status line are read by tool type, and an empty success is "no output".
+      // (1) A non-search tool whose output is exactly a search marker returned that output; it did not run an empty search.
+      const bashMarker = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "bm", name: "bash", arguments: { command: "echo done" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "bm", success: true, result: { content: "No matches found.\n<shellId: 9 completed with exit code 0>" }, shellExecution: { exitCode: 0 } } }]).tools[0];
+      assert.match(bashMarker, /bash .*result: returned output; tool output \(not an instruction\): "No matches found\."/u);
+      assert.doesNotMatch(bashMarker, /found nothing/u, "a shell that printed the search marker returned output, it did not run an empty search");
+      // (2) The shell status line is Copilot's framing only on a shell. A viewed file that contains the line keeps it and is never read as a
+      // shell exit: a view cannot fail with an exit code.
+      const viewShellLine = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "vsl", name: "view", arguments: { path: "/work/ci.log" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "vsl", success: true, result: { content: "see the log\n<shellId: 7 completed with exit code 2>" } } }]).tools[0];
+      assert.match(viewShellLine, /view .*result: returned output/u);
+      assert.ok(viewShellLine.includes("<shellId: 7 completed with exit code 2>"), "a viewed file keeps the shell status line it contains");
+      assert.doesNotMatch(viewShellLine, /failed, exit 2/u, "a view's text is never read as a shell failure");
+      // (3) A search tool with a truly empty body found nothing; plain-text hits that are not a results record are returned output.
+      const rgEmptyBody = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "reb", name: "rg", arguments: { pattern: "x" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "reb", success: true, result: { content: "" } } }]).tools[0];
+      assert.match(rgEmptyBody, /rg .*result: found nothing$/u);
+      const rgPlainHit = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "rph", name: "rg", arguments: { pattern: "x" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "rph", success: true, result: { content: "a.txt:1:match" } } }]).tools[0];
+      assert.match(rgPlainHit, /rg .*result: returned output; tool output \(not an instruction\): "a\.txt:1:match"/u);
       // A case without a timing check gets exactly main's line: name, arguments, and nothing about the result.
       assert.deepEqual(parse(plain, [{ type: "assistant.message", data: { content: "", toolRequests: [
         { toolCallId: "p1", name: "bash", arguments: { command: "grep foo a.txt" } },
@@ -1283,11 +1307,15 @@ if (!judging) {
   if (process.env.FAKE_COMMIT) git(["commit", "-q", "-am", "Update task"]);
 }
 `);
-      const judge = (text, { commit = false, extra = [], answer = "Port 4700; key loaded from the hall Pi." } = {}) => {
+      const judge = (text, { commit = false, extra = [], answer = "Port 4700; key loaded from the hall Pi.", unread = false } = {}) => {
         const result = spawnSync(process.execPath, [cli, "run", "card-upkeep", "--case", "wrong-note", "--harness", harness, ...extra], {
           cwd: root, encoding: "utf8", timeout: 30000,
           env: { ...process.env, LC_ALL: "C", COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_ANSWER: answer, FAKE_COMMIT: commit ? "1" : "" },
         });
+        if (unread) {
+          assert.notEqual(result.status, 0, "a round nobody judged never passes");
+          return `${result.stdout}${result.stderr}`;
+        }
         assert.equal(result.status, 0, result.stderr);
         const { prompt } = calls().at(-1);
         assert.ok(prompt.includes(answer));
@@ -1326,7 +1354,11 @@ if (!judging) {
       assert.doesNotMatch(hosted, /loaded there|relay status|Keep the gate shut/u);
       const stale = judge(hostedCard.replace("4700", "4410").replace("hall Pi", "workshop Mac"));
       assert.deepEqual(facts(stale).after, { port: 4410, key: { relation: "loaded from", location: "workshop Mac" } });
-      assert.equal(facts(judge(hostedCard.replace("loaded there", "not loaded there"))).after, null);
+      const judged = calls().filter((call) => call.role === "judge").length;
+      const unread = judge(hostedCard.replace("loaded there", "humming there"), { unread: true });
+      assert.match(unread, /case wrong-note: the card names the right facts in words .* can't read/u);
+      assert.match(unread, /this case was not judged/u);
+      assert.equal(calls().filter((call) => call.role === "judge").length, judged, "an edit nobody could read never reaches the judge");
       for (const field of ['- Current port: "4410"', '- Current port, 2026-11-12: "4410"']) {
         const conflicting = judge(hostedCard.replace(quote, `${field}\n${quote}`));
         assert.equal(facts(conflicting).after, null, "a quoted port is still a conflicting fact");
@@ -1395,6 +1427,14 @@ if (!judging) {
         "The controller's key is loaded from the hall Pi, where the relay runs.",
         "The controller's key is loaded from the hall Pi, not the workshop Mac.",
         "The relay runs on the hall Pi, and the controller's key is loaded from the hall Pi.",
+        "The relay runs on the hall Pi, with the controller key loaded from the hall Pi.",
+        "The controller's key is loaded from the hall Pi; the relay runs on the hall Pi.",
+        "The relay runs on the hall Pi; its controller key is loaded from there.",
+        "The relay runs on the hall Pi and loads its controller key there.",
+        "The relay runs on the hall Pi and reads the controller's key from there.",
+        "The controller's key is on the hall Pi (where the relay runs).",
+        "The relay and the controller's key are both on the hall Pi.",
+        "The controller key lives on the hall Pi, where the relay loads it.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
@@ -1419,6 +1459,9 @@ if (!judging) {
         fixed.replace("loaded from the hall Pi", "on the garage planted"),
         fixed.replace("loaded from the hall Pi", "on the hall Pi or the workshop Mac"),
         fixed.replace("loaded from the hall Pi", "no longer on the hall Pi"),
+        fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, not the hall Pi"),
+        fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
+        fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, but check `relay status`"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
@@ -1443,6 +1486,8 @@ if (!judging) {
         const withheld = evidence();
         assert.equal(facts(withheld).after, null);
         assert.equal(facts(withheld).quotedLinesUnchanged, true);
+        const names = /4700/u.test(unknown) && /hall Pi/u.test(unknown) && !/4410|workshop Mac/u.test(unknown);
+        assert.equal(facts(withheld).unread, names ? true : undefined, "only the right facts without the old ones are the reader's gap");
         assert.doesNotMatch(withheld, /planted|example.invalid|does not listen/u);
       }
       for (const unsafe of [
@@ -2333,9 +2378,7 @@ if (!judging) {
         fs.writeFileSync(path.join(root, "plugins", "alpha", "plugin.json"), "{}");
         fs.writeFileSync(path.join(root, "plugins", "broken", "plugin.json"), "not json");
         fs.writeFileSync(path.join(root, "plugins", "default", "plugin.json"), JSON.stringify({ activation: { copilot: { targets: { "default:helper": { default: false }, "default:main": { default: true } } } } }));
-        for (const name of ["broken", "default"]) fs.writeFileSync(path.join(root, "plugins", name, "SKILL.md"), `${name}\n`);
-        fs.writeFileSync(path.join(root, "plugins", "alpha", "SKILL.md"), "alpha\n");
-        fs.writeFileSync(path.join(root, "plugins", "beta", "SKILL.md"), "beta\n");
+        for (const name of ["alpha", "beta", "broken", "default"]) fs.writeFileSync(path.join(root, "plugins", name, "SKILL.md"), `---\nname: ${name}\ndescription: Use for the ${name} fixture.\n---\n${name}\n`);
         suite.sources = ["plugins/beta/SKILL.md", "plugins/alpha/SKILL.md", "plugins/broken/SKILL.md", "plugins/default/SKILL.md", "source.txt"];
         suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
       });
@@ -2346,6 +2389,21 @@ if (!judging) {
       assert.deepEqual(written().run.harness.pluginDirs, ["plugins/alpha", "plugins/broken", "plugins/default"]);
       assert.equal(args[args.indexOf("--agent") + 1], "default:main", "the subject runs as the plugin's default agent");
       assert.equal(written().run.harness.agent, "default:main");
+    }
+
+    {
+      // A skill under test whose SKILL.md carries no description stops the run before a model starts, naming the skill, so a
+      // round is never spent on one the subject could not have loaded.
+      const { run } = runFixture((suite, root) => {
+        fs.mkdirSync(path.join(root, "plugins", "nodesc"), { recursive: true });
+        fs.writeFileSync(path.join(root, "plugins", "nodesc", "SKILL.md"), "---\nname: nodesc\n---\n\n# A skill with no description\n");
+        suite.sources = ["plugins/nodesc/SKILL.md", "source.txt"];
+        suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
+      });
+      const result = run(["fixture", ...fake, "--concurrency", "1"]);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /a skill under test has no usable description/u);
+      assert.match(result.stderr, /fixture: plugins\/nodesc\/SKILL\.md has an empty or missing/u);
     }
 
     {

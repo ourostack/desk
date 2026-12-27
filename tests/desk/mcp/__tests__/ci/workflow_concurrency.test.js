@@ -59,8 +59,9 @@ test("coverage shards bound checkout and retry it once on failure, never on canc
   assert.equal(job["timeout-minutes"], 10)
   for (const step of checkouts) {
     assert.equal(step["timeout-minutes"], 1, "leave seven minutes for the watchdog and one for setup and reporting")
-    assert.deepEqual(step.with, { "fetch-depth": 0, filter: "blob:limit=2m" }, "keep the event revision, all refs and the historical reader fixture")
   }
+  assert.deepEqual(first.with, { "fetch-depth": 0, filter: "blob:limit=2m" }, "keep the event revision and all refs")
+  assert.deepEqual(retry.with, { "fetch-depth": 0, filter: "blob:limit=64k" }, "retry with less history data while retaining all refs and the 39,613-byte reader")
   assert.equal(first.if, undefined)
   assert.ok(first.id)
   assert.equal(first["continue-on-error"], true)

@@ -472,7 +472,7 @@ test("installed session sync publishes an archive once the last upstream reader 
 test("archive replay distinguishes a failed card read from a failed parser load", () => {
   const card = "work/case/task.md"
   const entry = { status: 0, stdout: `100644 blob ${"a".repeat(40)}\t${card}\0` }
-  const check = result => protectedArchivePaths(args => args[0] === "ls-tree" ? entry : result, "HEAD", [card, "work/_archive/case/task.md"], "", [], () => null)[0].code
+  const check = result => protectedArchivePaths(args => args[0] === "ls-tree" ? entry : result, "HEAD", [card, "work/_archive/case/task.md"], "", () => null)[0].code
   assert.equal(check({ status: 0, stdout: "", error: { code: "ETIMEDOUT" } }), "task_archive_unreadable_card")
   assert.equal(check({ status: 0, stdout: "---\nlive_readers: []\n---\n" }), "parser_unavailable")
 })

@@ -345,3 +345,18 @@ for (const [mode, error] of [["multiple", /more than one runtime/u], ["incomplet
     if (mode === "timeout") assert.equal(trace.extractor.signalCode, "SIGTERM")
   })
 }
+
+test("each case reports its subject's own wall time, apart from judging and evidence collection (#3376)", { skip: NO_POSIX_MODES }, async t => {
+  const lines = []
+  t.mock.method(console, "log", (message) => { lines.push(String(message)) })
+  const { run } = exercise(t, "ready")
+  await run
+  const timing = lines.filter((line) => /SUBJECT TIME /u.test(line))
+  // Both cases ran, so each reports its own subject-only interval, in milliseconds, said to leave out judging and evidence collection.
+  assert.equal(timing.length, 2, timing.join("\n"))
+  for (const id of ["one", "two"]) {
+    const line = timing.find((entry) => entry.includes(`fixture/${id} attempt 1`))
+    assert.ok(line, `a subject-time line for ${id}:\n${timing.join("\n")}`)
+    assert.match(line, /\d+(\.\d+)?s \(\d+ ms; subject process only, no judging or evidence collection\)/u)
+  }
+})

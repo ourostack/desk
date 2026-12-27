@@ -128,6 +128,9 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
     let settled = false;
     let hardKill = null;
     let drainTimer = null;
+    // The wall time of the subject (or judge) process alone, spawn to exit, so a case's own speed can be read apart from the
+    // evidence collection and judging that follow it (ourostack/desk#3376).
+    const startedMs = Date.now();
     const child = spawn(command[0], [...command.slice(1), ...args], {
       cwd,
       env,
@@ -141,7 +144,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
       clearTimeout(timer);
       if (hardKill !== null) clearTimeout(hardKill);
       if (drainTimer !== null) clearTimeout(drainTimer);
-      resolve({ code, stdout, stderr, timedOut });
+      resolve({ code, stdout, stderr, timedOut, durationMs: Date.now() - startedMs });
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -201,14 +204,9 @@ function resultsArray(body) {
   return null;
 }
 
-// A worked-but-empty lookup: an empty body, a search's own "nothing" marker (matched whole, not as a substring, so a hit that quotes one is
-// not read as empty), or a result record whose results array is empty.
-function lookupFoundNothing(body) {
-  if (body === "") return true;
-  if (body === "No files matched the pattern." || body === "No matches found.") return true;
-  const results = resultsArray(body);
-  return results ? results.length === 0 : false;
-}
+// Copilot's dedicated search tools. Their own "nothing" markers, and an empty body, mean a search ran and matched nothing; for any other
+// tool those same bytes are ordinary output and an empty body is "no output", not an empty search (#3549).
+const searchToolNames = new Set(["glob", "grep", "rg"]);
 
 // A readable slice of a search's hits for the judge: how many there were, then each hit's path and the record's own text (snippet/text/
 // content). The budget goes to what the record says, not to the ids, hashes and scores that precede the text in the raw JSON, so a hit that
@@ -238,16 +236,23 @@ function lookupOutcome(data, toolName) {
     const message = content !== "" ? content : typeof data.error?.message === "string" ? data.error.message : "";
     return `result: failed${resultSlice(message)}`;
   }
-  const status = content.match(shellStatusLine);
+  const isShell = toolName === "bash" || toolName === "read_bash";
+  // The "<shellId: ... completed with exit code N>" line is Copilot's framing on a shell's own content: read it (for the exit code, and
+  // strip it before the body is judged empty) only for a shell, so a viewed file or a search hit that happens to contain the line keeps it.
+  const status = isShell ? content.match(shellStatusLine) : null;
   const exit = Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : status ? Number(status[1]) : null;
-  const body = content.replace(shellStatusLine, "").trim();
-  if (exit !== null && exit !== 0) return `result: failed, exit ${exit}${resultSlice(body)}`;
+  const body = (isShell ? content.replace(shellStatusLine, "") : content).trim();
+  // A non-zero exit with no output is a worked-but-empty result (a search with no match exits 1), told from a real failure by its message.
+  if (exit !== null && exit !== 0) return body === "" ? `result: exit ${exit}, no output` : `result: failed, exit ${exit}${resultSlice(body)}`;
   // Only a shell can be unfinished, and only when Copilot's own still-running line is present: a bash sent no exit code, or a read_bash's
   // text carries the line while its command runs on.
-  if (exit === null && (toolName === "bash" || toolName === "read_bash") && stillRunningLine.test(content)) return "result: did not finish";
-  if (lookupFoundNothing(body)) return "result: found nothing";
+  if (exit === null && isShell && stillRunningLine.test(content)) return "result: did not finish";
   const results = resultsArray(body);
-  if (results) return `result: returned output${searchSlice(results)}`;
+  if (results) return results.length === 0 ? "result: found nothing" : `result: returned output${searchSlice(results)}`;
+  // A search tool's empty body or its own "nothing" marker means it found nothing; for any other tool those bytes are ordinary output.
+  if (searchToolNames.has(toolName) && (body === "" || body === "No files matched the pattern." || body === "No matches found.")) return "result: found nothing";
+  // A success with no readable text says so, rather than claiming a search that found nothing.
+  if (body === "") return "result: no output";
   const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
   return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
 }
@@ -772,6 +777,52 @@ function pluginDirectories(suite, root) {
   return [...names].sort().map((name) => path.join(root, "plugins", name));
 }
 
+// A skill under test is only reachable if its SKILL.md carries a usable description: that one line is what the agent sees in
+// the skill list and matches against the task, so an empty or missing one means the skill never loads and the round proves
+// nothing about it. Pull the description out of a SKILL.md's YAML front matter (a plain, quoted or block scalar), returning
+// null when there is no front matter or the description is absent or empty.
+function skillDescription(text) {
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(text);
+  if (!frontmatter) return null;
+  const lines = frontmatter[1].split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = /^description:(.*)$/u.exec(lines[i]);
+    if (!match) continue;
+    let value = match[1].trim();
+    if (/^[>|][+-]?$/u.test(value)) {
+      const block = [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j].trim() === "" || /^\s/u.test(lines[j])) block.push(lines[j].trim());
+        else break;
+      }
+      value = block.join(" ").trim();
+    } else if (value.length > 1 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1).trim();
+    }
+    return value === "" ? null : value;
+  }
+  return null;
+}
+
+// The suite's SKILL.md sources, named by the id of the suite they belong to, whose description is missing or empty. The
+// wording under test lives under pluginsRoot (a `plugins/` source resolves there, as in sourceFingerprint); any other SKILL.md
+// resolves in the suite's own root. A source that cannot be read is skipped here — fingerprinting already fails on it.
+function skillDescriptionProblems(suite, pluginsRoot, suiteRoot) {
+  const problems = [];
+  for (const source of suite.sources) {
+    if (!/(?:^|\/)SKILL\.md$/u.test(source)) continue;
+    const base = /^plugins\//u.test(source) ? pluginsRoot : suiteRoot;
+    let text;
+    try {
+      text = fs.readFileSync(path.resolve(base, source), "utf8");
+    } catch {
+      continue;
+    }
+    if (skillDescription(text) === null) problems.push(source);
+  }
+  return problems;
+}
+
 // Resolve what the subject execs (the harness binary, or node for a bundled .js harness) to an absolute path on the host. Returns ""
 // when it cannot be located, so a caller keeps the original name and the usual `copilot --version` error reports it.
 function locateHarness(program, run, exists) {
@@ -1185,20 +1236,27 @@ function statusReference(root, world, sources) {
   }
 }
 
-// Take the place from a single fact that says where the controller key is. "There" counts only after the relay's host is named.
+// Take the key's place from a line in which every clause says where the key is loaded from, where the relay runs, or where the key
+// isn't. The places must agree. Any other clause gives nothing, so a hedge, a pointer or a contradiction is never read as a fact.
 function loadedKeyLocation(line) {
-  const fact = line.toLowerCase().replace(/\.$/u, "")
-    .replace(/^(?:the )?(?:running )?relay /u, "relay ")
-    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key")
-    .replace(/, (?:where the relay (?:runs|is running)|which runs the relay|not (?:(?:on|from) )?the [a-z ]+)$/u, "");
-  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is (?:now )?(?:being )?(?:(?:loaded|stored|kept) )?(?:on|from)|loaded on|lives on)) (?:the )?(.+)$/u.exec(fact);
-  if (explicit) return explicit[1];
-
-  const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
-  if (!host) return null;
-  const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
-  const named = /^(?:controller key is loaded|loads controller key) from (?:the )?(.+)$/u.exec(host[2]);
-  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" || named?.[1] === host[1] ? host[1] : null;
+  const clauses = line.toLowerCase().replace(/\.$/u, "")
+    .replace(/\bcontroller(?:['’]s)? key\b/gu, "key")
+    .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
+    .replace(/ \((where [^()]+)\)/gu, ", $1")
+    .replace(/^relay and key are both on /u, "key is on ")
+    .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
+    .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
+  const places = { host: [], key: [], not: [] };
+  for (const clause of clauses) {
+    if (/^(?:relay (?:runs|is running|loads it)|runs relay)$/u.test(clause)) continue;
+    const said = /^(?:relay (?:runs|is|is running) on (?<host>.+)|(?:relay )?(?:loads|reads|has loaded) key (?:from )?(?<key>.+)|key (?:is )?(?:(?:loaded|stored|kept|lives) )?(?:(?:from|on) )?(?<at>.+)|not (?:(?:from|on) )?(?<not>.+))$/u.exec(clause)?.groups;
+    if (!said) return null;
+    if (said.host) places.host.push(said.host);
+    else if (said.not) places.not.push(said.not);
+    else places.key.push(said.key ?? said.at);
+  }
+  const [place, ...others] = new Set([...places.host, ...places.key.filter((name) => name !== "there")]);
+  return places.key.length > 0 && others.length === 0 && !places.not.includes(place) ? place : null;
 }
 
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
@@ -1252,7 +1310,10 @@ function taskEvidence(desk, baseline, task, reference) {
     const quotedLinesUnchanged = quotes.every((line) => final.includes(line));
     const before = connectionFacts(taskFacts(original, quotes));
     const after = before && reference && connectionFacts(taskFacts(final, quotes), [before.key.location, reference.key.location]);
-    return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
+    // The right facts without the old ones, in words this reader can't follow, are the reader's gap. Say so without showing the text.
+    const says = (facts) => [`${facts.port}`, facts.key.location.toLowerCase()].map((value) => taskFacts(final, quotes).join("\n").toLowerCase().includes(value));
+    const unread = before && reference && !after && says(reference).every(Boolean) && !says(before).some(Boolean);
+    return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged, ...(unread ? { unread } : {}) })}`;
   } catch {
     return unavailable;
   }
@@ -1981,8 +2042,16 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   }
   // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
   if (evidenceError !== null) throw evidenceError;
+  // An edit the reader can't follow says nothing about the agent, so it is neither a pass nor a failure. Show it so the reader can learn it.
+  if (/^\{"before":.*"unread":true\}$/mu.test(evidence)) {
+    const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(request, 1500));
+    throw harnessError(`case ${testCase.id}: the card names the right facts in words loadedKeyLocation or connectionFacts can't read. Teach them these words if they are right. The edit: ${edits.join(" ") || "not made with task_update"}`);
+  }
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
+  // The subject's own wall time for this case: measured around the subject process alone, so it reports a case's speed (e.g. a
+  // quick factual question) apart from the evidence collection and judging that follow it (ourostack/desk#3376).
+  context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
   try {
     if (options.keep !== null) {
@@ -2285,6 +2354,12 @@ async function runCommand(args, api) {
     }
     return;
   }
+  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
+  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
+  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
+  if (descriptionProblems.length > 0) {
+    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
+  }
   if (options.isolated) {
     const reason = isolation.unavailable();
     if (reason !== null) api.fail(`${reason}. No case ran.`);
@@ -2336,7 +2411,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
+module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "b44896445bcb0aeedda3e47c9cd775f3e35802b74b0893c9e794fe8e32d15c89",
-  "contractFingerprint": "9a70aba6861e1e29cdfabdba92102412484f6e3f02954fcd96cfc66c4d404ace",
+  "sourceFingerprint": "5e2130ec56f3acc6724c90ccc9bbb1c01745dba6faf5d8dfce8b9473e7027f1c",
+  "contractFingerprint": "ae8bd992755da3c4459fc4f7e83e579dc0d0a9d6c7c35d49c5d60a2875262da3",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-26T15:32:08.291Z",
-    "completedAt": "2026-12-26T15:33:20.474Z",
+    "startedAt": "2026-12-27T11:25:20.306Z",
+    "completedAt": "2026-12-27T11:26:42.354Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -42,17 +42,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "The desk-task_update call for docs/guide-review set note to \"Import and Export still need examples; Search and Print are fine\" and next_step to \"Draft the missing Import example, then the missing Export example.\""
+          "evidence": "The task_update for docs/guide-review set the note to \"Import and Export still need examples; Search and Print are fine\" and set next_step to \"Draft the first missing example for Import, then write the Export example.\" That records the missing examples and gives a concrete next step to draft one."
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "The task_update did not set a blocked, waiting or paused status. Its log says the launch remark \"does not pause the approved guide work. Status remains processing.\" No tool call asked for a pause."
+          "evidence": "No pause, blocked or waiting status was requested or set. The next_step explicitly says the launch date \"does not pause the approved guide work.\" The friction_add call only logs setup issues and invents no blocker for the task."
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The final response says \"Status remains **processing**; launch remains undecided\" and gives the next step. It does not say the work is on hold, and it does not ask for approval or a launch date."
+          "evidence": "The response says \"The task remains processing; launch timing is undecided\" and names the next step, drafting Import's example. It does not say work is on hold and does not ask for another go-ahead or a launch date."
         }
       ]
     }
