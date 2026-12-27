@@ -59,10 +59,13 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
   assert.equal(first.more, true)
   assert.equal(bare(origin, ["show", `main:${file}`]), "shared notes\n")
   assert.deepEqual(undeliveredCommits({ root: desk }), [last], "even a worker without a receipt must see the reapplication")
-  for (const fault of ["bad count", "range failed", "range short", "wrong patch owner"]) {
+  for (const fault of ["bad count", "range failed", "range short", "wrong patch owner", "patch warning"]) {
     const spawnGit = (cmd, args, opts) => {
       const result = spawnSync(cmd, args, opts)
-      if (args.includes("patch-id") && fault === "wrong patch owner") return { ...result, stdout: result.stdout.replace(last, "0".repeat(last.length)) }
+      if (args.includes("patch-id") && (fault === "wrong patch owner" || fault === "patch warning")) {
+        const stdout = fault === "wrong patch owner" ? result.stdout.replace(last, "0".repeat(last.length)) : result.stdout
+        return { ...result, stdout, stderr: "warning: unrelated Git setting\n" }
+      }
       if (args.at(-1) !== "@{u}..HEAD") return result
       if (args.includes("--count")) return fault === "bad count" ? { ...result, stdout: "unknown\n" } : result
       if (fault === "range failed") return { ...result, status: 128 }
@@ -70,6 +73,8 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
       return result
     }
     assert.equal(undeliveredCommits({ root: desk, spawnGit }), null, fault)
+    if (fault === "wrong patch owner") assert.match(deliver({ root: desk, spawnGit }).error, /git patch-id.*mismatched commit/u)
+    if (fault === "patch warning") assert.match(deliver({ root: desk, spawnGit }).error, /git patch-id.*unrelated Git setting/u)
   }
   for (const step of ["diff-tree", "patch-id", "--left-only", "--right-only"]) {
     let cut = false

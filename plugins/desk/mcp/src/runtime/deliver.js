@@ -222,15 +222,15 @@ function repeatedPatches(git, omitted, cache) {
     const expected = records.filter((row, i) => row !== `${batch[i]}\n`)
     const ids = git(["patch-id", "--stable"], records.join(""))
     const rows = ids.stdout.split(/\r?\n/u)
-    const invalidRows = rows.pop() !== "" || rows.length !== expected.length
-    if (ids.status !== 0 || ids.error || ids.signal || ids.stderr || invalidRows) {
-      return pendingFailure(ids, invalidRows ? "missing or unexpected patch IDs" : undefined, "git patch-id")
+    if (ids.status !== 0 || ids.error || ids.signal || rows.pop() !== "" || rows.length !== expected.length) {
+      return pendingFailure(ids, "missing or unexpected patch IDs", "git patch-id")
     }
-    for (const [i, row] of rows.entries()) {
-      const [patch, commit] = row.split(" ")
-      if (!OBJECT_ID.test(patch) || !OBJECT_ID.test(commit) || !expected[i].startsWith(`${commit}\n`)) {
-        return pendingFailure(ids, "invalid patch ID or mismatched commit", "git patch-id")
-      }
+    const pairs = rows.map(row => row.split(" "))
+    if (pairs.some(([patch, commit], i) => !OBJECT_ID.test(patch) || !OBJECT_ID.test(commit) || !expected[i].startsWith(`${commit}\n`))) {
+      return pendingFailure(ids, "invalid patch ID or mismatched commit", "git patch-id")
+    }
+    if (ids.stderr) return pendingFailure(ids, undefined, "git patch-id")
+    for (const [i, [patch, commit]] of pairs.entries()) {
       // Patch IDs omit line numbers. Identical hunks in two places need separate evidence.
       const location = expected[i].match(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/gmu)?.join(";")
       patches.set(commit, { patch, location })
