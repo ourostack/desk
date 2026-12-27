@@ -215,8 +215,8 @@ test("manifests that disagree are rejected even without a base", () => {
 
 test("Desk's release-channel listing still checks the local manifests and requires a fragment", () => {
   withRepo((root) => {
-    const source = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" }
-    for (const entry of [{ source: "./plugins/desk" }, { source: { ...source, ref: "main" } }, { source: { ...source, sha: "a".repeat(40) } }, { source, version: "1.0.0" }]) {
+    const source = { source: "git-subdir", url: "https://github.com/ourostack/desk.git", path: "plugins/desk", ref: "release" }
+    for (const entry of [{ source: "./plugins/desk" }, { source: { ...source, ref: "main" } }, { source: { ...source, url: "ourostack/desk" } }, { source: { ...source, url: "https://example.invalid/ourostack/desk.git" } }, { source: { ...source, sha: "a".repeat(40) } }, { source, version: "1.0.0" }]) {
       writeJson(root, ".claude-plugin/marketplace.json", { plugins: [{ name: "desk", ...entry }] })
       assert.match(checker.checkReleaseIntegrity({ repoRoot: root })[0], /release branch/u)
     }

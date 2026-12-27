@@ -11,7 +11,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const require = createRequire(import.meta.url)
-const { commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, readRetainedHooks, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
+const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, readRetainedHooks, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -868,4 +868,22 @@ test("stopScratchProcesses handles win32, ps failures, ancestor filtering, and S
     kill: (pid, signal) => cyclicSent.push([pid, signal]),
   })
   assert.deepEqual(cyclicSent, [])
+})
+
+// #3549: the subject and the judge both see the scratch workspace path, so it must never carry the case id — the id names what is under test.
+// cloneTemplate keeps the "case-" prefix the workspace guard looks for and drops the id; passing one in (as the old signature did) leaves no trace.
+test("cloneTemplate keeps the case- prefix but never the case id in the workspace path", async () => {
+  const root = await mkTempRoot("clone-template-")
+  const desk = path.join(root, "desk")
+  mkdirSync(desk, { recursive: true })
+  git(desk, ["init", "-q"])
+  git(desk, ["remote", "add", "origin", path.join(root, "placeholder.git")])
+  mkdirSync(path.join(root, "origin.git"), { recursive: true })
+  const caseId = "leaky-case-id"
+  const workspace = cloneTemplate({ directory: root, repo: null }, caseId)
+  const base = path.basename(workspace.directory)
+  assert.ok(base.startsWith("case-"), `workspace folder keeps the case- prefix, got ${base}`)
+  assert.ok(!workspace.directory.includes(caseId), `workspace path must not carry the case id, got ${workspace.directory}`)
+  assert.equal(workspace.repo, null)
+  assert.ok(existsSync(path.join(workspace.desk, ".git")), "the scratch desk was copied in")
 })
