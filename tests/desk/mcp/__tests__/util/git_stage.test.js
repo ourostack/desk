@@ -2018,7 +2018,10 @@ test("commitFileContent skips the refresh when it cannot read the parent's entry
 
 // R4.1 (#3460): commitFileContent carries the made commit's id even when the branch update was cut off, so recovery can later confirm from
 // the id whether it in fact landed. The object was committed before the cut-off (readback unknown), so commit_id is present.
-test("commitFileContent returns the made commit_id when the branch update is cut off", async () => {
+// R4.1 (#3460): the branch update being cut off does not mean the commit is lost. The ref often moved before the reply was cut off, so Desk
+// reads HEAD back: when it holds the commit, the outcome is confirmed straight away; it is unknown only when that confirming read also fails.
+// Either way the made commit's id is returned, so recovery can confirm it from the id later.
+test("commitFileContent confirms the commit when the cut-off branch update in fact moved the ref", async () => {
   const root = await mkTempRepo()
   writeFileSync(path.join(root, "seed"), ""); git(root, ["add", "seed"]); git(root, ["commit", "-qm", "c0"])
   const cutAtUpdateRef = (cmd, args, opts) => {
@@ -2026,9 +2029,24 @@ test("commitFileContent returns the made commit_id when the branch update is cut
     return spawnSync(cmd, args, opts)
   }
   const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", cutAtUpdateRef)
-  assert.equal(answer.ok, false)
+  assert.equal(answer.ok, true, "the read-back finds the ref moved, so the commit is confirmed")
+  assert.equal(answer.readback, "committed")
+  assert.match(answer.commit_id, /^[0-9a-f]{40}$/u, "the landed commit's id is returned")
+  assert.equal(git(root, ["show", "HEAD:log.md"]), "entry\n", "and HEAD holds it")
+})
+
+test("commitFileContent reports unknown with the made commit_id when the cut-off branch update's read-back also fails", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "seed"), ""); git(root, ["add", "seed"]); git(root, ["commit", "-qm", "c0"])
+  const cutRefThenBlindReadback = (cmd, args, opts) => {
+    if (args.includes("update-ref")) { spawnSync(cmd, args, opts); return etimedoutResult() } // the ref moves, but the call is reported cut off
+    if (args.includes("rev-list")) return { status: 1, stdout: "", stderr: "read-back blinded" } // and the confirming read cannot answer, both tries
+    return spawnSync(cmd, args, opts)
+  }
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", cutRefThenBlindReadback)
+  assert.equal(answer.ok, false, "a confirming read that cannot answer leaves the outcome unknown")
   assert.equal(answer.readback, "unknown")
-  assert.match(answer.commit_id, /^[0-9a-f]{40}$/u, "the made commit's id is returned so recovery can confirm it from the id")
+  assert.match(answer.commit_id, /^[0-9a-f]{40}$/u, "the made commit's id is still returned so recovery can confirm it from the id")
 })
 
 // R4.2 (#3460): a log committed as the repository's first commit (an unborn branch) has no parent, so parentEntryOf reports the parent as

@@ -818,15 +818,17 @@ for (const [name, afterCapture] of [
 test("a committed log whose index Git cannot read is partial and unverified, without a reset prediction", async () => {
   const root = fixture()
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const marker = { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" }
   const result = await runRecovery({
     argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => {
         writeFileSync(path.join(root, "work/one/log.md"), logDoc("first entry"))
         git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log committed") // the entry lands at HEAD, so it is observed
+        putCommitId(marker, git(root, "rev-parse", "HEAD")) // the id of the log commit it made, which recovery confirms from (HEAD reads are unaffected by the corrupt index)
         writeFileSync(path.join(root, ".git/index"), "not a valid git index\n") // the index can no longer be read; HEAD and blob reads are unaffected
       },
-      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+      updateDelayMs: 0, result: marker,
     }),
   })
   assert.equal(result.report.effects.log, "observed", "the entry is confirmed at HEAD")
@@ -1218,13 +1220,13 @@ test("a retained push failure does not override this log's actual worker dispatc
 })
 
 test("a committed log with a failed card reports the card failure, keeps the log, and is not resent", async () => {
+  const answer = { status: "commit_failed", commit: { status: "failed", reason: "fixture card failure" }, log: { path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" } }
   const commitLog = (root) => {
-    // the sent entry is its own whole entry, and a separate later real entry carries the fixture's marker, so counting whole entries still finds ours
     writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## 2026-12-26 12:00\n\n${logOnly.log}\n\n## 2026-12-26 12:01\n\ncommitted by the fixture\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
+    putCommitId(answer, git(root, "rev-parse", "HEAD")) // the id of the log commit it made, so recovery confirms it is in effect at HEAD
   }
-  const answer = { status: "commit_failed", commit: { status: "failed", reason: "fixture card failure" }, log: { path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" } }
   const { report, exitCode, root } = await mixed(commitLog, answer, ["--publication", "deferred"])
   assert.equal(report.effects.commit, "failed", JSON.stringify(report))
   assert.equal(report.code, "commit_failed")

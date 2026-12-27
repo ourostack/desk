@@ -108,8 +108,14 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // or prior.error) leaves the entry to the batched queue rather than risk dropping earlier entries or undoing a later commit.
     const head = commitNow ? headSha(deskRoot, spawnGit) : null
     const prior = commitNow && head !== null ? headLogAt(deskRoot, head, rel, spawnGit) : null
+    // The exact bytes Desk writes for a deferred queued log — the file as it was just before the append plus this entry (or header plus entry
+    // for a new log) — captured so the integrity below hashes what Desk wrote, never a re-read of disk a stale save landing right after the
+    // append could have replaced. Read only on the deferred path, so an ordinary log keeps its single read.
+    const captureOurBytes = onGit && publicationDeferred(env)
+    const beforeAppend = captureOurBytes && exists ? readFileSync(file) : null
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
+    const ourBytes = !captureOurBytes ? null : exists ? Buffer.concat([beforeAppend, Buffer.from(entry)]) : Buffer.from(`${header}${entry}`)
     written.set(file, digest(file))
     search?.noteChange(rel)
     const scratch = scratchPathWarning(text, "This entry")
@@ -130,10 +136,11 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
     // A deferred log left queued (the file was already dirty, so Desk made no commit and has no id) still has to be provable at recovery.
-    // Alongside the receipt, capture the appended file's byte length and SHA-256 so recovery can confirm our entry is still on disk from
-    // the leading bytes, never its text (#3460 point 2). The receipt already marks a deferred log desk_push: "deferred".
-    const deferredIntegrity = onGit && publicationDeferred(env)
-      ? (() => { const buf = readFileSync(file); return { deferred_bytes: buf.length, deferred_sha256: createHash("sha256").update(buf).digest("hex") } })()
+    // Alongside the receipt, report the byte length and SHA-256 of the bytes Desk wrote (`ourBytes`, the pre-append file plus this entry), so
+    // recovery can confirm our entry is still on disk from the leading bytes, never its text (#3460 point 2). The receipt already marks a
+    // deferred log desk_push: "deferred".
+    const deferredIntegrity = captureOurBytes
+      ? { deferred_bytes: ourBytes.length, deferred_sha256: createHash("sha256").update(ourBytes).digest("hex") }
       : {}
     return { ...base, ...(onGit ? { commit: "queued", ...receipt, ...deferredIntegrity } : {}) }
   }

@@ -6,7 +6,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs, writeFileSync, appendFileSync } from "node:fs"
+import { promises as fs, writeFileSync, appendFileSync, readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -121,6 +121,22 @@ test("a deferred queued log carried on a card update keeps the byte length and h
   const buf = await fs.readFile(log)
   assert.equal(result.log.deferred_bytes, buf.length)
   assert.equal(result.log.deferred_sha256, createHash("sha256").update(buf).digest("hex"))
+})
+
+// #3460 point 2, hardening: the deferred byte length and hash cover the bytes Desk wrote (the pre-append file plus this entry), not a re-read
+// of disk that a stale save could replace right after the append. search.noteChange runs after the append and before the integrity is taken,
+// so overwriting the file there stands in for that race: the reported hash must still be of what Desk wrote, never the stale bytes on disk.
+test("a deferred queued log's byte length and hash cover what Desk wrote, not a stale save landing after the append", async () => {
+  const shared = await fixture()
+  const log = path.join(shared.root, "track/existing/log.md")
+  writeFileSync(log, "# Log: track/existing\n\nhand-written draft\n") // already dirty, so the log stays queued
+  let afterAppend
+  const search = { noteChange: () => { afterAppend = readFileSync(log); writeFileSync(log, "a stale save that is not ours\n") } } // fires between the append and the integrity
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, search })
+  assert.equal(logged.commit, "queued")
+  assert.equal(logged.deferred_bytes, afterAppend.length, "the byte length is of what Desk appended, not the stale save")
+  assert.equal(logged.deferred_sha256, createHash("sha256").update(afterAppend).digest("hex"), "the hash is of what Desk wrote, even though a stale save replaced the file right after")
+  assert.notEqual(logged.deferred_sha256, createHash("sha256").update(readFileSync(log)).digest("hex"), "and not of the stale bytes now on disk")
 })
 
 test("a log changed after Desk's committed entry is refused by archive", async () => {
