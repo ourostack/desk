@@ -25,13 +25,14 @@ export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
 
 const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
+const fromCommand = /^(?:Claimed|Taken over) by /u
 const LAPSE_MS = 2 * 3_600_000
 
 // `gh ouro-pr` adds a comment for every claim, renewal, takeover and release, so an issue can hold several claims.
 // Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
 // its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
-// has made since taking the issue. While nobody else has it, an owner that edits its claim after releasing it has it again:
-// drains took issues back that way before they used the command.
+// has made since taking the issue. While nobody else has it, an owner that edits a claim it wrote itself after releasing it has
+// it again: drains took issues back that way before they used the command, whose own comments don't count here.
 function standingClaims(claims, comments) {
   const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
     .map(([, name]) => ({ comment, name, release: true })))
@@ -45,7 +46,7 @@ function standingClaims(claims, comments) {
     const last = held.at(-1)
     if (event.release) {
       if (last?.name !== event.name) continue
-      edited = held.filter(({ comment }) => Date.parse(comment.updated_at) > at(event))
+      edited = held.filter(({ comment }) => !fromCommand.test(comment.body) && Date.parse(comment.updated_at) > at(event))
       held = []
     } else if (last?.name === event.name) held.push(event)
     else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) held = [event]
@@ -73,6 +74,7 @@ export function readClaim(drain, issue, comments, waits) {
   const assigned = { claimed: true }
   const standing = standingClaims(claims, comments).filter(item => item.name === drain.claimAs && owned(item.comment))
   // A renewal says nothing about the work, so the drain's own marked record comes before it.
+  const peers = new Set(claims.filter(item => item.name !== drain.claimAs).map(item => item.comment))
   const { comment, text } = standing.findLast(item => item.text.endsWith(DRAIN_STATUS_MARKER)) ?? standing.at(-1) ?? {}
   if (!comment || waits.times || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
 
@@ -82,7 +84,7 @@ export function readClaim(drain, issue, comments, waits) {
   let latest = comment
   if (!text.endsWith(DRAIN_STATUS_MARKER)) {
     for (const reply of comments) {
-      if (owned(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
+      if (owned(reply) && !peers.has(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
     }
   }
   const body = withoutFences(latest.body)

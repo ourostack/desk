@@ -753,9 +753,9 @@ async function changedByOthers(api, repo, issue, before, rules, edited, replies)
   // A reopen is the drain's own when its claim (a `drain:` label event) came up to CLAIM_SLACK_MS before it, so the read reaches back that far past the revision.
   const feed = await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(since) - CLAIM_SLACK_MS))
   const claims = feed.filter(isDrainLabel)
-  // `gh ouro-pr claim` assigns the issue right after its comment.
-  const ownClaims = replies.filter((entry) => ownClaimComment(entry, api.login, rules.claimAs)).map((entry) => Date.parse(entry.created_at))
-  const byClaim = (event) => event.event === "assigned" && event.assigner?.login?.toLowerCase() === api.login.toLowerCase() && ownClaims.some((at) => Math.abs(Date.parse(event.created_at) - at) <= CLAIM_SLACK_MS)
+  // `gh ouro-pr claim` assigns the issue to its own account right after its comment.
+  const ownClaims = replies.filter((entry) => ownClaimComment(entry, api.login, rules.claimAs) && !entry.body.startsWith("Released")).map((entry) => Date.parse(entry.created_at))
+  const byClaim = (event) => event.event === "assigned" && [event.assigner, event.assignee].every((who) => who?.login?.toLowerCase() === api.login.toLowerCase()) && ownClaims.some((at) => Math.abs(Date.parse(event.created_at) - at) <= CLAIM_SLACK_MS)
   const news = feed.filter((event) => event.created_at > since && !byClaim(event)).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
   return news ?? (await crossReference(api, repo, issue, since, comments, tail))
 }

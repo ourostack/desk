@@ -2338,6 +2338,8 @@ for (const [name, comments, id] of [
   ["a takeover is its own", [claimPost(1, "peer", hoursOn(0)), ouroPrPost(2, `Taken over by ${owner.claimAs} from peer: it stopped.`, `claim: ${owner.claimAs}`, hoursOn(0.1))], 2],
   ["a peer that claimed at the same time but second doesn't hide it", [claimPost(1, owner.claimAs, hoursOn(0)), claimPost(2, "peer", hoursOn(0))], 1],
   ["an issue it claimed again by editing its old comment is its own", [{ ...claim(1, "Working.", hoursOn(1)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5))], 1],
+  ["a gh ouro-pr claim edited after its release stays released", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), updated_at: hoursOn(1) }, releasePost(2, owner.claimAs, hoursOn(0.5))]],
+  ["a losing peer's report doesn't stand in for its own", [claimPost(1, owner.claimAs, hoursOn(0)), { ...claim(2, "Pull request: #19", hoursOn(0.1), "peer"), created_at: hoursOn(0.1) }], 1],
   ["a peer that claimed after its release has the issue, though it edited its old comment", [{ ...savedClaim(1, hoursOn(0.6)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5)), claimPost(3, "peer", hoursOn(0.7))]],
   ["notes below its marker don't lose its claim", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), body: `${claimPost(1, owner.claimAs, hoursOn(0)).body}\nReady for review: ${work}` }], 1],
   ["notes below a peer's marker don't lose the peer's claim", [{ ...claimPost(1, "peer", hoursOn(0)), body: `${claimPost(1, "peer", hoursOn(0)).body}\nTests pass.` }, claimPost(2, owner.claimAs, hoursOn(0.1))]],
@@ -2371,6 +2373,16 @@ test("the drain's own gh ouro-pr comments don't wake it, and a peer's under the 
   comments.push(claimPost(3, "peer", T(3)))
   w.issues[0] = { ...issue(7, T(3)), comments: 3 }
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["comment 3 by maintainer"])
+})
+
+test("an assignment to somebody else right after the drain's claim still wakes it", async () => {
+  const w = await world([{ ...issue(7, T(0)), comments: 0 }], { drain: owner })
+  await w.poll()
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  w.comments = async () => [claimPost(1, owner.claimAs, T(1))]
+  w.events = async () => [lifecycle("assigned", T(1), "teammate", { assigner: { login: "maintainer" }, assignee: { login: "teammate" } })]
+  w.issues[0] = { ...issue(7, T(1)), comments: 1 }
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["assigned teammate"])
 })
 
 test("a wake with new issues says how to claim them and what to do with finished work", async () => {
