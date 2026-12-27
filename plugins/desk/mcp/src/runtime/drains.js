@@ -311,7 +311,7 @@ export function wakeMessage(repo, events, claimAs) {
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
-    ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>".`
+    ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>".`
     : ""
   return [wakePrefix(repo), first, news, handoff].filter(Boolean).join(" ")
 }
@@ -753,7 +753,10 @@ async function changedByOthers(api, repo, issue, before, rules, edited, replies)
   // A reopen is the drain's own when its claim (a `drain:` label event) came up to CLAIM_SLACK_MS before it, so the read reaches back that far past the revision.
   const feed = await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(since) - CLAIM_SLACK_MS))
   const claims = feed.filter(isDrainLabel)
-  const news = feed.filter((event) => event.created_at > since).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
+  // `gh ouro-pr claim` assigns the issue right after its comment.
+  const ownClaims = replies.filter((entry) => ownClaimComment(entry, api.login, rules.claimAs)).map((entry) => Date.parse(entry.created_at))
+  const byClaim = (event) => event.event === "assigned" && event.assigner?.login?.toLowerCase() === api.login.toLowerCase() && ownClaims.some((at) => Math.abs(Date.parse(event.created_at) - at) <= CLAIM_SLACK_MS)
+  const news = feed.filter((event) => event.created_at > since && !byClaim(event)).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
   return news ?? (await crossReference(api, repo, issue, since, comments, tail))
 }
 

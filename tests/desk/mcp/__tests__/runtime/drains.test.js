@@ -2338,6 +2338,9 @@ for (const [name, comments, id] of [
   ["a takeover is its own", [claimPost(1, "peer", hoursOn(0)), ouroPrPost(2, `Taken over by ${owner.claimAs} from peer: it stopped.`, `claim: ${owner.claimAs}`, hoursOn(0.1))], 2],
   ["a peer that claimed at the same time but second doesn't hide it", [claimPost(1, owner.claimAs, hoursOn(0)), claimPost(2, "peer", hoursOn(0))], 1],
   ["an issue it claimed again by editing its old comment is its own", [{ ...claim(1, "Working.", hoursOn(1)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5))], 1],
+  ["a peer that claimed after its release has the issue, though it edited its old comment", [{ ...savedClaim(1, hoursOn(0.6)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5)), claimPost(3, "peer", hoursOn(0.7))]],
+  ["notes below its marker don't lose its claim", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), body: `${claimPost(1, owner.claimAs, hoursOn(0)).body}\nReady for review: ${work}` }], 1],
+  ["notes below a peer's marker don't lose the peer's claim", [{ ...claimPost(1, "peer", hoursOn(0)), body: `${claimPost(1, "peer", hoursOn(0)).body}\nTests pass.` }, claimPost(2, owner.claimAs, hoursOn(0.1))]],
   ["a peer that claimed first keeps the issue", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(0.1))]],
   ["a peer that claimed after its lapse has the issue", [savedClaim(1, hoursOn(0)), claimPost(2, "peer", hoursOn(3))]],
   ["a claim it released is over", [savedClaim(1, hoursOn(0)), releasePost(2, owner.claimAs, hoursOn(1))]],
@@ -2359,6 +2362,7 @@ test("the drain's own gh ouro-pr comments don't wake it, and a peer's under the 
   w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
   const comments = [claimPost(1, owner.claimAs, T(1))]
   w.comments = async () => comments
+  w.events = async () => [lifecycle("assigned", T(1), "maintainer", { assigner: { login: "maintainer" }, assignee: { login: "maintainer" } })]
   w.issues[0] = { ...issue(7, T(1)), comments: 1 }
   assert.deepEqual((await w.poll()).wakes, [])
   comments.push(releasePost(2, owner.claimAs, T(2)))
@@ -3027,7 +3031,7 @@ test("only live own claims lead a wake; a missing PR or idle report is not evide
     claim(18, `Ready for review: ${work}`),
     claim(19, "Review and release remain open."),
     claim(20, `Ready for review: coordinator verified transfer ${"c".repeat(64)}`),
-    { ...statusComment(21, T(0)), body: `Example:\n<!-- ouro-claim: widget-drain -->\nThis isn't a live claim.\n${DRAIN_STATUS_MARKER}` },
+    { ...statusComment(21, T(0)), body: `Example:\n\`\`\`\n<!-- ouro-claim: widget-drain -->\n\`\`\`\nThis isn't a live claim.\n${DRAIN_STATUS_MARKER}` },
   ]
   const rows = notes.map((_, index) => ({ ...issue(index + 1, T(0)), comments: 1 }))
   rows[5].labels = [{ name: "blocked" }]
