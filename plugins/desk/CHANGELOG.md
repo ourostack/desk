@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1593 — 2026-12-27
+
+A wake with new work now tells a [named drain](./docs/issue-drains.md#carry-on-before-taking-new-work) to claim each issue with `gh ouro-pr claim`, so the issue shows who has it and two agents can't both keep it. If the fix is already saved as a commit, the drain opens the pull request from it instead of building it again. Desk also follows a claim that was renewed, taken over or released with `gh ouro-pr`, and those comments no longer wake the drain that made them.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1592 — 2026-12-27
+
+When the folder a session started in was deleted or can't be opened, Desk now says so and how to run its migration checks from another folder. It used to say to install Bash, even when Bash worked.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1591 — 2026-12-27
 
 [Desk sync](mcp/README.md) can now finish an interrupted checkout even if you saved another file while a draft held it up. Once you resolve the draft, sync picks up newer changes without asking you to fix a file only Desk edited ([#3802](https://github.com/ourostack/desk/issues/3802)).
