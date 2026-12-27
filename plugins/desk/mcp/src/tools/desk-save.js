@@ -433,9 +433,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (!committed.ok) {
     return commitNotMade(commitFailure({ root: deskRoot, paths: listed, message, committed }))
   }
-  // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
+  // desk_commit is the committed id, never HEAD, which a concurrent branch switch could move; a commit whose id is unknown (a folder or
+  // deletion keeps the plain route, which returns none) quotes no hash and reports the commit unknown rather than reading HEAD (#3460).
   const published = committed.published === true
-  const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? "HEAD")
+  const deskCommit = committed.commit ? headSha(deskRoot, spawnGit, committed.commit) : null
   const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE, published,
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
   if (unchanged.length > 0) answer.unchanged_paths = unchanged
@@ -449,6 +450,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     answer.checkout_note = committed.checkout_note
   }
   if (contentAdmission !== null) answer.content_admission = contentAdmission
+  // A commit Desk made whose id it could not learn (a folder or deletion plain route) reports it unknown, so recovery reads it unknown rather than from HEAD (#3460).
+  if (deskCommit === null && committed.commit === undefined) answer.desk_commit_unknown = true
   return deskCommit === null ? answer : {
     ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }),
     ...(published ? { desk_commit_note: "desk_commit identifies the published commit containing these saved paths, not this checkout's HEAD." } : {}),

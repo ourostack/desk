@@ -633,7 +633,9 @@ function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null,
   const staged = stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) }) }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { cardBase })
-  return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
+  // `ref` is the id of the commit Desk made, or null when the commit succeeded but its id is unknown (a folder or deletion keeps the
+  // plain route, which returns none). A caller resolves `ref` to the saved commit and never reads HEAD, which a branch switch could move (#3460).
+  return committed.ok ? { published: committed.published === true, ref: committed.commit ?? null }
     : { commit: commitFailure({ root: dir, paths, message, committed, card, deskRoot }) }
 }
 
@@ -929,9 +931,11 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
     if (commit) result.commit = commit
     else {
-      const hash = headSha(path.dirname(filePath), spawnGit, ref)
+      // desk_commit is the committed id (`ref`), never HEAD, which a branch switch could move; a commit whose id is unknown quotes no hash (#3460).
+      const hash = ref ? headSha(path.dirname(filePath), spawnGit, ref) : null
       Object.assign(result, cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }))
       if (hash !== null) Object.assign(result, commitHashAnswer({ env, hash, receipt: result }))
+      else if (!ref) result.desk_commit_unknown = true
     }
   }
   search?.noteChange(relPath(deskRoot, filePath))
@@ -1472,9 +1476,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (lane && logged) companions.push("log.md")
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot, committed.revision)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
-  // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
+  // desk_commit is the id of the commit Desk made (`ref`), resolved to a short sha; never HEAD, which a concurrent branch switch could
+  // move (#3460). A commit whose id is unknown (a plain-route folder/deletion) reports it unknown rather than reading HEAD.
   // For a synchronous publication, read the verified receipt even if the checkout has not caught up.
-  const deskCommit = stage && !commit ? headSha(path.dirname(filePath), spawnGit, ref) : null
+  const committedNoId = stage && !commit && !ref
+  const deskCommit = stage && !commit && ref ? headSha(path.dirname(filePath), spawnGit, ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, filePath))
   if (trackRow !== null) search?.noteChange(relPath(deskRoot, trackRow))
@@ -1525,6 +1531,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (deliveryCheck?.status === "not_verified") result.delivery_check = `not verified: ${deliveryCheck.reason}. The pull request's delivery was not checked; confirm it is delivered (see the repo's .desk/delivery.json) before telling the operator it shipped.`
   if (deskCommit !== null) {
     Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }), receipt)
+    if (heldChanges) result.included_uncommitted_changes = INCLUDED_CHANGES_NOTE
+  } else if (committedNoId && receipt) {
+    // The commit was made but its id is unknown: report the full push receipt, quote no hash, and mark it unknown so recovery reads it unknown rather than from HEAD (#3460).
+    Object.assign(result, receipt)
+    result.desk_commit_unknown = true
     if (heldChanges) result.included_uncommitted_changes = INCLUDED_CHANGES_NOTE
   } else if (receipt) result.desk_push = receipt.desk_push
   // A note or a status change that leaves the next step alone is the common way a card ends up describing work that

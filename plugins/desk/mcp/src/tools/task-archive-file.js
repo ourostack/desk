@@ -137,8 +137,10 @@ export async function archiveTaskFile({
     })
   }
 
+  // desk_commit is the committed id, never HEAD, which a branch switch could move; a commit whose id is unknown (the archive move keeps
+  // the plain route) quotes no hash. Recovery reads this operation's success from the HEAD move itself, not from desk_commit (#3460).
   const published = committed.published === true
-  const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? "HEAD")
+  const deskCommit = committed.commit ? headSha(deskRoot, spawnGit, committed.commit) : null
   const answer = { status: "archived", from: relOld, to: relNew, path: relNew,
     ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: ARCHIVE_FILE_NOTE, published,
       publishedNote: "Desk published the archived sibling file to the remote's default branch, so it is already on the remote. Run no git to push it." }) }

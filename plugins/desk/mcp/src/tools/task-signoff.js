@@ -162,7 +162,9 @@ async function recordSignoff({
   }
   const trackRow = refused ? await updateTrackRow({ filePath: file, slug, status: "processing", spawnGit }) : null
   const { commit, published, ref } = stage ? commitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : {}
-  const deskCommit = stage && !commit ? headSha(path.dirname(file), spawnGit, ref) : null
+  // desk_commit is the committed id (`ref`), never HEAD, which a branch switch could move; a commit whose id is unknown reports none (#3460).
+  const committedNoId = stage && !commit && !ref
+  const deskCommit = stage && !commit && ref ? headSha(path.dirname(file), spawnGit, ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, file))
   await finalize({ deskRoot, env, identity: await taskJobOrNull({ deskRoot, person, track, slug }) })
@@ -180,5 +182,6 @@ async function recordSignoff({
   }
   if (receipt === null) return result
   if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }))
+  else if (committedNoId) result.desk_commit_unknown = true
   return { status: result.status, desk_note: receipt.desk_note, ...result, ...receipt }
 }

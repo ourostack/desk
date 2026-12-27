@@ -1521,6 +1521,21 @@ test("a desk_commit Git cannot resolve leaves the card unknown, not not_observed
   assert.equal(exitCode, 2)
 })
 
+test("a commit whose id the tool could not learn reads unknown, never a HEAD-derived success (#3460)", async () => {
+  // A folder or deletion keeps the plain commit route, which returns no id, so the tool no longer reads HEAD for it: it reports
+  // desk_commit_unknown instead. HEAD moves (the commit really landed), but with no id there is nothing to credit, so recovery must
+  // read it unknown — never "observed" from the bare HEAD move, and never "not_observed" as if nothing committed.
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const answer = { status: "updated", desk_commit_unknown: true, path: "work/one/task.md" }
+  const { report, exitCode } = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input(logOnly),
+    launch: fakeServer(root, { onDispatch: () => commitCard(root), updateDelayMs: 0, result: answer }),
+  })
+  assert.equal(report.effects.commit, "unknown", JSON.stringify(report))
+  assert.equal(exitCode, 2)
+})
+
 test("a desk_commit already in HEAD before the call is not credited to this card (#3460)", async () => {
   // The tool returns a commit that was already present before the call, and the card then commits. Reachable-now is not enough: it
   // must not have been reachable before, or an older commit would read as this call's card write.

@@ -659,6 +659,9 @@ export async function runRecovery({
     // the card only when the tool's own commit (result.desk_commit) is reachable from the new HEAD and was not reachable before the
     // call. task_archive returns no desk_commit, so it keeps the plain HEAD-move reading; a Git check that cannot decide stays unknown.
     const headsKnown = report.git.headBefore !== null && report.git.headAfter !== null
+    // A commit the tool made but whose id it could not learn (a folder or deletion keeps the plain commit route, which returns no id)
+    // reads unknown, never a HEAD-derived success: the tool no longer reads HEAD for it, so there is no id to credit and no false observe (#3460).
+    const committedNoId = result.desk_commit_unknown === true
     const cardCommit = typeof result.desk_commit === "string" ? result.desk_commit : null
     const inAfter = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headAfter) : null
     const inBefore = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headBefore) : null
@@ -669,6 +672,7 @@ export async function runRecovery({
       : result.commit?.status === "unknown" ? "unknown"
       : !headsKnown ? "unknown"
       : report.operation === "task_archive" && report.git.headBefore !== report.git.headAfter ? "observed"
+      : committedNoId ? "unknown"
       : cardCommit === null ? "not_observed"
       : inAfter === null || inBefore === null ? "unknown"
       : !inAfter || inBefore ? "not_observed"

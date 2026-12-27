@@ -9,7 +9,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { promises as fs } from "node:fs"
-import { existsSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -2147,4 +2147,39 @@ test("commitFileContent reports a clean failure when Git cannot write the log bl
   // A blob failure that prints nothing still reports cleanly, via the "no output" fallback.
   const quietFail = (_cmd, args) => (args.includes("hash-object") ? { status: 1, stdout: "" } : assert.fail("no commit after the blob failed"))
   assert.match(commitFileContent("/r", "log.md", "x\n", "task_update: log", quietFail).stderr, /could not write the log blob: no output/u)
+})
+
+// R4.1 (#3460), the drain's 10:45Z finding: a status change saves the card AND the track card (`../track.md`), so commitPaths is handed
+// `["<slug>/task.md", "../track.md"]` from the card folder. `../track.md` is not index-spelled from there, so the id-returning fast path
+// was skipped and the commit took the plain route, which returns no id; task.js then read HEAD, and a concurrent branch switch could hand
+// back another commit's id and fake a saved card. commitPaths must re-root to the shared ancestor where both paths are index-spelled,
+// commit exactly those two files, leave another staged file alone, and return the real commit's id.
+test("#3460: a card + ../track.md status commit returns the real commit id, commits only those two, and leaves other staged work", async () => {
+  const root = await mkTempRepo()
+  mkdirSync(path.join(root, "work", "one"), { recursive: true })
+  await fs.writeFile(path.join(root, "work", "one", "task.md"), "---\nstatus: processing\n---\n")
+  await fs.writeFile(path.join(root, "work", "track.md"), "# work\n\n| one | processing |\n")
+  await fs.writeFile(path.join(root, "staged.txt"), "staged by another writer\n")
+  git(root, ["add", "staged.txt"]) // another writer's staged work, in the same index, must survive untouched
+  const cardDir = path.join(root, "work", "one")
+  stagePaths(cardDir, ["task.md", "../track.md"], spawnSync)
+  const committed = commitPaths(cardDir, ["task.md", "../track.md"], "task_update: work/one", spawnSync)
+  assert.equal(committed.ok, true, JSON.stringify(committed))
+  assert.equal(committed.commit, git(root, ["rev-parse", "HEAD"]).trim(), "the made commit's id is returned, never left for the caller to read from HEAD")
+  assert.deepEqual(lastCommitFiles(root), ["work/one/task.md", "work/track.md"], "exactly the card and its track card are committed")
+  assert.equal(git(root, ["diff", "--cached", "--name-only"]).trim(), "staged.txt", "another writer's staged file is left staged, not swept in")
+})
+
+// A folder path (or a deletion) cannot be index-spelled as a single held file, so it keeps the plain commit route and returns no id:
+// the caller must then report the commit as unknown rather than reading HEAD.
+test("#3460: a folder commit still takes the plain route and returns no commit id", async () => {
+  const root = await mkTempRepo()
+  mkdirSync(path.join(root, "notes"), { recursive: true })
+  await fs.writeFile(path.join(root, "notes", "a.md"), "a\n")
+  await fs.writeFile(path.join(root, "notes", "b.md"), "b\n")
+  stagePaths(root, ["notes"], spawnSync)
+  const committed = commitPaths(root, ["notes"], "desk_save: notes", spawnSync)
+  assert.equal(committed.ok, true, JSON.stringify(committed))
+  assert.equal(committed.commit, undefined, "a folder keeps the plain route, which returns no id")
+  assert.deepEqual(lastCommitFiles(root), ["notes/a.md", "notes/b.md"])
 })

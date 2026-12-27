@@ -623,6 +623,31 @@ function capturedPaths(root, relPaths, spawnGit, entries) {
 const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === p && !p.startsWith("../") && p !== "." && !p.includes("\\")
 
 /**
+ * The nearest ancestor of `root` under which every path in `relPaths` is index-spelled (plainRelative), with the paths rebased to it:
+ * `{ root, relPaths }`. Null when a path is absolute, uses a backslash, or normalises to `.`. A status change saves the card and its
+ * track card (`../track.md`); from the card folder that sibling is not index-spelled, so the id-returning fast path would be skipped and
+ * the commit would return no id (#3460). Re-rooting to the shared ancestor (here the track folder) keeps the exact same files and index
+ * entries and lets the fast path return the commit's id. `root` stays in the same repository, so the branch and HEAD read at the caller's
+ * own `root` still apply.
+ */
+function fastRoot(root, relPaths) {
+  let up = 0
+  for (const p of relPaths) {
+    if (path.isAbsolute(p) || p.includes("\\")) return null
+    const norm = path.posix.normalize(p)
+    if (norm === "." || norm.startsWith("/")) return null
+    let depth = 0
+    let rest = norm
+    while (rest.startsWith("../")) { depth += 1; rest = rest.slice(3) }
+    if (rest === "" || rest === ".." || rest.startsWith("../")) return null
+    up = Math.max(up, depth)
+  }
+  const base = up === 0 ? root : path.resolve(root, "../".repeat(up))
+  const rebased = relPaths.map((p) => path.relative(base, path.resolve(root, p)).split(path.sep).join("/"))
+  return rebased.every(plainRelative) ? { root: base, relPaths: rebased } : null
+}
+
+/**
  * `git commit` exactly `relPaths` (relative to `root`) with `message`, never
  * `-a`/`-A` and never a pattern: the pathspec after `--` names precisely the
  * paths this call commits, so a path another process staged in the same
@@ -646,10 +671,15 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   const entries = indexEntries(root, relPaths, spawnGit)
   const expected = capturedPaths(root, relPaths, spawnGit, entries)
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
-  if (spawnGit === spawnSync && expected !== null && relPaths.every(plainRelative)) {
+  // A `../track.md` sibling in `relPaths` (a status change saves the track card with the card) is not index-spelled from `root`, so the fast
+  // path commits from the shared ancestor where both are — keeping the same files and index entries and returning the commit's id (#3460).
+  const fast = spawnGit === spawnSync ? fastRoot(root, relPaths) : null
+  if (fast !== null) {
+    const fastEntries = fast.root === root ? entries : indexEntries(fast.root, fast.relPaths, spawnGit)
+    const fastExpected = fast.root === root ? expected : capturedPaths(fast.root, fast.relPaths, spawnGit, fastEntries)
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
-    if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
-      const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
+    if (fastExpected !== null && fastEntries !== null && fast.relPaths.every((p) => fastEntries.some((entry) => entry.path === p))) {
+      const answer = commitIndexPaths(fast.root, fast.relPaths, fastEntries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
       if (answer.overtaken && again < QUALIFY_AGAIN) return commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 })
       // commitIndexPaths carries the commit id it made; return it on success so task.js's desk_commit is that commit, not whatever HEAD
       // holds when task.js reads it (a branch switched in between would otherwise hand back another commit's id) (#3460). A failure strips it.
