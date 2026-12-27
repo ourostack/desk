@@ -531,3 +531,71 @@ test("a very long table is joined", async () => {
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.ok(main(TRACK).includes("Their ruling.") && main(TRACK).endsWith("\nMine\n"))
 })
+
+test("a log stashed away and started again doesn't replace the one on main", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true, log: null })
+  await log(mine, "My entry")
+  commitWaitingLogs(mine)
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "My second entry")
+  commitWaitingLogs(mine)
+  git(mine, "stash", "-q", "-u")
+  await log(mine, "My third entry")
+  commitWaitingLogs(mine)
+  for (const text of ["My entry", "Their entry", "My second entry", "My third entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+})
+
+test("a file put back and edited by hand is shown even after this process rewrote it", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  for (const note of ["My note.", "My later note."]) await updateTrack(mine, { body_append: note })
+  git(mine, "restore", "--", TRACK)
+  await fs.appendFile(path.join(mine, TRACK), "\nBy hand\n")
+  const before = main(TRACK)
+  const answer = await desk_save({ deskRoot: mine, input: { paths: [TRACK], message: "By hand" }, schedulePush: push })
+  assert.equal(answer.status, "commit_failed")
+  assert.equal(main(TRACK), before)
+})
+
+test("a save tried again after the file couldn't be written keeps both texts", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "My entry")
+  let staged = false
+  const failing = (command, args, options) => {
+    if (args.includes("--index-info")) staged = true
+    return staged && args.includes("--filters") ? { status: 1, stdout: "", stderr: "no" } : spawnSync(command, args, options)
+  }
+  assert.equal(commitWaitingLogs(mine, failing), "commit_failed")
+  await log(mine, "My later entry")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  for (const text of ["Their entry", "My entry", "My later entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+})
+
+test("an older version brought back by git stash pop keeps what came after it", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await log(mine, "My entry")
+  commitWaitingLogs(mine)
+  git(mine, "stash", "-q")
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "My second entry")
+  commitWaitingLogs(mine)
+  git(mine, "restore", "--", LOG)
+  git(mine, "stash", "pop", "-q")
+  await log(mine, "My third entry")
+  commitWaitingLogs(mine)
+  for (const text of ["My entry", "Their entry", "My second entry", "My third entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+})
+
+test("the answer for a track both sessions created leads to a saved track", async () => {
+  const { mine, other, main } = await fixture()
+  const second = behind(other, mine)
+  const create = (deskRoot, whose) => track_create({ deskRoot, input: { slug: "garden", title: `${whose} garden`, scope: `${whose} beds; not others`, body: `# ${whose}\n` }, schedulePush: push })
+  await create(second, "Their")
+  const answer = await create(mine, "My")
+  const [, take] = /run git (.+?), and make/u.exec(answer.commit.route_around.steps[1].step)
+  assert.equal(spawnSync("git", take.split(" "), { encoding: "utf8" }).status, 0, take)
+  const again = await track_update({ deskRoot: mine, input: { slug: "garden", frontmatter: { title: "One garden" }, body_append: "My plan." }, schedulePush: push })
+  assert.equal(again.commit, undefined, JSON.stringify(again))
+  assert.match(main("garden/track.md"), /title: One garden[\s\S]*# Their[\s\S]*My plan\./u)
+})

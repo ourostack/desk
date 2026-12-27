@@ -214,6 +214,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
   // Once this branch has the newer text, leaving it out is plainly this session's choice.
   const again = target === file && known
     ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
+    : target === file ? `Copy what you need from the file, run git -C ${inTop} checkout ${branch} -- ${named}, and make the change again with track_update or desk_save (\`files\`)`
     : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it`
   return {
     ...fail(relPaths, what, "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),

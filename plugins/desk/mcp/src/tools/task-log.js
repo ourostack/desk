@@ -68,7 +68,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   return () => {
     const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
-    if (onGit) beforeWrite(file, spawnGit)
+    if (onGit) beforeWrite(file, { spawnGit })
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))
