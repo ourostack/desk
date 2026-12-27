@@ -15,6 +15,7 @@ import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/statu
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
+import { commitFailure } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import { CAPTURE_DIR, waitingCaptures } from "../../../../../plugins/desk/mcp/src/util/capture-record.js"
 
 const LOG = "tasks/ship/log.md"
@@ -39,7 +40,7 @@ async function desk() {
 // What `task_update`'s `log` does: record the entry, append it, mark it.
 function deskWrites(root, text, { mark = true } = {}) {
   const entry = `\n## 2026-12-27 18:21\n\n${text}\n`
-  assert.equal(recordLogEntry(root, LOG, [entry]), true)
+  assert.ok(recordLogEntry(root, LOG, [entry]))
   appendFileSync(path.join(root, LOG), entry)
   if (mark) markLogsPending({ root, env: process.env })
 }
@@ -137,7 +138,7 @@ async function savedCutOff(root, text = "saved\n") {
 test("a save Git cut off says what it holds up, is named by desk_status, and is finished by the next worker", async () => {
   const shared = await desk()
   const result = await savedCutOff(shared.root)
-  assert.match(result.commit.meanwhile, /keeps trying.*desk_status names these files.*whole checkout stops taking in newer changes/su)
+  assert.match(result.commit.meanwhile, /tries this commit again.*desk_status names these files.*whole checkout stops taking in newer changes/su)
   assert.equal(hasWaitingSaves({ root: shared.root }), true)
 
   const retried = []
@@ -158,6 +159,28 @@ test("a save Git cut off says what it holds up, is named by desk_status, and is 
   // The agent may still be following the route it was given: its read-back says the change is committed.
   const [check] = result.commit.route_around.steps
   assert.equal(JSON.parse(spawnSync(check.argv[0], check.argv.slice(1), { encoding: "utf8" }).stdout).state, "committed")
+})
+
+test("a save cut off where Desk publishes through a pull request promises no retry, and the worker leaves it for the route", async () => {
+  const shared = await desk()
+  const { root } = shared
+  git(root, ["remote", "set-head", "origin", "main"])
+  git(root, ["switch", "-q", "-c", "feature"])
+  const linked = `${root}-linked`
+  git(root, ["worktree", "add", "-q", "-b", "linked", linked, "main"])
+  for (const checkout of [root, linked]) {
+    const before = git(checkout, ["rev-parse", "HEAD"])
+    await write(checkout, CARD, "saved\n")
+    git(checkout, ["add", CARD])
+    const capture = { before: before.trim(), branch: checkout === root ? "feature" : "linked", expected: [`100644 ${git(checkout, ["rev-parse", `:${CARD}`]).trim()}\t${CARD}`] }
+    const commit = commitFailure({ root: checkout, paths: [CARD], message: "Save the card", committed: { ok: false, stderr: "timeout", readback: "absent", capture } })
+    assert.equal(commit.status, "failed")
+    assert.equal(commit.meanwhile, undefined, checkout)
+    assert.equal(hasWaitingSaves({ root: checkout }), true)
+    await worker(checkout)
+    assert.equal(git(checkout, ["rev-parse", "HEAD"]), before, "nothing is committed where it would never reach main")
+    assert.equal(hasWaitingSaves({ root: checkout }), true)
+  }
 })
 
 test("a save that cannot be read is tried again, one that a later save took along is settled, and one somebody changed is left alone", async () => {

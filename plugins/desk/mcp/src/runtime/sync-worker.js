@@ -63,7 +63,7 @@ import { gitDirs, readUpstreamRefs } from "./fast-refs.js"
 import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
-import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
+import { defaultBranchForPublication, deliveryIsPublication, finishesSavesLater, recoverCardPublication } from "../util/main-publish.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
@@ -1330,7 +1330,7 @@ async function pushRound({
   if ((delivery.target && !pushable) || !delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
   // Nobody waits for this process, so Git gets the time a busy machine needs.
   const saveGit = patientGit(spawnGit)
-  unsaved.saves = await finishWaitingSaves({ root, env, spawnGit: saveGit })
+  unsaved.saves = finishesSavesLater(root, spawnGit) && await finishWaitingSaves({ root, env, spawnGit: saveGit })
   const logs = commitWaitingLogs(root, saveGit, { budgetMs: SLOW_COMMIT_MS })
   // A publication cut off here may already have opened its pull request, so only a commit on the checkout's own branch is made again.
   unsaved.logs = deliveryIsPublication(root, spawnGit) ? null : logs

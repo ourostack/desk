@@ -19,6 +19,7 @@
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { writeCaptureRecord } from "./capture-record.js"
+import { finishesSavesLater } from "./main-publish.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 
@@ -250,7 +251,7 @@ function beforePushRoute({ root, paths, committed }) {
   }
 }
 
-const MEANWHILE = "Desk also keeps trying this commit in the background, and desk_status names these files while they wait. Until they are committed, this whole checkout stops taking in newer changes as soon as somebody else's change touches one of them."
+const MEANWHILE = "Desk also tries this commit again in the background, and after later saves and syncs. desk_status names these files while they wait. Until they are committed, this whole checkout stops taking in newer changes as soon as somebody else's change touches one of them."
 
 /** The failure object a commit step returns: `failed` when the commit did not land, `unknown` when Desk cannot tell, always with its route. */
 export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root }) {
@@ -303,7 +304,7 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   // Recorded for every captured change, so the background worker can finish it. A route names the record only for a card or a change too long for a command line.
   const recorded = capture === null || committed.archiveRetry ? null : recordCapture({ root, paths, message, capture, deskRoot })
   const captureId = recorded !== null && (card !== null || tooLongForArgv(capture)) ? recorded : null
-  const retried = recorded !== null && !publicationDeferred()
+  const retried = recorded !== null && !publicationDeferred() && finishesSavesLater(deskRoot)
   if (retried) void import("../runtime/sync-worker.js").then(({ retrySaves }) => retrySaves({ root: deskRoot }))
   return {
     status: readback === "absent" ? "failed" : "unknown",
