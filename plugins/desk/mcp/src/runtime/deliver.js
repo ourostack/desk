@@ -188,7 +188,7 @@ function pendingFailure(result, invalidOutput, command = "git rev-list") {
   return { ok: false, failure }
 }
 
-// A process can handle SIGTERM and exit zero after spawnSync timed out. Only retry here, where even the second answer is checked for a spawn error.
+// A process can handle SIGTERM and exit zero after spawnSync timed out. Check even the second answer for a spawn error.
 function pendingList(spawnGit, root, args, { localOnly = false } = {}) {
   const git = runner(spawnGit, root, { retryTimedOutExit: true })
   const env = localOnly ? { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } : {}
@@ -1548,6 +1548,12 @@ function failedState(reason, detail, extra) {
   return { state: "failed", reason, error: detail, delivered: [], skipped: [], ...extra }
 }
 
+function postFetchReadFailure(failure, extra) {
+  return failedState("pending_unreadable", scrubGitFailureDetail(failure), {
+    ...extra, fetched: true, retried: failure.retried, pendingReadTimedOut: failure.code === "ETIMEDOUT",
+  })
+}
+
 function withRecovery(message, root) {
   return message.includes("Fix:") ? message : [message, `Fix: run ${publicationRecovery(root)}`].join(". ")
 }
@@ -1945,6 +1951,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   let race
   let fewestPending = Infinity
   const fetchOptions = { git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock }
+  const readTracking = runner(spawnGit, root, { retryTimedOutExit: true })
   for (let attempt = 1; ; attempt += 1) {
     let fetched = fetchUpstream(fetchOptions)
     // Retry before a sibling can preserve the transient block. Neither the object nor an absent ref lock proves the tracking ref advanced.
@@ -1952,10 +1959,10 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       fetched = fetchUpstream({ ...fetchOptions, acceptRefRace: false })
     }
     if (fetched.status !== 0 || fetched.error || fetched.signal) return failure(fetched, fetched.error?.code === "ETIMEDOUT" ? "deadline" : "fetch_failed")
-    const ontoRead = git(["rev-parse", upstream.tracking])
+    const ontoRead = readTracking(["rev-parse", upstream.tracking])
     const onto = ontoRead.stdout.trim()
-    if (ontoRead.status !== 0 || !OBJECT_ID.test(onto)) {
-      return failedState("pending_unreadable", scrubGitFailureDetail({ command: "git rev-parse", ...readFailureOf(ontoRead) }), { fetched: true, retried: ontoRead.retried })
+    if (ontoRead.status !== 0 || ontoRead.error || ontoRead.signal || !OBJECT_ID.test(onto)) {
+      return postFetchReadFailure({ command: "git rev-parse", ...readFailureOf(ontoRead) })
     }
     // Shorten the next attempt only when the fetched branch really did move.
     if (rejectedBase && rejectedBase !== onto) batchSize = Math.max(1, Math.floor(batchSize / 4))
@@ -1983,16 +1990,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     const pending = activeQuarantine === null
       ? readUndeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head, upstream: onto, patchIds })
       : pendingList(spawnGit, top, [`${activeQuarantine.base_head}..${head}`])
-    if (!pending.ok) {
-      return failedState(
-        "pending_unreadable",
-        scrubGitFailureDetail(pending.failure),
-        {
-          ...promotedMeta(activeQuarantine, promoted), fetched: true, retried: pending.failure.retried,
-          pendingReadTimedOut: pending.failure.code === "ETIMEDOUT",
-        },
-      )
-    }
+    if (!pending.ok) return postFetchReadFailure(pending.failure, promotedMeta(activeQuarantine, promoted))
     let commits = pending.commits
     if (race) {
       // A sibling can publish the prefix on a different base: neither our candidate nor
