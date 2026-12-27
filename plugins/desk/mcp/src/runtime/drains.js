@@ -1567,13 +1567,16 @@ function ago(iso, now) {
 
 // Only the alert history can follow a shortened ID. Never resolve the wake or its receipt by prefix.
 const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu
+const uuidPrefix = id => id.length >= 8 && SESSION_ID.test(id + "00000000-0000-0000-0000-000000000000".slice(id.length))
 function sameAlertTarget(drains, state, a, b) {
   if (a === b) return true
-  const [prefix, full] = a.length < b.length ? [a, b] : [b, a]
-  if (!SESSION_ID.test(full) || !sameSession(prefix, full)) return false
-  const conflicts = id => SESSION_ID.test(id) && sameSession(prefix, id) && !sameSession(full, id)
-  return !drains.some(drain => conflicts(drain.session) || conflicts(drain.alertSession)) &&
-    !state.wakeAlerts?.some(alert => conflicts(alert.session) || conflicts(alert.recipient))
+  const [prefix, longer] = a.length < b.length ? [a, b] : [b, a]
+  if (!sameSession(prefix, longer) || !uuidPrefix(prefix)) return false
+  if (prefix.length !== longer.length && !SESSION_ID.test(longer)) return false
+  const candidates = [longer, ...drains.flatMap(drain => [drain.session, drain.alertSession]),
+    ...(state.wakeAlerts ?? []).flatMap(alert => [alert.session, alert.recipient])]
+  const matches = candidates.filter(id => SESSION_ID.test(id) && sameSession(prefix, id))
+  return new Set(matches.map(id => id.toLowerCase())).size <= 1
 }
 
 const noticeFor = (drains, state, watch) => state.wakeAlerts?.find(alert => alert.wake === watch.id && sameAlertTarget(drains, state, alert.session, watch.session))

@@ -1166,7 +1166,7 @@ test("a throttled repository counts refused offers even when GitHub was read onl
 
 test("changing the spelling of a drain session preserves one alert without widening receipt authority", async () => {
   const prefix = DRAIN.session.slice(0, 8).toUpperCase()
-  for (const [from, to] of [[DRAIN.session, prefix], [prefix, DRAIN.session]]) {
+  for (const [from, to] of [[DRAIN.session, prefix], [prefix, DRAIN.session], ["abcdef12", "ABCDEF12"], ["ABCDEF12-3A", "abcdef12-3a"]]) {
     const { w, wake } = await heldIssue({ session: from })
     const [, notice] = (await w.run("poll", 120)).wakes
     w.configure({ ...DRAIN, session: to, alertSession })
@@ -1214,6 +1214,11 @@ test("an ambiguous prefix, two distinct full IDs and similar session names canno
     [DRAIN.session, DRAIN.session.slice(0, 8), [{ repo: "acme/other", session: other }]],
     [DRAIN.session, other, []],
     [DRAIN.session, DRAIN.session.slice(0, 7), []],
+    ["abcdef12", "ABCDEF13", []],
+    ["abcdef12", "ABCDEF12-3A", []],
+    ["abcdef1", "ABCDEF1", []],
+    ["widget-drain", "WIDGET-DRAIN", []],
+    [DRAIN.session.slice(0, 8), DRAIN.session.slice(0, 8).toUpperCase(), [{ repo: "acme/one", session: DRAIN.session }, { repo: "acme/two", session: other }]],
     ["widget-drain", "widget-drain-test", []],
   ]) {
     const { w } = await heldIssue({ session: from })
