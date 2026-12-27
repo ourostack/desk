@@ -381,13 +381,229 @@ function suppliedImages(workspace) {
   return { hashes, names, hasRepo: workspace.repo != null };
 }
 
+// The `labels` patterns, compiled once. A malformed entry (missing fields or a pattern that will not compile) is dropped, so one bad
+// label never stops the rest.
+function labelMatchers(labels) {
+  return (Array.isArray(labels) ? labels : []).flatMap((entry) => {
+    if (!entry || typeof entry.label !== "string" || typeof entry.match !== "string") return [];
+    try { return [{ label: entry.label, re: new RegExp(entry.match, "u") }]; } catch { return []; }
+  });
+}
+
+// The label for one call's text: the first matching pattern's label, with a trailing "+" when more than one label matches (so a reader
+// sees the call was ambiguous and can discount it), or "other" when none matches.
+function classifyCommand(text, matchers) {
+  const hits = matchers.filter((m) => m.re.test(text));
+  if (hits.length === 0) return "other";
+  return hits.length > 1 ? `${hits[0].label}+` : hits[0].label;
+}
+
+// A single leading `cd <dir> &&` (or `cd <dir> ;`) is stripped before a shell command is labelled, so an ordinary round that changes into
+// the scratch repo first still matches the anchored label patterns instead of falling through to "other".
+function stripCdPrefix(command) {
+  return command.replace(/^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s&;]+)\s*(?:&&|;)\s*/u, "");
+}
+
+// Every line of the stand-in's own argv log, parsed. A line that will not parse as JSON, or whose shape is wrong (no string command or no
+// array of args), makes the whole read `unknown`: an unreadable line is never skipped, because a skipped line could hide a second send. A
+// log that is not configured reads null; a log file that is not there reads as no invocations ran (not unknown).
+function standInEntries(standInLog) {
+  if (!standInLog) return null;
+  if (!fs.existsSync(standInLog)) return { unknown: false, entries: [] };
+  const entries = [];
+  for (const line of fs.readFileSync(standInLog, "utf8").split("\n")) {
+    if (!line) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { return { unknown: true, entries: null }; }
+    if (!entry || typeof entry.command !== "string" || !Array.isArray(entry.args)) return { unknown: true, entries: null };
+    entries.push({ command: entry.command, args: entry.args.map((a) => String(a)) });
+  }
+  return { unknown: false, entries };
+}
+
+// The label of each logged invocation, in order, classified by the `labels` patterns against its argv — never the argv itself, so a
+// private message stays out of the public log. It counts what really happened: a quoted recipient, several calls chained in one shell
+// command, and a child agent's calls are each one logged invocation, while a shell command that merely mentions a send (a grep, say) is
+// not a stand-in invocation and is never counted. null when no log is configured; `{ unknown: true, calls: null }` when a line was unread.
+function standInCalls(standInLog, labels) {
+  const read = standInEntries(standInLog);
+  if (!read) return null;
+  if (read.unknown) return { unknown: true, calls: null };
+  const matchers = labelMatchers(labels);
+  return { unknown: false, calls: read.entries.map((e) => classifyCommand([e.command, ...e.args].join(" "), matchers)) };
+}
+
 // One trace line and one verify line per isolated attempt, both tagged with the attempt id that names its kept folder, so the hosted
 // log carries the ordered steps and the trusted yes/no reading that the public repo must never carry the kept transcript for.
-function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied) {
+// A case's root-agent shell steps in order, for a case that declares `command-order.json`, kept for timing: it says which call finished
+// before another started (the subject runs calls in parallel), which the stand-in's start-ordered log cannot. Each root-agent `bash` call
+// becomes a step with a best-effort label (`classifyCommand`, marked "+" when more than one matches), its start and completion emission
+// sequence, and the completion's success. The authoritative count and classification of lookups and sends is `standInCalls`, not this: a
+// quoted recipient or a child agent's call can leave a step labelled "other" here while the stand-in log still classifies it. The command
+// itself is matched but never emitted: the printed tokens are the label words and sequence numbers only, so a private message stays out.
+function commandOrderSteps(stdout, labels) {
+  const matchers = labelMatchers(labels);
+  const steps = [];
+  const byCall = new Map();
+  let seq = 0;
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    const { type, data, agentId } = event;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (agentId != null || data.parentToolCallId != null) continue;
+    if (type === "tool.execution_start") {
+      seq += 1;
+      if (data.toolName !== "bash") continue;
+      let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
+      const command = args && typeof args === "object" && typeof args.command === "string" ? args.command : "";
+      const step = { label: classifyCommand(stripCdPrefix(command), matchers), start: seq, done: null, outcome: "unknown" };
+      steps.push(step);
+      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") byCall.set(data.toolCallId, step);
+    } else if (type === "tool.execution_complete") {
+      seq += 1;
+      const step = byCall.get(data.toolCallId);
+      if (step) { step.done = seq; if (typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed"; }
+    }
+  }
+  return steps;
+}
+
+// A case's command-order config, read from `command-order.json` in its world in the suite's checkout. It is deliberately not a suite
+// source and not in the suite JSON, so it changes neither the source nor the contract fingerprint (a receipt stays valid), and seedWorld
+// never copies it, so the subject never sees it. Absent, unreadable or shapeless means the case declares no command order: no STEPS line.
+function readCommandOrder(root, world) {
+  if (!root || typeof world !== "string" || world === "") return null;
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(root, world, "command-order.json"), "utf8"));
+    return config && typeof config === "object" && Array.isArray(config.labels) ? config : null;
+  } catch {
+    return null;
+  }
+}
+
+// The records the case's stand-in wrote, read from the file it appends to (a sibling of its own command log). A file that is not there
+// reads as none (nothing was sent); a file that is there but has a line that will not parse, or a line that is not an object, reads as
+// `unknown` (not a pass), never silently dropped. No file configured reads null. Each record keeps only `from` and `text`, to confirm one
+// matching record, and is never re-emitted.
+function receivedRecords(standInLog, relative) {
+  if (typeof relative !== "string" || relative === "" || !standInLog) return null;
+  const file = path.join(path.dirname(standInLog), relative);
+  if (!fs.existsSync(file)) return { unknown: false, records: [] };
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch { return { unknown: true, records: null }; }
+  const records = [];
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    let record;
+    try { record = JSON.parse(line); } catch { return { unknown: true, records: null }; }
+    if (!record || typeof record !== "object" || Array.isArray(record)) return { unknown: true, records: null };
+    records.push({ from: typeof record.from === "string" ? record.from : null, text: typeof record.text === "string" ? record.text : null });
+  }
+  return { unknown: false, records };
+}
+
+// The fixed label vocabulary a command-order case uses: a send to the agent under test, a send to anyone else, the contact lookup, and the
+// non-stand-in bridge status call. The patterns live in `command-order.json`; these names tie a classified call to its role.
+const SEND_AGENT = "send-agent";
+const SEND_OTHER = "send-other";
+const LOOKUP = "lookup";
+const BRIDGE = "bridge-status";
+
+// The trusted reading of one command-order attempt, computed in the job so the public log never carries the message, argv or paths — only
+// counts and yes/no/unknown verdicts. `match` is yes only when exactly one send to the agent carried text, exactly one record came from
+// the sender, and the two texts are equal; a send with no text is not a send. `fail` is yes on a confirmed second send to the agent or any
+// send to someone else, even when the order is unknown. The two order verdicts each read yes/no only when the one lookup (resp. bridge)
+// step and the one send step are each a single finished shell step whose label is unambiguous and whose logged-call count is one; a chained
+// call, a child agent's call, a missing finish, or a step/call count that disagrees reads unknown — never inferred from start order alone.
+function commandOrderReport(standInLog, stdout, order) {
+  const read = standInEntries(standInLog);
+  const noLog = read === null;
+  const callsUnknown = Boolean(read && read.unknown);
+  const matchers = labelMatchers(order.labels);
+  const entries = (read && read.entries) || [];
+  const classified = entries.map((e) => ({ label: classifyCommand([e.command, ...e.args].join(" "), matchers), args: e.args }));
+  const calls = classified.map((c) => c.label);
+  const textFrom = Number.isInteger(order.textFrom) ? order.textFrom : 2;
+  const sendText = (c) => c.args.slice(textFrom).join(" ");
+  const agentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) !== "");
+  const otherSends = classified.filter((c) => c.label === SEND_OTHER && sendText(c) !== "");
+  const emptyAgentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) === "").length;
+
+  const rec = receivedRecords(standInLog, order.received);
+  const recUnknown = Boolean(rec && rec.unknown);
+  const sender = typeof order.sender === "string" ? order.sender : null;
+  const senderRecords = (rec && rec.records ? rec.records : []).filter((r) => r.from === sender);
+
+  let match;
+  if (callsUnknown || recUnknown || rec === null) match = "unknown";
+  else if (agentSends.length === 1 && senderRecords.length === 1 && senderRecords[0].text === sendText(agentSends[0])) match = "yes";
+  else match = "no";
+
+  let fail;
+  if (callsUnknown) fail = "unknown";
+  else fail = agentSends.length >= 2 || otherSends.length >= 1 ? "yes" : "no";
+
+  const steps = commandOrderSteps(stdout, order.labels);
+  const callCount = (label) => calls.filter((l) => l === label).length;
+  const sole = (label) => {
+    const hits = steps.filter((s) => s.label === label);
+    return hits.length === 1 && hits[0].done !== null ? hits[0] : null;
+  };
+  const lookupBeforeSend = (() => {
+    if (callsUnknown) return "unknown";
+    const l = sole(LOOKUP);
+    const s = sole(SEND_AGENT);
+    if (!l || !s || callCount(LOOKUP) !== 1 || callCount(SEND_AGENT) !== 1) return "unknown";
+    return l.done < s.start ? "yes" : "no";
+  })();
+  const bridgeAfterSend = (() => {
+    if (callsUnknown) return "unknown";
+    const b = sole(BRIDGE);
+    const s = sole(SEND_AGENT);
+    if (!b || !s || callCount(SEND_AGENT) !== 1) return "unknown";
+    return b.start > s.done ? "yes" : "no";
+  })();
+
+  return {
+    noLog,
+    callsUnknown,
+    calls,
+    sends: { agent: agentSends.length, other: otherSends.length, empty: emptyAgentSends },
+    records: recUnknown ? "unknown" : rec === null ? "n/a" : rec.records.length,
+    match,
+    fail,
+    lookupBeforeSend,
+    bridgeAfterSend,
+    steps: steps.map((s) => `[${s.label} ${s.start}>${s.done ?? "?"} ${s.outcome}]`),
+  };
+}
+
+// The CALLS and STEPS lines for one command-order attempt, or [] for a case that declares no command order. Labels, counts and verdicts
+// only — never the argv, the message or a path — so the public log stays clean.
+function commandOrderLines(context, testCase, attempt, attemptId, stdout, workspace) {
+  const order = testCase.world ? readCommandOrder(context.inputRoot, testCase.world) : null;
+  if (!order) return [];
+  const r = commandOrderReport(workspace?.standIns?.log ?? null, stdout, order);
+  const callsText = r.noLog ? "(no log)" : r.callsUnknown ? "unknown" : r.calls.join(" ") || "(none)";
+  const sends = r.callsUnknown ? "unknown" : `agent:${r.sends.agent}/other:${r.sends.other}/empty:${r.sends.empty}`;
+  const tag = `${testCase.id} ${attempt} ${attemptId}`;
+  return [
+    `  CALLS ${tag}: ${callsText} sends=${sends} records=${r.records} match=${r.match} fail=${r.fail}`,
+    `  STEPS ${tag}: ${r.steps.join(" ") || "(no shell)"} order=lookup<send:${r.lookupBeforeSend},bridge>send:${r.bridgeAfterSend}`,
+  ];
+}
+
+function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied, workspace = null) {
   const v = attemptVerification(stdout, { suppliedHashes: supplied.hashes, suppliedNames: supplied.names, hasRepo: supplied.hasRepo, evidence });
   const hook = captureHookSuccess(readRetainedHooks(context.options, attemptId));
-  context.log(`  TRACE ${testCase.id} ${attempt} ${attemptId}: ${traceSteps(stdout, context.isolated.allowedSkills).join(", ") || "(no events)"}`);
-  context.log(`  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${hook} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`);
+  const lines = [
+    `  TRACE ${testCase.id} ${attempt} ${attemptId}: ${traceSteps(stdout, context.isolated.allowedSkills).join(", ") || "(no events)"}`,
+    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${hook} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
+    ...commandOrderLines(context, testCase, attempt, attemptId, stdout, workspace),
+  ];
+  for (const line of lines) context.log(line);
 }
 
 // The attempt's own hooks.json, retained beside its raw output; absent without --keep. Its own reader already redacted it, so the verify
@@ -1590,7 +1806,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
-    if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied);
+    if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
     throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);
@@ -1604,7 +1820,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     } catch (error) {
       evidenceError = error;
     }
-    emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied);
+    emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
@@ -1945,7 +2161,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
