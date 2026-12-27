@@ -2024,7 +2024,7 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
   for (const command of [
     "git merge --abort", "git merge --continue", "git merge --squash origin/main", "git merge --ff-only origin/main",
     "git merge", "git merge a b", "git merge FETCH_HEAD", "git fetch origin && git merge FETCH_HEAD",
-    "gh pr checkout 12 && git merge origin/main", "gh -R acme/app pr checkout 12 && git merge origin/main", 'git checkout "$B" && git merge origin/main', 'git merge "$BASE"', "git merge fix-1", "git pull", "git pull --rebase origin main",
+    "gh pr checkout 12 && git merge origin/main", "gh -R acme/app pr checkout 12 && git merge origin/main", "gh pr -R acme/app checkout 12 && git merge origin/main", 'git checkout "$B" && git merge origin/main', 'git merge "$BASE"', "git merge fix-1", "git pull", "git pull --rebase origin main",
     "git pull -r origin main", "git switch main && git merge origin/main", "git log origin/main", 'cd "$REPO" && git merge origin/main',
   ]) {
     const { out, calls } = ask(command)

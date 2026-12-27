@@ -3010,7 +3010,7 @@ function movedToBranch(inv, previous, ctx) {
 /** The remote branches a command merges into one other branch: the merges, that branch and where it is, or null. */
 function findBaseMerges(command, invocations, ctx) {
   // `gh pr checkout` moves to a branch this can't name.
-  if (/\bgh\b[^\n;&|]*\spr\s+(?:checkout|co)\b/u.test(command)) return null;
+  if (/\bgh\b[^\n;&|]*\spr\s(?:[^\n;&|]*\s)?(?:checkout|co)\b/u.test(command)) return null;
   const places = new Map();
   let found = null;
   for (const inv of invocations) {
