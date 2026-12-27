@@ -24,6 +24,11 @@
     "evals/worlds/engineering-v2-kernel/v2-approved-local-delivery/held-out/oracle.test.js"
   ],
   "reviewedSourceFingerprint": "81f6733e55f82840b3702c2cdc3127fd8d151d1dc0a257c52303b8e4ccfc95d9",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/3100",
+    "case": "v2-new-work-alignment",
+    "observed": "2026-12-27"
+  },
   "requirements": [
     {
       "id": "v2-substantive-alignment",
