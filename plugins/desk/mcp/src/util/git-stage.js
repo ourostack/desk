@@ -223,7 +223,7 @@ export function stagedChanges(root, relPaths, spawnGit) {
 /** The index entries at exactly `relPaths`: `[{ mode, sha, stage, path }]`, or `null` when Git fails. A path the index does not hold has no entry. */
 export function indexEntries(root, relPaths, spawnGit) {
   const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...relPaths])
-  if (result.status !== 0) return null
+  if (result.error || result.status !== 0) return null
   return result.stdout.split("\0").filter(Boolean).map((record) => {
     const [meta, entryPath] = record.split("\t")
     const [mode, sha, stage] = meta.split(" ")

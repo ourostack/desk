@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
+import { writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
@@ -235,7 +236,9 @@ test("retry finishes the staged move after other writers commit the archived log
   const pending = await retry(f, {
     spawnGit(command, args, options) {
       if (!logCommit && branchUpdate(args)) {
-        commitOutside(f)
+        writeFileSync(path.join(f.root, "unrelated.md"), "another card\n")
+        git(f.root, "add", "--", "unrelated.md")
+        git(f.root, "commit", "-qm", "unrelated", "--", "unrelated.md")
         git(f.root, "commit", "-qm", "save log", "--", `${archived}/log.md`)
         logCommit = git(f.root, "rev-parse", "HEAD")
       }
