@@ -73,7 +73,7 @@ function located(file, spawnGit) {
 }
 
 /** True when `file` (absolute) holds exactly the version it was made from on the default branch, so nobody's unsaved text is in it. */
-export function asPublished(file, spawnGit = spawnSync) {
+export function asPublished(file, spawnGit) {
   const at = located(file, spawnGit)
   return at !== null && at.now !== "" && at.now === at.made
 }
@@ -93,7 +93,7 @@ export function saveEnded(top, files) {
  * everything newer would look removed by this session. `rewrite` says the tool replaces the text instead of adding to it.
  * True when the file is a `track.md` or `log.md` in a Git checkout.
  */
-export function beforeWrite(file, { spawnGit = spawnSync, rewrite = false } = {}) {
+export function beforeWrite(file, { spawnGit = spawnSync, rewrite = false }) {
   if (!NEWER_TEXT_FILE.test(file.split(path.sep).join("/"))) return false
   const at = located(file, spawnGit)
   if (at === null) return false
@@ -133,7 +133,7 @@ function wasPutBack({ git, head, made, mine }) {
 }
 
 const withNewline = (text) => (text === "" || text.endsWith("\n") ? text : `${text}\n`)
-const linesOf = (text) => (text === "" ? [] : text.replace(/\n$/u, "").split("\n"))
+const linesOf = (text) => text.replace(/\n$/u, "").split("\n")
 
 // Joins one place both sides changed, or null when they changed or removed the same lines. A line only one side changed is
 // that side's; lines added after the old ones are kept from both, main's first and each side's in one piece.

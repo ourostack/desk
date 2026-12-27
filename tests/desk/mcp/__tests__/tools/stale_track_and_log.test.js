@@ -1,13 +1,15 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { appendFileSync, promises as fs } from "node:fs"
+import nodeFs, { appendFileSync, promises as fs } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { spawnSync } from "node:child_process"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { moveTaskWith, renameTrackWith } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { beforeWrite } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
 
@@ -27,16 +29,16 @@ const TABLE = "---\nschema_version: 1\ntitle: Track\nstatus: active\ncreated: 20
 const HEADER = "# Log: track/outcome\n\nAppend-only.\n"
 const entry = (at, text) => `\n## 2026-01-0${at} 09:00\n\n${text}\n`
 
-async function fixture({ diverged = false, log = HEADER + entry(1, "Seed entry") } = {}) {
+async function fixture({ diverged = false, log = HEADER + entry(1, "Seed entry"), track = TABLE, folder = "mine" } = {}) {
   const base = await mkTempDeskRoot()
-  const [other, origin, mine] = ["other", "origin.git", "mine"].map((name) => path.join(base, name))
+  const [other, origin, mine] = ["other", "origin.git", folder].map((name) => path.join(base, name))
   await fs.mkdir(path.join(other, "track/outcome"), { recursive: true })
   git(base, "init", "-q", "--bare", "-b", "main", origin)
   git(other, "init", "-q", "-b", "main")
   git(other, "config", "user.email", "test@example.com")
   git(other, "config", "user.name", "Test")
   await fs.writeFile(path.join(other, "track/outcome/task.md"), CARD)
-  await fs.writeFile(path.join(other, TRACK), TABLE)
+  await fs.writeFile(path.join(other, TRACK), track)
   if (log !== null) await fs.writeFile(path.join(other, LOG), log)
   git(other, "add", ".")
   git(other, "commit", "-qm", "Seed")
@@ -635,4 +637,174 @@ test("a file put back and edited by hand after an offline save is shown", async 
   const answer = await desk_save({ deskRoot: mine, input: { paths: [TRACK], message: "By hand" }, schedulePush: push })
   assert.equal(answer.status, "commit_failed")
   assert.equal(main(TRACK), before)
+})
+
+const ROW = "| [b](b/task.md) | processing |\n"
+const C = "| [c](c/task.md) | drafting |\n"
+const D = "| [d](d/task.md) | drafting |\n"
+for (const [what, theirs_, mine_, joined] of [
+  ["a row both sessions added is kept once, with this session's next one", ROW + C, ROW + C + D, ROW + C + D],
+  ["a row both sessions added is kept once, with main's next one", ROW + C + D, ROW + C, ROW + C + D],
+  ["a row removed here stays removed beside one main added", ROW + C, "", C],
+]) test(what, async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(TRACK, (text) => text.replace(ROW, theirs_))
+  const answer = await saveFile(mine, { [TRACK]: TABLE.replace(ROW, mine_) })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(TRACK), TABLE.replace(ROW, joined))
+  assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), main(TRACK))
+})
+
+test("a track without an updated stamp takes the later of the two sessions' stamps", async () => {
+  const bare = TABLE.replace(/^updated:.*\n/mu, "")
+  const stamped = (at) => bare.replace("scope:", `updated: 2026-01-0${at}T00:00:00Z\nscope:`)
+  const { mine, theirs, main } = await fixture({ track: bare })
+  await theirs(TRACK, () => stamped(3).replace("First note.", "Their note."))
+  await saveFile(mine, { [TRACK]: stamped(2).replace("Why it exists.", "My reason.") })
+  assert.equal(main(TRACK), stamped(3).replace("First note.", "Their note.").replace("Why it exists.", "My reason."))
+})
+
+for (const [what, start] of [["", HEADER], [" that opens with a rule", "---\nNot a header\n"]]) test(`edits to two earlier entries of a log${what} are both kept`, async () => {
+  const log_ = start + entry(1, "First") + entry(2, "Second") + entry(3, "Third")
+  const { mine, theirs, main } = await fixture({ log: log_ })
+  await theirs(LOG, (text) => text.replace("First", "First, theirs"))
+  await saveFile(mine, { [LOG]: log_.replace("Third", "Third, mine") })
+  assert.equal(main(LOG), log_.replace("First", "First, theirs").replace("Third", "Third, mine"))
+})
+
+test("a file main emptied stays empty when its folder is saved from here", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, () => "")
+  await fs.writeFile(path.join(mine, "track/outcome/task.md"), `${CARD}\nMine\n`)
+  const answer = await desk_save({ deskRoot: mine, input: { paths: ["track/outcome"], message: "Save" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(LOG), "")
+  assert.match(main("track/outcome/task.md"), /Mine/u)
+})
+
+test("words added under an entry main edited are kept with that edit", async () => {
+  const { mine, theirs, main } = await fixture({ log: `${HEADER}${entry(1, "Seed entry")}\nMiddle\n\nEnd\n` })
+  await theirs(LOG, (text) => text.replace("Seed entry", "Seed entry, theirs"))
+  await fs.appendFile(path.join(mine, LOG), "More words\n")
+  await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })
+  assert.match(main(LOG), /Seed entry, theirs[\s\S]*End\nMore words\n/u)
+})
+
+test("words main already has under an entry are not written twice", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, (text) => `${text}More words\n${entry(2, "Their entry")}`)
+  await fs.appendFile(path.join(mine, LOG), `More words\n${entry(3, "My entry")}`)
+  await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })
+  assert.equal(main(LOG), `${HEADER}${entry(1, "Seed entry")}More words\n${entry(2, "Their entry")}${entry(3, "My entry")}`)
+})
+
+test("a new track that holds everything main's new one says is published", async () => {
+  const { mine, theirs, other, main } = await fixture()
+  await fs.mkdir(path.join(other, "fresh"))
+  await theirs("fresh/track.md", () => TABLE)
+  const answer = await saveFile(mine, { "fresh/track.md": `${TABLE}\nMine\n` })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main("fresh/track.md"), `${TABLE}\nMine\n`)
+})
+
+test("a renamed track both sessions edited in one place shows both, cut short, with commands that work in a folder with a space", async () => {
+  const { mine, theirs, main } = await fixture({ folder: "my desk" })
+  const long = `Their ruling. ${"Because. ".repeat(60)}`.trim()
+  await theirs(TRACK, (text) => text.replace("Why it exists.", long))
+  const before = main(TRACK)
+  git(mine, "mv", "track", "garden")
+  await fs.writeFile(path.join(mine, "garden/track.md"), TABLE.replace("Why it exists.", "My ruling."))
+  const answer = await desk_save({ deskRoot: mine, input: { paths: ["track", "garden"], message: "Rename" }, schedulePush: push })
+  assert.equal(answer.status, "commit_failed")
+  assert.match(answer.commit.reason, /There it says "Their ruling\. [^"]{300,390}\.\.\."; here it says "My ruling\."/u)
+  assert.match(answer.commit.reason, /Read that version with git -C (['"])[^'"]*my desk\1 show /u)
+  assert.equal(main(TRACK), before)
+})
+
+// Puts one function in Node's `fs` in place of the real one while `run` runs.
+async function withFs(replace, run) {
+  const real = Object.fromEntries(Object.keys(replace).map((name) => [name, nodeFs[name]]))
+  Object.assign(nodeFs, replace)
+  syncBuiltinESMExports()
+  try {
+    return await run(real)
+  } finally {
+    Object.assign(nodeFs, real)
+    syncBuiltinESMExports()
+  }
+}
+const refuse = (message) => () => {
+  throw new Error(message)
+}
+
+for (const [what, replace] of [
+  ["has no hard links", () => ({ linkSync: refuse("not supported") })],
+  ["is not the one Git's folder is on", (real) => ({ statSync: (at, ...rest) => (String(at).endsWith("outcome") ? { ...real(at, ...rest), dev: -1 } : real(at, ...rest)) })],
+]) test(`both texts are saved when the desk's disk ${what}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "My entry")
+  assert.equal(await withFs(replace(nodeFs.statSync), () => commitWaitingLogs(mine)), "committed")
+  assert.match(main(LOG), /Their entry[\s\S]*My entry/u)
+  assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), main(LOG))
+  assert.deepEqual((await fs.readdir(path.join(mine, "track/outcome"))).sort(), ["log.md", "task.md"])
+})
+
+test("a full disk publishes nothing, changes nothing here and is named as the reason", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  const before = main(TRACK)
+  const full = refuse("ENOSPC: no space left on device")
+  const answer = await withFs({ linkSync: full, copyFileSync: full }, () => saveFile(mine, { [TRACK]: `${TABLE}\nMine\n` }))
+  assert.match(answer.commit.reason, /track\/track\.md does not have the text from the default branch: ENOSPC/u)
+  assert.equal(main(TRACK), before)
+  assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), `${TABLE}\nMine\n`)
+})
+
+test("a file deleted while Desk joins it stays deleted, and nothing is published", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  const before = main(TRACK)
+  const racing = (command, args, options) => {
+    if (args.includes("merge-file")) nodeFs.rmSync(path.join(mine, TRACK))
+    return spawnSync(command, args, options)
+  }
+  const answer = await saveFile(mine, { [TRACK]: `${TABLE}\nMine\n` }, { spawnGit: racing })
+  assert.match(answer.commit.reason, /track\/track\.md changed while Desk was saving it/u)
+  assert.equal(main(TRACK), before)
+  assert.equal(nodeFs.existsSync(path.join(mine, TRACK)), false)
+})
+
+test("Git not listing this checkout's files publishes nothing", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  const before = main(TRACK)
+  const failing = (command, args, options) => (args.includes("ls-tree") && args.includes("HEAD") ? { status: 1, stdout: "", stderr: "no" } : spawnSync(command, args, options))
+  const answer = await saveFile(mine, { [TRACK]: `${TABLE}\nMine\n` }, { spawnGit: failing })
+  assert.match(answer.commit.reason, /git ls-tree gave no list/u)
+  assert.equal(main(TRACK), before)
+})
+
+for (const [what, race, reason] of [
+  ["is started here meanwhile", (args, file) => {
+    if (args.includes("ls-tree") && args.includes("HEAD")) nodeFs.writeFileSync(file, "Started here\n")
+  }, /track\/outcome\/log\.md changed while Desk was saving it/u],
+  ["can't be read", (args) => (args.includes("--filters") ? { status: 1, stdout: "", stderr: "bad object" } : undefined), /track\/outcome\/log\.md does not have the text from the default branch: bad object/u],
+]) test(`a log only main has that ${what} is left alone, and nothing is published or staged for it`, async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  await fs.writeFile(path.join(mine, "track/outcome/task.md"), `${CARD}\nMine\n`)
+  const file = path.join(mine, LOG)
+  const spawnGit = (command, args, options) => race(args, file) ?? spawnSync(command, args, options)
+  const answer = await desk_save({ deskRoot: mine, input: { paths: ["track/outcome"], message: "Save" }, schedulePush: push, spawnGit })
+  assert.match(answer.commit.reason, reason)
+  assert.doesNotMatch(main("track/outcome/task.md"), /Mine/u)
+  assert.equal(git(mine, "ls-files", "--", LOG), "")
+  assert.equal(await fs.readFile(file, "utf8").catch(() => null), what.startsWith("is started") ? "Started here\n" : null)
+})
+
+test("a tool's write goes on when Git can't be started", async () => {
+  const { mine } = await fixture()
+  const missing = () => ({ error: new Error("spawn git ENOENT"), status: null, stdout: null, stderr: null })
+  assert.equal(beforeWrite(path.join(mine, TRACK), { spawnGit: missing }), false)
 })
