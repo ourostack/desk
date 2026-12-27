@@ -110,9 +110,29 @@ test("the evaluator table orders commits only from What lands together and keeps
     { group: 3, change: b, paths: ["peer.txt"] },
   ]);
   assert.equal(result.bySuite.promised, undefined);
-  assert.equal(result.commitEvidence, "named commits only");
-  assert.match(result.scope, /whole commits/iu);
+  assert.equal(result.commitEvidence, "named heads only");
   assert.match(result.scope, /not authorization/iu);
+});
+
+test("paths to a stacked head include its parent; a short ID beside valid references stays visible", (t) => {
+  const { write, commit, queue, base } = fixture(t);
+  write("source.txt", "first change\n");
+  const parent = commit();
+  write("peer.txt", "second change\n");
+  const tip = commit();
+  const short = tip.slice(0, 6);
+  const run = queue(`${header}
+| 1 | #11 (\`${parent}\`), then #12 (\`${short}\`), then #13 (\`${tip.toUpperCase()}\`) | owner | shared | waiting |`);
+  assert.equal(run.status, 0, run.stderr);
+  const result = JSON.parse(run.stdout);
+  assert.equal(result.commitEvidence, "partial");
+  const [row] = result.declaredOrder;
+  assert.deepEqual(row.map(entry => entry.head), [parent, null, tip]);
+  assert.equal(row[1].change, short);
+  assert.match(row[1].unavailable, /7.*40/u);
+  assert.equal(row[2].mergeBase, base);
+  assert.deepEqual(result.bySuite.shared.map(entry => entry.paths), [["source.txt"], ["peer.txt", "source.txt"]]);
+  assert.match(result.scope, /merge base.*head.*earlier/iu);
 });
 
 test("a missing pin or local object retains the declared group without fabricating paths or an empty queue", (t) => {

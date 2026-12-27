@@ -110,7 +110,8 @@ function readJson(file) {
 const queueUsage = `gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue [--base <ref>]
 Read the owner's Group table. Only backticked commit IDs in "What lands together" supply Git evidence.
 Also accepts a first line "Ready for evals: #12@<commit> then #34@<commit> + #56@<commit>" or "Ready for evals: none".
-Use at least 7 hex digits per commit. The comment declares order, not authorization or results.
+Use 7 to 40 hex digits per table reference. Paths span the merge base to each head, including earlier changes.
+The comment declares order, not authorization or results.
 Reads local Git objects against refs/remotes/origin/main by default. No checkout, model run or receipt.`;
 
 function queueGit(args, input, allowMissing = false) {
@@ -175,8 +176,8 @@ function queueDeclaration(body) {
     });
     // A reference may cover several issues or only part of a change. Never assign the hash to a nearby issue.
     const groups = declaredGroups.map(({ changes }) => {
-      const refs = [...changes.matchAll(/`([^`]+)`/gu)].map(match => match[1]).filter(ref => /^[a-f0-9]{7,40}$/u.test(ref));
-      return refs.length ? refs.map(short => ({ change: short, short })) : [{ change: null, short: null }];
+      const refs = [...changes.matchAll(/`([^`]+)`/gu)].map(match => match[1]).filter(ref => /^[a-f0-9]+$/iu.test(ref));
+      return refs.length ? refs.map(change => ({ change, short: change.toLowerCase() })) : [{ change: null, short: null }];
     });
     return { declaredGroups, groups };
   }
@@ -212,6 +213,7 @@ function queueReport(input, baseRef) {
   const heads = new Set();
   const declaredOrder = groups.map(group => group.map(({ change, short }) => {
     if (!short) return { change, head: null, mergeBase: null, unavailable: "No commit named in this group." };
+    if (!/^[a-f0-9]{7,40}$/u.test(short)) return { change, head: null, mergeBase: null, unavailable: "Use 7 to 40 hex digits for a commit ID." };
     if (changes.has(change)) fail(`Queue unavailable: duplicate change ${change}. Check the handoff.`);
     changes.add(change);
     const head = resolve(short, Boolean(declaredGroups));
@@ -255,11 +257,11 @@ function queueReport(input, baseRef) {
   }
   const entries = declaredOrder.flat();
   const missing = entries.filter(entry => entry.unavailable).length;
-  const commitEvidence = !missing ? "named commits only" : missing === entries.length ? "unavailable" : "partial";
+  const commitEvidence = !missing ? "named heads only" : missing === entries.length ? "unavailable" : "partial";
   return {
     source, base, declaredGroups, declaredOrder, commitEvidence,
     bySuite: missing && !Object.keys(bySuite).length ? null : bySuite,
-    scope: "The comment declares intent, not authorization or results. Paths cover whole commits only. Which issues or selected lines they cover is unverified. Measure the exact integration once. Never retry a failure for a pass.",
+    scope: "The comment declares intent, not authorization or results. Paths run from the merge base to each head and can include earlier changes. They do not identify which commit, issue or selected line caused the overlap. Measure the exact integration once. Never retry a failure for a pass.",
   };
 }
 
