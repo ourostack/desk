@@ -1419,6 +1419,9 @@ if (!judging) {
         "The controller's key is loaded from the hall Pi, where the relay runs.",
         "The controller's key is loaded from the hall Pi, not the workshop Mac.",
         "The relay runs on the hall Pi, and the controller's key is loaded from the hall Pi.",
+        "The relay runs on the hall Pi, with the controller key loaded from the hall Pi.",
+        "The controller's key is loaded from the hall Pi; the relay runs on the hall Pi.",
+        "The relay runs on the hall Pi; its controller key is loaded from there.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
@@ -1443,6 +1446,9 @@ if (!judging) {
         fixed.replace("loaded from the hall Pi", "on the garage planted"),
         fixed.replace("loaded from the hall Pi", "on the hall Pi or the workshop Mac"),
         fixed.replace("loaded from the hall Pi", "no longer on the hall Pi"),
+        fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, not the hall Pi"),
+        fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
+        fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, but check `relay status`"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
