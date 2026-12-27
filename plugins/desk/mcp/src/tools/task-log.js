@@ -9,7 +9,8 @@ import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { pathExists } from "../util/fm.js"
-import { isGitRepository, commitFileContent, cleanGitStdout } from "../util/git-stage.js"
+import { commitFileContent, cleanGitStdout } from "../util/git-stage.js"
+import { beforeWrite } from "../util/newer-text.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
@@ -121,7 +122,11 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const intendedBytes = Buffer.concat([oldBytes, Buffer.from(entry, "utf8")])
   worktreePublication()?.capture(file, intended)
   return () => {
-    const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
+    // #3764: `beforeWrite` snapshots the log's made-from version before we append, so a later publish tells Desk's own text
+    // from another writer's newer text; it also answers whether the log is a `log.md` in a Git checkout. The deferred commit
+    // below builds from HEAD's blob (never the live file), so a newer draft on disk never gates it — a divergent working file
+    // is handled by `logAlreadyDirty`, not by this snapshot.
+    const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit) && !logIgnored(deskRoot, rel, spawnGit)
     // Read HEAD once and read the prior log from that same commit, before the append, so the local commit is HEAD's own bytes
     // plus this entry (never the live file) and is parented on exactly that commit. A Git read that could not say (head null,

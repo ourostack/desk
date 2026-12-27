@@ -89,6 +89,39 @@
       ]
     },
     {
+      "id": "hook:desk claude SessionStart claude-skill-current.cjs",
+      "group": "desk-session-hooks",
+      "when": "Claude Code resumes or compacts a conversation: points to current files for loaded Desk skills whose text changed. Clearing the conversation forgets those loads",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "restored-skill",
+          "means": "Claude can restore the original skill text without the correction from a later turn.",
+          "fix": "Read the listed SKILL.md files before acting, even if Claude supplies another copy."
+        },
+        {
+          "code": "no-load-record",
+          "means": "Desk did not see a skill load, for example because the session started before this hook shipped.",
+          "fix": "Load the skill again after Claude picks up the new hooks."
+        }
+      ],
+      "uses": []
+    },
+    {
+      "id": "hook:desk claude PostToolUse claude-skill-current.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "After Claude Code loads a Desk skill: records the text fingerprint for this session and supplies the current instructions if the installed version differs in text",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "different-copy",
+          "means": "The session's Skill tool returned text that differs from the installed Desk release.",
+          "fix": "Follow the current instructions in the hook reply. If they are too long to include, read the SKILL.md file it names."
+        }
+      ],
+      "uses": []
+    },
+    {
       "id": "hook:desk claude PostToolUse orca-session-title.cjs",
       "group": "desk-tool-call-hooks",
       "when": "After task_focus or a focusing task_create in Claude Code: renames this Orca terminal tab after the focused task, in the background",
@@ -650,13 +683,18 @@
     {
       "id": "hook:desk claude UserPromptSubmit claude-turn-end-note.cjs",
       "group": "desk-session-hooks",
-      "when": "Claude Code gets a new prompt: shows the agent the note its last turn's end left, once, such as an open card with nothing recorded",
+      "when": "Claude Code receives a prompt, including a scheduled one: shows changed Desk skills once per change and any note the last turn left",
       "effect": "write",
       "errors": [
         {
           "code": "no-note",
-          "means": "The last turn left nothing to say, its note was already shown, or the note file can't be read or cleared, so the hook prints nothing.",
+          "means": "The last turn left nothing to say, its note was already shown, or the note file can't be read or cleared.",
           "fix": "Nothing to do; the turn-end ledger has every ending of an open card."
+        },
+        {
+          "code": "skill-changed",
+          "means": "Desk updated a skill this Claude session loaded.",
+          "fix": "Read and follow the listed SKILL.md files before the next action."
         }
       ],
       "uses": []

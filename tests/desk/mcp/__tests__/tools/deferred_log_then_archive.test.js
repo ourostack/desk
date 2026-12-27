@@ -233,11 +233,12 @@ test("a concurrent edit landing between Desk's append and its commit never enter
   git(shared.root, ["add", "track/existing/log.md"])
   git(shared.root, ["commit", "-q", "-m", "seed log"])
   const log = path.join(shared.root, "track/existing/log.md")
-  // Simulate another writer appending to the live file just before Desk stages/commits it (first `add` on main, first
-  // `hash-object` on the fix). `git show` for HEAD's bytes runs before the append, so it is not disturbed.
+  // Simulate another writer appending to the live file just before Desk stages/commits it: fire on the `hash-object --stdin`
+  // that writes Desk's own commit blob, which runs after Desk's append. `beforeWrite`'s provenance read (`hash-object -- rel`)
+  // and `git show` for HEAD's bytes both run before the append and read the file, so neither is disturbed.
   let injected = false
   const spawnGit = (cmd, args, opts) => {
-    if (!injected && (args.includes("add") || args.includes("hash-object"))) {
+    if (!injected && args.includes("hash-object") && args.includes("--stdin")) {
       injected = true
       appendFileSync(log, "\nconcurrent writer line\n")
     }

@@ -82,7 +82,14 @@ test("desk_save refuses a path that belongs to another desk, naming that desk an
     try {
       await assert.rejects(
         desk_save({ deskRoot: w.work, input, schedulePush: () => {} }),
-        (error) => error.code === "desk_save_path_belongs_to_another_desk" && error.message.includes(w.personal) && error.message.includes("--root " + w.personal) && error.message.includes("arimendelow/desk"),
+        (error) => {
+          assert.equal(error.code, "desk_save_path_belongs_to_another_desk")
+          assert.match(error.message, /arimendelow\/desk/u)
+          assert.match(error.message, /if .*registered.*desk_save/iu)
+          assert.ok(error.message.includes(JSON.stringify(w.personal)))
+          assert.ok(error.message.includes("--root " + w.personal))
+          return true
+        },
       )
     } finally {
       restoreHome(home)

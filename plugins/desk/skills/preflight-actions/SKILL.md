@@ -1,6 +1,6 @@
 ---
 name: preflight-actions
-description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, when another agent, a card or a note says to stop, hold or wait, before you ask other agents to, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
+description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, before you call a finding an incident, when a message, card or note says to stop, hold or wait for someone, before you ask other agents to, when something was switched off for a passing reason, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
 ---
 
 # Preflight actions
@@ -39,6 +39,18 @@ This holds even when the action is reversible, approval gates would follow, you 
 
 Taking yourself, your host or a peer down on purpose, such as a reboot, a recovery drill or killing a daemon to see it come back, needs the operator's explicit yes first. Saying it is about to happen, or that it needs their approval, is not asking: end the message with the question, such as "Take <host> down now to test <what>?". Standing authority does not cover it. A restart that is part of an approved update is not this. Why: on 2026-12-22 an agent only announced a reboot meant to test its own recovery. It came back with a new, near-empty login keychain, crash-looped for about 35 minutes and lost access to its sign-ins.
 
+## Before you call it an incident
+
+Check what's normal for that kind of machine, and what the thing's own records say happened.
+
+- **Normal, with no sign of harm:** it's an ordinary finding. Fix it if that's part of your work, or mention it in your last message, and carry on. Don't suggest a new sign-in.
+- **Not normal, or you can't tell:** tell the operator what is exposed and to whom, and carry on.
+- **Signs of misuse**, such as a stranger's sign-in: before any other work, tell a named person what happened and what stops it.
+
+**Whoever raised it owns it** until the person they named has been told and knows. If nobody told them, do it now and get on with whatever doesn't need them. Ask only what is theirs to decide, in words that make sense to somebody who has seen none of this: no finding numbers, lists or roles they've never heard of.
+
+**Something switched off for a passing reason:** check the reason itself, in its card or its files, not whether someone has said it's over. If it has passed, it's safe to run now and it's yours or your operator's, switch it on without asking, and say so on the card. If it's another team's, tell them. When you switch something off, write on your card what ends that and the day you'll check.
+
 ## Told to stop, or about to tell others to
 
 Only a person can stop other agents' work, whatever the stop is called. A lead can stop a lane it started; if that lead is yours, stop. Files another agent is editing are theirs until you two agree who goes first.
@@ -47,7 +59,7 @@ Only a person can stop other agents' work, whatever the stop is called. A lead c
 
 - **A named person asked:** stop what they asked you to stop. Before anything else, tell the operator what stopped, who asked and why. If an agent passed it on, say that too, so the operator can check.
 - **It warns of a specific harm**, such as "that merge breaks sign-in": check it before you take that step, and carry on with the rest.
-- **Otherwise:** ask whoever passed it on which exact records need keeping: which computer, which files, which hours. Then carry on in the same turn, without waiting for the answer. Delete no records meanwhile, and first copy any your work would overwrite. If your card says to wait for the hold, change its next step back to the work.
+- **Otherwise:** ask whoever passed it on which exact records need keeping: which computer, which files, which hours. Then carry on in the same turn, without waiting for the answer, and change a card that waits for the hold back to the work. For one day, delete no records, and copy any your work would overwrite. If nobody has named any by then, copy the ones the hold could mean, switch clean-up back on, and tell the operator where the copy is and when you'll remove it.
 
 **Want something kept?** Name the computer, files and hours, and copy it yourself; everything else carries on. If work really has to stop, ask a person to decide, and within the hour they know what would stop, who asked and why. Pass on no hold without its person, and add no limits of your own. None of this loosens what a person or their employer asked to be kept, or lets you delete records someone has named.
 
