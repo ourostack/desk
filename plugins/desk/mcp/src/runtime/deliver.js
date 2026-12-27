@@ -1233,7 +1233,7 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   if (backup) {
     const flags = git(["ls-files", "-v", "-z"], undefined, local)
     if (flags.status !== 0 || flags.error || flags.signal || flags.stderr || flags.stdout.split("\0").some(line => line && !line.startsWith("H ")))
-      return { ...dirty, detail: "Git could not verify every tracked file", fix: "check git ls-files -v for hidden edits and preserve them before retrying recovery" }
+      return { ...dirty, detail: "git ls-files -v returned an incomplete report or index flags that can hide edits", fix: "check git ls-files -v for hidden edits and preserve them before retrying recovery" }
     const current = () => stillAt(head) && matches(["rev-parse", "--verify", tracking], target) &&
       !crewHistoryHeld(root, git) && !operationAnswer(spawnGit, root) && recovery.current()
     if (!current()) return moved

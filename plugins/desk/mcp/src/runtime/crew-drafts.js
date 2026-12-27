@@ -5,7 +5,7 @@ import { lstatSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } fro
 import path from "node:path"
 import { removeWithRetry } from "../util/remove-retry.js"
 
-const unverifiable = () => Object.assign(new Error("Check the tracked files before retrying recovery: Desk could not verify the drafts."), { code: "crew_drafts_unverified" })
+const unverifiable = () => Object.assign(new Error("Check the staged and working versions before retrying recovery: Desk needs a readable, unchanged copy of both."), { code: "crew_drafts_unverified" })
 
 function contents(top, file) {
   let parent = top
