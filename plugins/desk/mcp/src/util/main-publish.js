@@ -28,7 +28,7 @@ import { publicationPolicy, publicationRecovery, publishPullRequest } from "../r
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
-import { operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
+import { literalSpec, operationAnswer, readCurrentBranch, same, splitEntry, treeLines } from "./cas-commit.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -154,12 +154,12 @@ function publishedAnswer(git, target, { root, relPaths, entries, message, spawnG
     return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
   const checkout = catchUp(git, target)
   if (checkout.state === "behind" && !keepLocal) {
-    const current = git(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
+    const current = git(["ls-files", "-s", "-z", "--full-name", "--", ...literalSpec(relPaths)])
     const held = current.stdout.split("\0").filter(Boolean).map((record) => {
-      const [meta, file] = record.split("\t")
+      const [meta, file] = splitEntry(record)
       return `${meta.split(" ").slice(0, 2).join(" ")}\t${file}`
     }).sort()
-    if (current.status === 0 && JSON.stringify(held) === JSON.stringify(wanted)) git(["reset", "--quiet", "--", ...relPaths])
+    if (current.status === 0 && JSON.stringify(held) === JSON.stringify(wanted)) git(["reset", "--quiet", "--", ...literalSpec(relPaths)])
     return { ok: true, stderr: "", published: true, commit: receipt }
   }
   if (checkout.state === "behind") {
@@ -202,19 +202,22 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
 export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [] }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
-  const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
-  const prefix = probe(["rev-parse", "--show-prefix"]).stdout.trim()
-  const gitDir = probe(["rev-parse", "--absolute-git-dir"]).stdout.trim()
+  // These are paths, not refs: a checkout folder (or a card under it) whose name has a leading or trailing space is real, so strip
+  // only Git's trailing newline, never `.trim()`, which would eat the space and point the build at the wrong prefix or top (#3460).
+  const noEol = (result) => String(result.stdout).replace(/\r?\n$/u, "")
+  const top = noEol(probe(["rev-parse", "--show-toplevel"]))
+  const prefix = noEol(probe(["rev-parse", "--show-prefix"]))
+  const gitDir = noEol(probe(["rev-parse", "--absolute-git-dir"]))
   const full = relPaths.map((rel) => path.posix.join(prefix, rel.split(path.sep).join("/"), "."))
   // A requested path that is the repository root would let the build remove every file on the remote.
   const wide = relPaths.find((rel, i) => full[i] === "." || full[i] === "" || full[i].startsWith("../"))
   if (wide !== undefined) return fail(relPaths, `${JSON.stringify(wide)} is the repository root or outside it, not a card`, "a caller passed an empty, root or escaping path", `git -C ${root} status`, "nothing was published; name the card files to publish")
   // A failed read must stop here: an empty entry list would publish the removal of every path.
-  const listed = probe(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
+  const listed = probe(["ls-files", "-s", "-z", "--full-name", "--", ...literalSpec(relPaths)])
   if (listed.status !== 0) return fail(relPaths, "Git could not read the staged entries", "git ls-files failed", `git -C ${root} ls-files -s -- ${relPaths.join(" ")}`, "the card is unchanged on disk; retry the write")
   const entries = new Map()
   for (const record of listed.stdout.split("\0").filter(Boolean)) {
-    const [meta, file] = record.split("\t")
+    const [meta, file] = splitEntry(record)
     const [mode, sha, stage] = meta.split(" ")
     if (stage !== "0") return fail(relPaths, `${file} has a merge conflict in the index`, "an earlier merge left the file unresolved", `git -C ${root} status`, "resolve the conflict in the checkout, then retry the write")
     entries.set(file, { mode, sha })
@@ -273,7 +276,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         }
       }
       // One index update for every path, so a big folder costs one Git call, not one per file.
-      const input = [...new Set([...full, ...previous.map((line) => line.split("\t")[1]), ...entries.keys()])].map((file) =>
+      const input = [...new Set([...full, ...previous.map((line) => splitEntry(line)[1]), ...entries.keys()])].map((file) =>
         entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}\t${file}\0` : `0 ${"0".repeat(onto.length)}\t${file}\0`).join("")
       if (indexGit(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, input).status !== 0)
         return fail(relPaths, `Desk could not stage the captured paths for ${defaultBranch}`, "git update-index failed", `git -C ${root} status`, "nothing was written; retry the write")

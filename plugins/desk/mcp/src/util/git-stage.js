@@ -146,10 +146,11 @@ export function isGitRepository(root, spawnGit) {
  * (`git ls-files --others --exclude-standard`). A failing Git command counts
  * as unstaged work, so a caller refusing on it fails safe.
  */
-export function hasUnstagedWork(root, relPaths, spawnGit) {
+export function hasUnstagedWork(root, relPaths, spawnGit, { pattern = false } = {}) {
+  const specs = pattern ? relPaths : literal(relPaths)
   for (const args of [
-    ["diff", "--name-only", "--", ...relPaths],
-    ["ls-files", "--others", "--exclude-standard", "--", ...relPaths],
+    ["diff", "--name-only", "--", ...specs],
+    ["ls-files", "--others", "--exclude-standard", "--", ...specs],
   ]) {
     const result = run(spawnGit, root, args)
     if (result.status !== 0 || result.stdout.trim() !== "") return true
@@ -172,7 +173,7 @@ export function keepsUnstagedWork(root, relPaths, spawnGit) {
 
 /** True when HEAD holds what is staged at `relPaths`, whoever committed it. */
 export function headHoldsStaged(root, relPaths, spawnGit) {
-  return run(spawnGit, root, ["diff", "--cached", "--quiet", "--", ...relPaths]).status === 0
+  return run(spawnGit, root, ["diff", "--cached", "--quiet", "--", ...literal(relPaths)]).status === 0
 }
 
 /**
@@ -209,8 +210,8 @@ export function ignoredUnder(root, relPath, spawnGit) {
  * Whether Git holds any of `relPaths` as a conflict (unmerged index entries): staging such a path marks the conflict resolved with its
  * markers still in the file. `false` when Git cannot say, so the caller's own stage or commit reports Git's failure.
  */
-export function hasUnmergedPath(root, relPaths, spawnGit) {
-  const result = run(spawnGit, root, ["ls-files", "-u", "--", ...relPaths])
+export function hasUnmergedPath(root, relPaths, spawnGit, { pattern = false } = {}) {
+  const result = run(spawnGit, root, ["ls-files", "-u", "--", ...(pattern ? relPaths : literal(relPaths))])
   return result.status === 0 && result.stdout.trim() !== ""
 }
 
@@ -218,8 +219,8 @@ export function hasUnmergedPath(root, relPaths, spawnGit) {
  * What is staged at `relPaths`, with renames detected: `[{ status, paths }]`, where `status` is git's letter plus a rename's similarity (`R100`, `D`, `A`, `M`)
  * and `paths` is the old and new path of a rename or the one path otherwise. Returns `null` when Git fails, so a caller refusing on it fails safe.
  */
-export function stagedChanges(root, relPaths, spawnGit) {
-  const result = run(spawnGit, root, ["diff", "--cached", "-M", "--name-status", "-z", "--", ...relPaths])
+export function stagedChanges(root, relPaths, spawnGit, { pattern = false } = {}) {
+  const result = run(spawnGit, root, ["diff", "--cached", "-M", "--name-status", "-z", "--", ...(pattern ? relPaths : literal(relPaths))])
   if (result.status !== 0) return null
   const fields = result.stdout.split("\0")
   const changes = []
@@ -234,7 +235,10 @@ export function stagedChanges(root, relPaths, spawnGit) {
 
 /** The index entries at exactly `relPaths`: `[{ mode, sha, stage, path }]`, or `null` when Git fails. A path the index does not hold has no entry. */
 export function indexEntries(root, relPaths, spawnGit) {
-  const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...relPaths.map((p) => `:(literal)${p}`)])
+  // A card whose track or task name holds a glob character (`[ab]`) is read verbatim with `:(literal)`, so its index entry is never another
+  // card's; a plain path is passed unchanged. `GIT_LITERAL_PATHSPECS` can't do this here: it would also disable the magic in the `:(literal)`
+  // pathspecs other reads in this file already pass, making Git find nothing for them (#3460).
+  const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...literal(relPaths)])
   if (result.status !== 0) return null
   return result.stdout.split("\0").filter(Boolean).map((record) => {
     const [meta, entryPath] = splitEntry(record)
@@ -265,7 +269,7 @@ function nulList(result) {
 /** The entries `commit`'s tree holds at `relPaths`, as sorted `mode sha\tpath` lines, or null when Git cannot say. */
 function treeEntries(root, commit, relPaths, spawnGit) {
   if (spawnGit === spawnSync || spawnGit.real === spawnSync) return treeLines(spawnGit, root, commit, relPaths)
-  const tree = run(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...relPaths])
+  const tree = run(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...literal(relPaths)])
   if (tree?.status !== 0) return null
   return nulList(tree).map((record) => {
     const [meta, entryPath] = splitEntry(record)
@@ -286,21 +290,24 @@ const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  * - `unknown` otherwise (including more than 50 new commits touching those paths, or a merge that itself changed them), and whenever Git cannot answer. When our commit landed but HEAD no longer holds it, `landed` names both
  *   (`{ commit, head }`): it happened, but it is not in effect, so nothing claims completion and nothing replays it. Reads only.
  */
-function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
+function findLandedCommit(root, relPaths, message, before, expected, spawnGit, { pattern = false } = {}) {
   const unknown = { readback: "unknown" }
   if (before === null) return unknown
   const after = headOf(root, spawnGit)
   if (after === null) return unknown
   if (after === before) return { readback: "absent" }
   if (after === "") return unknown
-  // Only commits that touch these paths count toward the bound, so any number of unrelated commits (or a merge carrying none of them) cannot hide a landed change. `--full-history` keeps every side of a merge; `:(literal)` keeps a path with glob characters literal.
-  const listed = run(spawnGit, root, ["rev-list", `--max-count=${READBACK_LIMIT + 1}`, "--full-history", before === "" ? after : `${before}..${after}`, "--", ...relPaths.map((p) => `:(literal)${p}`)])
+  // The paths these reads carry stay as the caller meant them: a card route's own path is taken literally (`:(literal)`, so a card
+  // named `[ab]/task.md` never matches `a/task.md`), while a typed desk_save pattern keeps its glob. Only commits that touch these paths
+  // count toward the bound, so any number of unrelated commits (or a merge carrying none of them) cannot hide a landed change. `--full-history` keeps every side of a merge.
+  const specs = pattern ? relPaths : literal(relPaths)
+  const listed = run(spawnGit, root, ["rev-list", `--max-count=${READBACK_LIMIT + 1}`, "--full-history", before === "" ? after : `${before}..${after}`, "--", ...specs])
   if (listed?.status !== 0) return unknown
   const commits = String(listed.stdout).split("\n").map((line) => line.trim()).filter(Boolean)
   if (commits.length > READBACK_LIMIT) return unknown
   for (const commit of commits) {
     // `-m` diffs a merge against each parent, so a merge that itself changed these paths counts as touching them; it is then never ours (the whole-commit diff below is empty), and the answer stays unknown.
-    const ours = run(spawnGit, root, ["diff-tree", "--root", "-m", "--no-commit-id", "-r", "--name-only", "-z", commit, "--", ...relPaths])
+    const ours = run(spawnGit, root, ["diff-tree", "--root", "-m", "--no-commit-id", "-r", "--name-only", "-z", commit, "--", ...specs])
     // A listed commit that Git cannot show touching the paths is not ours to rule out: unknown, never absent.
     const inside = ours?.status === 0 ? nulList(ours).length : 0
     if (inside === 0) return unknown
@@ -319,8 +326,8 @@ function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
   return commits.length === 0 ? { readback: "absent" } : unknown
 }
 
-export function readBackCommit(root, relPaths, message, before, expected, spawnGit) {
-  const { readback, landed } = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
+export function readBackCommit(root, relPaths, message, before, expected, spawnGit, { pattern = false } = {}) {
+  const { readback, landed } = findLandedCommit(root, relPaths, message, before, expected, spawnGit, { pattern })
   return landed ? { readback, landed } : { readback }
 }
 
@@ -332,9 +339,9 @@ export function readBackCommit(root, relPaths, message, before, expected, spawnG
 // A read-back that could not answer is asked once more with three times the room each read had: on a slow machine the commit often did land, and "unknown" is only for a Git that still cannot say.
 const patiently = (spawnGit) => (command, args, options) => spawnGit(command, args, { windowsHide: true, ...options, timeout: options.timeout * 3 })
 
-function afterFailedCommit(stderr, root, relPaths, message, before, expected, spawnGit, branch, made = false) {
-  let answer = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
-  if (answer.readback === "unknown" && answer.landed === undefined) answer = findLandedCommit(root, relPaths, message, before, expected, patiently(spawnGit))
+function afterFailedCommit(stderr, root, relPaths, message, before, expected, spawnGit, branch, made = false, { pattern = false } = {}) {
+  let answer = findLandedCommit(root, relPaths, message, before, expected, spawnGit, { pattern })
+  if (answer.readback === "unknown" && answer.landed === undefined) answer = findLandedCommit(root, relPaths, message, before, expected, patiently(spawnGit), { pattern })
   const { readback, landed, commit } = answer
   if (readback === "committed") {
     recordToolCommit(root, process.env, commit)
@@ -537,7 +544,7 @@ export function commitFileContent(root, rel, content, message, spawnGit, stateBr
  * still only at those paths. Returns `{ ok, stderr }`; never throws on a Git failure. A call that runs past `GIT_TIMEOUT_MS` is
  * killed and reported as `{ ok: false, stderr: "timeout" }`.
  */
-export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false } = {}) {
+export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false, pattern = false } = {}) {
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
   if (refusal !== null) return { ok: false, stderr: refusal }
   const deadline = Date.now() + LOCK_WAIT_MS
@@ -546,7 +553,8 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   }
   // `--sparse` stages a path a sparse checkout leaves out, such as a screenshot added in a hosted desk that excludes media; on a full checkout it
   // changes nothing, and with `-A` it never stages a left-out file as deleted.
-  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...literal(relPaths)])
+  // A card's own path is taken literally so an `[ab]` name never stages another card; a pattern someone typed into desk_save stays a pattern (#3460/#2680).
+  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...(pattern ? relPaths : literal(relPaths))])
   let result = add()
   // A writer can take the lock between the check above and the add. `git add` takes the index lock before it reads or filters anything, so an
   // add refused for the lock did nothing: when nothing is staged at these paths it is run again, within the same wait. A refusal that may have
@@ -618,9 +626,9 @@ function sparsePatternFile(root, spawnGit) {
  * `mode sha\tpath` lines, when the working tree there matches the index (the case for every Desk caller, which stages first). Null when it does not or
  * Git cannot say: then the commit would take working-tree bytes this read did not hash, so a read-back can never call it committed. Reads only.
  */
-function capturedPaths(root, relPaths, spawnGit, entries) {
+function capturedPaths(root, relPaths, spawnGit, entries, { pattern = false } = {}) {
   if (entries === null || entries.some((entry) => entry.stage !== "0")) return null
-  const differs = run(spawnGit, root, ["diff", "--quiet", "--", ...relPaths])
+  const differs = run(spawnGit, root, ["diff", "--quiet", "--", ...(pattern ? relPaths : literal(relPaths))])
   return differs?.status === 0 ? entryLines(entries) : null
 }
 
@@ -661,7 +669,7 @@ function fastRoot(root, relPaths) {
  * that runs past `GIT_TIMEOUT_MS` (a hung commit hook, most often) is killed
  * and reported as `{ ok: false, stderr: "timeout" }`. `keepNewer` names the cards whose newer published version is kept (`publishCardCommit`).
  */
-export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0 } = {}) {
+export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0, pattern = false } = {}) {
   // Index counts cannot distinguish deliberate deletions from damage. Publication builds from the target tree and
   // checks every change against relPaths; local commits also start from HEAD, not from unrelated index entries.
   // A checkout on another branch (a worktree) publishes the commit to the remote's default branch instead of committing on its own branch.
@@ -674,18 +682,18 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   const before = headOf(root, spawnGit)
   const branch = branchOf(root, spawnGit)
   const entries = indexEntries(root, relPaths, spawnGit)
-  const expected = capturedPaths(root, relPaths, spawnGit, entries)
+  const expected = capturedPaths(root, relPaths, spawnGit, entries, { pattern })
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
   // A `../track.md` sibling in `relPaths` (a status change saves the track card with the card) is not index-spelled from `root`, so the fast
   // path commits from the shared ancestor where both are — keeping the same files and index entries and returning the commit's id (#3460).
   const fast = spawnGit === spawnSync ? fastRoot(root, relPaths) : null
   if (fast !== null) {
     const fastEntries = fast.root === root ? entries : indexEntries(fast.root, fast.relPaths, spawnGit)
-    const fastExpected = fast.root === root ? expected : capturedPaths(fast.root, fast.relPaths, spawnGit, fastEntries)
+    const fastExpected = fast.root === root ? expected : capturedPaths(fast.root, fast.relPaths, spawnGit, fastEntries, { pattern })
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
     if (fastExpected !== null && fastEntries !== null && fast.relPaths.every((p) => fastEntries.some((entry) => entry.path === p))) {
       const answer = commitIndexPaths(fast.root, fast.relPaths, fastEntries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
-      if (answer.overtaken && again < QUALIFY_AGAIN) return commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 })
+      if (answer.overtaken && again < QUALIFY_AGAIN) return commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1, pattern })
       // commitIndexPaths carries the commit id it made; return it on success so task.js's desk_commit is that commit, not whatever HEAD
       // holds when task.js reads it (a branch switched in between would otherwise hand back another commit's id) (#3460). A failure strips it.
       const { commit, ...result } = answer
@@ -695,17 +703,19 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
   const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
-  let result = run(spawnGit, root, ["commit", "-m", message, "--", ...literal(relPaths)], { env })
+  // A card's own path is taken literally so an `[ab]` name never commits another card; a pattern someone typed into desk_save stays a pattern (#3460/#2680).
+  const commitSpec = pattern ? relPaths : literal(relPaths)
+  let result = run(spawnGit, root, ["commit", "-m", message, "--", ...commitSpec], { env })
   // Git takes the index lock before any hook runs, so a commit refused for it did nothing and is made again.
   const lockDeadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
   while (!result.error && result.status !== 0 && INDEX_LOCK_HELD.test(String(result.stderr)) && Date.now() < lockDeadline) {
     sleepSync(LOCK_RETRY_MS)
-    result = run(spawnGit, root, ["commit", "-m", message, "--", ...literal(relPaths)], { env })
+    result = run(spawnGit, root, ["commit", "-m", message, "--", ...commitSpec], { env })
   }
   let retried = false
   // A commit cut off by the clock on a slow machine is read back, and when it did not land it is run once more with room to finish, rather than handed back as a failure.
-  if (timedOut(result) && readBackCommit(root, relPaths, message, before, expected, spawnGit).readback === "absent" && !indexLockHeld(root, spawnGit)) {
-    result = run(spawnGit, root, ["commit", "-m", message, "--", ...literal(relPaths)], { env, timeout: COMMIT_RETRY_TIMEOUT_MS })
+  if (timedOut(result) && readBackCommit(root, relPaths, message, before, expected, spawnGit, { pattern }).readback === "absent" && !indexLockHeld(root, spawnGit)) {
+    result = run(spawnGit, root, ["commit", "-m", message, "--", ...commitSpec], { env, timeout: COMMIT_RETRY_TIMEOUT_MS })
     retried = true
   }
   if (!timedOut(result) && result.status === 0) {
@@ -714,5 +724,5 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   }
   // A read-back-confirmed commit (`readback: "committed"`, `ok: true`) carries its id; return the answer whole so the caller (task.js's
   // `desk_commit`) names that commit rather than reading HEAD, which a branch switched in between would misreport (#3460). A failure carries no id.
-  return afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch)
+  return afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch, false, { pattern })
 }

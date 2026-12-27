@@ -17,6 +17,7 @@ import { removeTree } from "../_remove_tree.js"
 import {
   isGitRepository,
   hasUnstagedWork,
+  stagedChanges,
   stagePaths,
   commitPaths,
   commitBranchRefusal,
@@ -2199,4 +2200,29 @@ test("#3460: a folder commit still takes the plain route and returns no commit i
   assert.equal(committed.ok, true, JSON.stringify(committed))
   assert.equal(committed.commit, undefined, "a folder keeps the plain route, which returns no id")
   assert.deepEqual(lastCommitFiles(root), ["notes/a.md", "notes/b.md"])
+})
+
+// #3460: a card route takes its own path literally, so a glob-magic card name never reaches a sibling. A card literally named
+// `[ab]/task.md` sits beside `a/task.md`, which has its own uncommitted work; a read about the card's path must never see the
+// sibling's change, and `pattern: true` (the one caller that keeps a glob, desk_save) must still see it. Without `:(literal)`
+// pathspecs the card's reads globbed `[ab]` onto `a` and a dirty neighbour "counted" for the card (R: findLandedCommit/diff/ls-files).
+test("a glob-magic card path never matches a dirty sibling, but a typed pattern still does (#3460)", async () => {
+  const root = await mkTempRepo()
+  mkdirSync(path.join(root, "[ab]"), { recursive: true })
+  mkdirSync(path.join(root, "a"), { recursive: true })
+  writeFileSync(path.join(root, "[ab]", "task.md"), "card\n")
+  writeFileSync(path.join(root, "a", "task.md"), "sibling\n")
+  git(root, ["add", "-A"])
+  git(root, ["commit", "-q", "-m", "seed"])
+  // The sibling now holds uncommitted work; the card itself is clean.
+  writeFileSync(path.join(root, "a", "task.md"), "sibling edit\n")
+
+  // A read about the card's own (clean) path must not see the sibling's change; the typed pattern still globs onto it.
+  assert.equal(hasUnstagedWork(root, ["[ab]/task.md"], spawnSync), false, "hasUnstagedWork globbed the card path onto the dirty sibling")
+  assert.equal(hasUnstagedWork(root, ["[ab]/task.md"], spawnSync, { pattern: true }), true, "pattern: true should keep the glob and see the dirty sibling")
+
+  // Stage the sibling, then read the card's staged changes: the literal card has none; the pattern sees the sibling's.
+  git(root, ["add", "--", "a/task.md"])
+  assert.deepEqual(stagedChanges(root, ["[ab]/task.md"], spawnSync), [], "stagedChanges globbed the card path onto the staged sibling")
+  assert.equal(stagedChanges(root, ["[ab]/task.md"], spawnSync, { pattern: true }).length, 1, "pattern: true should keep the glob and see the staged sibling")
 })

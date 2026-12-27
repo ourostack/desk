@@ -19,7 +19,7 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 const NAMES = [
   { label: "a plain name", track: "work", slug: "one" },
   { label: "a track name with a leading space", track: " work", slug: "one" },
-  { label: "a track name with a tab", track: "wo\trk", slug: "one" },
+  { label: "a track name with a tab", track: "wo\trk", slug: "one", winInvalid: true },
   { label: "a track named [ab] beside a sibling a", track: "[ab]", slug: "one", decoy: "a/one/task.md" },
   { label: "a task named [ab] beside a sibling a", track: "work", slug: "[ab]", decoy: "work/a/task.md", handBuilt: true },
 ]
@@ -59,7 +59,8 @@ function landedOnly(git, before, { track, decoy }, label) {
 }
 
 for (const row of NAMES) {
-  test(`every save route keeps ${row.label}`, async () => {
+  test(`every save route keeps ${row.label}`, async (t) => {
+    if (row.winInvalid && process.platform === "win32") return t.skip("Windows filenames cannot contain a tab")
     const { track, slug, decoy, handBuilt } = row
     const { root, git } = repo()
     const taskMd = `${track}/${slug}/task.md`

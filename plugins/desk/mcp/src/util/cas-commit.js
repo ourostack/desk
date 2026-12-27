@@ -28,15 +28,17 @@ const WRITE_TREE = ["write-tree", "--missing-ok"]
 // Only the first tab ends the metadata; a path can hold tabs of its own.
 export const splitEntry = (line) => [line.slice(0, line.indexOf("\t")), line.slice(line.indexOf("\t") + 1)]
 
+// A path a card route commits is its own, so Git must take it as written, never as a glob: a card literally named `[ab]/task.md`
+// must not also match `a/task.md`. Only a path that holds pathspec magic needs marking; a plain one is left untouched so the fast
+// reader still answers it. `fastGitAnswer` bails on a `:`-prefixed or magic path, so the `:(literal)` mark always reaches real Git.
+const PATHSPEC_MAGIC = /[*?[\]\\]/u
+export const literalSpec = (paths) => paths.map((p) => (PATHSPEC_MAGIC.test(p) || p.startsWith(":") ? `:(literal)${p}` : p))
+
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
 
 function git(spawnGit, root, args, { env, input, timeout } = {}) {
   const limit = timeout ?? (spawnGit.budgeted ? COMMIT_TIMEOUT_MS : GIT_TIMEOUT_MS)
-  // Every pathspec Desk passes names one file literally: `GIT_LITERAL_PATHSPECS` keeps a card whose track or task name holds a glob
-  // character (`[ab]`) or a leading space from matching another file, without inserting a flag that would shift the argv a caller or
-  // test reads by position (#3460). It is set in the environment rather than as `--literal-pathspecs`; the fast path reads named files
-  // literally already.
-  const answer = (isRealGit(spawnGit) ? fastGitAnswer(root, args, input, env) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, timeout: limit, env: { ...(env ?? process.env), GIT_LITERAL_PATHSPECS: "1" }, input })
+  const answer = (isRealGit(spawnGit) ? fastGitAnswer(root, args, input, env) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, timeout: limit, env, input })
   const ok = !answer.error && answer.status === 0
   const stderr = String(answer.stderr ?? "").trim() || (ok ? "" : answer.error
     ? `${answer.error.code ? `${answer.error.code}: ` : ""}${answer.error.message || "Git process failed"}`
@@ -53,7 +55,7 @@ function treeLines(spawnGit, root, commit, paths, failure = {}) {
   const memo = isRealGit(spawnGit)
   const key = memoKey(root, commit, paths)
   if (memo && lastTree.key === key) return [...lastTree.lines]
-  const tree = git(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...paths])
+  const tree = git(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...literalSpec(paths)])
   if (!tree.ok) {
     failure.stderr = tree.stderr
     return null

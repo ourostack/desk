@@ -394,8 +394,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // No unstaged change, no untracked file and no staged change at any of these paths means there is nothing here to commit:
   // most often a path that was never actually written. Checking this before staging means a caller's typo never becomes an
   // empty commit. A deletion or rename already staged with `git rm` or `git mv` is a change to commit (issue #414).
-  const unstaged = paths.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit))
-  if (unstaged.length === 0 && (stagedChanges(deskRoot, paths, spawnGit)?.length ?? 0) === 0) {
+  const unstaged = paths.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit, { pattern: true }))
+  if (unstaged.length === 0 && (stagedChanges(deskRoot, paths, spawnGit, { pattern: true })?.length ?? 0) === 0) {
     const { unchanged, unsaved } = classifyPaths(deskRoot, paths, new Set(), spawnGit)
     const unknown = unclassified(deskRoot, paths, message, unsaved)
     if (unknown !== null) return unknown
@@ -408,7 +408,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // Only the listed paths that hold unstaged work are staged: the old side of a `git rm` or `git mv` is neither on disk nor in
   // the index, and `git add` refuses the whole call for one such path.
   if (unstaged.length > 0) {
-    const staged = stagePaths(deskRoot, unstaged, spawnGit, undefined, { all: true })
+    // `pattern: true`: a path someone typed into desk_save stays a Git pattern (`t/s/*`), unlike a card route's own literal path (#2680/#3460).
+    const staged = stagePaths(deskRoot, unstaged, spawnGit, undefined, { all: true, pattern: true })
     if (!staged.ok) {
       return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, staged.stderr) }
     }
@@ -432,10 +433,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const { unchanged, unsaved } = classifyPaths(deskRoot, paths, new Set(changed), spawnGit)
   const unknown = unclassified(deskRoot, paths, message, unsaved)
   if (unknown !== null) return unknown
-  const changes = stagedChanges(deskRoot, changed, spawnGit)
+  const changes = stagedChanges(deskRoot, changed, spawnGit, { pattern: true })
   if (changes === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, "git could not list the staged changes") }
   const cards = savedCards(deskRoot, changes, spawnGit)
-  const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, keepNewer: changes.flatMap((change) => change.paths).filter(isLiveCardPath) })
+  const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, pattern: true, keepNewer: changes.flatMap((change) => change.paths).filter(isLiveCardPath) })
   if (!committed.ok) {
     return commitNotMade(commitFailure({ root: deskRoot, paths: listed, message, committed }))
   }
@@ -591,7 +592,8 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
   // Only the paths that hold unstaged work are staged. The old side of a move `git mv` already staged is neither on disk nor in the index, and `git add` refuses the whole call for one such path.
   const unstaged = rels.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit))
   if (unstaged.length > 0) {
-    const staged = stagePaths(deskRoot, unstaged, spawnGit)
+    // `pattern: true`: desk_save paths stay Git patterns, as on the normal save path (#2680/#3460).
+    const staged = stagePaths(deskRoot, unstaged, spawnGit, undefined, { pattern: true })
     if (!staged.ok) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), staged.stderr) }
   }
   const listed = new Set(rels)
