@@ -2824,8 +2824,13 @@ function checkoutObstacles(git, head, target) {
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const drafts = new Set([...touched].filter(file => !finished.has(file)))
   const blocked = new Set()
+  // Git will not delete an untracked file, so one is in the way where the target has none. An ignored one is not.
+  const deleted = [...drafts].filter(file => incoming.get(file)?.mode === "0")
+  const untracked = deleted.length ? paths(["ls-files", "--others", "--exclude-standard", "-z"]) : new Set()
+  if (!untracked) return null
+  const untrackedWhereDeleted = file => incoming.get(file)?.mode === "0" && untracked.has(file)
   // A file can also be in the way of a folder, in either direction.
-  for (const file of drafts) if (parentFile(file, incomingPaths)) blocked.add(file)
+  for (const file of drafts) if (parentFile(file, incomingPaths) || untrackedWhereDeleted(file)) blocked.add(file)
   for (const file of incomingPaths) {
     const parent = parentFile(file, drafts)
     if (parent) blocked.add(parent)
@@ -3073,7 +3078,10 @@ function clearAbandonedMoves(git, head, blocked) {
     lines.push(`${mode} ${sha}\t${from}`, `0 ${"0".repeat(sha.length)}\t${to}`)
   }
   if (lines.length === 0) return 0
-  return keepIndex(git, head) && git(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, {}, `${lines.join("\0")}\0`).status === 0 ? lines.length / 2 : 0
+  if (!keepIndex(git, head) || git(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, {}, `${lines.join("\0")}\0`).status !== 0) return 0
+  // An entry set this way has no file times yet, so Git would take a source the target deletes for an edit.
+  git(["update-index", "-q", "--refresh"])
+  return lines.length / 2
 }
 
 /**
