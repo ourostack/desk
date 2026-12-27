@@ -16,7 +16,7 @@ function queue(folder) {
 
 const blob = (bytes, algorithm) => createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
 const pinned = bytes => `${blob(bytes, "sha1")} ${blob(bytes, "sha256")}`
-const refused = { ok: false, stderr: "Check git status: a log's origin file could not be verified. Nothing was committed.", readback: "absent" }
+const refused = { ok: false, stderr: "Check git status and compare the staged log and origin files with the working copy. Git did not confirm the recorded entry and its original metadata together, so nothing was committed.", readback: "absent" }
 
 export function queuePlace(file, bytes, length, occurrence) {
   const dir = queue(path.dirname(file))

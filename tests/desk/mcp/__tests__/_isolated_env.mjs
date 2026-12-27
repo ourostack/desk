@@ -27,6 +27,9 @@ const originalRm = fs.rmSync
 
 let runDir = process.env.DESK_TEST_RUN_DIR
 if (typeof runDir !== "string" || runDir.length === 0 || !fs.existsSync(runDir)) {
+  // Drop the real host's chat only at the boundary. A fixture may later give
+  // a child its own synthetic session and preload this guard again.
+  for (const name of ["COPILOT_AGENT_SESSION_ID", "AGENCY_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]) delete process.env[name]
   runDir = originalMkdtemp(path.join(fs.realpathSync(os.tmpdir()), "desk-test-run-"))
   process.env.DESK_TEST_RUN_DIR = runDir
   // The process that made the folder removes it when it exits.
@@ -80,10 +83,6 @@ if (process.platform === "win32") {
   process.env.PSModuleAnalysisCachePath = analysisCache
 }
 const SCRUBBED_HOST_ENV_EXACT = new Set([
-  "COPILOT_AGENT_SESSION_ID",
-  "AGENCY_SESSION_ID",
-  "CLAUDE_CODE_SESSION_ID",
-  "CODEX_THREAD_ID",
   "GITHUB_TOKEN",
   "GH_TOKEN",
   "GH_ENTERPRISE_TOKEN",

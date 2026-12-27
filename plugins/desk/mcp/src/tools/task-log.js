@@ -59,7 +59,7 @@ function withLogTurn(file, append) {
       break
     } catch (error) {
       if (error.code !== "EEXIST" || Date.now() >= deadline) {
-        throw Object.assign(new Error("task_update: Check that no writer still holds log.md.append-lock before clearing the empty lock folder and retrying. Desk could not take its turn to append."), { cause: error, code: "task_update_log_busy" })
+        throw Object.assign(new Error(`task_update: Check for another writer and verify write access to the log folder. Creating log.md.append-lock returned ${error.code}, so Desk did not append the entry. Retry once the lock is free.`), { cause: error, code: "task_update_log_busy" })
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
     }

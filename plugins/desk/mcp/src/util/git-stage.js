@@ -513,6 +513,10 @@ const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === 
  * and reported as `{ ok: false, stderr: "timeout" }`. `keepNewer` names the cards whose newer published version is kept (`publishCardCommit`).
  */
 export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0 } = {}) {
+  // A reconstructed index can report the same log as both deleted and
+  // untracked. Staging restores one entry, so capture that path just once.
+  const logBatch = spawnGit === spawnSync && isLogBatch(message, relPaths)
+  if (logBatch) relPaths = [...new Set(relPaths)]
   // Index counts cannot distinguish deliberate deletions from damage. Publication builds from the target tree and
   // checks every change against relPaths; local commits also start from HEAD, not from unrelated index entries.
   // A checkout on another branch (a worktree) publishes the commit to the remote's default branch instead of committing on its own branch.
@@ -529,9 +533,8 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
   // A second append can already be on disk. Committing the worktree instead of
   // the captured log would publish it without the corresponding place.
-  const logBatch = spawnGit === spawnSync && isLogBatch(message, relPaths)
   if (logBatch && (!entries || entries.some(entry => entry.stage !== "0") || entries.length !== relPaths.length)) {
-    return { ok: false, stderr: "Check git status: Desk could not verify the staged logs. Nothing was committed.", readback: "absent" }
+    return { ok: false, stderr: "Check git status: Git did not return one unconflicted index entry per log. Nothing was committed.", readback: "absent" }
   }
   if (spawnGit === spawnSync && (expected !== null || logBatch) && relPaths.every(plainRelative)) {
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.

@@ -15,7 +15,7 @@ import {
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { objectInput } from "../util/object-input.js"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitPaths } from "../util/git-stage.js"
-import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
+import { commitFailure, withNext } from "../util/route-around.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { asPublished, beforeWrite } from "../util/newer-text.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
@@ -70,8 +70,7 @@ function stageAndCommitTrackCard(filePath, message, spawnGit, deskRoot, companio
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...companions]
   const staged = stagePaths(dir, paths, spawnGit)
-  if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", deskRoot }) }
-  const committed = commitPaths(dir, paths, message, spawnGit)
+  const committed = staged.ok ? commitPaths(dir, paths, message, spawnGit) : { ...staged, readback: "absent" }
   return committed.ok ? { merge_note: committed.merge_note } : commitFailure({ root: dir, paths, message, committed, deskRoot })
 }
 
