@@ -271,6 +271,13 @@ const oneLine = (text) => {
 /** What every wake for a repository starts with: a runner uses it to take older undelivered wakes back before it sends a newer one. */
 const wakePrefix = (repo) => `New or changed issues in ${repo}:`
 
+const DRAIN_ACTION = [
+  "Drain them. Open the `draining-issues` skill and follow it before you answer.",
+  "An issue or comment written by a bot can still be work.",
+  "If this machine can't do it, say on the issue what it needs.",
+  '"No action" in this chat reaches nobody.',
+].join(" ")
+
 const CARRY_ACTION = [
   "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
   "Confirm ownership and the saved copy.",
@@ -302,7 +309,7 @@ export function wakeMessage(repo, events, claimAs) {
   const more = extra ? `, and ${extra} more` : ""
   const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. ${CARRY_ACTION}` : ""
   const work = ordinary.some(event => !reviewReason(event.why))
-  const action = [work && "Drain them.", ordinary.some(event => event.endedHolds) && HOLD_ACTION,
+  const action = [work && DRAIN_ACTION, ordinary.some(event => event.endedHolds) && HOLD_ACTION,
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
