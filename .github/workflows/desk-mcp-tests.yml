@@ -304,12 +304,11 @@ jobs:
           fetch-depth: 0
           filter: blob:limit=2m
 
+      # Skip the remote npm cache: setup timed out after a stalled lookup (#3682).
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
-          cache-dependency-path: plugins/desk/mcp/package-lock.json
 
       - name: Install dependencies
         working-directory: plugins/desk/mcp
