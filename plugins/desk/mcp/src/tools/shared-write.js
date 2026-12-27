@@ -14,6 +14,7 @@
 import { promises as fs, existsSync } from "node:fs"
 import * as path from "node:path"
 import { normalizeRemote } from "../factory/binding.js"
+import { publicationDeferred } from "../runtime/publication-mode.js"
 import { pullRequestRoute } from "../util/route-around.js"
 
 const GIT_TIMEOUT_MS = 60_000
@@ -30,6 +31,12 @@ const route = (remote) => [
 ].flatMap((setting) => ["-c", setting])
 // The temporary worktree checks out only what the write reads, and never downloads large files.
 const SPARSE = ["-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false"]
+
+export function requireSharedPublication(env = process.env) {
+  if (publicationDeferred(env)) {
+    throw Object.assign(new Error("Keep the draft locally until you have permission to publish. Sending a note or a team lesson requires a pull request, and this session defers publication. Nothing was sent or saved."), { code: "deferred_shared_write" })
+  }
+}
 
 export function runGit(args, { cwd, spawnGit, token, config = [] }) {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GIT_LFS_SKIP_SMUDGE: "1" }
@@ -87,7 +94,8 @@ export function githubStore(top, spawnGit) {
  * once the remote work started throws `Failed`, and `result` gains `repo`, `account`, `pr` and `branch` as they become
  * known, so the caller can say what is left open. The temporary worktree is always removed.
  */
-export async function sharedWrite({ top, origin, sparse, add, branch, title, prBody, commitMessage, closeComment, write, result, tmpPrefix, spawnGit, gh, chooseAccount, tmpRoot, wait }) {
+export async function sharedWrite({ top, origin, sparse, add, branch, title, prBody, commitMessage, closeComment, write, result, tmpPrefix, spawnGit, gh, chooseAccount, tmpRoot, wait, env }) {
+  requireSharedPublication(env)
   const tmp = await fs.mkdtemp(path.join(tmpRoot, tmpPrefix))
   const tree = path.join(tmp, "tree")
   // A signed-in account that can push to `store`, and its token.

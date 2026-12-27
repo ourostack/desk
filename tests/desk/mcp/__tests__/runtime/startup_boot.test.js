@@ -74,6 +74,26 @@ test("automatic boots stay off when the operator, a headless evaluator or a test
   assert.equal(autoBootEnabled({}), false, "this process is a node:test run")
 })
 
+test("only a server launched with deferred publication passes that restriction to its startup sync", async () => {
+  for (const launch of [undefined, { cwd: ROOT }]) {
+    const { spawn, calls } = fakeSpawn()
+    const env = { DESK_PUBLICATION: "deferred" }
+    startBoot({ key: "s:deferred", stateDir: stateDir(), launch, env, spawn })
+    const [{ args, options }] = calls
+    let mode
+    const code = await runBootCli({ argv: args.slice(1), env: options.env, bootFn: async ({ env }) => {
+      mode = env.DESK_PUBLICATION
+      return { boot_complete: true, status: "ready", degraded: [], pending: [], instructions: [], root: null, host: null }
+    } })
+    assert.equal(code, 0)
+    assert.equal(mode, launch ? "deferred" : undefined)
+    let taskArgs
+    await defaultTaskBoot({ env, launch, track: "ops", slug: "draft", script: "other/session-boot.js",
+      exec: (_command, args, _options, done) => { taskArgs = args; done(null, "checked") } })
+    assert.equal(taskArgs.includes("--publication"), Boolean(launch))
+  }
+})
+
 test("starting a boot claims it once, runs the plugin's own script in the session folder, and says nothing for a second starter", () => {
   const dir = stateDir()
   const folder = fresh("folder")
@@ -390,7 +410,7 @@ test("the Claude hook starts the boot and carries its head after the startup lin
   // A slow host may not have finished within the hook's wait; then the hook says so and the first tool reply carries the result.
   const boot = text.search(/Desk boot \(session start|Desk's boot is still running|Desk's boot starts with your first Desk tool reply/u)
   assert.ok(boot > text.indexOf("Desk startup:"), `the startup line leads: ${JSON.stringify(text.slice(0, 1500))}`)
-  assert.ok(boot < text.indexOf("The human supplies intent"), "the boot comes before the foundation")
+  assert.ok(boot < text.indexOf("Within the human's intent"), "the boot comes before the foundation")
   assert.doesNotMatch(text, /session-boot/u)
   const paths = bootPaths({ stateDir: path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk"), key: `f:${desk}` })
   // A Windows hook starts no boot, so there is nothing on disk until the Desk server starts it.

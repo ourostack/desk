@@ -57,7 +57,7 @@ import { readUpstreamRefs } from "./fast-refs.js"
 import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
-import { deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
+import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
@@ -186,8 +186,7 @@ export async function aheadBehindCountsAsync({ root, signal }) {
 }
 
 /** True only when Git positively says this checkout has no push target (not a Git repository, no remote, or no upstream configured for its branch); a read that failed is not absence. */
-export function upstreamAbsent(root, spawnGit) {
-  const remotes = run(spawnGit, root, ["remote"])
+export function upstreamAbsent(root, spawnGit, remotes = run(spawnGit, root, ["remote"])) {
   if (remotes.status === 0 && remotes.stdout.trim() === "") return true
   if (remotes.status === 128 && /not a git repository/iu.test(String(remotes.stderr))) return true
   const branch = run(spawnGit, root, ["symbolic-ref", "-q", "--short", "HEAD"])
@@ -598,6 +597,10 @@ function deliveredSoFar(root, env) {
   return Array.isArray(recorded) ? recorded : []
 }
 
+function localPendingCount(root, env, spawnGit) {
+  return undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true })?.length ?? null
+}
+
 // Git's patch IDs can count a squash's old drafts or hide a whitespace change.
 // A save reply must use the same proof as the worker, without moving the checkout.
 function crewQueue(root, env, spawnGit, status) {
@@ -626,7 +629,7 @@ async function upstreamBack({ root, spawnGit, clock }) {
 
 function pendingUnreadableFixAttempt({ afterDelivery, retried }) {
   const check = retried
-    ? "retried the local git rev-list read once after timeout and checked whether the upstream was absent"
+    ? "retried the git rev-list read once after timeout and checked whether the upstream was absent"
     : "checked whether the upstream was absent"
   return afterDelivery
     ? `completed an earlier delivery round, then ${check} when re-reading remaining local commits`
@@ -640,7 +643,7 @@ function postDeliverPendingUnreadableFixAttempt(outcome) {
       : "attempted to read HEAD before fetching upstream; no fetch, replay, or push ran"
   }
   return outcome.retried === true
-    ? "fetched upstream, then retried the local git read once after timeout while listing remaining local commits before replay or push"
+    ? "fetched upstream, then retried the git read once after timeout while listing remaining local commits before replay or push"
     : "fetched upstream, then failed to list remaining local commits before replay or push"
 }
 
@@ -648,6 +651,8 @@ function postDeliverPendingUnreadableFixAttempt(outcome) {
 // Neither another delivery nor a checkout update may follow a different branch.
 function workerDelivery({ root, env = process.env, spawnGit = spawnSync, fileProblem = queueDeskProblemFiling }) {
   let target
+  const patchIds = new Map()
+  const held = new Map()
   const acceptsUpstream = ({ branch, remote, merge, tracking }) => {
     const current = { branch, remote, merge, tracking }
     target ??= current
@@ -663,7 +668,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
     const head = target ? `refs/heads/${target.branch}` : "HEAD"
     const upstream = target?.tracking ?? null
-    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream })
+    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds })
     if (read.ok) return { ...read, statusBefore, delivered, head, upstream }
     if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
     const detail = scrubGitFailureDetail({ command: "git rev-list", ...read.failure })
@@ -693,7 +698,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
       fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), retried: read.failure.retried }),
     })
   }
-  return { acceptsUpstream, onOriginalBranch, pending, get started() { return Boolean(target) } }
+  return { acceptsUpstream, onOriginalBranch, pending, patchIds, held, get started() { return Boolean(target) } }
 }
 
 async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, delivery }) {
@@ -748,9 +753,15 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     return behind && crew ? { result: "behind", reason: checkout.reason, unpushed: 0,
       ...(pushedAt && deliveredCount ? { published: deliveredCount } : {}) } : { result: "ok" }
   }
+  let fewestPending = Infinity
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const pending = delivery.pending(pushedAt)
     if (!pending.ok) return pending
+    // Count rounds without progress, not successful batches. New saves cannot reset this bound.
+    if (pending.commits.length < fewestPending) {
+      fewestPending = pending.commits.length
+      round = 0
+    }
     const { statusBefore, delivered } = pending
     const quarantine = statusBefore?.quarantine ?? null
     if (pending.commits.length === 0) {
@@ -803,7 +814,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       }
       return { result: "blocked", reason: "publication_blocked", unpushed }
     }
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream })
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held })
     if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
@@ -829,6 +840,12 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     if (deliveredNow.length > 0) {
       deliveredCount += deliveredNow.length
       pushedAt = new Date().toISOString()
+    }
+    if (outcome.more) {
+      // Only the delivered IDs are settled. A sibling's block or quarantine may still apply to the tail.
+      for (const skip of outcome.skipped) delivery.held.set(skip.commit, skip)
+      updateSyncStatus(root, env, current => ({ delivered: deliveredWith(current, deliveredNow), last_push_at: pushedAt }))
+      continue
     }
     let partialPaths = []
     if (outcome.state === "partial") {
@@ -930,12 +947,13 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : (clearedQuarantine ? [] : fallbackBlocking)
     const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
     const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
+    const archiveFailure = outcome.state === "delivered" ? outcome.skipped.find(skip => skip.error) : null
     return recordBlocked({
       root, env, spawnGit, fileProblem, pushedAt, observedDelivery,
-      reason: outcome.state === "failed" ? outcome.reason : "conflict",
+      reason: outcome.state === "failed" ? outcome.reason : archiveFailure?.reason ?? "conflict",
       paths,
       blocking,
-      error: outcome.error ?? null,
+      error: outcome.error ?? archiveFailure?.error ?? null,
       errorDetail: outcome.error_detail ?? null,
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
@@ -966,8 +984,8 @@ function recordBlocked({
 }) {
   // null when Git could not list them: an unreadable count is never recorded as zero.
   const queue = unpushed === undefined && crewQueue(root, env, spawnGit, readSyncStatus({ root, env }))
-  const count = unpushed !== undefined ? unpushed : queue?.reason === "publication_unverified" ? null : (queue?.waiting ?? queue?.pending?.length ??
-    undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length ?? null)
+  const count = unpushed !== undefined ? unpushed : queue?.reason === "publication_unverified" ? null
+    : queue?.waiting ?? queue?.pending?.length ?? localPendingCount(root, env, spawnGit)
   let changed
   const after = updateSyncStatus(root, env, (current) => {
     changed = (observedDelivery && !isDeepStrictEqual(current, observedDelivery)) ||
@@ -1180,7 +1198,9 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   // A spawn that fails asynchronously (EAGAIN, a missing node) never reaches schedulePush's catch, so it is recorded here.
   child.on("error", (error) => recordPushNotStarted({ root, env, error }))
   child.unref()
-  if (target !== null && child.pid) {
+  // Node exposes a missing PID before it emits the error with the cause.
+  if (!Number.isInteger(child.pid) || child.pid <= 0) return "blocked"
+  if (target !== null) {
     debouncing.set(root, { target, env, spawnImpl, started, child })
     const clear = () => { if (debouncing.get(root)?.child === child) debouncing.delete(root) }
     child.once("exit", clear)
@@ -1199,16 +1219,17 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
  * Focus, pinned by `sync_worker.test.js`). `spawnWorker` is a test seam.
  */
 export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, logs = false, spawnWorker = defaultSpawnWorker }) {
-  if (isLinkedCheckout(root)) return
+  if (isLinkedCheckout(root)) return "skipped"
   if (logs) markLogsPending({ root, env })
-  if (publicationDeferred(env)) return
+  if (publicationDeferred(env)) return "deferred"
   // Card commits from a checkout on a feature branch were already published to the default branch when they were written; a log entry's commit is the worker's to make.
-  if (!logs && deliveryIsPublication(root)) return
+  if (!logs && deliveryIsPublication(root)) return "skipped"
   try {
-    spawnWorker({ root, env, debounceMs })
+    return spawnWorker({ root, env, debounceMs }) === "blocked" ? "blocked" : "pending"
   } catch (error) {
     // Never a failure of the write tool that asked for the push, but the next reply must not keep saying one is under way.
     recordPushNotStarted({ root, env, error })
+    return "blocked"
   }
 }
 
@@ -1474,7 +1495,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
  * The one check `sync-end.cjs` runs at genuine session end (spec.md's
  * "offline rule": a push failure never re-raises on every turn — only once,
  * at genuine session end, if the desk still has unpushed commits then).
- * Purely local: `hasRemoteConfigured` plus one `git rev-list` against the
+ * Purely local: `hasRemoteConfigured` plus a `git rev-list` against the
  * already-known upstream, never a network call and never a push attempt of
  * its own — the background worker alone owns pushing, and a hook that
  * reached for the real filer here would risk the exact hang `runtime/host-
@@ -1492,26 +1513,42 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
  */
 export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
   if (!hasRemoteConfigured(root, spawnGit)) return { state: "clean" }
-  const existing = readSyncStatus({ root, env })
+  return checkSessionEnd({ root, env, spawnGit }, readSyncStatus({ root, env }))
+}
+
+function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
   if (existing?.worktree_pr && isLinkedCheckout(root) &&
       run(spawnGit, root, ["rev-parse", "--verify", "HEAD"]).stdout.trim() === existing.worktree_pr.head) return { state: "clean" }
   const queue = crewQueue(root, env, spawnGit, existing)
-  const unknown = queue?.reason === "publication_unverified"
-  const count = unknown ? null : queue === "published" || queue === "settled" ? 0 : queue?.waiting ?? queue?.pending?.length ??
-    undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length
-  if (count === undefined || count === 0) return { state: "clean" }
+  const unverified = queue?.reason === "publication_unverified"
+  const count = unverified ? null : queue === "published" || queue === "settled" ? 0
+    : queue?.waiting ?? queue?.pending?.length ?? localPendingCount(root, env, spawnGit)
+  const unknown = count === null
+  if (count === 0 || (unknown && !unverified && upstreamAbsent(root, spawnGit))) return { state: "clean" }
 
-  const reason = unknown ? queue.reason : existing?.blocked && typeof existing.reason === "string" ? existing.reason : "unpushed_at_session_end"
-  // Decided against the record as it is at the write, so a block another writer just recorded is kept.
+  const reason = unverified ? queue.reason : existing?.blocked && typeof existing.reason === "string" ? existing.reason
+    : unknown ? "pending_unreadable" : "unpushed_at_session_end"
+  // A fetch can invalidate a definite count, but its freshness markers alone cannot make an unreadable count known.
+  const snapshot = status => unknown ? { ...status, fetchedAt: undefined, ffReady: undefined } : status
+  // A delivery may have cleared the block while Git was counting. Never put the earlier snapshot back.
   const counted = blockedCount(count, queue)
-  updateSyncStatus(root, env, current => current.blocked
-    ? (queue && isDeepStrictEqual(current, existing) ? counted : {})
-    : { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() })
+  const after = updateSyncStatus(root, env, current => {
+    if (!isDeepStrictEqual(snapshot(current), snapshot(existing ?? {}))) return {}
+    if (current.blocked) return queue || unknown ? counted : {}
+    return { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() }
+  })
+  // The receipt can predate a new save. Check the current tips, then recount once against the new delivery record.
+  if (!rechecked && after?.blocked === false && after.unpushed === 0) {
+    const refs = readUpstreamRefs(root, { forDelivery: true })
+    if (refs !== null && refs.head === refs.target) return { state: "clean" }
+    return checkSessionEnd({ root, env, spawnGit }, after, true)
+  }
 
   const diagnostic = formatDeskProblem({
     mechanism: "desk-sync",
-    symptom: "commits still unpushed at session end",
-    broke: unknown ? `Desk could not verify the Crew publication: ${queue.detail}` : `${count} local commit(s) not on the remote with no successful push recorded (${reason})`,
+    symptom: unknown ? "push status unknown at session end" : "commits still unpushed at session end",
+    broke: unverified ? `Desk could not verify the Crew publication: ${queue.detail}`
+      : unknown ? blockedWords("pending_unreadable") : `${count} local commit(s) not on the remote with no successful push recorded (${reason})`,
     means: unknown ? "Preserve local saves until you can verify which changes reached the remote" : "this desk's latest work is committed locally but has not reached the remote; another session or machine won't see it yet",
     fix: "not auto-repaired here — the background push worker retries on the next Desk write and at the next session start",
     file: "not filed: session end is a safety net, not itself evidence of a defect",
@@ -1524,13 +1561,54 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
 // What a write tool may say about the push it just scheduled.
 // ---------------------------------------------------------------------------
 
+/** Only a publisher's receipt confirms delivery. A worker can still be committing a log even when there is no remote. */
+export function deskPushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePush: schedule = schedulePush, note, logs = false, published = false, publishedNote }) {
+  if (published) return { desk_push: "published", desk_pushed: true, desk_note: publishedNote }
+  const queued = schedule({ root, ...(logs ? { logs: true } : {}), ...(publicationDeferred(env) ? { env } : {}) })
+  const deferred = publicationDeferred(env) || queued === "deferred"
+  // The retained push failure describes an earlier attempt, not who will commit this log.
+  const committer = deferred || queued === "blocked" || queued === "skipped" ? "next_session_start" : "background_worker"
+  const saved = { desk_pushed: false, ...(logs ? { committer } : {}) }
+  const result = { ...saved, ...deskPushNote({ root, env, spawnGit, note, hasPendingLocal: logs, deferred }) }
+  if (deferred) return { ...result, desk_push: "deferred" }
+  if ("desk_push_blocked" in result && queued !== "pending") return { ...result, desk_push: "blocked" }
+  const local = logs ? "Desk wrote the log locally. Its commit is queued." : "Desk committed this locally."
+  try {
+    if (!readUpstreamRefs(root) && !(logs && defaultBranchForPublication(root, spawnGit))) {
+      const remotes = run(spawnGit, root, ["remote"])
+      if (remotes.status === 0 && remotes.stdout.trim() === "")
+        return { ...saved, desk_push: "not_applicable", desk_note: `${local} This checkout has no remote.` }
+      if (upstreamAbsent(root, spawnGit, remotes))
+        return { ...saved, desk_push: "blocked", desk_push_blocked: "no_upstream", desk_note: `${local} This branch has no upstream. Check git branch -vv before reporting a push.` }
+    }
+  } catch {
+    // An unreadable upstream does not establish that there is none.
+  }
+  if (queued === "blocked" || queued === "skipped")
+    return { ...saved, desk_push: "blocked", desk_push_blocked: "push_not_started", desk_note: `${local} Desk did not start a push. Check desk_status for details.` }
+  if ("desk_push_blocked" in result) result.desk_note = logs
+    ? `${local} Desk scheduled a new push. Check desk_status for the previous push problem.`
+    : `Desk scheduled a new push. ${result.desk_note}`
+  return { ...result, desk_push: "pending" }
+}
+
 /**
  * The note a write tool returns after Desk committed for it. `note` (which says Desk is pushing in the background) is
- * returned as it is unless the last push is recorded as blocked; then the reply says the work is only local, how many
- * commits are waiting and why, so no agent reports a push that is not happening. `{ desk_note, desk_unpushed?,
+ * replaced when publication was deferred or the last push was blocked. Keep the queue details even when this
+ * session will not publish. `{ desk_note, desk_unpushed?,
  * desk_push_blocked? }`. Local reads only; never throws.
  */
-export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, note, hasPendingLocal = false }) {
+export function deskPushNote(options) {
+  const result = pushStatusNote(options)
+  if (options.deferred || publicationDeferred(options.env ?? process.env)) {
+    result.desk_note = options.hasPendingLocal
+      ? "Desk wrote the log locally. Publication is deferred: no background commit or push is scheduled. The next Desk session start can commit it. Do not resend it."
+      : "Desk committed this only on this machine. Publication is deferred: this session scheduled no push. Another session can still sync this checkout."
+  }
+  return result
+}
+
+function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, hasPendingLocal = false }) {
   try {
     const state = syncStatusState({ root, env })
     const unrecorded = unrecordedStartFailures.get(root)
@@ -1554,10 +1632,10 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
       if (unrecorded !== undefined) unrecordedStartFailures.delete(root)
       return { desk_note: note }
     }
-    const listed = undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })
+    const countLocal = localPendingCount(root, env, spawnGit)
     // A desk with no push target has nothing to be blocked on; an unreadable list is not an empty one.
-    if (listed === null && upstreamAbsent(root, spawnGit)) return { desk_note: note }
-    const left = recorded.reason === "publication_unverified" || crew?.reason === "publication_unverified" ? null : listed?.length ?? null
+    if (countLocal === null && upstreamAbsent(root, spawnGit)) return { desk_note: note }
+    const left = recorded.reason === "publication_unverified" || crew?.reason === "publication_unverified" ? null : countLocal
     // A stale record with nothing actually left local says nothing: the next push clears it.
     if (left === 0 && !hasPendingLocal) {
       unrecordedStartFailures.delete(root)

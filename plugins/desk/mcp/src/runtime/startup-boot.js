@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url"
 
 import { resolveDeskStateDir } from "./last-start.js"
 import { sessionHost } from "./other-sessions.js"
+import { publicationArgs } from "./publication-mode.js"
 import { assertNotRealStateUnderTest, looksLikeNodeTestRunner } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 
@@ -139,7 +140,7 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
       return { state: "failed", paths }
     }
     try {
-      const child = spawn(process.execPath, [script, "--deliver", paths.text], {
+      const child = spawn(process.execPath, [script, "--deliver", paths.text, ...(launch ? publicationArgs(env) : [])], {
         ...bootProcess(childEnv, hasText(folder) && existsSync(folder) ? folder : undefined, launch),
         detached: true,
         stdio: "ignore",
@@ -332,7 +333,7 @@ export async function defaultTaskBoot({ env, cwd, launch, track, slug, waitMs = 
   if (script !== null && script !== BOOT_SCRIPT) {
     const printed = await new Promise((resolve) => {
       try {
-        exec(process.execPath, [script, "--task", `${track}/${slug}`, "--task-only"], { ...bootProcess(env, cwd, launch), timeout: waitMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)))
+        exec(process.execPath, [script, "--task", `${track}/${slug}`, "--task-only", ...(launch ? publicationArgs(env) : [])], { ...bootProcess(env, cwd, launch), timeout: waitMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)))
       } catch {
         resolve(null)
       }

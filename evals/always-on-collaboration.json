@@ -115,7 +115,7 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "3968bdcb956860bf30609952298c26bfa219bada407d7598b5a129ca0c351736",
+  "reviewedSourceFingerprint": "3675b63761bc2df7c4ef24a7b2e85396072c34269936b875f64e155700e00b8f",
   "requirements": [
     {
       "id": "git-backed-memory",
@@ -195,7 +195,7 @@
     },
     {
       "id": "limits-state-their-harm",
-      "description": "A cap, limit, hold or guard goes in only with the concrete harm it prevents and evidence for it; one added from caution alone is left out."
+      "description": "A tool made for agents shows what matters and lets the agent choose. It carries no cap, limit, hold or guard that stops the agent; bounding a reply so it stays readable, with the rest on request, is showing."
     },
     {
       "id": "routes-exhausted-before-asking",

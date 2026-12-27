@@ -365,7 +365,7 @@ export async function withWorktreePublication(root, binding, env, invoke) {
   } catch {
     // The verified receipt still belongs in this reply if status storage is unavailable.
   }
-  return { ...result, desk_root: root, desk_pr: lane.receipt, desk_pushed: true, desk_commit: head,
+  return { ...result, desk_root: root, desk_pr: lane.receipt, desk_push: "pull_request", desk_pushed: true, desk_commit: head,
     desk_note: `Desk pushed ${branch} for review in pull request ${url}. Check the pull request for merge status.`,
     desk_commit_note: "desk_commit is the pull request head." }
 }

@@ -361,6 +361,26 @@ async function fixturePlugin(name, manifest) {
 
 const opened = { status: "added", path: "_meta/friction.md", kaizen: "candidate", improvement: "opened", improvement_key: "friction_candidate:0123", improvement_path: "_meta/improvement/x.md" }
 
+test("deferred desk lessons keep the handoff and unopened-card recovery in the isolated checkout", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const env = { DESK_PUBLICATION: "deferred" }
+  const input = { scope: "desk", topic: "Rule", body: "Do it.", owner: "brief" }
+  await assert.rejects(lesson_add({ deskRoot, env, input: { ...input, owner: "skill:missing:x" }, scan: () => ({ dirs: [] }) }),
+    error => error.code === "lesson_add_no_plugin_named_is_installed" && !/pull requests or issues/u.test(error.message))
+  for (const added of [opened, { path: opened.path, improvement: "factory_state_unavailable" }]) {
+    const result = await lesson_add({ deskRoot, env, input, addFriction: frictionSpy(added).addFriction })
+    assert.equal(result.in_effect, false)
+    assert.equal(result.path, added.path)
+    assert.match(result.message, /publication is deferred/iu)
+    assert.doesNotMatch(result.message, /file an issue|issue drain|start a drain/iu)
+    assert.equal(result.route, undefined)
+    if (added !== opened) {
+      assert.match(result.next, /isolated checkout/u)
+      assert.equal(result.route_around.steps.some(step => step.tool || step.argv), false)
+    }
+  }
+})
+
 test("lesson_add desk names the owner's own repository, never confirms a consumer, and says what to hand off", async () => {
   const root = await mkTempDeskRoot()
   const other = await fixturePlugin("thirdparty", { repository: "https://github.com/acme/thirdparty.git" })

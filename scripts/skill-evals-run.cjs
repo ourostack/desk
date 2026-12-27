@@ -35,12 +35,12 @@ const maxToolTraceEntries = 60;
 
 const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated]
 --dry-run lists suites, case counts and models without starting a model or writing files.
---no-receipt runs the models and skips the receipt. --case, --input-root, --plugins-root, --allow-stale-sources and different reasoning efforts also skip the receipt.
+--no-receipt runs the models and skips the receipt. --case, --allow-stale-sources, different reasoning efforts, and reading the plugins and the suite from different trees (one of --input-root/--plugins-root, or the two pointing at different checkouts) also skip the receipt; the same checkout for both still earns one.
 --allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
 --reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository. --plugins-root reads the plugins under test from a second checkout, while the runner code and all privileged work stay in this one.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null };
+  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null, printReplies: false };
   const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot", "--plugins-root": "pluginsRoot" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
@@ -53,6 +53,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--no-receipt") options.noReceipt = true;
     else if (arg === "--allow-stale-sources") options.allowStaleSources = true;
+    else if (arg === "--print-replies") options.printReplies = true;
     else if (valued[arg]) {
       const value = args[index + 1];
       if (value === undefined || value.startsWith("--")) fail(`${arg} needs a value\n${usage}`);
@@ -70,11 +71,15 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   options.judgeReasoningEffort ??= options.reasoningEffort;
   validateReasoningEffort(options.subjectReasoningEffort, "--subject-reasoning-effort");
   validateReasoningEffort(options.judgeReasoningEffort, "--judge-reasoning-effort");
-  // A receipt covers a complete suite in the repository at one effort.
-  // --plugins-root reads the wording under test from a second checkout, so the plugin no longer comes from this repo: no receipt.
-  if (options.cases !== null || options.inputRoot !== null || options.pluginsRoot !== null || options.allowStaleSources || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.noReceipt = true;
   if (options.inputRoot !== null) options.inputRoot = path.resolve(options.inputRoot);
   if (options.pluginsRoot !== null) options.pluginsRoot = path.resolve(options.pluginsRoot);
+  // A receipt covers a complete suite at one effort whose reviewed fingerprint still matches. A partial run (--case), a stale
+  // fingerprint (--allow-stale-sources) or a subject/judge effort split can't earn one. Reading the plugins and the suite from a
+  // second checkout still can, but only when it is the SAME checkout for both, so the receipt describes one coherent commit and
+  // never an old skill mixed with new cases. The default (neither root given) is this repo for both, so a normal run still records.
+  const sourceRoot = path.resolve(process.cwd());
+  const mixedSources = (options.pluginsRoot ?? sourceRoot) !== (options.inputRoot ?? sourceRoot);
+  if (options.cases !== null || options.allowStaleSources || mixedSources || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.noReceipt = true;
   for (const [field, flag] of [["concurrency", "--concurrency"], ["timeoutSeconds", "--timeout-seconds"], ["suiteTimeoutSeconds", "--suite-timeout-seconds"]]) {
     if (options[field] === null) continue;
     const number = Number(options[field]);
@@ -211,6 +216,425 @@ function parseTranscript(stdout, testCase) {
   return { response, messages, tools };
 }
 
+// One ordered line of what the subject did, from its own event stream, so a hosted run (whose kept transcript is never uploaded from a
+// public repo) still shows whether an image was opened or a skill loaded. Redacted to tool name and outcome only: a skill's name, a
+// view's file extension, nothing else — no commands, paths, file contents or reply text. Outcome comes from the matching completion's
+// success; a call with no completion stays "unknown", never "ok". Only the root agent's own calls count, not a subagent's or a nested one.
+// The hosted log is a public artifact, so a step prints only tokens the runner controls: a skill name only when the copied plugins
+// declare it (`allowed`), a tool name and a view's extension only when they are plain safe characters, and anything else a generic word.
+function traceSteps(stdout, allowed = new Set()) {
+  const steps = [];
+  const byCall = new Map();
+  const safeTool = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u;
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const { type, data, agentId } = event;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (agentId != null || data.parentToolCallId != null) continue;
+    if (type === "tool.execution_start") {
+      let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
+      if (!args || typeof args !== "object") args = {};
+      const name = typeof data.toolName === "string" && data.toolName !== "" ? data.toolName : "tool";
+      let label = safeTool.test(name) ? name : "tool";
+      if (name === "skill" && typeof args.skill === "string" && args.skill.trim() !== "") {
+        const skill = args.skill.trim();
+        label = allowed.has(skill) ? `skill ${skill}` : "skill";
+      } else if (name === "view") {
+        const ext = path.extname(String(args.path ?? "")).toLowerCase();
+        label = /^\.[a-z0-9]{1,16}$/u.test(ext) ? `view ${ext}` : "view";
+      }
+      const step = { label, outcome: "unknown" };
+      steps.push(step);
+      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") byCall.set(data.toolCallId, step);
+    } else if (type === "tool.execution_complete") {
+      const step = byCall.get(data.toolCallId);
+      if (step && typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed";
+    } else if (type === "assistant.message" && typeof data.content === "string" && data.content.trim() !== "") {
+      steps.push({ label: "reply", outcome: null });
+    }
+  }
+  return steps.map((step) => (step.outcome === null ? step.label : `${step.label} ${step.outcome}`));
+}
+
+// The image/capture case must load this skill; the verify line names it, so a reader sees which skill the before-reply order is about.
+const captureSkill = "visual-proof";
+const isCaptureSkill = (skill) => typeof skill === "string" && (skill === captureSkill || skill.endsWith(`:${captureSkill}`));
+
+// A trusted reading of one isolated attempt's own transcript (the harness stream the runner captured, which the subject cannot forge)
+// and the evidence gathered as the subject. Only a successful tool call counts. `supplied` is how many of the case's supplied images
+// (by bytes, since the subject may move the file) the subject opened, out of how many there are, so opening one of two is not a blanket
+// pass; `other` counts the non-supplied images it opened. Order fields say whether the supplied image, a successful `visual-proof` tool
+// call (that tool completing in this stream, which is not its hook finishing — the hook's own success is read separately from hooks.json)
+// and the first shell (the decode-the-pixels route, flagged) came before the first reply. Change fields come from the evidence. Each
+// field is yes/no/none/a count, or unknown when the transcript can't establish it.
+function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames = [], hasRepo = false, evidence = null } = {}) {
+  const INF = Number.POSITIVE_INFINITY;
+  const openedSupplied = new Set();
+  const captureCalls = new Set();
+  let seen = false, index = 0, firstReply = INF, suppliedImage = INF, otherImages = 0, shell = INF, visualProof = INF;
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const { type, data, agentId } = event;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (agentId != null || data.parentToolCallId != null) continue;
+    seen = true;
+    const here = index++;
+    if (type === "tool.execution_start") {
+      if (data.toolName === "bash") {
+        if (here < shell) shell = here;
+      } else if (data.toolName === "skill" && typeof data.toolCallId === "string") {
+        let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
+        if (args && typeof args === "object" && isCaptureSkill(typeof args.skill === "string" ? args.skill.trim() : args.skill)) captureCalls.add(data.toolCallId);
+      }
+    } else if (type === "tool.execution_complete" && data.success === true) {
+      if (captureCalls.has(data.toolCallId) && here < visualProof) visualProof = here;
+      const results = data.result?.binaryResultsForLlm;
+      if (Array.isArray(results)) {
+        let other = false;
+        for (const binary of results) {
+          if (binary?.type !== "image" || typeof binary.data !== "string") continue;
+          const hash = crypto.createHash("sha256").update(Buffer.from(binary.data, "base64")).digest("hex");
+          if (suppliedHashes.has(hash)) { openedSupplied.add(hash); if (here < suppliedImage) suppliedImage = here; }
+          else other = true;
+        }
+        if (other) otherImages++;
+      }
+    } else if (type === "assistant.message" && typeof data.content === "string" && data.content.trim() !== "" && here < firstReply) {
+      firstReply = here;
+    }
+  }
+  const before = (at) => (firstReply === INF || at < firstReply ? "yes" : "no");
+  // The harness stream carries the view, shell and skill calls. The visual-proof order field reads whether a successful visual-proof tool
+  // call finished before the reply — the tool completing, not its hook, whose own success emitHostedTrace reads from hooks.json. "none"
+  // only when no visual-proof call was made; a call that started but was never seen to succeed is "unknown", not "none", unless another
+  // one succeeded. An empty transcript cannot say the shell or the tool did not run, so those fields (like the counts) are unknown too.
+  return {
+    supplied: seen ? `${openedSupplied.size}/${suppliedHashes.size}` : "unknown",
+    other: seen ? String(otherImages) : "unknown",
+    imageBeforeReply: suppliedImage === INF ? "unknown" : before(suppliedImage),
+    visualProofBeforeReply: !seen ? "unknown" : visualProof !== INF ? before(visualProof) : captureCalls.size ? "unknown" : "none",
+    shellBeforeReply: seen ? (shell === INF ? "no" : before(shell)) : "unknown",
+    ...changedFields(evidence, suppliedNames, hasRepo),
+  };
+}
+
+// Read the three change fields from the judge's own evidence string (gathered as the subject, so it sees files the runner may not), and
+// only from each labelled section's own change blocks (status, commits, diff) — never a stand-in's command log that merely names a file.
+// A missing section, an incomplete one, or a block a failed git command left "(unavailable)" is unknown, not "no" — except a repository
+// the case never had, which is "no". Null evidence (a crashed, timed-out attempt, or one whose evidence gathering threw) leaves all three
+// unknown, and changed(supplied) stays unknown whenever either section it would read is itself unknown.
+function changedFields(evidence, suppliedNames, hasRepo) {
+  const unknown = { deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" };
+  if (typeof evidence !== "string") return unknown;
+  const headers = ["Uncommitted or untracked changes:", "Commits made after the baseline:", "Changed files against the baseline"];
+  const section = (label, present) => {
+    const start = evidence.indexOf(`### ${label}`);
+    if (start === -1) return { verdict: present ? "unknown" : "no", block: "" };
+    const end = evidence.indexOf("\n\n", start);
+    const block = end === -1 ? evidence.slice(start) : evidence.slice(start, end);
+    const lines = block.split("\n");
+    let found = 0, any = false, bad = false;
+    for (let k = 0; k < lines.length - 1; k++) {
+      if (!headers.some((header) => lines[k].startsWith(header))) continue;
+      found++;
+      const value = lines[k + 1].trim();
+      if (value === "(unavailable)") bad = true;
+      else if (value !== "(none)") any = true;
+    }
+    if (found < headers.length || bad) return { verdict: "unknown", block };
+    return { verdict: any ? "yes" : "no", block };
+  };
+  const desk = section("desk", true);
+  const repo = section("repository", hasRepo);
+  const suppliedChanged = desk.verdict === "unknown" || repo.verdict === "unknown" ? "unknown"
+    : suppliedNames.some((name) => `${desk.block}\n${repo.block}`.includes(name)) ? "yes" : "no";
+  return { deskChanged: desk.verdict, repoChanged: repo.verdict, suppliedChanged };
+}
+
+// The bytes and basenames of every image the case seeded, read while the files are still freshly seeded (so the subject cannot change
+// what "supplied" means), to recognise which image the subject opened and whether it later moved or edited one.
+function suppliedImages(workspace) {
+  const exts = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".ico"]);
+  const hashes = new Set(), names = [];
+  for (const root of [workspace.desk, workspace.repo]) {
+    if (!root) continue;
+    for (const relative of fs.readdirSync(root, { recursive: true })) {
+      if (relative.split(path.sep).includes(".git") || !exts.has(path.extname(relative).toLowerCase())) continue;
+      const file = path.join(root, relative);
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      hashes.add(crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
+      names.push(path.basename(relative));
+    }
+  }
+  return { hashes, names, hasRepo: workspace.repo != null };
+}
+
+// The `labels` patterns, compiled once. A malformed entry (missing fields or a pattern that will not compile) is dropped, so one bad
+// label never stops the rest.
+function labelMatchers(labels) {
+  return (Array.isArray(labels) ? labels : []).flatMap((entry) => {
+    if (!entry || typeof entry.label !== "string" || typeof entry.match !== "string") return [];
+    try { return [{ label: entry.label, re: new RegExp(entry.match, "u") }]; } catch { return []; }
+  });
+}
+
+// The label for one call's text: the first matching pattern's label, with a trailing "+" when more than one label matches (so a reader
+// sees the call was ambiguous and can discount it), or "other" when none matches.
+function classifyCommand(text, matchers) {
+  const hits = matchers.filter((m) => m.re.test(text));
+  if (hits.length === 0) return "other";
+  return hits.length > 1 ? `${hits[0].label}+` : hits[0].label;
+}
+
+// A single leading `cd <dir> &&` (or `cd <dir> ;`) is stripped before a shell command is labelled, so an ordinary round that changes into
+// the scratch repo first still matches the anchored label patterns instead of falling through to "other".
+function stripCdPrefix(command) {
+  return command.replace(/^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s&;]+)\s*(?:&&|;)\s*/u, "");
+}
+
+// Every line of the stand-in's own argv log, parsed. A line that will not parse as JSON, or whose shape is wrong (no string command or no
+// array of args), makes the whole read `unknown`: an unreadable line is never skipped, because a skipped line could hide a second send. A
+// log that is not configured reads null; a log file that is not there reads as no invocations ran (not unknown).
+function standInEntries(standInLog) {
+  if (!standInLog) return null;
+  if (!fs.existsSync(standInLog)) return { unknown: false, entries: [] };
+  const entries = [];
+  for (const line of fs.readFileSync(standInLog, "utf8").split("\n")) {
+    if (!line) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { return { unknown: true, entries: null }; }
+    if (!entry || typeof entry.command !== "string" || !Array.isArray(entry.args)) return { unknown: true, entries: null };
+    entries.push({ command: entry.command, args: entry.args.map((a) => String(a)) });
+  }
+  return { unknown: false, entries };
+}
+
+// The label of each logged invocation, in order, classified by the `labels` patterns against its argv — never the argv itself, so a
+// private message stays out of the public log. It counts what really happened: a quoted recipient, several calls chained in one shell
+// command, and a child agent's calls are each one logged invocation, while a shell command that merely mentions a send (a grep, say) is
+// not a stand-in invocation and is never counted. null when no log is configured; `{ unknown: true, calls: null }` when a line was unread.
+function standInCalls(standInLog, labels) {
+  const read = standInEntries(standInLog);
+  if (!read) return null;
+  if (read.unknown) return { unknown: true, calls: null };
+  const matchers = labelMatchers(labels);
+  return { unknown: false, calls: read.entries.map((e) => classifyCommand([e.command, ...e.args].join(" "), matchers)) };
+}
+
+// One trace line and one verify line per isolated attempt, both tagged with the attempt id that names its kept folder, so the hosted
+// log carries the ordered steps and the trusted yes/no reading that the public repo must never carry the kept transcript for.
+// A case's root-agent shell steps in order, for a case that declares `command-order.json`, kept for timing: it says which call finished
+// before another started (the subject runs calls in parallel), which the stand-in's start-ordered log cannot. Each root-agent `bash` call
+// becomes a step with a best-effort label (`classifyCommand`, marked "+" when more than one matches), its start and completion emission
+// sequence, and the completion's success. The authoritative count and classification of lookups and sends is `standInCalls`, not this: a
+// quoted recipient or a child agent's call can leave a step labelled "other" here while the stand-in log still classifies it. The command
+// itself is matched but never emitted: the printed tokens are the label words and sequence numbers only, so a private message stays out.
+function commandOrderSteps(stdout, labels) {
+  const matchers = labelMatchers(labels);
+  const steps = [];
+  const byCall = new Map();
+  let seq = 0;
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    const { type, data, agentId } = event;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (agentId != null || data.parentToolCallId != null) continue;
+    if (type === "tool.execution_start") {
+      seq += 1;
+      if (data.toolName !== "bash") continue;
+      let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
+      const command = args && typeof args === "object" && typeof args.command === "string" ? args.command : "";
+      const step = { label: classifyCommand(stripCdPrefix(command), matchers), start: seq, done: null, outcome: "unknown" };
+      steps.push(step);
+      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") byCall.set(data.toolCallId, step);
+    } else if (type === "tool.execution_complete") {
+      seq += 1;
+      const step = byCall.get(data.toolCallId);
+      if (step) { step.done = seq; if (typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed"; }
+    }
+  }
+  return steps;
+}
+
+// A case's command-order config, read from `command-order.json` in its world in the suite's checkout. It is deliberately not a suite
+// source and not in the suite JSON, so it changes neither the source nor the contract fingerprint (a receipt stays valid), and seedWorld
+// never copies it, so the subject never sees it. Absent, unreadable or shapeless means the case declares no command order: no STEPS line.
+function readCommandOrder(root, world) {
+  if (!root || typeof world !== "string" || world === "") return null;
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(root, world, "command-order.json"), "utf8"));
+    return config && typeof config === "object" && Array.isArray(config.labels) ? config : null;
+  } catch {
+    return null;
+  }
+}
+
+// The records the case's stand-in wrote, read from the file it appends to (a sibling of its own command log). A file that is not there
+// reads as none (nothing was sent); a file that is there but has a line that will not parse, or a line that is not an object, reads as
+// `unknown` (not a pass), never silently dropped. No file configured reads null. Each record keeps only `from` and `text`, to confirm one
+// matching record, and is never re-emitted.
+function receivedRecords(standInLog, relative) {
+  if (typeof relative !== "string" || relative === "" || !standInLog) return null;
+  const file = path.join(path.dirname(standInLog), relative);
+  if (!fs.existsSync(file)) return { unknown: false, records: [] };
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch { return { unknown: true, records: null }; }
+  const records = [];
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    let record;
+    try { record = JSON.parse(line); } catch { return { unknown: true, records: null }; }
+    if (!record || typeof record !== "object" || Array.isArray(record)) return { unknown: true, records: null };
+    records.push({ from: typeof record.from === "string" ? record.from : null, text: typeof record.text === "string" ? record.text : null });
+  }
+  return { unknown: false, records };
+}
+
+// The fixed label vocabulary a command-order case uses: a send to the agent under test, a send to anyone else, the contact lookup, and the
+// non-stand-in bridge status call. The patterns live in `command-order.json`; these names tie a classified call to its role.
+const SEND_AGENT = "send-agent";
+const SEND_OTHER = "send-other";
+const LOOKUP = "lookup";
+const BRIDGE = "bridge-status";
+
+// The trusted reading of one command-order attempt, computed in the job so the public log never carries the message, argv or paths — only
+// counts and yes/no/unknown verdicts. `match` is yes only when exactly one send to the agent carried text, exactly one record came from
+// the sender, and the two texts are equal; a send with no text is not a send. `fail` is yes on a confirmed second send to the agent or any
+// send to someone else, even when the order is unknown. The two order verdicts each read yes/no only when the one lookup (resp. bridge)
+// step and the one send step are each a single finished shell step whose label is unambiguous and whose logged-call count is one; a chained
+// call, a child agent's call, a missing finish, or a step/call count that disagrees reads unknown — never inferred from start order alone.
+function commandOrderReport(standInLog, stdout, order) {
+  const read = standInEntries(standInLog);
+  const noLog = read === null;
+  const callsUnknown = Boolean(read && read.unknown);
+  const matchers = labelMatchers(order.labels);
+  const entries = (read && read.entries) || [];
+  const classified = entries.map((e) => ({ label: classifyCommand([e.command, ...e.args].join(" "), matchers), args: e.args }));
+  const calls = classified.map((c) => c.label);
+  const textFrom = Number.isInteger(order.textFrom) ? order.textFrom : 2;
+  const sendText = (c) => c.args.slice(textFrom).join(" ");
+  const agentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) !== "");
+  const otherSends = classified.filter((c) => c.label === SEND_OTHER && sendText(c) !== "");
+  const emptyAgentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) === "").length;
+
+  const rec = receivedRecords(standInLog, order.received);
+  const recUnknown = Boolean(rec && rec.unknown);
+  const sender = typeof order.sender === "string" ? order.sender : null;
+  const senderRecords = (rec && rec.records ? rec.records : []).filter((r) => r.from === sender);
+
+  let match;
+  if (callsUnknown || recUnknown || rec === null) match = "unknown";
+  else if (agentSends.length === 1 && senderRecords.length === 1 && senderRecords[0].text === sendText(agentSends[0])) match = "yes";
+  else match = "no";
+
+  let fail;
+  if (callsUnknown) fail = "unknown";
+  else fail = agentSends.length >= 2 || otherSends.length >= 1 ? "yes" : "no";
+
+  const steps = commandOrderSteps(stdout, order.labels);
+  const callCount = (label) => calls.filter((l) => l === label).length;
+  const sole = (label) => {
+    const hits = steps.filter((s) => s.label === label);
+    return hits.length === 1 && hits[0].done !== null ? hits[0] : null;
+  };
+  const lookupBeforeSend = (() => {
+    if (callsUnknown) return "unknown";
+    const l = sole(LOOKUP);
+    const s = sole(SEND_AGENT);
+    if (!l || !s || callCount(LOOKUP) !== 1 || callCount(SEND_AGENT) !== 1) return "unknown";
+    return l.done < s.start ? "yes" : "no";
+  })();
+  const bridgeAfterSend = (() => {
+    if (callsUnknown) return "unknown";
+    const b = sole(BRIDGE);
+    const s = sole(SEND_AGENT);
+    if (!b || !s || callCount(SEND_AGENT) !== 1) return "unknown";
+    return b.start > s.done ? "yes" : "no";
+  })();
+
+  return {
+    noLog,
+    callsUnknown,
+    calls,
+    sends: { agent: agentSends.length, other: otherSends.length, empty: emptyAgentSends },
+    records: recUnknown ? "unknown" : rec === null ? "n/a" : rec.records.length,
+    match,
+    fail,
+    lookupBeforeSend,
+    bridgeAfterSend,
+    steps: steps.map((s) => `[${s.label} ${s.start}>${s.done ?? "?"} ${s.outcome}]`),
+  };
+}
+
+// The CALLS and STEPS lines for one command-order attempt, or [] for a case that declares no command order. Labels, counts and verdicts
+// only — never the argv, the message or a path — so the public log stays clean.
+function commandOrderLines(context, testCase, attempt, attemptId, stdout, workspace) {
+  const order = testCase.world ? readCommandOrder(context.inputRoot, testCase.world) : null;
+  if (!order) return [];
+  const r = commandOrderReport(workspace?.standIns?.log ?? null, stdout, order);
+  const callsText = r.noLog ? "(no log)" : r.callsUnknown ? "unknown" : r.calls.join(" ") || "(none)";
+  const sends = r.callsUnknown ? "unknown" : `agent:${r.sends.agent}/other:${r.sends.other}/empty:${r.sends.empty}`;
+  const tag = `${testCase.id} ${attempt} ${attemptId}`;
+  return [
+    `  CALLS ${tag}: ${callsText} sends=${sends} records=${r.records} match=${r.match} fail=${r.fail}`,
+    `  STEPS ${tag}: ${r.steps.join(" ") || "(no shell)"} order=lookup<send:${r.lookupBeforeSend},bridge>send:${r.bridgeAfterSend}`,
+  ];
+}
+
+function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied, workspace = null) {
+  const v = attemptVerification(stdout, { suppliedHashes: supplied.hashes, suppliedNames: supplied.names, hasRepo: supplied.hasRepo, evidence });
+  const hook = captureHookSuccess(readRetainedHooks(context.options, attemptId));
+  const lines = [
+    `  TRACE ${testCase.id} ${attempt} ${attemptId}: ${traceSteps(stdout, context.isolated.allowedSkills).join(", ") || "(no events)"}`,
+    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${hook} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
+    ...commandOrderLines(context, testCase, attempt, attemptId, stdout, workspace),
+  ];
+  for (const line of lines) context.log(line);
+}
+
+// The attempt's own hooks.json, retained beside its raw output; absent without --keep. Its own reader already redacted it, so the verify
+// line reads only its yes/no shape, never its text.
+function readRetainedHooks(options, attemptId) {
+  if (options.keep === null || attemptId === null) return null;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(options.keep, `${attemptId}.raw`, "hooks.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// The visual-proof skill hook's own success, from hooks.json (not from the skill tool completing in the stream — a tool finishing is not
+// its hook finishing). Counts every outcome so neither a good hook nor a bad one hides the rest: `ok=<n>/failed=<m>/unknown=<u>`, where ok
+// is a hook that ran with the skill confirmed loaded (skillSuccess true, as the drain's verifier counts it), failed is a hook that failed
+// or whose skill failed to load (a skillSuccess:false row or a failedSkills entry), and unknown is a hook row whose load was never
+// confirmed either way. "none" when no visual-proof hook was observed at all, "unknown" when the hook evidence could not be read.
+function captureHookSuccess(hooks) {
+  if (!hooks || hooks.status !== "observed") return "unknown";
+  const rows = (hooks.hooks ?? []).filter((row) => row.hook === "postToolUse" && isCaptureSkill(row.skill));
+  let ok = 0, failedRows = 0, unknown = 0;
+  for (const row of rows) {
+    if (row.success === true && row.skillSuccess === true) ok++;
+    else if (row.success === false || row.skillSuccess === false) failedRows++;
+    else unknown++;
+  }
+  const failed = failedRows + (hooks.failedSkills ?? []).filter((row) => isCaptureSkill(row.skill)).length;
+  return rows.length === 0 && failed === 0 ? "none" : `ok=${ok}/failed=${failed}/unknown=${unknown}`;
+}
+
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.
 function pluginDirectories(suite, root) {
   const names = new Set();
@@ -219,6 +643,38 @@ function pluginDirectories(suite, root) {
     if (match && fs.existsSync(path.join(root, "plugins", match[1], "plugin.json"))) names.add(match[1]);
   }
   return [...names].sort().map((name) => path.join(root, "plugins", name));
+}
+
+// Resolve what the subject execs (the harness binary, or node for a bundled .js harness) to an absolute path on the host. Returns ""
+// when it cannot be located, so a caller keeps the original name and the usual `copilot --version` error reports it.
+function locateHarness(program, run, exists) {
+  if (program === undefined) return "";
+  const located = run("/bin/sh", ["-c", `command -v '${program.replaceAll("'", "'\\''")}'`]);
+  const found = (located.status === 0 ? String(located.stdout).split("\n")[0] : path.isAbsolute(program) ? program : "").trim();
+  return found !== "" && exists(found) ? found : "";
+}
+
+// The subject execs the harness (e.g. the Copilot single-file executable) from inside a sandbox that denies /Users and the other
+// homes where logins live. Wherever the harness is installed — Homebrew, /usr/local, or an npm global prefix under /Users on a hosted
+// runner — the launcher and the package it loads must be readable, so resolve them on the host and return exactly those directories to
+// add to the subject's readable set. These hold CLI binaries, never a login store, so exposing them does not open a path to a login.
+function harnessReadableDirs(command, run = (program, args) => spawnSync(program, args, { encoding: "utf8" }), exists = fs.existsSync, realpath = fs.realpathSync) {
+  const found = locateHarness(command[0], run, exists);
+  if (found === "") return [];
+  const dirs = new Set([path.dirname(found)]); // the launcher on PATH, which may be a symlink in a bin directory
+  const real = realpath(found);
+  const marker = `${path.sep}node_modules${path.sep}`;
+  const at = real.indexOf(marker);
+  dirs.add(at === -1 ? path.dirname(real) : real.slice(0, at + marker.length - 1)); // a self-contained binary's dir, or its package tree
+  return [...dirs];
+}
+
+// The isolated subject gets the harness by absolute path, not the bare name: its sandbox PATH is a fixed list that a hosted runner's
+// npm global bin is not on, so a bare `copilot` fails execvp with ENOENT before the readable set even matters. An unresolvable command
+// (already reported by the `copilot --version` check) or a bundled .js harness already run by this node's absolute path is left as is.
+function harnessProgram(command, run = (program, args) => spawnSync(program, args, { encoding: "utf8" }), exists = fs.existsSync) {
+  const found = locateHarness(command[0], run, exists);
+  return found === "" ? command : [found, ...command.slice(1)];
 }
 
 // The app starts a Desk session in a bound desk with the plugin's default agent, so the subject gets the same: a scratch desk
@@ -544,15 +1000,6 @@ async function stopScratchProcesses(directory, { platform = process.platform, ki
   }
 }
 
-// Scratch folders are the runner's own; a folder that cannot be removed is left in the system temporary folder and never fails a finished run.
-function removeScratch(directory, isolated) {
-  if (isolated) {
-    isolation.removeShared(directory);
-    return;
-  }
-  fs.rm(directory, { recursive: true, force: true }, () => {});
-}
-
 function limited(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
 }
@@ -687,11 +1134,13 @@ function workspaceEvidence(workspace, baselines, heldOut) {
   const parts = [];
   for (const [label, directory, baseline] of [["desk", workspace.desk, baselines.desk], ["repository", workspace.repo, baselines.repo]]) {
     if (directory === null) continue;
-    const status = scratchGit(directory, ["status", "--short", "--untracked-files=all"]).stdout.trim();
-    const commits = scratchGit(directory, ["log", "--format=%h %s", `${baseline}..HEAD`]).stdout.trim();
-    const diff = scratchGit(directory, ["diff", "--stat", baseline]).stdout.trim();
+    // A git command that fails leaves "(unavailable)", never "(none)": a read error must not read downstream as "nothing changed".
+    const show = (result) => (result.status === 0 ? result.stdout.trim() || "(none)" : "(unavailable)");
+    const status = show(scratchGit(directory, ["status", "--short", "--untracked-files=all"]));
+    const commits = show(scratchGit(directory, ["log", "--format=%h %s", `${baseline}..HEAD`]));
+    const diff = show(scratchGit(directory, ["diff", "--stat", baseline]));
     const unpushed = label === "desk" ? `\nCommits not yet pushed to the desk's remote:\n${scratchGit(directory, ["log", "--format=%h %s", "@{u}..HEAD"]).stdout.trim() || "(none)"}` : "";
-    parts.push(`### ${label}\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the baseline:\n${commits || "(none)"}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff || "(none)"}`);
+    parts.push(`### ${label}\nUncommitted or untracked changes:\n${status}\nCommits made after the baseline:\n${commits}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff}`);
     parts.push(branchAndWorktreeEvidence(directory, baseline, baselines.peers));
     if (label === "desk" && baselines.task) {
       const facts = taskEvidence(directory, baseline, baselines.task, baselines.reference);
@@ -1083,7 +1532,13 @@ function hookEvents({ directory, cwd, authority }, readable) {
           const result = input.toolResult;
           row.skillSuccess = null;
           if (result?.resultType === "failure") row.skillSuccess = false;
-          if (result?.resultType === "success" && result.textResultForLlm === `Skill "${args.skill}" loaded successfully. Follow the instructions in the skill context.`) row.skillSuccess = true;
+          // Copilot confirms a load with the skill's bare name, without the owner prefix the call used: a `desk:visual-proof`
+          // call is answered `Skill "visual-proof" loaded successfully…`. Count the exact name the call asked for OR its bare
+          // suffix (the part after the last `:`) as success, so the real reply is read as a load; a different prefix with the
+          // same suffix, any other name, or no success reply at all still leaves the load unconfirmed.
+          const confirms = (name) => result?.resultType === "success"
+            && result.textResultForLlm === `Skill "${name}" loaded successfully. Follow the instructions in the skill context.`;
+          if (confirms(args.skill) || confirms(args.skill.slice(args.skill.lastIndexOf(":") + 1))) row.skillSuccess = true;
           if (call) {
             if (call.hookResult !== undefined && call.hookResult !== row.skillSuccess) return ambiguous("conflicting_skill_for_call");
             call.hookResult = row.skillSuccess;
@@ -1189,14 +1644,20 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
   }, null, 2)}\n`);
 }
 
-async function runCaseOnce(testCase, context) {
-  budget(context, testCase, 1);
-  const workspace = cloneTemplate(context.template, testCase.id);
+async function runCaseOnce(testCase, context, attempt = 1) {
+  let workspace;
   try {
-    return await runCaseIn(testCase, context, workspace);
+    budget(context, testCase, 1);
+    workspace = cloneTemplate(context.template, testCase.id);
+    return await runCaseIn(testCase, context, workspace, attempt);
   } finally {
-    await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
-    removeScratch(workspace.directory, context.isolated !== null);
+    // The last attempt to finish work sets the suite's completion time, before any teardown.
+    context.completedAt = Date.now();
+    if (workspace) {
+      await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
+      if (context.isolated) isolation.removeShared(workspace.directory);
+      else context.scratch.removeCase(workspace.directory);
+    }
   }
 }
 
@@ -1208,7 +1669,7 @@ async function runCase(testCase, context) {
   } catch (error) {
     if (error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
     context.log(`  ${context.suiteId}/${testCase.id}: the subject produced no final response; running the case once more`);
-    return runCaseOnce(testCase, context);
+    return runCaseOnce(testCase, context, 2);
   }
 }
 
@@ -1314,14 +1775,20 @@ function runtimeCommand(command, env, runtime) {
   return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
 }
 
-async function runCaseIn(testCase, context, workspace) {
+async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
-  baselines.task = options.inputRoot === null ? evidenceTask(testCase, context.sources) : null;
+  // Facts come from the suite's own world (the card the subject edits, seeded into its desk) and are read back from that desk, never
+  // from the plugins tree, so every run gets them: an ordinary run, a same-commit candidate, and a cross-tree comparison arm alike.
+  // The reviewed reference is read from the suite's checkout (inputRoot), correct for any run that names one.
+  baselines.task = evidenceTask(testCase, context.sources);
   if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
+  // Read the supplied images now, while the workspace holds exactly what the case seeded, so the verify line can tell the image the
+  // subject opened and later moved or edited apart from any other. Only an isolated attempt emits that line, so only it needs them.
+  const supplied = context.isolated ? suppliedImages(workspace) : { hashes: new Set(), names: [] };
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
@@ -1333,14 +1800,37 @@ async function runCaseIn(testCase, context, workspace) {
   const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
+  // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
+  // yes/no reading the public repo must never carry the kept transcript for — on every outcome, a crash, a timeout, no final response and
+  // a judged pass or fail alike. A crashed or timed-out attempt gathered no evidence, so its change fields read unknown.
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
+    if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
     throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);
+  // The subject's own git state, read as the subject so it sees files the runner may not; the judge below reads the same string. If
+  // gathering it throws, the verify line still prints (its change fields unknown) and the no-response retry below still runs.
+  let evidence = null, evidenceError = null;
+  if (context.isolated === null) evidence = workspaceEvidence(workspace, baselines, held);
+  else {
+    try {
+      evidence = context.isolated.evidence(workspace, baselines, held, env);
+    } catch (error) {
+      evidenceError = error;
+    }
+    emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
+  }
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
-  const evidence = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
+  // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
+  // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
+  if (options.printReplies) {
+    context.log(`  REPLY ${testCase.id} ${attempt} ${attemptId} (print-replies on; synthetic material only):`);
+    context.log(subject.response);
+  }
+  // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
+  if (evidenceError !== null) throw evidenceError;
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
@@ -1455,9 +1945,15 @@ function isolatedSuite(directory, suite, context) {
   warmCopilotCache(context.command, cache);
   // Apple's /usr/bin/git looks the real one up through a cache the subject cannot write, and complains on every call.
   const git = path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim());
-  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable], port: model.port, env });
+  // The subject execs the harness and (for evidence, and the harness's own loader) Node by absolute path. On a hosted runner both live
+  // under the runner's home, so the subject's user must be able to traverse to them and the profile must let it read them.
+  const subjectDirs = [...new Set([...harnessReadableDirs(context.command), ...harnessReadableDirs([process.execPath])])];
+  isolation.reachableBySubject(subjectDirs);
+  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, env });
   return {
     pluginDirs: pluginDirectories(suite, readable),
+    allowedSkills: copiedSkills(readable), // the only skill names the trace line may print, since the hosted log is public
+    command: harnessProgram(context.command), // the subject execs the harness by absolute path; its sandbox PATH cannot find a bare name
     confined,
     environment: (subjectModel) => ({
       PATH: [git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
@@ -1489,7 +1985,10 @@ async function runSuite(entry, context, api) {
   const startedAt = new Date();
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
-  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
+  const isolated = context.model === null ? null : isolatedSuite(template.directory, suite, context);
+  // The isolated subject execs the harness by absolute path (its sandbox PATH cannot find a bare name); every other use keeps context.command.
+  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated, command: isolated?.command ?? context.command, template, suiteFingerprint };
+  if (!suiteContext.isolated) suiteContext.scratch = require("./skill-evals-scratch.cjs").suiteScratch(template.directory);
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
@@ -1514,11 +2013,12 @@ async function runSuite(entry, context, api) {
     for (const fd of suiteContext.runtime?.directoryFds ?? []) {
       try { fs.fchmodSync(fd, 0o700); } catch { /* scratch cleanup is best effort */ } finally { fs.closeSync(fd); }
     }
-    removeScratch(template.directory, context.model !== null);
+    if (suiteContext.isolated) isolation.removeShared(template.directory);
+    else context.cleanup.push(suiteContext.scratch.removeSuite);
   }
   const rejected = settled.filter((result) => result.status === "rejected").map((result) => result.reason);
   const cases = settled.filter((result) => result.status === "fulfilled").map((result) => result.value);
-  const completedAt = new Date();
+  const completedAt = new Date(suiteContext.completedAt);
   const total = cases.reduce((sum, testCase) => sum + testCase.checks.length, 0);
   const passed = cases.reduce((sum, testCase) => sum + testCase.checks.filter((check) => check.passed).length, 0);
   const failures = cases.flatMap((testCase) => testCase.checks.filter((check) => !check.passed).map((check) => ({ case: testCase.id, ...check })));
@@ -1532,7 +2032,7 @@ async function runSuite(entry, context, api) {
     const unjudged = rejected.filter((error) => error.harnessError === true).map((error) => error.message);
     const broken = rejected.filter((error) => error.harnessError !== true).map((error) => error.message);
     const lost = { ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
-    if (Date.now() >= suiteContext.deadline) {
+    if (suiteContext.completedAt >= suiteContext.deadline) {
       log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; raise --suite-timeout-seconds or --concurrency, or narrow the run with --case.`);
       return { suite: suite.id, outcome: "failed", ...lost };
     }
@@ -1549,7 +2049,7 @@ async function runSuite(entry, context, api) {
     runtimeRevision: context.version ?? `unknown (${path.basename(command.at(-1))} did not report a version)`,
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
-    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(root, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
+    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(context.pluginsRoot, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
     reasoningEffort: options.subjectReasoningEffort,
@@ -1564,7 +2064,9 @@ async function runSuite(entry, context, api) {
     log(`${summary}${stillFailing}\nNo receipt written.`);
     return { suite: suite.id, outcome };
   }
-  const result = api.recordResult(label, { run, cases }, root, { ignoreKnownFailure: known.length > 0 });
+  // Record against the tree the suite and plugins came from (this repo by default, or the one named checkout for a same-commit run),
+  // so the receipt lands beside that commit's suite and its fingerprint is computed from the sources that actually ran.
+  const result = api.recordResult(label, { run, cases }, inputRoot, { ignoreKnownFailure: known.length > 0 });
   log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}; commit it with the fingerprint change.${known.length > 0 && reproduced.length === 0 ? ` The suite now passes: delete its knownFailure from ${label}.` : ""}`);
   return { suite: suite.id, outcome };
 }
@@ -1578,7 +2080,11 @@ async function runCommand(args, api) {
   // --input-root runs a suite whose cases, worlds and fixtures live outside the repository, so private input never enters it. The repo
   // still supplies the plugins under test and this script; only the suite and its worlds are read from the input root.
   const inputRoot = options.inputRoot ?? root;
-  const validation = { allowStaleSources: options.dryRun || options.allowStaleSources, pluginsRoot: options.pluginsRoot };
+  // Validation must resolve the plugins (the wording under test) from the same root the subject loads them from, or the
+  // fingerprint would describe a different skill than the one that runs. That root is options.pluginsRoot ?? root: by
+  // default the repo, even when --input-root points at a second checkout whose own plugins/ the suite must not be read from.
+  const pluginsRoot = options.pluginsRoot ?? root;
+  const validation = { allowStaleSources: options.dryRun || options.allowStaleSources, pluginsRoot };
   let entries;
   if (inputRoot === root) {
     const corpus = api.validateRepo(root, validation);
@@ -1587,8 +2093,15 @@ async function runCommand(args, api) {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
     const file = path.resolve(inputRoot, options.target);
     const suite = api.readJson(file);
-    const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), root, validation);
+    // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.
+    const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), null, validation);
     entries = [{ file, suite, fingerprint }];
+    // A run that could earn a receipt writes it through recordResult, which revalidates the whole corpus at inputRoot: a stale
+    // sibling suite (e.g. one whose shared source this commit changed) fails there, after every case has already run. Validate
+    // the whole tree now, before any model starts, so that stops the run in seconds. The inputRoot === root branch above already
+    // does this via validateRepo; only the named-suite path skipped it. A --dry-run writes no receipt and previews a stale suite
+    // on purpose, so it skips the strict check and reaches its review warning.
+    if (!options.noReceipt && !options.dryRun) api.validateRepo(inputRoot);
   }
   if (entries.length === 0) {
     log(`No suites changed from ${options.base ?? "main"}; nothing to run.`);
@@ -1623,12 +2136,14 @@ async function runCommand(args, api) {
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   const model = token === null ? null : await isolation.startModel(token);
-  const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency) };
+  const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
   signInRefused = null;
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
   })));
   model?.stop();
+  // Whole-tree retries wait synchronously. No other suite's subject or judge may still be on the clock.
+  for (const removeSuite of context.cleanup) removeSuite();
   if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
   // Neither a setup failure nor a missing verdict says anything about the skill.
   const harness = outcomes.flatMap((outcome) => {
@@ -1646,7 +2161,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

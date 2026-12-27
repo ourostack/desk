@@ -113,7 +113,7 @@ function run(fixture, argv, { producer = () => ({ status: 0, stdout: "", stderr:
       }
       assert.equal(command, "git")
       if (args.join(" ") === "merge-base origin/main HEAD") return { status: 0, stdout: "base\n", stderr: "" }
-      if (args.join(" ") === "diff --name-only --no-renames --diff-filter=AM base..HEAD") return { status: 0, stdout: changedFiles.join("\n"), stderr: "" }
+      if (args.join(" ") === "diff --name-only --no-renames --diff-filter=AMDT -z base..HEAD") return { status: 0, stdout: changedFiles.join("\0"), stderr: "" }
       return { status: 0, stdout: "", stderr: "" }
     },
   })
@@ -147,6 +147,17 @@ function reportProducer(summary, result = { status: 0, stdout: "combined report\
     assert.equal(args[1], "report")
     if (summary) writeFileSync(path.join(config.reportDir, "coverage-summary.json"), JSON.stringify(summary))
     return result
+  }
+}
+
+// A nested nyc process must not inherit the outer test run's measurement configuration.
+function spawnProducer(args, options) {
+  const isolateProducer = (child) => { child.env = { ...options.env } }
+  processOnSpawn.addListener(isolateProducer)
+  try {
+    return spawnSync(process.execPath, args, { ...options, timeout: 60_000 })
+  } finally {
+    processOnSpawn.removeListener(isolateProducer)
   }
 }
 
@@ -201,6 +212,76 @@ test("test-file discovery finds exactly the files the whole-suite glob runs in t
   const globbed = globSync("tests/desk/mcp/__tests__/**/*.test.js", { cwd: realRepoRoot }).map((file) => file.replaceAll(path.sep, "/")).sort()
   assert.ok(globbed.length > 100, "the real suite must be found")
   assert.deepEqual(collectCoverageTestFiles({ repoRoot: realRepoRoot, offline: { selected: false } }), globbed)
+})
+
+test("offline test and helper changes select the same suite for shards and merge without becoming production files", (t) => {
+  const offlineTest = "evals/offline/__tests__/offline.test.mjs"
+  const helper = "evals/offline/__tests__/helpers/fixture.mjs"
+  const contract = "scripts/test-skill-evals.cjs"
+  const registration = "evals/offline/__tests__/helpers/register-coverage.mjs"
+  for (const [changedFiles, selected, required] of [
+    [[offlineTest], true, []],
+    [[helper], true, []],
+    [[helper, sourceFile], true, [sourceFile]],
+    [[sourceFile], false, [sourceFile]],
+    [["docs/ci.md"], false, []],
+  ]) {
+    const fixture = fixtureRepo(t, { tests: [...testFiles, offlineTest, helper, contract, registration] })
+    const input = path.join(fixture.root, "shards")
+    const output = path.join(input, "desk-coverage-shard-1")
+    const shard = run(fixture, ["--shard", "1/1", "--output", output], { changedFiles, producer: shardProducer() })
+    assert.equal(shard.result, 0, shard.output.stderr)
+    const manifest = JSON.parse(readFileSync(path.join(output, "shard.json"), "utf8"))
+    assert.deepEqual(manifest.test_files, selected ? [offlineTest, contract, ...testFiles] : testFiles, changedFiles.join(", "))
+    assert.deepEqual(manifest.required_files, required)
+    const { args, config } = shard.invocations[0]
+    assert.deepEqual(config.include, required)
+    assert.equal(args.includes(pathToFileURL(path.join(realpathSync(fixture.repoRoot), registration)).href), selected)
+    const merge = run(fixture, ["--merge", input], { changedFiles, producer: reportProducer({ [sourceFile]: metrics() }) })
+    assert.equal(merge.result, 0, merge.output.stderr)
+    assert.deepEqual(merge.invocations[0].config.include, required)
+    if (selected) {
+      writeShards(fixture, [{ index: 1, total: 1, test_files: testFiles, required_files: required }])
+      const missing = run(fixture, ["--merge", input], { changedFiles })
+      assert.match(missing.output.stderr, /test files no shard ran: evals\/offline\/__tests__\/offline\.test\.mjs, scripts\/test-skill-evals\.cjs/u)
+    }
+  }
+})
+
+test("a helper-only change fails its real shard for a write beside the runner's file timings", (t) => {
+  const fixture = fixtureRepo(t, { tests: [] })
+  const helper = "evals/offline/__tests__/helpers/timing.mjs"
+  write(fixture.repoRoot, helper, `
+    import fs from "node:fs"
+    import path from "node:path"
+    export function record() {
+      const timings = process.env.DESK_COVERAGE_TIMINGS_PATH
+      if (timings && path.isAbsolute(timings)) fs.appendFileSync(path.join(path.dirname(timings), "controller-failures.jsonl"), "{}\\n")
+    }
+  `)
+  write(fixture.repoRoot, "evals/offline/__tests__/offline.test.mjs", `
+    import { test } from "node:test"
+    import { record } from "./helpers/timing.mjs"
+    test("record timing", record)
+  `)
+  const home = path.join(fixture.root, "runner")
+  const output = path.join(home, "work", "_temp", "desk-coverage-shard")
+  const tmp = path.join(fixture.root, "tmp")
+  mkdirSync(tmp)
+  const shard = run(fixture, ["--shard", "1/1", "--output", output], {
+    changedFiles: [helper],
+    producer: ({ args, options }) => spawnProducer(args, {
+      ...options,
+      env: {
+        ...options.env, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+        HOME: home, DESK_TEST_REAL_HOME: home, TMPDIR: tmp, TMP: tmp, TEMP: tmp,
+      },
+    }),
+  })
+  assert.equal(shard.result, 1, shard.output.stderr)
+  assert.match(shard.output.stdout, /DESK_TEST_REAL_HOME_WRITE/u)
+  assert.match(shard.output.stdout, /controller-failures\.jsonl/u)
+  assert.equal(existsSync(path.join(output, "controller-failures.jsonl")), false)
 })
 
 test("the committed weights keep every shard well under the 7-minute watchdog, and no one file fills a shard", () => {
@@ -602,18 +683,9 @@ test("real shards each cover part of a file, and only their merged coverage pass
       stdout: { write: (text) => { output.stdout += text } },
       stderr: { write: (text) => { output.stderr += text } },
     },
-    spawn: (program, args, options) => {
-      // A nested nyc process must not inherit the outer test run's measurement configuration.
-      const isolateProducer = (child) => {
-        if (program === process.execPath) child.env = { ...(options.env ?? env) }
-      }
-      processOnSpawn.addListener(isolateProducer)
-      try {
-        return spawnSync(program, args, { env, ...options, timeout: 60_000 })
-      } finally {
-        processOnSpawn.removeListener(isolateProducer)
-      }
-    },
+    spawn: (program, args, options) => program === process.execPath
+      ? spawnProducer(args, options)
+      : spawnSync(program, args, { env, ...options, timeout: 60_000 }),
   })
   const shards = path.join(root, "shards")
   assert.equal(command(["--shard", "1/2", "--output", path.join(shards, "desk-coverage-shard-1-attempt-1")]), 0, output.stderr)

@@ -1008,7 +1008,7 @@ export function createDeskSession(deps) {
       deskRoot: context.root.root,
       name,
       input,
-      ...(name === "desk_search" || name === "desk_recall" ? { env } : {}),
+      env,
       person: context.person ?? null,
       statusContext: statusContext(search),
       signal,

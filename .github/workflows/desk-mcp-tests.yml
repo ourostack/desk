@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
-          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
+          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-scratch.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
@@ -323,6 +323,7 @@ jobs:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           DESK_STATUS_DIAGNOSTICS: "1"
           DESK_STATUS_DIAGNOSTICS_OUTPUT: ${{ github.workspace }}/status-request-diagnostics.jsonl
+          DESK_CONTROLLER_FAILURES_OUTPUT: ${{ github.workspace }}/controller-failures.jsonl
         # A shard that has not finished after 7 minutes (the step takes about 2 to 3) is stuck, not slow. The
         # shard runs in its own process group so the watchdog can stop exactly it and everything it started: it prints
         # what is still running (the deepest node process names the test file that is not finishing), then signals
@@ -359,7 +360,7 @@ jobs:
           if [ -e "$RUNNER_TEMP/shard-stuck" ]; then exit 1; fi
           exit "$status"
 
-      # The guarded fixture writes only inside its checkout. Copy after the runner has exited, even on failure;
+      # Guarded fixtures write only inside their checkout. Copy after the runner has exited, even on failure;
       # putting the staging file in the shard directory would violate its empty-output-at-start contract.
       - name: Retain status request diagnostics
         if: ${{ !cancelled() }}
@@ -368,6 +369,13 @@ jobs:
             cp "$GITHUB_WORKSPACE/status-request-diagnostics.jsonl" "$RUNNER_TEMP/desk-coverage-shard/status-request-diagnostics.jsonl"
           else
             echo "No status request receipt: this shard may not contain the fixture, or it exited before publication."
+          fi
+
+      - name: Retain controller failure timings
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/controller-failures.jsonl" ]; then
+            cp "$GITHUB_WORKSPACE/controller-failures.jsonl" "$RUNNER_TEMP/desk-coverage-shard/controller-failures.jsonl"
           fi
 
       # A failed shard still writes its manifest with its status, so it is uploaded too and the merge names it.
@@ -549,6 +557,14 @@ jobs:
           --test-concurrency=1 --test
           tests/desk/mcp/__tests__/factory/os_protect.test.js
           tests/desk/mcp/__tests__/factory/marker_identity.test.js
+
+      # The walls test runs the real harness and Node inside the walls, so it needs the Copilot CLI present and resolved exactly as
+      # isolated-skill-evals.yml installs it. No login: the walls test only reaches `copilot --version`, which the fault precedes.
+      - name: Install the Copilot CLI for the walls test
+        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        run: |
+          npm install -g @github/copilot@1.0.130-9
+          copilot --version
 
       # The only place CI can run an eval subject's real walls: they need macOS and passwordless sudo, and a skip fails the step.
       - name: Try to get a planted login out of an isolated eval subject
