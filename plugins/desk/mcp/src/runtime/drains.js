@@ -211,12 +211,14 @@ export function parseDrainConfig(raw, file) {
   const seen = new Set()
   return list.map((entry, index) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw bad(`drains[${index}] is not an object`)
-    const { repo, session, alertSession, account, claimAs, ignoredBodyTrailers, ignoredLabels, ignoreLabels, ignoreComments, everySeconds, causeOfferSeconds } = entry
+    const { repo, session, alertSession, account, useGhToken, claimAs, ignoredBodyTrailers, ignoredLabels, ignoreLabels, ignoreComments, everySeconds, causeOfferSeconds } = entry
     if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/u.test(repo)) throw bad(`drains[${index}].repo is not "owner/name"`)
     if (entry.pickupJournal !== undefined) validatePickup(entry, `drains[${index}]`, bad)
     else if (!isText(session)) throw bad(`drains[${index}].session is not a session id`)
     if (alertSession !== undefined && (entry.pickupJournal || !isText(alertSession))) throw bad(`drains[${index}].alertSession needs a named drain and an owner session id`)
     if (account !== undefined && !isText(account)) throw bad(`drains[${index}].account is not a GitHub login`)
+    if (useGhToken !== undefined && typeof useGhToken !== "boolean") throw bad(`drains[${index}].useGhToken must be true or false`)
+    if (useGhToken && !/^[\w-]+$/u.test(account ?? "")) throw bad(`drains[${index}].useGhToken needs an explicit account`)
     if (claimAs !== undefined && (entry.pickupJournal || !account || typeof claimAs !== "string" || !/^[\w-][\w.-]*$/u.test(claimAs) || !/^[\w-]+\/[\w-][\w.-]*$/u.test(repo))) throw bad(`drains[${index}].claimAs needs a named session, an explicit account and the name used with gh ouro-pr claim --as`)
     if (ignoredBodyTrailers !== undefined && (!textList(ignoredBodyTrailers) || ignoredBodyTrailers.some((key) => key.includes(":")))) throw bad(`drains[${index}].ignoredBodyTrailers is not a list of trailer keys such as "Active-at"`)
     if (ignoredLabels !== undefined && !textList(ignoredLabels)) throw bad(`drains[${index}].ignoredLabels is not a list of label names such as "agent:drain"`)
@@ -233,6 +235,7 @@ export function parseDrainConfig(raw, file) {
       ...(entry.pickupJournal ? { pickupJournal: entry.pickupJournal } : { session: session.trim() }),
       ...(alertSession !== undefined && { alertSession: alertSession.trim() }),
       ...(account === undefined ? {} : { account: account.trim() }),
+      ...(useGhToken && { useGhToken }),
       ...(claimAs && { claimAs }),
       ...(ignoredBodyTrailers === undefined ? {} : { ignoredBodyTrailers: ignoredBodyTrailers.map((key) => key.trim()) }),
       ...(ignoredLabels === undefined ? {} : { ignoredLabels: ignoredLabels.map((name) => name.trim()) }),
@@ -1081,7 +1084,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     }
     if (!pickups) state.claimOwner = claimOwner(drain)
     if (!listed.untouched || deferred.length) {
-      if (drain.causeOfferSeconds || pickups) observation = causeObservation(listed, deferred)
+      if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, deferred)
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.
       if (deferred.length > 0) delete state.etag
       else if (listed.newEtag) state.etag = listed.etag
@@ -1092,7 +1095,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
         const specific = deferred.find((item) => item.code)?.code
         if (specific) left.code = specific
       }
-    } else if (drain.causeOfferSeconds || pickups) observation = { cycle: "unchanged" }
+    } else if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = { cycle: "unchanged" }
     if (!state.refresh && (!pickups || state.seeded)) state.lastOkAt = new Date(now).toISOString()
     delete state.lastError
     delete state.lastErrorCode
@@ -1762,24 +1765,31 @@ async function recheckPickup({ drains, paths, connect, now, env, openPickup, res
   const state = states[repo]
   const result = { at: new Date(now).toISOString(), wakes: [], pickups: [], status: [], errors: [] }
   try {
-    const resumed = await budget.run((signal, remaining) => checkPickup({ drain, key, state, paths, command: pickupCommand(env), env, openPickup, signal,
-      configured: () => readDrainConfig(paths.config).find(entry => entry.repo === repo),
-      checkIssue: async seen => {
+    const resumed = await budget.run(async (signal, remaining) => {
+      const open = async () => {
         const hold = state.hold || quotaHold(accountQuota(drains, states, drain.account, now), state.lastPollAt, now)
         if (hold) throw Object.assign(new Error(`Wait for GitHub’s quota to reset, then recheck the pickup. ${hold}`), { code: "drains_rate_limited" })
-        const api = await connect(drain.account, { verifyLogin: true, signal, remaining })
+        const api = await connect(drain.account, { verifyLogin: true, useGhToken: drain.useGhToken, signal, remaining })
         signal.throwIfAborted()
         if (api.login?.toLowerCase() !== drain.account.toLowerCase()) throw Object.assign(new Error("Check the shared pickup account and run drains poll again. No issue was offered."), { code: "drains_pickup_account" })
+        if (drain.useGhToken) checkReserve(api, now)
+        return api
+      }
+      const verified = drain?.useGhToken && state?.pickupAttempts?.[key]?.receipt ? await open() : null
+      const checkIssue = async seen => {
+        const api = verified ?? await open()
         const { body: issue } = await api.get(`/repos/${repo}/issues/${key}`, { observe: true })
         const affordable = () => !signal.aborted && canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
         const { snapshot } = await pickupSnapshot(api, repo, issue, seen, affordable, comment => isBot(comment) ? repeatableText(comment.body) : undefined)
         if (snapshot.proof !== seen.snapshot.proof) throw Object.assign(new Error("Run the next ordinary pickup poll to verify the changed issue before dispatch."), { code: "drains_pickup_unverified" })
-      },
-    }))
+      }
+      return checkPickup({ drain, key, state, paths, command: pickupCommand(env), env, openPickup, signal, checkIssue,
+        configured: () => readDrainConfig(paths.config).find(entry => entry.repo === repo) })
+    })
     return { ...result, resumed, pickupState: { [repo]: state.pickupState.filter(item => String(item.number) === key) } }
   } catch (error) {
     result.resumeNote = `No pickup for ${resume} was verified. Keep the saved operation and recheck it before dispatch.`
-    result.errors.push({ repo, code: error.code ?? "drains_pickup_unverified", error: result.resumeNote })
+    result.errors.push({ repo, code: error.code ?? "drains_pickup_unverified", error: error instanceof GhTokenError ? error.message : result.resumeNote })
     return result
   }
 }
@@ -1845,14 +1855,29 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       return await budget.run(async (signal, remaining) => {
         const progress = {}
         signal.addEventListener("abort", () => { checkpoint = structuredClone(progress) }, { once: true })
+        // A journal's Git credential helper may also use GH_TOKEN. Check it before opening the journal.
+        if (drain.useGhToken) {
+          try {
+            api = await connect(drain.account, { useGhToken: true, verifyLogin: true, signal, remaining })
+            signal.throwIfAborted()
+            checkReserve(api, now)
+          } catch (error) {
+            failedPoll(drain, state, error)
+            finishPoll(state, api ?? error.usage, now)
+            return { state, observation: { cycle: "failed" } }
+          }
+        }
         const open = async (account, options) => {
-          api = await connect(account, { ...options, signal, remaining })
+          if (!drain.useGhToken) api = await connect(account, { ...options, signal, remaining })
           signal.throwIfAborted()
           return api
         }
         // A late answer can only change this private copy, never a checkpoint or a later repository.
-        const poll = (pickups, saveSeed) => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, saveSeed, remaining, progress, verifyLogin: drain.pickupJournal && pickupReceipts })
+        const poll = (pickups, saveSeed) => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, saveSeed, remaining, progress, verifyLogin: drain.useGhToken || (drain.pickupJournal && pickupReceipts) })
         if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" } }
+        // An active writer or an unreadable journal can stop here, before pollDrain reports its meter.
+        if (drain.useGhToken) finishPoll(state, api, now)
+        else state.calls = { total: 0, notModified: 0 }
         if (resume?.startsWith(`${repo}#`)) delete state.syncedAt
         return pollPickup({ drain, state, stored, paths, now, env, openPickup, pickupReceipts, resume, command: pickupCommand(env), signal, poll,
           configured: () => configured().find(entry => entry.repo === repo) })
@@ -1919,6 +1944,13 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   const named = drains.filter(drain => !drain.pickupJournal && !unvisited.has(drain.repo))
   const namedWake = (drain, state, moved) => {
     if (!state?.pending.length || state.targetGone?.candidate) return
+    // A queued wake can outlive its credential. A partial listing can still deliver its verified siblings.
+    if (drain.useGhToken) {
+      const read = observations.get(drain.repo)
+      if (!read || moved || read.cycle === "failed" || read.cycle === "unknown" || state.lastErrorCode === "drains_gh_token_refused") return
+      const current = configured().find(entry => entry.repo === drain.repo)
+      if (!current?.useGhToken || current.account !== drain.account || current.session !== drain.session) return
+    }
     const events = deliverable(state)
     if (!events.length) return
     if ((drain.claimAs || state.claimOwner) && (state.hold || skipped.has(drain.repo) || moved ||
@@ -2184,8 +2216,9 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, t
 // ── GitHub ──
 
 /** What a non-OK answer means: GitHub's own server failing (5xx) clears by itself; only a 401 (a refused credential) is for the person to fix; any other refusal is reported as the answer GitHub gave, with no credential diagnosis. */
-function failedAnswer(status, route) {
+function failedAnswer(status, route, useGhToken) {
   if (status >= 500) return Object.assign(new Error(`Wait for the next poll: GitHub's server answered HTTP ${status} for ${route} (asked twice); this usually clears on its own and needs nothing from you`), { code: "drains_github_server_error", status })
+  if (useGhToken && (status === 401 || (route === "/user" && status === 403))) return new GhTokenError("refused", `GitHub refused GH_TOKEN (HTTP ${status} for ${route}). Set a user token for the configured account and retry drains poll.`, status)
   if (status === 401) return Object.assign(new Error(`Check gh auth status, then try again: GitHub answered HTTP ${status} for ${route}, which means the token was refused`), { code: "drains_check_gh_auth_status_then", status })
   return Object.assign(new Error(`Read GitHub's answer, then fix its cause: GitHub refused the request with HTTP ${status} for ${route}; that is not by itself a credential problem`), { code: "drains_github_refused", status })
 }
@@ -2199,13 +2232,6 @@ function retrySignals(headers, receivedAt) {
 
 export const rateLimitMessage = (message) => /\brate limit exceeded\b|\bexceeded (?:a |the |your )?(?:secondary |api )?rate limit\b/iu.test(message)
 
-// A read held under the quota floor stops the poll the way the quota running out does, and the next poll tries again.
-function heldAsRateLimit(error) {
-  if (!(error instanceof SpendHeld)) throw error
-  throw Object.assign(new Error(error.message), { code: "drains_rate_limited", status: 429, rateLimited: true, held: true })
-}
-
-/** The drain's GitHub access: its account's token from the `gh` CLI, then the REST API. `login` skips asking GitHub who the token is. */
 /** A page of an oldest-first list reaches back to `since` when any of its dated items is not newer: nothing before it can be news. */
 const reachesBack = (since) => (page) => page.some((item) => typeof item.created_at === "string" && item.created_at <= since)
 
@@ -2222,7 +2248,7 @@ export function ghCliEnv(env, platform = process.platform) {
   return cleaned
 }
 
-export async function connectGithub(account, { spawn = spawnSync, fetchImpl: rawFetch = fetch, env = process.env, login: knownLogin, verifyLogin, pauseMs = TOKEN_PAUSE_MS, clock = Date.now, signal, remaining = () => TOKEN_MS } = {}) {
+async function savedToken(account, { spawn, env, pauseMs, signal, remaining }) {
   const tokenArgs = ["auth", "token", "--hostname", "github.com", ...(account ? ["--user", account] : [])]
   const cleaned = ghCliEnv(env)
   let token = ""
@@ -2240,10 +2266,39 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
   }
   if (!token && transient) throw Object.assign(new Error(`Wait for the next poll, which reads the token again: the GitHub CLI's token read for ${account ?? "its active account"} gave no answer, probably because the keyring was busy or slow (${transient.slice(0, 160)})`), { code: "drains_github_cli_token_unavailable", transient: true })
   if (!token) throw Object.assign(new Error(`Sign in the GitHub CLI: the GitHub CLI has no token for ${account ?? "its active account"} (run \`gh auth login --hostname github.com\`)`), { code: "drains_sign_in_the_github_cli" })
+  return token
+}
+
+class GhTokenError extends Error {
+  constructor(reason, message, status) {
+    super(message)
+    this.code = `drains_gh_token_${reason}`
+    this.status = status
+  }
+}
+
+function environmentToken(env, platform) {
+  // A Windows environment copied into a plain object can contain several spellings of one name.
+  const names = Object.keys(env).filter(key => ["GH_TOKEN", "GITHUB_TOKEN"].includes(platform === "win32" ? key.toUpperCase() : key))
+  if (names.length > 1) throw new GhTokenError("ambiguous", "Set only GH_TOKEN and retry drains poll. More than one GitHub token variable is set.")
+  const token = names.length && names[0].toUpperCase() === "GH_TOKEN" && env[names[0]]
+  if (!isText(token) || !/^[!-~]+$/u.test(token)) throw new GhTokenError("missing", "Set GH_TOKEN to a single user token without spaces in the runner’s environment, then retry drains poll.")
+  return token
+}
+
+/** Only saved logins may use the daily login cache. An opted-in drain verifies this run's token against its configured account. */
+export async function connectGithub(account, { spawn = spawnSync, fetchImpl: rawFetch = fetch, env = process.env, platform = process.platform, useGhToken, login: knownLogin, verifyLogin, pauseMs = TOKEN_PAUSE_MS, clock = Date.now, signal, remaining = () => TOKEN_MS } = {}) {
+  const token = useGhToken ? environmentToken(env, platform) : await savedToken(account, { spawn, env, pauseMs, signal, remaining })
   // Every answer is also one line in the host's gh spend ledger (when it has one), and a read is held under its quota floor.
-  const fetchImpl = ledgeredFetch(rawFetch, { env, login: () => account || knownLogin || activeLogin(env), label: "desk-drain" })
+  const fetchImpl = ledgeredFetch(rawFetch, { env: useGhToken ? { ...env, GH_TOKEN: token } : env, login: () => account || knownLogin || activeLogin(env), verifyUser: useGhToken, label: "desk-drain" })
   // What this connection spent and what GitHub says is left in the account's window; a 304 answer costs nothing against it.
   const meter = { total: 0, notModified: 0, quota: null, graphqlQuota: null, graphqlCost: 1 }
+  // Transport diagnostics and JSON parse errors may echo a header or part of a response.
+  const readError = error => {
+    if (error instanceof SpendHeld) throw Object.assign(new Error(error.message), { code: "drains_rate_limited", status: 429, rateLimited: true, held: true })
+    if (useGhToken) throw new GhTokenError("unverified", "GitHub did not return a readable answer. Check the connection and retry drains poll.")
+    throw error
+  }
   // A read that GitHub answers with a 5xx is asked once more, at once: its own server failing usually clears. Only reads are repeated, never a write.
   const readSignal = () => {
     signal?.throwIfAborted()
@@ -2263,7 +2318,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     const response = await readTwice(`https://api.github.com${route}`, () => ({
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "desk-issue-drains", ...(etag ? { "If-None-Match": etag } : {}), ...(observe ? { "Cache-Control": "no-cache" } : {}) },
       signal: readSignal(),
-    })).catch(heldAsRateLimit)
+    })).catch(readError)
     const remaining = response.headers.get("x-ratelimit-remaining")
     if (remaining !== null && response.headers.get("x-ratelimit-resource") !== "graphql") meter.quota = lowerQuota(meter.quota, { remaining: Number(remaining), limit: Number(response.headers.get("x-ratelimit-limit")), reset: Number(response.headers.get("x-ratelimit-reset")), at: new Date().toISOString() }, clock())
     if (response.status === 304) {
@@ -2280,12 +2335,15 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
         const wording = signals.exhausted ? `GitHub's hourly API limit is used up, rate limited until ${until}` : Number.isFinite(signals.retryAfterMs) ? `GitHub asked to wait ${Math.ceil(signals.retryAfterMs / 1000)}s before this read is retried` : remaining === null ? `GitHub rate limited this read, rate limited until ${until}` : "GitHub rate limited this read (not the hourly pool)"
         throw Object.assign(new Error(`Wait for the quota to reset: ${wording} (HTTP ${response.status} for ${route.split("?")[0]})`), { code: "drains_rate_limited", status: response.status, rateLimited: true, ...signals })
       }
-      throw failedAnswer(response.status, route.split("?")[0])
+      throw failedAnswer(response.status, route.split("?")[0], useGhToken)
     }
     const link = response.headers.get("link") ?? ""
     const last = Number(/<[^>]*[?&]page=(\d+)[^>]*>;\s*rel="last"/u.exec(link)?.[1])
-    if (observe && Number(response.headers.get("age")) !== 0) throw seedClockError()
-    return { body: await response.json(), next: /rel="next"/u.test(link), last: Number.isInteger(last) ? last : null, etag: response.headers.get("etag"),
+    if (observe && Number(response.headers.get("age")) !== 0) {
+      if (useGhToken && route === "/user") throw new GhTokenError("unverified", "Retry drains poll when GitHub can return a fresh account check for GH_TOKEN.")
+      throw seedClockError()
+    }
+    return { body: await response.json().catch(readError), next: /rel="next"/u.test(link), last: Number.isInteger(last) ? last : null, etag: response.headers.get("etag"),
       ...(observe ? { observedAt: response.headers.get("date") } : {}) }
   }
   const all = async (route, keepReserve = false) => {
@@ -2347,7 +2405,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "desk-issue-drains", "Content-Type": "application/json" },
       body: JSON.stringify({ query, variables }),
       signal: readSignal(),
-    })).catch(heldAsRateLimit)
+    })).catch(readError)
     const remaining = response.headers.get("x-ratelimit-remaining")
     if (remaining !== null) meter.graphqlQuota = { remaining: Number(remaining), limit: Number(response.headers.get("x-ratelimit-limit")), reset: Number(response.headers.get("x-ratelimit-reset")), at: new Date().toISOString() }
     const payload = response.ok ? await response.json().catch(() => null) : null
@@ -2358,9 +2416,9 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       const until = Number.isFinite(reset) && reset > 0 ? new Date(reset * 1000).toISOString() : "the next window"
       throw Object.assign(new Error(`Wait for the quota to reset: GitHub's hourly GraphQL limit is used up, rate limited until ${until} (HTTP ${response.status} for /graphql)`), { code: "drains_rate_limited", status: response.status, rateLimited: true })
     }
-    if (!response.ok) throw failedAnswer(response.status, "/graphql")
+    if (!response.ok) throw failedAnswer(response.status, "/graphql", useGhToken)
     if (!payload || typeof payload.data !== "object" || payload.data === null || (!allowPartial && errors.length > 0)) {
-      const said = errors.length > 0 ? errors.map((error) => String(error?.message ?? "")).join("; ").slice(0, 160) : "no data"
+      const said = errors.length > 0 && !useGhToken ? errors.map((error) => String(error?.message ?? "")).join("; ").slice(0, 160) : "no data"
       throw Object.assign(new Error(`Read GitHub's answer, then retry on the next poll: its GraphQL answer for the issue's edit history was refused or unreadable (${said}); that is not by itself a credential problem`), { code: "drains_graphql_failed" })
     }
     return allowPartial ? { data: payload.data, errors } : payload.data
@@ -2386,10 +2444,23 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     }
   }
   // Who the token really is decides which comments are the drain's own, so each drain's account is resolved from the token that polls its repository.
-  const login = verifyLogin ? (await get("/user", { observe: true })).body.login :
-    knownLogin || (await get("/user").then(({ body }) => String(body.login ?? ""), () => "")) || account || ""
+  const usage = { quota: () => meter.quota, calls: () => ({ total: meter.total, notModified: meter.notModified }) }
+  let login
+  if (useGhToken) {
+    try {
+      login = (await get("/user", { observe: true })).body?.login
+      if (!isText(login) || login.toLowerCase() !== account?.toLowerCase()) throw new GhTokenError("account", "GH_TOKEN did not identify the configured account. Set that account’s user token and retry drains poll.")
+    } catch (error) {
+      // Count the attempt, but never put a different or unidentified user's quota on this account.
+      throw Object.assign(error, { usage: { calls: usage.calls } })
+    }
+  } else {
+    login = verifyLogin ? (await get("/user", { observe: true })).body.login :
+      knownLogin || (await get("/user").then(({ body }) => String(body.login ?? ""), () => "")) || account || ""
+  }
   return {
     login,
+    ...usage,
     // Names this login and token together without holding the token, so a refreshed credential for the same login is told apart.
     credentialEpoch: createHash("sha256").update(`${login}\0${token}`).digest("hex"),
     openIssuePage: (repo, page) => get(`/repos/${repo}/issues?state=open&sort=updated&direction=desc&per_page=${PAGE}&page=${page}`),
@@ -2430,12 +2501,10 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     },
     get,
     send,
-    quota: () => meter.quota,
     graphqlQuota: () => meter.graphqlQuota,
     editPage,
     graphqlCost: () => meter.graphqlCost,
     claimChecks: (repo, candidates, account, affordable, deferred) => checkClaims(graphql, repo, candidates, account, NEWS_BATCH, affordable, deferred),
-    calls: () => ({ total: meter.total, notModified: meter.notModified }),
     // A batch is read only while `affordable()` (the GraphQL quota above its reserve). Each issue's comments and timeline follow
     // independent cursors across bounded follow-up rounds; alias-scoped GraphQL errors leave only the failed issue(s) to REST while
     // keeping sibling issues and remaining batches; a batch-wide or transport failure ends the read and keeps earlier completed answers.
