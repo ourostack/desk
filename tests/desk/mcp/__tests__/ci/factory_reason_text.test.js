@@ -1,12 +1,12 @@
 // The CI check that every reason Desk can emit has display text in the factory store (scripts/check-factory-reason-text.cjs).
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { execFileSync, spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { REASON_TEXT, ATTENTION_REASON_TEXT } from "../../../../../plugins/desk/mcp/src/factory/pipeline/report.js"
 import { ATTENTION_REASONS } from "../../../../../plugins/desk/mcp/src/factory/pipeline/attention.js"
 import { ENUMS } from "../../../../../plugins/desk/mcp/src/factory/schema.js"
@@ -64,32 +64,84 @@ test("run passes only when every reason has text", async () => {
 const rawUrl = "https://raw.githubusercontent.com/ourostack/factory/main/site/src/format.js"
 const contentsUrl = "https://api.github.com/repos/ourostack/factory/contents/site/src/format.js?ref=main"
 
-test("a raw GitHub 503 still checks every Desk reason through the public Contents API", async () => {
+test("after a raw 503 the check reads the current public Git main without depending on Contents access", async (t) => {
+  const store = mkdtempSync(path.join(tmpdir(), "desk-factory-main-"))
+  t.after(() => removeTreeSync(store))
+  // Git's inherited repository and index paths take precedence over the fixture directory.
+  const fixtureEnv = {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_EXEC_PATH: process.env.GIT_EXEC_PATH,
+    HOME: store, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: store,
+    GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file",
+  }
+  const git = (...args) => execFileSync("git", args, { cwd: store, env: fixtureEnv, encoding: "utf8", windowsHide: true, timeout: 20_000 }).trim()
+  git("init", "--quiet", "--template=", "-b", "main")
+  git("config", "uploadpack.allowFilter", "true")
+  mkdirSync(path.join(store, "site", "src"), { recursive: true })
   const reads = []
   const fetchImpl = async (url, options) => {
-    reads.push([url, options.headers, options.credentials])
-    return url === rawUrl ? respond("", 503)() : respond(storeFile(all))()
+    reads.push([url, options.credentials])
+    return respond("", url === rawUrl ? 503 : 403)()
   }
-  const result = await check.run({ env: {}, fetchImpl, attempts: 2 })
-  assert.equal(result.code, 0, result.summary)
-  assert.match(result.lines[0], new RegExp(`all ${all.length} Desk reasons have display text`, "u"))
-  assert.deepEqual(reads, [
-    [rawUrl, undefined, "omit"],
-    [contentsUrl, { Accept: "application/vnd.github.raw+json" }, "omit"],
-  ])
+  const clones = []
+  const exec = (command, args, options) => {
+    if (args[0] === "clone") {
+      clones.push(options)
+      args = args.map(arg => arg === "https://github.com/ourostack/factory.git" ? pathToFileURL(store).href : arg)
+    }
+    return execFileSync(command, args, { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: "file" } })
+  }
+  for (const [source, code, verdict] of [
+    [storeFile(all), 0, new RegExp(`all ${all.length} Desk reasons have display text`, "u")],
+    [storeFile(all.filter(reason => reason !== "no_turn_records")), 1, /`no_turn_records`/u],
+    ["nothing here", 1, /no `const REASON_TEXT/u],
+  ]) {
+    writeFileSync(path.join(store, "site", "src", "format.js"), source)
+    git("add", "site/src/format.js")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "Update store")
+    const head = git("rev-parse", "HEAD")
+    const result = await check.run({ env: {}, fetchImpl, exec, attempts: 2 })
+    assert.equal(result.code, code, result.summary)
+    assert.match(result.lines.join("\n"), verdict)
+    for (const text of [result.lines.join("\n"), result.summary]) {
+      assert.match(text, /HTTP 503/u)
+      assert.ok(text.includes(`https://github.com/ourostack/factory/blob/${head}/site/src/format.js`), text)
+    }
+    assert.deepEqual(reads.splice(0), [[rawUrl, "omit"]])
+    assert.equal(clones.length, 1)
+    const [{ env, cwd, timeout }] = clones.splice(0)
+    assert.equal(env.GIT_ALLOW_PROTOCOL, "https")
+    assert.equal(env.GIT_TERMINAL_PROMPT, "0")
+    assert.equal(env.HOME, cwd)
+    assert.ok(timeout > 0 && timeout <= 20_000)
+    assert.equal(existsSync(cwd), false)
+  }
 })
 
-test("a request timeout can use the next attempt, but cannot add another attempt", async () => {
-  const reads = []
-  const fetchImpl = async url => {
-    reads.push(url)
-    if (url === rawUrl) throw new DOMException("Timed out", "TimeoutError")
-    return respond("", 504)()
+test("a Git refusal or timeout stops the check and reports both reads without private output", async () => {
+  for (const [failure, reason] of [
+    [{ stderr: "private URL returned error: 403\n", status: 128 }, /Git read failed with HTTP 403/u],
+    [{ code: "ETIMEDOUT" }, /Git read timed out/u],
+    [{ status: 128, stderr: "private Git diagnostic" }, /Git read failed/u],
+  ]) {
+    const reads = []
+    const fetchImpl = async url => {
+      reads.push(url)
+      throw new DOMException("private timeout", "TimeoutError")
+    }
+    const exec = (command, args) => {
+      reads.push(args[0])
+      throw Object.assign(new Error("private error"), failure)
+    }
+    const result = await check.run({ env: {}, fetchImpl, exec })
+    assert.equal(result.code, 1)
+    for (const text of [result.lines.join("\n"), result.summary]) {
+      assert.match(text, /NOT CHECKED/u)
+      assert.match(text, /raw.*timed out/iu)
+      assert.match(text, reason)
+      assert.doesNotMatch(text, /private/u)
+    }
+    assert.deepEqual(reads, [rawUrl, "clone"])
   }
-  const result = await check.run({ env: {}, fetchImpl })
-  assert.equal(result.code, 1)
-  assert.match(result.summary, /NOT CHECKED.*Timed out/su)
-  assert.deepEqual(reads, [rawUrl, contentsUrl, rawUrl])
 })
 
 test("a refusal or an unreadable or incomplete table ends the check at that source", async () => {
@@ -99,30 +151,30 @@ test("a refusal or an unreadable or incomplete table ends the check at that sour
     [respond("nothing here"), /no `const REASON_TEXT/u],
     [respond(storeFile(all.filter((code) => code !== "no_turn_records"))), /`no_turn_records`/u],
   ]) {
-    for (const failAt of [rawUrl, contentsUrl]) {
+    for (const url of [undefined, contentsUrl]) {
       const reads = []
-      const fetchImpl = async (url) => {
-        reads.push(url)
-        return url === failAt ? reply() : respond("", 503)()
+      const fetchImpl = async (target, options) => {
+        reads.push([target, options.headers])
+        return reply()
       }
-      const result = await check.run({ env: {}, fetchImpl })
+      const result = await check.run({ env: { FACTORY_REASON_TEXT_URL: url }, fetchImpl, exec: () => reads.push("git") })
       assert.equal(result.code, 1)
       assert.match(result.lines[0], failure)
-      assert.ok(result.lines[0].includes(failAt))
-      assert.deepEqual(reads, failAt === rawUrl ? [rawUrl] : [rawUrl, contentsUrl])
+      assert.ok(result.lines[0].includes(url ?? rawUrl))
+      assert.deepEqual(reads, [[url ?? rawUrl, url ? { Accept: "application/vnd.github.raw+json" } : undefined]])
     }
   }
 })
 
 test("an outage uses only the original attempt budget and respects a URL override", async () => {
   const override = "https://example.invalid/format.js"
-  for (const url of [undefined, override, rawUrl]) {
+  for (const url of [override, rawUrl]) {
     const reads = []
     const fetchImpl = async (target) => { reads.push(target); return respond("", 503)() }
-    const result = await check.run({ env: { FACTORY_REASON_TEXT_URL: url }, fetchImpl, attempts: 2 })
+    const result = await check.run({ env: { FACTORY_REASON_TEXT_URL: url }, fetchImpl, attempts: 2, exec: () => reads.push("git") })
     assert.equal(result.code, 1)
     assert.match(result.summary, /NOT CHECKED.*HTTP 503/su)
-    assert.deepEqual(reads, url ? [url, url] : [rawUrl, contentsUrl])
+    assert.deepEqual(reads, [url, url])
   }
 })
 
