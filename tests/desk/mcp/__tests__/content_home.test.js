@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs } from "node:fs"
+import { promises as fs, realpathSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -10,6 +10,8 @@ import { task_update } from "../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase, gitSeam } from "../../../../plugins/desk/mcp/src/desk/content-home.js"
 import { updateSyncStatus } from "../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { lastStartRootKey, resolveDeskStateDir } from "../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { readPendingIsolations, recordedPublication } from "../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { recordToolCommit } from "../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { removeTree } from "./_remove_tree.js"
 
@@ -659,4 +661,68 @@ test("malformed delivery lists do not qualify an unpublished base", async (t) =>
     updateSyncStatus(root, process.env, { delivered })
     await assert.rejects(update(nested, { note: "No delivery proof.", content_home: context() }), /content_home_unpublished_base/u)
   }
+})
+
+async function legacyStatus(root, record) {
+  const dir = path.join(resolveDeskStateDir({ env: process.env }), "sync")
+  await fs.mkdir(dir, { recursive: true })
+  const file = path.join(dir, `${lastStartRootKey(root)}.status.json`)
+  await fs.writeFile(file, JSON.stringify(record))
+  return file
+}
+
+test("replacing an old link with a physical checkout cannot revive unbound delivery", async (t) => {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const base = await mkTempRoot("desk-content-upgrade-")
+  const alias = path.join(base, "desk")
+  await fs.symlink(root, alias, "junction")
+  const file = await legacyStatus(alias, { delivered: [prior] })
+  await fs.rename(alias, path.join(base, "previous"))
+  await fs.cp(root, alias, { recursive: true })
+  const write = () => update(path.join(alias, "member"), { note: "After upgrade.", content_home: context() })
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+  updateSyncStatus(alias, process.env, { fetchedAt: 1 })
+  updateSyncStatus(alias, process.env, current => ({ delivered: [...(current.delivered ?? []), git(alias, ["rev-parse", "HEAD^"])] }))
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+  // An older worker updates just the list and leaves the newer fields in place.
+  const status = JSON.parse(await fs.readFile(file, "utf8"))
+  await fs.writeFile(file, JSON.stringify({ ...status, delivered: [prior] }))
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+  updateSyncStatus(alias, process.env, { delivered: [prior] })
+  assert.equal((await write()).status, "updated")
+})
+
+test("an unreadable physical root cannot use a delivery record under the link name", async (t) => {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const alias = path.join(await mkTempRoot("desk-content-unresolved-"), "desk")
+  await fs.symlink(root, alias, "junction")
+  await legacyStatus(alias, { delivered: [prior] })
+  const resolve = realpathSync.native
+  const mock = t.mock.method(realpathSync, "native", (dir, ...args) => {
+    if (dir === alias) throw Object.assign(new Error("unreadable root"), { code: "EACCES" })
+    return resolve(dir, ...args)
+  })
+  const write = () => update(alias, { note: "No identity.", content_home: context() })
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+  updateSyncStatus(alias, process.env, { delivered: [prior] })
+  mock.mock.restore()
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+})
+
+test("an upgrade keeps isolation and checkout recovery records under the original alias", async (t) => {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const alias = path.join(await mkTempRoot("desk-content-recovery-"), "desk")
+  await fs.symlink(root, alias, "junction")
+  const pending = { candidate: prior }
+  const recovery = { head: prior, branch: `desk/publish/${prior}` }
+  const file = await legacyStatus(alias, { pending_isolations: [pending], checkout_recoveries: { [prior]: recovery }, delivered: [prior] })
+  const head = git(root, ["rev-parse", "HEAD^"])
+  const linked = { kind: "linked", head, branch: "work", checkout: { branch: "work" }, parent: head, baseHead: head }
+  for (const suffix of ["ready", "checkout"]) await fs.writeFile(`${file}.${head}.${suffix}`, JSON.stringify(linked))
+  const options = { root: alias, env: process.env }
+  updateSyncStatus(alias, process.env, { delivered: [head] })
+  assert.deepEqual(readPendingIsolations(options), [pending])
+  assert.deepEqual(recordedPublication({ ...options, head: prior }), recovery)
+  for (const pending of [true, false]) assert.deepEqual(recordedPublication({ ...options, head, pending }), linked)
+  await assert.rejects(update(path.join(alias, "member"), { note: "Only the parent was delivered.", content_home: context() }), /content_home_unpublished_base/u)
 })

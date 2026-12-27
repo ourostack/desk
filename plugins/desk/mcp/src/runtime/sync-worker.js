@@ -38,7 +38,7 @@
 
 import { randomUUID } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
@@ -59,7 +59,7 @@ import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
-import { canonicalPath, isLinkedCheckout } from "../util/paths.js"
+import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
@@ -90,13 +90,9 @@ function fetchOkPath({ root, env }) {
   return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.fetch-ok.json`)
 }
 
-// Status and its warnings share a key. Resolve it on each access: a symlink can move to a
-// different checkout, which must not inherit the previous checkout's delivered commits.
-const syncStatusKey = (root) => lastStartRootKey(canonicalPath(root))
-
 /** Where this root's last sync outcome is recorded, for `desk_status` to read (never a network call — see status.js). */
 export function syncStatusPath({ root, env }) {
-  return path.join(resolveDeskStateDir({ env }), "sync", `${syncStatusKey(root)}.status.json`)
+  return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.status.json`)
 }
 
 // A marker that a task log entry was written and may not be committed yet. It lets a pull skip looking for waiting logs (a
@@ -290,6 +286,31 @@ function clearInvalidStatus(file) {
   if (!stats.isFile() || stats.size > STATUS_MAX_BYTES || jsonObject(readFileSync(file, "utf8")) === null) setAsideInvalidStatus(file)
 }
 
+// The status file and its recovery receipts stay under the original binding. Only a fresh
+// delivery can attest to a physical checkout. An old path alone could have been a link.
+function deliveryKey(root) {
+  try {
+    return lastStartRootKey(realpathSync.native(root))
+  } catch {
+    return null
+  }
+}
+
+// A worker predating this binding can replace `delivered` while preserving unknown fields.
+const deliveryStamp = (key, ids) => lastStartRootKey(JSON.stringify([key, ids]))
+
+// Git reports the physical top to nested desks. The pointer only locates the writer's
+// status; the delivery and its checkout binding must still agree in that atomic record.
+export function checkoutDelivery(root, env) {
+  const key = deliveryKey(root)
+  if (key === null) return []
+  const dir = path.join(resolveDeskStateDir({ env }), "sync")
+  const source = readJsonIfPresent(path.join(dir, `${key}.delivery.json`))?.owner
+  const owner = typeof source === "string" && /^[0-9a-f]{16}$/u.test(source) ? source : key
+  const status = readJsonIfPresent(path.join(dir, `${owner}.status.json`))
+  return Array.isArray(status?.delivered) && status.delivery_stamp === deliveryStamp(key, status.delivered) ? status.delivered : []
+}
+
 /** Merges `patch` into the JSON file at `file`: an object, or a function of the record as it is at the moment of the write, called again if another writer got in first. */
 export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root, env })) {
   try {
@@ -302,18 +323,39 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
   }
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   clearInvalidStatus(file)
+  const key = deliveryKey(root)
   let next
+  let recordsDelivery
   updateFileSync(file, (text) => {
     const current = jsonObject(text) ?? {}
-    next = { ...current, ...(typeof patch === "function" ? patch(current) : patch) }
+    const changes = typeof patch === "function" ? patch(current) : patch
+    next = { ...current, ...changes }
+    recordsDelivery = Object.hasOwn(changes, "delivered")
+    if (recordsDelivery) {
+      // A merge can carry forward IDs from an older worker or another checkout. Only
+      // the additions are new evidence when the previous list had no matching binding.
+      if (typeof patch === "function" && Array.isArray(current.delivered) && current.delivery_stamp !== deliveryStamp(key, current.delivered) && Array.isArray(next.delivered)) {
+        const unbound = new Set(current.delivered)
+        next.delivered = next.delivered.filter(sha => !unbound.has(sha))
+      }
+      next.delivery_stamp = deliveryStamp(key, next.delivered)
+    }
     return `${JSON.stringify(next)}\n`
   }, { newestWins: true })
+  if (recordsDelivery && key !== null) {
+    const owner = lastStartRootKey(root)
+    const pointer = path.join(path.dirname(file), `${key}.delivery.json`)
+    if (key !== owner || existsSync(pointer)) {
+      clearInvalidStatus(pointer)
+      updateFileSync(pointer, () => JSON.stringify({ owner }), { newestWins: true })
+    }
+  }
   return next
 }
 
 /** Where this root's publication size warnings are kept: diagnostic evidence beside the status record, not a second saves list. */
 export const syncWarningsPathForKey = (env, key) => path.join(resolveDeskStateDir({ env }), "sync-warnings", `${key}.json`)
-export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, syncStatusKey(root))
+export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, lastStartRootKey(root))
 
 // Windows (and a dangling link anywhere) reports ENOENT for a path under something that is not a folder, so a missing file is absence only when
 // it is not there itself (a link to nothing is there) and the nearest ancestor that exists is a usable folder.
@@ -596,7 +638,7 @@ function sloBreachPatch(current, publication) {
   }
 }
 
-export function deliveredSoFar(root, env) {
+function deliveredSoFar(root, env) {
   const recorded = readSyncStatus({ root, env })?.delivered
   return Array.isArray(recorded) ? recorded : []
 }
