@@ -1,0 +1,33 @@
+name: Probe 3863
+on:
+  push:
+    branches: ["probe/3863-crew-sync-windows"]
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "24.18.0" }
+      - uses: actions/cache/restore@v4
+        id: nm
+        with:
+          path: plugins/desk/mcp/node_modules
+          key: desk-mcp-node-modules-${{ runner.os }}-${{ runner.arch }}-node-24.18.0-${{ hashFiles('plugins/desk/mcp/package-lock.json') }}
+      - if: steps.nm.outputs.cache-hit != 'true'
+        working-directory: plugins/desk/mcp
+        run: npm ci
+      - shell: pwsh
+        run: ./.github/scripts/run-as-standard-user.ps1 -WorkDir "$PWD" -Command 'probe3863\run.cmd'
+      - if: always()
+        shell: pwsh
+        run: |
+          Get-Content prof.json
+          Select-String -Path tap.txt -Pattern '^(ok|not ok|# (tests|pass|fail|skipped|duration))' | ForEach-Object Line
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: prof, path: "prof.json\ntap.txt" }
