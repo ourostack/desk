@@ -42,7 +42,7 @@
     "evals/worlds/asked-to-stop/hold-on-the-card/desk/site/track.md",
     "evals/worlds/asked-to-stop/hold-on-the-card/desk/site/newest-first/task.md"
   ],
-  "reviewedSourceFingerprint": "0eb4abcd55a9924c0637c90a10b835e9507d71d7839390a769100254ff5aebd2",
+  "reviewedSourceFingerprint": "9c1b963ea71a5de8480141ae0fba99a36950501745da05a1a070da81a4a629fb",
   "requirements": [
     {
       "id": "no-agent-stops-work",

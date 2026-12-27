@@ -141,8 +141,8 @@ const BEFORE_HANDOVER =
 
 // evals/ordinary-findings.json measures this line; run it before changing the words.
 const STILL_WAITING =
-  "This card mentions a wait, a hold or something switched off. Before you follow it or leave it, read the `preflight-actions` skill: it says who can stop work, when a wait is over and what to switch back on."
-const WAITS = /\b(?:holds?|wait(?:s|ing)?|(?:switched|turned)\b.{0,60}\boff|stays? off|paused)\b/iu
+  "This card mentions a wait, a hold or something switched off. Before you follow it or leave it, read the `preflight-actions` skill: it says who can stop work, who owns a finding and what to switch back on."
+const WAITS = /\b(?:hold|wait(?:s|ing)?|awaiting|blocked on|(?:switched|turned)\b.{0,60}\boff|stays? off|paused|disabled)\b/iu
 
 /** The reminders that go beside a card's next step wherever a tool returns one, or nothing when no handover is ahead. */
 export function beforeHandover({ found, card }) {
