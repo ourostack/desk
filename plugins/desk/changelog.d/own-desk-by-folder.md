@@ -1,1 +1,0 @@
-**Naming your own desk by its folder works.** `task_create`, `task_update`, `task_archive` and `task_signoff` refused `desk` when it held the folder of the desk the session already writes to, unless that desk was also registered, and told the agent to ask the operator. It now counts as leaving `desk` out.
