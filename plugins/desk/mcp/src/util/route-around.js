@@ -180,7 +180,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     const proof = captureId === null || checkArchive ? { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" } : recordedCommittedWhen(root, paths, message)
     if (publicationDeferred()) return localFinish(check, argvFor(true), proof, newer)
     if (checkArchive) return {
-      summary: "Git refused to stage the archive. Check whether another commit saved just the matching log.",
+      summary: "Git refused to stage the archive. Check that nothing else changed the task, then let task_archive finish it.",
       steps: [
         { step: `Check the captured move on ${capture.branch}. ${READS_ONLY} Exit 0: the move is already committed. Exit 3: go on. ${STOP}`, argv: check },
         { step: `Only on exit 3, run task_archive in this checkout on ${capture.branch}. It checks the moved files before staging them. If it reports archive_pending, preserve the files and report its reason.`, tool: "task_archive", arguments: unstagedArchive },

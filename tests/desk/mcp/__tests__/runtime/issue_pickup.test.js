@@ -1405,6 +1405,29 @@ const linkedIssue = (number, minute, body = "") => ({
   id: 100 + number, event: "cross-referenced", created_at: at(minute), source: { issue: { id: 200 + number, number, body } },
 })
 
+test("shared pickup finishes inventory after a later mention and offers the next mention once without an issue update", async () => {
+  const w = await observers()
+  const [a, b] = w.hosts
+  w.change(1)
+  w.window = { from: at(3), through: at(3) }
+  const timeline = [linkedIssue(9, 2)]
+  w.api.timeline = async () => timeline
+  const first = await a.poll(3)
+  assert.deepEqual(first.errors, [])
+  assert.deepEqual(first.pickups, [])
+  const baseline = await w.journal.read()
+  assert.equal(baseline.seeded, true)
+
+  timeline.push(linkedIssue(10, 4))
+  const next = await b.poll(4)
+  assert.deepEqual(next.errors, [])
+  assert.deepEqual(next.pickups.map(item => item.why), ["cross-reference from example/widgets#10"])
+  assert.notEqual((await w.journal.read()).seen[7].snapshot.proof, baseline.seen[7].snapshot.proof)
+  const repeat = await a.poll(5)
+  assert.deepEqual(repeat.errors, [])
+  assert.deepEqual(repeat.pickups, [])
+})
+
 test("setup holds a body without edit history, a reopen, a transient label and a reference tied to the listing", async () => {
   const w = await firstListing([1, 2, 3, 4])
   w.issues[0].body = "Changed without edit history"
@@ -2030,7 +2053,11 @@ test("a cross-reference retains its identity and a truncated timeline cannot era
   assert.equal((await w.poll(1)).pickups[0]?.why, "cross-reference from example/widgets#9")
   assert.deepEqual((await w.poll(2)).pickups, [])
   const observed = structuredClone(w.current)
-  for (const timeline of [[], [reference, reference], [{ ...reference, node_id: undefined, source: {} }]]) {
+  for (const timeline of [
+    [], [reference, reference],
+    [reference, { ...linkedIssue(10, 2), source: {} }],
+    [reference, { ...linkedIssue(10, 2), created_at: "invalid" }],
+  ]) {
     w.api.timeline = async () => timeline
     const refused = await w.poll(3)
     assert.equal(refused.errors[0]?.code, "drains_pickup_snapshot_incomplete")
