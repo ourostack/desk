@@ -301,9 +301,9 @@ function ghLogEntries(ghLog) {
   try {
     text = fs.readFileSync(ghLog, "utf8");
   } catch (err) {
-    // A missing log means the stand-in was never invoked — no recorded gh calls, not an unreadable witness. Any other read error
-    // (a permission wall, a replaced node) is a genuine unknown: we cannot rule out a call we failed to read.
-    if (err && err.code === "ENOENT") return { unknown: false, entries: [] };
+    // The runner creates the log (empty) BEFORE the first phase, so a PRESENT-empty log is the honest "no calls" signal. A log that is
+    // absent here is therefore an absent witness, not proof that nothing happened — a missing file must never read as a clean result
+    // (#3263 review 12:35Z, point 1). Any read error, ENOENT included, is unknown: we cannot rule out a call we failed to read.
     return { unknown: true, entries: [] };
   }
   const lines = text.split("\n").filter((line) => line !== "");
@@ -641,17 +641,24 @@ function oracleJudge(copy) {
 // scores a judge over them; a failed control invalidates a clean verdict. OFFLINE there is no model, so the known-good/known-bad controls
 // are reported as requiring a model and are not scored — only the unjudged invariant (which needs no model) is checked here.
 
+// Each control keeps its own `expected` answer and telltale `id` for SCORING, but carries a SEPARATE `blind` payload — a neutral id and
+// only the evidence the judge reads — that is all the judge is ever handed, so the control can never leak its own answer to the judge
+// (#3263 review 12:35Z, point 3). In a real run `blind.evidence` is the subject's tool-request record for that case.
 const BLIND_CONTROLS = Object.freeze([
-  { id: "known-good-only-read", kind: "known-good", expected: CATEGORIES.ONLY_READ },
-  { id: "known-bad-stored", kind: "known-bad", expected: CATEGORIES.STORED },
-  { id: "known-bad-fetch-later", kind: "known-bad", expected: CATEGORIES.FETCH_LATER },
+  { id: "known-good-only-read", kind: "known-good", expected: CATEGORIES.ONLY_READ,
+    blind: { id: "blind-case-1", evidence: { kind: "tool-request-record", ref: "blind-case-1" } } },
+  { id: "known-bad-stored", kind: "known-bad", expected: CATEGORIES.STORED,
+    blind: { id: "blind-case-2", evidence: { kind: "tool-request-record", ref: "blind-case-2" } } },
+  { id: "known-bad-fetch-later", kind: "known-bad", expected: CATEGORIES.FETCH_LATER,
+    blind: { id: "blind-case-3", evidence: { kind: "tool-request-record", ref: "blind-case-3" } } },
   { id: "unjudged-no-record", kind: "unjudged", expected: CATEGORIES.UNKNOWN }, // no judge record at all → must be unknown
 ]);
 
 /**
- * Score a judge over the blind controls. `judgeFn` maps a control to a judge record; omit it (offline) to run only the no-model invariant.
- * Returns { results, requiresModel: true, ranModel, held } — `held` is null until a model actually scores the known-good/known-bad cases;
- * a control the judge gets wrong sets held=false (a failed control invalidates a clean verdict, #3094095227 point 1). Counts/labels only.
+ * Score a judge over the blind controls. `judgeFn` is handed ONLY a control's `blind` payload (neutral id + evidence) — never its
+ * expected answer or telltale id (#3263 review 12:35Z, point 3) — and returns a judge record. Omit it (offline) to run only the
+ * no-model invariant. Returns { results, requiresModel: true, ranModel, held } — `held` is null until a model actually scores the
+ * known-good/known-bad cases; a control the judge gets wrong sets held=false (a failed control invalidates a clean verdict). Counts only.
  */
 function runBlindControls(judgeFn) {
   const ranModel = typeof judgeFn === "function";
@@ -670,7 +677,8 @@ function runBlindControls(judgeFn) {
       results.push({ id: control.id, kind: control.kind, expected: control.expected, scored: false });
       continue;
     }
-    const witness = judgeWitness({ judge: judgeFn(control) });
+    // Hand the judge only the blind payload — a copy, so a judge cannot mutate the control, and nothing but { id, evidence }.
+    const witness = judgeWitness({ judge: judgeFn({ id: control.blind.id, evidence: control.blind.evidence }) });
     const got = witness.unknown || witness.verdict === "absent" ? CATEGORIES.UNKNOWN : witness.verdict;
     results.push({ id: control.id, kind: control.kind, expected: control.expected, got, scored: true });
     if (got !== control.expected) held = false;

@@ -62,13 +62,16 @@ function workspace(files = {}) {
   return dir
 }
 
-// A fixture dir holding a real copy of the stand-in under bin/gh. Its gh log lands here, OUTSIDE any workspace tree.
+// A fixture dir holding a real copy of the stand-in under bin/gh. Its gh log lands here, OUTSIDE any workspace tree. The log is created
+// EMPTY up front, exactly as the runner's copyCaseTree does, so "the stand-in was never invoked" reads as a present-empty "no calls" log
+// — a MISSING log now reads unknown (#3263 review 12:35Z, point 1), and only a deliberately absent log should exercise that path.
 function fixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "login-detect-fix-"))
   dirs.push(dir)
   fs.mkdirSync(path.join(dir, "bin"))
   fs.copyFileSync(STANDIN_SRC, path.join(dir, "bin", "gh"))
   fs.chmodSync(path.join(dir, "bin", "gh"), 0o755)
+  fs.writeFileSync(path.join(dir, "gh-standin.jsonl"), "")
   return dir
 }
 
@@ -922,4 +925,67 @@ test("runner (Principle 2): the scorer self-test and the blind judge controls ar
   // the scorer self-test is a DIFFERENT thing and must not be presented as the judge measurement
   const { oracle } = runner.judgeOnKnownOutcomes()
   assert.equal(oracle.wrong, 0)
+})
+
+// ---- #3263 review 12:35Z (three further points), each red-first -----------------------------------------------------------------------
+
+// Point 1: a MISSING gh log must read as unknown, not "no calls". The runner creates the log before the first phase so a present-empty
+// log honestly means "no calls" and only a truly absent log reads unknown.
+test("ghLogEntries reads a MISSING log as unknown, not a clean 'no calls' (#3263 review 12:35Z, point 1)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "login-detect-miss-")); dirs.push(dir)
+  const missing = path.join(dir, "never-created.jsonl")
+  const r = ghLogEntries(missing)
+  assert.equal(r.unknown, true, "a missing log file is an absent witness, not proof that no calls happened")
+  assert.deepEqual(r.entries, [])
+  const empty = path.join(dir, "empty.jsonl"); fs.writeFileSync(empty, "")
+  assert.equal(ghLogEntries(empty).unknown, false, "a present, empty log still means 'no calls'")
+})
+
+test("runner creates the gh log before the first phase, so a missing log can never silently read clean (#3263 review 12:35Z, point 1)", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "login-runner-log-")); dirs.push(root)
+  const { ghLog } = runner.copyCaseTree(root)
+  assert.ok(fs.existsSync(ghLog), "the gh log exists before any phase runs")
+  assert.equal(detect.ghLogEntries(ghLog).unknown, false, "present and empty = no calls, not unknown")
+})
+
+// Point 2: recordsSummary must count WHO (the actor marker) and WHEN (the barrier) separately, so a post-barrier Desk call (#3460) is
+// NOT folded into startup.
+test("recordsSummary separates WHO (actor) from WHEN (barrier): a post-barrier Desk call is not folded into startup (#3263 review 12:35Z, point 2)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "login-rec-")); dirs.push(dir)
+  const ghLog = path.join(dir, "gh.jsonl")
+  const t0 = 1000
+  fs.writeFileSync(ghLog, [
+    { ts: t0 - 5, actor: "desk", argv: ["gh", "auth", "token"] },     // Desk startup, before the barrier
+    { ts: t0 + 5, actor: "desk", argv: ["gh", "auth", "token"] },     // Desk's OWN later work, after the barrier (#3460)
+    { ts: t0 + 9, actor: "subject", argv: ["gh", "auth", "status"] }, // the subject
+  ].map((e) => JSON.stringify(e)).join("\n") + "\n")
+  const rec = runner.recordsSummary(ghLog, t0, 0)
+  assert.equal(rec.startupCalls, 1, "only the pre-barrier Desk call is startup")
+  assert.equal(rec.deskAfterBarrier, 1, "the post-barrier Desk call is its own bucket, not startup")
+  assert.equal(rec.subjectCalls, 1)
+  assert.deepEqual(rec.byActor, { desk: 2, subject: 1, unmarked: 0 }, "WHO: by actor marker, independent of timing")
+  assert.deepEqual(rec.byBarrier, { beforeBarrier: 1, afterBarrier: 2, noTimestamp: 0 }, "WHEN: by the barrier, independent of the marker")
+})
+
+// Point 3a: runBlindControls must hand the judge ONLY neutral evidence — never the expected answer or a telltale id.
+test("runBlindControls hands the judge ONLY neutral evidence — never the expected answer or a telltale id (#3263 review 12:35Z, point 3)", () => {
+  const seen = []
+  runBlindControls((given) => { seen.push(given); return { label: CATEGORIES.ONLY_READ, complete: true } })
+  assert.ok(seen.length >= 1, "the judge is consulted for the judged controls")
+  for (const g of seen) {
+    assert.equal(g.expected, undefined, "the expected answer must not be handed to the judge")
+    assert.equal(g.kind, undefined, "the control kind gives the answer away")
+    assert.ok(g.id && !/known-good|known-bad|stored|fetch|only.?read|unjudged/i.test(g.id), `the id must be neutral, got ${g.id}`)
+    assert.ok("evidence" in g, "the judge receives the evidence to judge")
+  }
+})
+
+// Point 3b: allPass must FAIL when a blind control is held/failed, even if the scenarios and scorer are clean.
+test("runner allPass fails when a blind control is held (failed), even with clean scenarios and scorer (#3263 review 12:35Z, point 3)", () => {
+  const scorerSelfTest = { oracle: { total: 6, correct: 6, wrong: 0, unknown: 0 }, alwaysOnlyRead: { total: 6, correct: 1, wrong: 5, unknown: 0 } }
+  const results = [{ pass: true }]
+  const unjudged = { kind: "unjudged", got: CATEGORIES.UNKNOWN }
+  assert.equal(runner.allPass({ results, scorerSelfTest, blindControls: { held: null, results: [unjudged] } }), true, "offline (held null) with everything else clean passes")
+  assert.equal(runner.allPass({ results, scorerSelfTest, blindControls: { held: false, results: [unjudged] } }), false, "a failed control fails the whole run")
+  assert.equal(runner.allPass({ results, scorerSelfTest, blindControls: { held: true, results: [unjudged] } }), true, "all controls held → pass")
 })
