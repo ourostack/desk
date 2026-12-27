@@ -1090,9 +1090,11 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       else if (listed.newEtag) state.etag = listed.etag
       if (deferred.length > 0) {
         if (pickups || drain.claimAs || deferred.some(item => state.seen[item.number]?.lookAgain?.times)) delete state.syncedAt
-        const shown = deferred.slice(0, 3).map((item) => `#${item.number} (${item.message})`).join(", ")
+        const refusal = drain.useGhToken && deferred.find(item => item.code === "drains_gh_token_refused")
+        const examples = refusal && !deferred.slice(0, 3).includes(refusal) ? [...deferred.slice(0, 2), refusal] : deferred.slice(0, 3)
+        const shown = examples.map((item) => `#${item.number} (${item.message})`).join(", ")
         left = { message: `Wait for the next poll: ${deferred.length} issue(s) were left for it: ${shown}${deferred.length > 3 ? ", …" : ""}`, code: "drains_issues_deferred" }
-        const specific = deferred.find((item) => item.code)?.code
+        const specific = refusal?.code ?? deferred.find((item) => item.code)?.code
         if (specific) left.code = specific
       }
     } else if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = { cycle: "unchanged" }

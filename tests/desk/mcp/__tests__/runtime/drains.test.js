@@ -1044,6 +1044,38 @@ for (const useGhToken of [false, true]) test(`a comment failure preserves that m
   assert.deepEqual(out.errors, [])
 })
 
+for (const order of ["incomplete first", "refusal first", "refusal after three incomplete reads", "incomplete only"]) test(`GH_TOKEN: ${order} keeps refused wakes back without holding verified siblings unnecessarily`, async () => {
+  const many = order === "refusal after three incomplete reads"
+  const w = await world((many ? [1, 2, 3, 5, 6] : [1, 2, 3]).map(n => issue(n, T(0))), { drain: { ...DRAIN, useGhToken: true } })
+  await w.poll()
+  w.issues.push(issue(4, T(1)))
+  const queued = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW, ackCommand: ["node", "drains.js"] })
+  assert.deepEqual(queued.wakes[0].events.map(event => event.number), [4])
+
+  const numbers = many ? [1, 5, 6, 2, 3, 4] : order === "refusal first" ? [2, 1, 3, 4] : [1, 2, 3, 4]
+  w.issues = numbers.map(n => n === 4 ? issue(4, T(1)) : { ...issue(n, T(5)), comments: 1 })
+  const reads = []
+  w.comments = async (_repo, n) => {
+    reads.push(n)
+    if (n === 1 || n === 5 || n === 6) return []
+    if (n === 2 && order !== "incomplete only") throw Object.assign(new Error("GitHub refused the token"), { code: "drains_gh_token_refused" })
+    return [{ id: n, body: "me too", created_at: T(5), updated_at: T(5), user: { login: "someone" } }]
+  }
+  const out = await w.poll(NOW + 1000)
+  assert.deepEqual(reads, numbers.filter(n => n !== 4))
+  if (order === "incomplete only") {
+    assert.deepEqual(out.wakes[0].events.map(event => event.number).sort(), [2, 3, 4])
+  } else {
+    assert.deepEqual(out.wakes, [])
+    assert.deepEqual(w.state().pending.map(event => event.number).sort(), [3, 4])
+    assert.match(out.errors[0].error, /GitHub refused the token/u)
+    w.comments = async (_repo, n) => [{ id: n, body: "me too", created_at: T(5), updated_at: T(5), user: { login: "someone" } }]
+    const retry = await w.poll(NOW + 2000)
+    assert.deepEqual(retry.wakes[0].events.map(event => event.number).sort(), numbers.toSorted((a, b) => a - b))
+  }
+  assert.equal(out.errors[0].code, order === "incomplete only" ? "drains_comments_incomplete" : "drains_gh_token_refused")
+})
+
 test("keeps recorded events when the wake is refused, then sends them with the next poll's changes in one message", async () => {
   const w = await world([issue(1, "2026-11-13T01:00:00Z")])
   await w.poll()
