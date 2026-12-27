@@ -129,11 +129,44 @@ test("changes grouped with a new suite can share its sources before it lands", (
     { group: 1, change: "#4", paths: ["new.txt"] },
     { group: 1, change: "#5", paths: ["evals/new.json"] },
   ]);
+  const later = queue(`Ready for evals: #5@${contract} then #4@${product}`);
+  assert.equal(later.status, 0, later.stderr);
+  assert.deepEqual(JSON.parse(later.stdout).bySuite.new, [
+    { group: 1, change: "#5", paths: ["evals/new.json"] },
+    { group: 2, change: "#4", paths: ["new.txt"] },
+  ]);
 
   const merge = (a, b) => git("commit-tree", `${a}^{tree}`, "-p", a, "-p", b, "-m", "merge");
   const ambiguous = queue(`Ready for evals: #5@${merge(product, contract)}`, "--base", merge(contract, product));
   assert.notEqual(ambiguous.status, 0);
   assert.match(ambiguous.stderr, /multiple merge bases/u);
+});
+
+test("a local origin/main cannot shadow the default or silently select an ambiguous explicit base", (t) => {
+  const { git, write, commit, queue, base } = fixture(t);
+  write("source.txt", "candidate\n");
+  const head = commit();
+  git("branch", "origin/main", head);
+  git("config", "core.warnAmbiguousRefs", "false");
+  const body = `Ready for evals: #1@${head}`;
+  const result = queue(body);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).base, base);
+  const ambiguous = queue(body, "--base", "origin/main");
+  assert.notEqual(ambiguous.status, 0);
+  assert.equal(ambiguous.stdout, "");
+  assert.match(ambiguous.stderr, /ambiguous.*origin\/main/iu);
+  const named = queue(body, "--base", "refs/remotes/origin/main");
+  assert.equal(named.status, 0, named.stderr);
+  assert.equal(JSON.parse(named.stdout).base, base);
+});
+
+test("an impossible edit date cannot identify an empty handoff", (t) => {
+  const { read } = fixture(t);
+  const result = read(JSON.stringify({ ...comment, body: "Ready for evals: none", updated_at: "2026-02-30T10:00:00Z" }));
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /comment.*UTC/iu);
 });
 
 test("a changed base contributes new owners, not unrelated main edits; annotations alone do not change a contract", (t) => {

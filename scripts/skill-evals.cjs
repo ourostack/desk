@@ -50,16 +50,16 @@ function contractFingerprint(suite) {
   return crypto.createHash("sha256").update(JSON.stringify(contract)).digest("hex");
 }
 
-function utcTimestamp(value, field) {
+function utcTimestamp(value, label) {
   const match = hasText(value) && value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/u);
-  if (!match) fail(`result receipt run.${field} must be a valid UTC ISO timestamp`);
+  if (!match) fail(`${label} must be a valid UTC ISO timestamp`);
   const [, year, month, day, hour, minute, second, fraction = "0"] = match;
   const parts = [year, month, day, hour, minute, second, fraction.padEnd(3, "0")].map(Number);
   const date = new Date(0);
   date.setUTCFullYear(parts[0], parts[1] - 1, parts[2]);
   date.setUTCHours(parts[3], parts[4], parts[5], parts[6]);
   if ([date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()].some((part, index) => part !== parts[index])) {
-    fail(`result receipt run.${field} must be a valid UTC ISO timestamp`);
+    fail(`${label} must be a valid UTC ISO timestamp`);
   }
   return date.getTime();
 }
@@ -110,14 +110,16 @@ function readJson(file) {
 const queueUsage = `gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue [--base <ref>]
 The comment starts with "Ready for evals: #12@<commit> then #34@<commit> + #56@<commit>" or "Ready for evals: none".
 Use at least 7 hex digits per commit. + groups changes. Order comes only from the comment.
-Reads local Git objects against origin/main by default. No checkout, model run or receipt.`;
+Reads local Git objects against refs/remotes/origin/main by default. No checkout, model run or receipt.`;
 
 function queueGit(args, input) {
-  const result = require("node:child_process").spawnSync("git", args, {
+  const result = require("node:child_process").spawnSync("git", ["-c", "core.warnAmbiguousRefs=true", ...args], {
     input, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
   });
   if (result.status !== 0) fail(`Queue unavailable: git ${args.join(" ")} failed. Check that the base, commits and their history are available locally.`);
+  // rev-parse can warn about an ambiguous ref and still exit successfully with one of the possible commits.
+  if (args[0] === "rev-parse" && result.stderr.length) fail(`Queue unavailable: ambiguous or unverified revision ${args.at(-1)}. Use a full ref name or commit id.`);
   return result.stdout;
 }
 
@@ -156,9 +158,10 @@ function queueReport(input, baseRef) {
     fail(`Queue unavailable: expected one GitHub comment as JSON. Fix: ${queueUsage}`);
   }
   const commentUrl = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+#issuecomment-\d+$/u;
-  if (!hasText(comment?.html_url) || !commentUrl.test(comment.html_url) || !hasText(comment.updated_at) || !Number.isFinite(Date.parse(comment.updated_at)) || !hasText(comment.body)) {
+  if (!hasText(comment?.html_url) || !commentUrl.test(comment.html_url) || !hasText(comment.body)) {
     fail(`Queue unavailable: need the comment URL, edit time and body. Fix: ${queueUsage}`);
   }
+  utcTimestamp(comment.updated_at, "Queue unavailable: comment updated_at");
   const source = { html_url: comment.html_url, updated_at: comment.updated_at };
   const lines = comment.body.trim().split(/\r?\n/u);
   const prefix = "Ready for evals:";
@@ -167,7 +170,7 @@ function queueReport(input, baseRef) {
   }
 
   const resolve = ref => queueGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).toString().trim();
-  const base = resolve(baseRef);
+  const base = baseRef === undefined ? queueGit(["show-ref", "--verify", "--hash", "refs/remotes/origin/main"]).toString().trim() : resolve(baseRef);
   const order = lines[0].slice(prefix.length).trim();
   const changes = new Set();
   const heads = new Set();
@@ -192,9 +195,10 @@ function queueReport(input, baseRef) {
     return maps.get(commit);
   }
   const bySuite = Object.create(null);
+  const owners = [suitesAt(base)];
   for (const [index, group] of declaredOrder.entries()) {
-    // Main or a peer in the same group may have added a suite since this change branched.
-    const owners = [suitesAt(base), ...group.map(({ head }) => suitesAt(head))];
+    // Earlier groups may introduce suites that measure this group. Don't project later declarations backwards.
+    owners.push(...group.map(({ head }) => suitesAt(head)));
     const ids = owners.flatMap(suites => [...suites.keys()]);
     for (const { change, head, mergeBase } of group) {
       const paths = queueGit(["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", mergeBase, head, "--"]).toString().split("\0");
@@ -703,7 +707,7 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
     if (!hasText(receipt.run[field])) fail(`result receipt run.${field} must be a non-empty string`);
   }
   if (receipt.run.reasoningEffort !== undefined) validateReasoningEffort(receipt.run.reasoningEffort, "result receipt run.reasoningEffort");
-  const timestamps = ["startedAt", "completedAt"].map((field) => utcTimestamp(receipt.run[field], field));
+  const timestamps = ["startedAt", "completedAt"].map((field) => utcTimestamp(receipt.run[field], `result receipt run.${field}`));
   if (timestamps[1] < timestamps[0]) fail("result receipt run.completedAt must be at or after run.startedAt");
   // `run` writes these; a hand-made receipt may omit them, but one that names a judge must say honestly whether it was independent.
   if (receipt.run.judge !== undefined) {
@@ -828,7 +832,7 @@ async function main(args) {
   if (command === "queue") {
     if (first === "--help" && args.length === 2) return console.log(queueUsage);
     if (process.stdin.isTTY || (args.length !== 1 && !(args.length === 3 && first === "--base" && hasText(second)))) fail(queueUsage);
-    console.log(JSON.stringify(queueReport(await readStdin(), second ?? "origin/main"), null, 2));
+    console.log(JSON.stringify(queueReport(await readStdin(), second), null, 2));
     return;
   }
   if (command === "revision") {
