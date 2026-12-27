@@ -422,6 +422,9 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
   let redirect = null;
   let quote = null;
 
+  // In <&3<file the 3 belongs to the copy, not to the following redirect.
+  const isIoNumber = () => redirect === null && !tokenQuoted && !tokenDynamic && /^\d+$/u.test(token);
+
   const pushToken = (ioNumber = false) => {
     if (!inToken) return;
     const word = { value: token, dynamic: tokenDynamic };
@@ -569,7 +572,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
     if (bashArgv && (ch === "<" || ch === ">" || ch === "&")) {
       const op = /^(?:<<<|<(?![<(])[>&]?|>(?!\()[>&|]?|&>>?)/u.exec(input.slice(i));
       if (op) {
-        const ioNumber = ch !== "&" && !tokenQuoted && /^\d+$/u.test(token);
+        const ioNumber = ch !== "&" && isIoNumber();
         const fd = ioNumber ? Number(token) : ch === "<" ? 0 : 1;
         pushToken(ioNumber);
         redirect = { fd, copy: op[0] === "<&" || op[0] === ">&" };
@@ -635,7 +638,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
       const redir = readHeredocRedirection(input, i);
       if (redir) {
         // Consume every body in order, but only the last redirection of fd 0 supplies the shell's script.
-        const ioNumber = !tokenQuoted && !tokenDynamic && /^\d+$/u.test(token);
+        const ioNumber = isIoNumber();
         const fd = ioNumber ? Number(token) : 0;
         pushToken(ioNumber);
         const hd = {

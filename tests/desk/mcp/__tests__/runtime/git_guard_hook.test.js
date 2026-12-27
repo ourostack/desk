@@ -1151,6 +1151,8 @@ test("Claude Bash inspects the effective script on stdin, not quoted data on ano
     "bash 0<<'UNUSED' <<'SCRIPT'\nrmdir $R/TMP\nUNUSED\necho ok\nSCRIPT",
     "bash <<'UNUSED' </fixture/input\nrm $R/TMP\nUNUSED",
     "bash 3<<'DATA' 3</fixture/input <&3\nrm $R/TMP\nDATA",
+    "bash 3<<'DATA' <&3</fixture/input\ndeclare -A example\nDATA",
+    "bash 3<<'DATA' <&3<<'SCRIPT'\ndeclare -A example\nDATA\necho ok\nSCRIPT",
   ]) assert.deepEqual(inspect(command), {}, command)
 
   const script = "bash -eu 0<<'SCRIPT' 3<<'DATA'\nrmdir $R/TMP\nSCRIPT\ndeclare -A seen\nDATA"
@@ -1160,6 +1162,8 @@ test("Claude Bash inspects the effective script on stdin, not quoted data on ano
   assert.deepEqual(inspect(script), {})
   const copied = "bash 3<<'SCRIPT' <&3 3<&-\ndeclare -A seen\nSCRIPT"
   assert.match(bashFirstNote(inspect(copied), copied), /associative array/u)
+  const replaced = "bash 3<<'DATA' <&3<<'SCRIPT'\necho ok\nDATA\ndeclare -A seen\nSCRIPT"
+  assert.match(bashFirstNote(inspect(replaced), replaced), /associative array/u)
 })
 
 test("Claude Bash first-try advice includes pending watcher and browser warnings without claiming they ran", () => {
