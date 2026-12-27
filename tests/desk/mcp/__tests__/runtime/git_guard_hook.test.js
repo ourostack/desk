@@ -1976,6 +1976,10 @@ test("merging the base into a PR whose merge queue rebases shows the fresh-branc
     "git fetch origin && git merge --no-edit -X ours origin/main 2>&1 | tail -3",
     "git merge refs/remotes/origin/main -m 'take main in' > out.txt",
     "git merge main",
+    "git fetch origin main && git merge FETCH_HEAD",
+    "git checkout README.md && git merge origin/main",
+    "git checkout -- README.md && git merge origin/main",
+    "git merge origin/main || (git merge --abort; git merge -X theirs origin/main)",
     "git pull origin main",
     "git pull --rebase=false origin main",
     "git pull --no-rebase origin main 2>/dev/null",
@@ -1983,16 +1987,23 @@ test("merging the base into a PR whose merge queue rebases shows the fresh-branc
     for (const call of [claudeCall, copilotCall]) {
       const { out, calls } = run(command, call)
       const note = noteOf(out, command)
-      assert.match(note, /^Bring main in on a fresh branch instead/u)
+      assert.match(note, /^Fix conflicts with main on a fresh branch, not in this merge\./u)
       assert.match(note, /acme\/app#7 rebases/u)
-      assert.match(note, /git switch -c fix-1-2 origin\/main\ngit merge --squash fix-1\n/u)
+      assert.match(note, /git switch --no-track -c fix-1-2 origin\/main\ngit merge --squash fix-1\n/u)
       assert.equal(calls.length, 1, `one GitHub request: ${command}`)
       assert.equal(askedBranch(calls[0]), "fix-1")
     }
   }
 
   // The branch the command moves to first is the one that gets the merge.
-  for (const command of ["git switch fix-9 && git merge origin/main", "git checkout fix-9; git pull origin main"]) {
+  okGit(dir, ["branch", "fix-9"])
+  okGit(dir, ["switch", "-q", "fix-9"])
+  okGit(dir, ["switch", "-q", "fix-1"])
+  for (const command of [
+    "git switch fix-9 && git merge origin/main", "git checkout fix-9; git pull origin main", "git checkout - && git merge main",
+    "git checkout --track origin/fix-9 && git merge origin/main", "git checkout -b fix-9 origin/old && git merge origin/main",
+    "git checkout fix-9 && git checkout README.md && git merge origin/main",
+  ]) {
     const { out, calls } = run(command)
     assert.match(noteOf(out, command), /git merge --squash fix-9\n/u)
     assert.equal(askedBranch(calls[0]), "fix-9")
@@ -2007,7 +2018,8 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
   }
   for (const command of [
     "git merge --abort", "git merge --continue", "git merge --squash origin/main", "git merge --ff-only origin/main",
-    "git merge", "git merge a b", 'git merge "$BASE"', "git merge fix-1", "git pull", "git pull --rebase origin main",
+    "git merge", "git merge a b", "git merge FETCH_HEAD", "git fetch origin && git merge FETCH_HEAD",
+    "gh pr checkout 12 && git merge origin/main", 'git checkout "$B" && git merge origin/main', 'git merge "$BASE"', "git merge fix-1", "git pull", "git pull --rebase origin main",
     "git pull -r origin main", "git switch main && git merge origin/main", "git log origin/main", 'cd "$REPO" && git merge origin/main',
   ]) {
     const { out, calls } = ask(command)
@@ -2031,8 +2043,15 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
   // A failed lookup leaves the guard's other notes alone.
   assert.match(noteOf(ask("git merge origin/main && gh run watch 1", "<html>").out), /--interval 120/u)
 
+  // A force push is looked up first, and the merge isn't then looked up as well.
+  const both = ask("git merge origin/main && git push --force origin main")
+  assert.ok(noteOf(both.out).startsWith(FORCE_PUSH_FIRST_SENTENCE))
+  assert.equal(both.calls.length, 0)
+
   okGit(dir, ["config", "pull.rebase", "true"])
   assert.deepEqual(ask("git pull origin main").out, {}, "pull.rebase makes a pull a rebase")
+  okGit(dir, ["config", "branch.fix-1.rebase", "false"])
+  assert.match(noteOf(ask("git pull origin main").out), /acme\/app#7/u, "the branch's own setting wins")
   okGit(dir, ["remote", "set-url", "origin", "https://git.example.invalid/acme/app.git"])
   assert.deepEqual(ask("git merge origin/main").calls, [], "not on GitHub")
 })
@@ -2069,6 +2088,7 @@ test("the commands in the base-merge note carry the conflict fix through a queue
   const commands = note.split("\n").filter((line) => /^git (?:switch|merge --squash)/u.test(line))
   assert.equal(commands.length, 2)
   for (const command of commands) okGit(dir, command.split(" ").slice(1))
+  assert.equal(runGit(dir, ["config", "--get", "branch.fix-1-2.merge"]).status, 1, "a plain push can't aim at main")
   okGit(dir, ["commit", "-qm", "fix, with main"])
   okGit(dir, ["rebase", "origin/main"])
   assert.equal(okGit(dir, ["show", "HEAD:README.md"]), "both")

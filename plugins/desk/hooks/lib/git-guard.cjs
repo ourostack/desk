@@ -2966,17 +2966,19 @@ function splitArgs(subArgs) {
 }
 
 /** The remote and branch a `git merge` or `git pull` merges in, or null when it isn't one remote branch that can be read. */
-function mergedRemoteBranch(inv, ctx) {
+function mergedRemoteBranch(inv, { branch, fetched }, ctx) {
   const { opts, words } = splitArgs(inv.subArgs);
   if (inv.cwdUnknown || opts.some((opt) => NO_MERGE_COMMIT_OPTS.has(opt)) || words.some((word) => word.dynamic)) return null;
   if (inv.subcommand === "pull") {
     const rebase = opts.findLast((opt) => /^(?:-r|--rebase(?:=.*)?|--no-rebase)$/u.test(opt));
     const rebases = rebase
       ? !/^--(?:no-rebase|rebase=false)$/u.test(rebase)
-      : !/^(?:false)?$/u.test(gitText(inv, ["config", "--get", "pull.rebase"], ctx) ?? "");
+      : !/^(?:false)?$/u.test(gitText(inv, ["config", "--get", `branch.${branch}.rebase`], ctx) ??
+        gitText(inv, ["config", "--get", "pull.rebase"], ctx) ?? "");
     return words.length === 2 && !rebases ? { remote: words[0].value, branch: normalizeBranchRef(words[1].value) } : null;
   }
   if (words.length !== 1) return null;
+  if (words[0].value === "FETCH_HEAD") return fetched ?? null;
   const name = words[0].value.replace(/^refs\/(?:remotes|heads)\//u, "");
   const slash = name.indexOf("/");
   if (slash > 0 && gitText(inv, ["config", "--get", `remote.${name.slice(0, slash)}.url`], ctx)) {
@@ -2986,22 +2988,51 @@ function mergedRemoteBranch(inv, ctx) {
   return { remote: gitText(inv, ["config", "--get", `branch.${name}.remote`], ctx) ?? "origin", branch: name };
 }
 
-/** The branch a `git switch` or `git checkout` moves to, or null when it doesn't name one. */
-function switchedBranch({ subcommand, subArgs }) {
-  if (subcommand !== "switch" && subcommand !== "checkout") return null;
-  const { words } = splitArgs(subArgs);
-  return words.length > 0 && !words[0].dynamic && !subArgs.some(({ value }) => value === "--") ? words[0].value : null;
+/**
+ * The branch a `git switch` or `git checkout` moves to: null when it can't be read, undefined when the branch stays the same,
+ * as it does for another git command or a checkout of files.
+ */
+function movedToBranch(inv, ctx) {
+  if (inv.subcommand !== "switch" && inv.subcommand !== "checkout") return undefined;
+  const { opts, words } = splitArgs(inv.subArgs);
+  if (words.length === 0 || inv.subArgs.some(({ value }) => value === "--")) return undefined;
+  if (words[0].dynamic) return null;
+  const name = words[0].value;
+  if (opts.some((opt) => /^(?:-[bBcC]|--create|--force-create|--orphan)$/u.test(opt))) return name;
+  if (name === "-") return gitText(inv, ["rev-parse", "--abbrev-ref", "@{-1}"], ctx);
+  if (opts.some((opt) => opt === "-t" || opt === "--track")) return name.slice(name.indexOf("/") + 1);
+  if (inv.subcommand === "checkout" && !gitText(inv, ["rev-parse", "--verify", "-q", `refs/heads/${name}`], ctx) &&
+      gitText(inv, ["ls-files", "--", name], ctx)) return undefined;
+  return name;
+}
+
+/** The first merge in a command that takes a remote branch into another branch, with both names, or null. */
+function findBaseMerge(command, invocations, ctx) {
+  // `gh pr checkout` moves to a branch this can't name.
+  if (/\bgh\s+pr\s+(?:checkout|co)\b/u.test(command)) return null;
+  const places = new Map();
+  for (const inv of invocations) {
+    const place = places.get(inv.cwd) ?? {};
+    places.set(inv.cwd, place);
+    const moved = movedToBranch(inv, ctx);
+    if (moved !== undefined) place.branch = moved;
+    if (inv.subcommand === "fetch") {
+      const { words } = splitArgs(inv.subArgs);
+      place.fetched = words.length === 2 ? { remote: words[0].value, branch: normalizeBranchRef(words[1].value) } : null;
+    }
+    if (inv.subcommand !== "merge" && inv.subcommand !== "pull") continue;
+    if (place.branch === undefined) place.branch = gitText(inv, ["symbolic-ref", "-q", "--short", "HEAD"], ctx);
+    const merged = place.branch && mergedRemoteBranch(inv, place, ctx);
+    if (merged && merged.branch !== place.branch) return { inv, merged, branch: place.branch };
+  }
+  return null;
 }
 
 /**
  * The note for merging a PR's base branch into it when the PR's merge queue rebases, or null. Asks GitHub once, and says
  * nothing when it can't tell, because merging the base is right everywhere else.
  */
-function baseMergeNote(inv, onBranch, ctx) {
-  if (inv.subcommand !== "merge" && inv.subcommand !== "pull") return null;
-  const merged = mergedRemoteBranch(inv, ctx);
-  const branch = merged && (onBranch ?? gitText(inv, ["symbolic-ref", "-q", "--short", "HEAD"], ctx));
-  if (!branch || branch === merged.branch) return null;
+function baseMergeNote({ inv, merged, branch }, ctx) {
   const repo = parseGitHubRemote(gitText(inv, ["remote", "get-url", merged.remote], ctx));
   if (!repo) return null;
   const head = resolveHeadPushBranch(inv, branch, ctx);
@@ -3030,12 +3061,12 @@ function baseMergeNote(inv, onBranch, ctx) {
     if (!pr) continue;
     const base = shellWord(`${merged.remote}/${merged.branch}`);
     return [
-      `Bring ${merged.branch} in on a fresh branch instead of merging it here. The merge queue for ${nameWithOwner}#${pr.number} rebases: it drops merge commits and the conflict fixes in them, so it can call the PR unmergeable while GitHub says it's fine.`,
-      `git merge --abort   # only if the merge stopped on a conflict\n` +
+      `Fix conflicts with ${merged.branch} on a fresh branch, not in this merge. The merge queue for ${nameWithOwner}#${pr.number} rebases: it drops merge commits and the conflict fixes in them, so it can call the PR unmergeable while GitHub says it's fine. A merge with no conflicts can usually stay. If this one conflicts:`,
+      `git merge --abort   # skip this if you already committed the merge\n` +
         `git fetch ${shellWord(merged.remote)}\n` +
-        `git switch -c ${shellWord(`${branch}-2`)} ${base}\n` +
+        `git switch --no-track -c ${shellWord(`${branch}-2`)} ${base}\n` +
         `git merge --squash ${shellWord(branch)}`,
-      `Fix any conflicts, commit, push, open a new PR that says it replaces #${pr.number}, and close #${pr.number}.`,
+      `Fix the conflicts, commit, push, open a new PR that says it replaces #${pr.number}, and close #${pr.number}.`,
     ].join("\n");
   }
   return null;
@@ -3643,18 +3674,22 @@ function decide(payload, options = {}) {
 
     const invocations = extractGitInvocations(command, { isPowerShell, initialCwd, homeDir });
     if (phase === "pre") {
-      const switched = new Map();
+      let forcePushLooked = false;
       for (const inv of invocations) {
-        switched.set(inv.cwd, switchedBranch(inv) ?? switched.get(inv.cwd));
-        const mergeNote = baseMergeNote(inv, switched.get(inv.cwd), ctx);
-        if (mergeNote) notes.push(mergeNote);
         const pushNote = inv.subcommand === "push" ? forcePushNote(inv, ctx) : null;
-        if (pushNote) notes.push(pushNote);
+        if (pushNote) {
+          notes.push(pushNote);
+          forcePushLooked = true;
+        }
         if (inv.subcommand === "add" && !inv.precededByOtherCommand) {
           const warning = inspectPreAdd(inv, parseAddArgs(inv.subArgs), ctx);
           if (warning) notes.push(warning);
         }
       }
+      // Last, once, and only when the force-push lookups didn't use the hook's 10 seconds, so a slow GitHub can't lose the notes above.
+      const baseMerge = forcePushLooked ? null : findBaseMerge(command, invocations, ctx);
+      const mergeNote = baseMerge && baseMergeNote(baseMerge, ctx);
+      if (mergeNote) notes.push(mergeNote);
       return answer();
     }
 

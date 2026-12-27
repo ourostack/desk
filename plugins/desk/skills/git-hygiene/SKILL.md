@@ -37,7 +37,7 @@ Look up how the merge queue merges before you resolve a conflict:
 gh api graphql -f query='{repository(owner:"OWNER",name:"REPO"){mergeQueue(branch:"main"){configuration{mergeMethod}}}}'
 ```
 
-- **`REBASE`:** the queue replays your commits one by one and drops merge commits, with the conflict fixes in them. Start a fresh branch from `origin/main`, run `git merge --squash <your branch>`, commit, and open a pull request that replaces the old one.
+- **`REBASE`:** the queue replays your commits one by one and drops merge commits, with the conflict fixes in them. For a conflict, run `git switch --no-track -c <new branch> origin/main` and `git merge --squash <your branch>`, fix it there, commit, and open a pull request that replaces the old one. A merge with no conflicts can usually stay.
 - **`SQUASH`, `MERGE` or no queue (`null`):** merge the base branch and push normally.
 
 Desk shows this beside `git merge` and `git pull` when the queue rebases.
