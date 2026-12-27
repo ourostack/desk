@@ -175,6 +175,40 @@ test("a receipt for a second identical hunk never consumes the first, conflictin
   assert.equal(subjectsOnOrigin(origin).filter(s => s === "second location").length, 1)
 })
 
+test("a peer publishing between the list and count leaves only the remaining save pending (#3684)", async () => {
+  const { desk } = await mkShared()
+  logBacklog(desk, 2)
+  const last = git(desk, ["rev-parse", "HEAD"]).trim()
+  let published = false
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (!published && args.includes("--cherry-pick")) {
+      git(desk, ["push", "-q", "origin", "HEAD^:refs/heads/main"])
+      published = true
+    }
+    return result
+  }
+  assert.deepEqual(undeliveredCommits({ root: desk, spawnGit }), [last])
+})
+
+test("two pending saves against a persistent count of one stay local with an unknown count (#3684)", async () => {
+  const { desk, origin } = await mkShared()
+  logBacklog(desk, 2)
+  const before = bare(origin, ["rev-parse", "main"])
+  let counts = 0
+  const spawnGit = intercept(args => args.includes("rev-list") && args.includes("--count"), () => {
+    counts++
+    return { status: 0, stdout: "1\n", stderr: "" }
+  })
+  const reports = []
+  const result = await runPushWorker({ root: desk, spawnGit, clock: instantClock, fileProblem: report => reports.push(report) })
+  assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(bare(origin, ["rev-parse", "main"]), before)
+  assert.equal(counts, 2)
+  assert.equal(readSyncStatus({ root: desk, env: process.env }).unpushed, null)
+  assert.match(reports[0].reason, /pending commit list.*local count/u)
+})
+
 test("an entire missing pending row cannot authorize checkout or publication (#3551)", async () => {
   const { origin, desk } = await mkDiverged()
   const local = git(desk, ["rev-parse", "HEAD"])

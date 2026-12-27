@@ -1470,7 +1470,7 @@ for (const [fault, detail] of [
     if (queued && args.includes("rev-list")) {
       if (fault === "missing row" && args.includes("--cherry-pick")) return { status: 0, stdout: "", stderr: "" }
       if (fault === "inconsistent total" && args.includes("--count") && !args.includes("--cherry-mark")) return { status: 0, stdout: "2\n", stderr: "" }
-      if (fault === "invalid count" && args.includes("--count")) return { status: 0, stdout: "private-data\n", stderr: "" }
+      if (fault === "invalid count" && args.includes("--count")) return { status: 0, stdout: "private-data\n", stderr: "warning: unrelated Git setting\n" }
     }
     return spawnSync(cmd, args, opts)
   })
@@ -1488,7 +1488,7 @@ for (const [fault, detail] of [
   assert.match(status.error, detail)
   assert.equal(reports[0].fixAttempt.includes("rechecked"), fault !== "invalid count")
   assert.doesNotMatch(reports[0].fixAttempt, /timeout/u)
-  assert.doesNotMatch(status.error, /private-data|no stderr|refs\/|[0-9a-f]{40}/u)
+  assert.doesNotMatch(status.error, /private-data|unrelated Git setting|no stderr|refs\/|[0-9a-f]{40}/u)
 })
 
 test("a brief detach while checking for more work delivers the queued commit without filing a problem (#3419)", async () => {

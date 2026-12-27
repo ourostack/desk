@@ -213,16 +213,18 @@ function repeatedPatches(git, omitted, cache) {
     const diff = git(["-c", "core.fsmonitor=false", "diff-tree", "--stdin", "--root", "--always", "--no-ext-diff", "--no-textconv",
       "--no-color", "--no-relative", "--no-renames", "--full-index", "-p"], batch.map(id => `${id}\n${REPLAY_END}`).join(""), original)
     const records = diff.stdout.split(/^\/END\n/mu)
-    if (diff.status !== 0 || diff.error || diff.signal || diff.stderr || diff.stdout.includes("\uFFFD") ||
-        records.pop() !== "" || records.length !== batch.length || records.some((row, i) => !row.startsWith(`${batch[i]}\n`))) {
-      return pendingFailure(diff, "incomplete or invalid commit diffs", "git diff-tree")
+    const invalidDiff = diff.stdout.includes("\uFFFD") || records.pop() !== "" || records.length !== batch.length ||
+      records.some((row, i) => !row.startsWith(`${batch[i]}\n`))
+    if (diff.status !== 0 || diff.error || diff.signal || diff.stderr || invalidDiff) {
+      return pendingFailure(diff, invalidDiff ? "incomplete or invalid commit diffs" : undefined, "git diff-tree")
     }
     // Empty commits have no patch ID. Every other requested ID must appear once, even on a zero-exit short read.
     const expected = records.filter((row, i) => row !== `${batch[i]}\n`)
     const ids = git(["patch-id", "--stable"], records.join(""))
     const rows = ids.stdout.split(/\r?\n/u)
-    if (ids.status !== 0 || ids.error || ids.signal || ids.stderr || rows.pop() !== "" || rows.length !== expected.length) {
-      return pendingFailure(ids, "missing or unexpected patch IDs", "git patch-id")
+    const invalidRows = rows.pop() !== "" || rows.length !== expected.length
+    if (ids.status !== 0 || ids.error || ids.signal || ids.stderr || invalidRows) {
+      return pendingFailure(ids, invalidRows ? "missing or unexpected patch IDs" : undefined, "git patch-id")
     }
     for (const [i, row] of rows.entries()) {
       const [patch, commit] = row.split(" ")
@@ -270,23 +272,25 @@ export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered =
     const done = new Set(delivered)
     const count = local(["rev-list", "--no-merges", "--count", range])
     if (count.status !== 0 || count.error || count.signal || !/^\d+\r?\n$/u.test(count.stdout)) return pendingFailure(count, "missing or invalid local commit count")
+    const total = Number(count.stdout)
+    if (total < result.commits.length) return inconsistent(count, "pending commit list exceeds the local count")
     // A successful but truncated list can be missing a whole row. Require a separate count of
     // equivalent changes before treating even one omitted save as published.
-    if (Number(count.stdout) > result.commits.length) {
+    if (total > result.commits.length) {
       const marked = local(["rev-list", "--right-only", "--cherry-mark", "--count", "--no-merges", `${ref}...${head}`])
       const totals = /^(\d+)\t(\d+)\r?\n$/u.exec(marked.stdout)
       if (marked.status !== 0 || marked.error || marked.signal || !totals) return pendingFailure(marked, "missing or invalid pending and equivalent commit counts")
-      if (Number(totals[1]) + Number(totals[2]) !== Number(count.stdout)) {
+      if (Number(totals[1]) + Number(totals[2]) !== total) {
         return inconsistent(marked, "pending and equivalent commit counts disagree with the local count")
       }
       if (Number(totals[1]) !== result.commits.length) return inconsistent(marked, "pending commit list and count disagree")
     }
-    if (Number(count.stdout) <= result.commits.length + 1) return { ok: true, commits: result.commits.filter(id => !done.has(id)) }
+    if (total <= result.commits.length + 1) return { ok: true, commits: result.commits.filter(id => !done.has(id)) }
     const all = pendingList(spawnGit, root, [range], { localOnly: true })
     if (!all.ok) return all
     const pending = new Set(result.commits)
     const omitted = all.commits.filter(id => !pending.has(id))
-    if (all.commits.length !== Number(count.stdout)) return inconsistent(count, "local commit list and count disagree")
+    if (all.commits.length !== total) return inconsistent(count, "local commit list and count disagree")
     if (omitted.length + pending.size !== all.commits.length) return inconsistent(count, "pending commits are missing from the local list")
     if (omitted.some(id => !done.has(id))) {
       const { groups, failure } = repeatedPatches(local, omitted, patchIds)

@@ -108,8 +108,8 @@ export function scrubGitFailureDetail({ command = "git", status = null, signal =
   const head = typeof status === "number"
     ? `${command} exited ${status}${qualifiers.length > 0 ? ` (${qualifiers.join(", ")})` : ""}`
     : `${command} failed (${qualifiers.length > 0 ? qualifiers.join(", ") : "status unknown"})`
-  const raw = firstMeaningfulLine(stderr) !== "" ? stderr
-    : status === 0 ? invalidOutput
+  const raw = status === 0 && invalidOutput ? invalidOutput
+    : firstMeaningfulLine(stderr) !== "" ? stderr
       : typeof status !== "number" && qualifiers.length === 0 ? message : ""
   const detail = scrubPublicGitText(raw, { maxLength: GIT_STDERR_MAX })
   if (detail !== "") return `${head}: ${detail}`
