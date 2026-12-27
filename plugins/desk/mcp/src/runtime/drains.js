@@ -811,6 +811,8 @@ async function listIssues(api, drain, state, now, saveSeed, progress, canRead) {
   return { full: false, issues: changed.issues, etag: changed.etag ? { since, tag: changed.etag } : undefined, newEtag: true }
 }
 
+const reviewOnly = event => event.why === REVIEW && !event.carryOn
+
 // A page number alone cannot prove absence: updates move rows towards the front while a poll is away.
 // Keep only issue numbers and completed markers. Check gaps before retiring anything on a resumed listing.
 async function listInventory(api, drain, state, now, progress, canRead) {
@@ -822,9 +824,9 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   if (drain.claimAs) {
     progress.original = state.seen
     for (const key of Object.keys(refresh.done)) {
-      if (refresh.done[key] && (state.seen[key].claim || dueTimes(state, key, now).length)) refresh.done[key] = false
+      if (refresh.done[key] && state.seen[key].claim) refresh.done[key] = false
     }
-    for (const event of state.pending) refresh.done[event.number] = false
+    for (const event of state.pending) if (!reviewOnly(event)) refresh.done[event.number] = false
   }
   const earlier = new Map()
   if (resumed) {
@@ -903,7 +905,13 @@ async function refreshReviews(api, drain, state, listed, progress, recorded, def
     const pending = new Set(state.pending.filter(event => event.lookAgain).map(event => event.number))
     state.reviewChecks = Object.keys(state.seen).filter(key => state.refresh.done[key] && !progress.completed[key] &&
       (pending.has(Number(key)) || dueTimes(state, key, now).length)).map(Number)
-  } else state.reviewChecks = state.reviewChecks.filter(number => !rows.has(number))
+  } else {
+    // Claim drains reverify even undelivered reviews on a delta. Put retries behind
+    // those still waiting for their first check; assignments keep their own checks.
+    const waiting = new Set(state.reviewChecks)
+    if (drain.claimAs) for (const event of state.pending) if (reviewOnly(event)) waiting.add(event.number)
+    state.reviewChecks = [...waiting].filter(number => !rows.has(number))
+  }
   for (const number of state.reviewChecks.slice(0, NEWS_BATCH)) {
     if (!canRead()) break
     const index = rows.get(number)
@@ -926,6 +934,8 @@ async function refreshReviews(api, drain, state, listed, progress, recorded, def
 // the repository cursor; a failure holds only that issue.
 async function includeWakeIssues(api, repo, state, listed, now, { extra, pickups }) {
   const present = new Set(listed.issues.map(issue => issue.number))
+  // The claim supplement must not undo the review batch limit.
+  if (extra) for (const number of state.reviewChecks ?? []) present.add(number)
   const deferred = []
   for (const [key, marker] of Object.entries(state.seen)) {
     const number = Number(key)
@@ -1022,7 +1032,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     const { deferred, recorded } = listed.untouched
       ? { deferred: [], recorded: [] }
       : await recordChanges(api, drain, state, listed, { now, pickups, canRead, progress })
-    if (!pickups && !drain.claimAs && (state.refresh || state.reviewChecks)) {
+    if (!pickups && (state.refresh || state.reviewChecks)) {
       await refreshReviews(api, drain, state, listed, progress, recorded, deferred, now, canRead)
     } else delete state.reviewChecks
     if (!deferred.length) delete state.refresh
@@ -1072,7 +1082,7 @@ function keepInventory(state, progress, now, desk) {
   if (progress.original) {
     // No new assignment, pending delivery or claim can use a partial ownership check.
     state.seen = { ...progress.original }
-    const pending = new Set([...state.pending, ...progress.recorded].map(event => event.number))
+    const pending = new Set([...state.pending, ...progress.recorded].filter(event => !reviewOnly(event)).map(event => event.number))
     for (const [key, marker] of Object.entries(progress.completed)) {
       if (pending.has(Number(key)) || marker.claim || state.seen[key]?.claim) {
         delete progress.completed[key]

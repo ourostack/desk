@@ -189,7 +189,7 @@ Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a co
 
 The first inventory after upgrade reads existing waits, including older comments. Desk checks comments on refreshed listings because a same-second edit can leave both the issue time and comment count unchanged. When the GitHub CLI's credential changes, Desk verifies the account again rather than waiting for the daily login check. A different account gets a fresh inventory.
 
-A named drain without `claimAs` can normally report a review straight from an unchanged listing (HTTP 304) without more GitHub calls. After an interrupted inventory it rechecks due and undelivered reviews from earlier polls in small batches, even on a 304. New arrivals need not wait for the last batch. A failed read holds the retry until Desk can check the issue again.
+A named drain without `claimAs` can normally report a review straight from an unchanged listing (HTTP 304) without more GitHub calls. After an interrupted inventory, named drains with or without `claimAs` recheck due and undelivered reviews in small batches, even on a 304. New arrivals need not wait for the last batch. A failed read holds the retry until Desk can check the issue again.
 
 Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains.
 

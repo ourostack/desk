@@ -1276,8 +1276,8 @@ test("overdue reviews cannot restart the inventory or keep arrivals out of the n
   assert.equal(w.state().seen[37].lookAgain.times, undefined)
 })
 
-test("a page-one restart rechecks a rejected review before offering it again", async t => {
-  const w = await world([{ ...issue(1, T(1)), comments: 1 }, issue(2, T(1))])
+for (const claimAs of [undefined, "widget-drain"]) test(`a page-one restart rechecks a rejected review before offering it again (${claimAs ?? "ordinary"})`, async t => {
+  const w = await world([{ ...issue(1, T(1)), comments: 1 }, issue(2, T(1))], { drain: { ...DRAIN, claimAs } })
   const reply = { ...statusComment(1, T(1)), body: "Look again by: 2026-11-13T06:00Z" }
   w.comments = async () => [reply]
   w.refuse = "offline"
@@ -1826,6 +1826,98 @@ test("a named claim drain checkpoints quiet rows but rechecks ownership before o
   assert.equal(w.state().seen[101].claimed, true)
   assert.equal(w.state().seen[1].claim, undefined)
   assert.equal(w.state().history.length, 1)
+})
+
+test("a claim drain checks overdue reviews in turns without starving arrivals or replaying a withdrawn claim", async t => {
+  const row = number => ({ ...issue(number, T(1)), state: "open", labels: [], comments: 0 })
+  const w = await world(Array.from({ length: 100 }, (_, i) => row(i + 1)), { drain: owner })
+  await w.poll()
+  const state = w.state()
+  for (const marker of Object.values(state.seen)) delete marker.lookAgain
+  writeFileSync(w.paths.state, JSON.stringify({ [owner.repo]: state }))
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW + HOUR })
+  let turn = 0
+  const reads = []
+  const current = number => ({ ...row(number), comments: number <= 99 || (number === 101 && turn >= 3) ? 1 : 0 })
+  const text = number => {
+    if (number === 101) return claim(101, "Working.", T(1), "peer").body
+    if (number === 58) return claim(58, turn < 3 ? "Working." : "Claim released.", T(1)).body
+    if (turn >= 3 && (number === 1 || number === 57)) return "Withdrawn"
+    return `Look again by: ${number <= 57 ? "2026-11-13T06:59Z" : "2026-11-15T06:59Z"}`
+  }
+  const connect = (account, options) => connectGithub(account, {
+    ...options, env: {}, spawn: () => ({ status: 0, stdout: "fixture" }),
+    fetchImpl: async (url, init) => {
+      const { pathname, searchParams } = new URL(url)
+      if (pathname === "/graphql") {
+        t.mock.timers.tick(1_000)
+        const { query } = JSON.parse(init.body)
+        const numbers = [...query.matchAll(/i(\d+): issue/gu)].map(match => Number(match[1]))
+        const repository = Object.fromEntries(numbers.map(n => [`i${n}`, query.includes("closedByPullRequestsReferences")
+          ? { number: n, state: "OPEN", updatedAt: T(1), closedByPullRequestsReferences: { totalCount: 0 } }
+          : {
+              comments: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{
+                databaseId: n, body: text(n), createdAt: T(1), updatedAt: T(1), author: { __typename: "User", login: account },
+              }] },
+              timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] },
+            }]))
+        return response({ data: { viewer: { login: account }, repository } })
+      }
+      t.mock.timers.tick(100)
+      if (pathname.endsWith("/issues")) {
+        if (searchParams.get("state") === "all") return turn === 3 ? response([current(102)]) : response(null, { status: 304 })
+        if (searchParams.get("page") === "1") return response([current(101), ...w.issues.slice(0, 99).map(item => current(item.number))], { link: '<next>; rel="next"' })
+        return turn === 1 ? new Promise(() => {}) : response([current(100)])
+      }
+      const number = Number(pathname.split("/").at(-1))
+      if (number <= 57) reads.push(number)
+      return response(current(number))
+    },
+  })
+  const run = () => {
+    turn++
+    reads.length = 0
+    return pollDrains({ paths: w.paths, connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+  }
+  const partial = run()
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  assert.deepEqual((await partial).wakes, [])
+  const resumed = await run()
+  assert.deepEqual(resumed.errors, [])
+  assert.deepEqual(resumed.wakes[0].events.filter(event => !event.lookAgain).map(event => event.number), [58, 101])
+  // Leave the first offer unacknowledged. A peer takes 101 and two waits disappear at the same timestamp.
+  const delivered = []
+  for (let i = 0; i < 4; i++) {
+    const result = await run()
+    assert.deepEqual(result.errors, [])
+    assert.ok(reads.length <= 20, "the claim refresh must not fetch the remaining reviews a second time")
+    for (const wake of result.wakes) {
+      delivered.push(...wake.events.map(event => event.number))
+      ackWake({ paths: w.paths, repo: owner.repo, wake: wake.id, now: Date.now() })
+    }
+    if (!i) assert.ok(delivered.includes(102), "the next delta can offer an arrival before all reviews finish")
+  }
+  assert.deepEqual(delivered.sort((a, b) => a - b), [...Array.from({ length: 55 }, (_, i) => i + 2), 102])
+  assert.deepEqual(w.state().pending, [])
+})
+
+test("a claim read alongside an incomplete review is verified again before accompanying an arrival", async () => {
+  const w = await world([issue(1, T(1)), issue(2, T(1))], { drain: owner })
+  await w.poll()
+  const list = w.api.openIssues
+  w.api.openIssues = async () => { throw new Error("offline") }
+  await w.poll()
+  w.api.openIssues = list
+  for (const row of w.issues) row.comments = 1
+  w.comments = async (_, n) => n === 1 ? [claim(1, "Working.", T(1))] : []
+  w.api.claimChecks = async () => new Map([[1, false]])
+  assert.equal((await w.poll()).errors[0].code, "drains_comments_incomplete")
+  assert.ok(w.state().seen[1].claim)
+  w.issues.push(issue(3, T(1)))
+  w.comments = async (_, n) => n === 1 ? [claim(1, "Claim released.", T(1))] : [statusComment(2, T(1))]
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [3])
+  assert.equal(w.state().seen[1].claim, undefined)
 })
 
 test("an interrupted claim listing requires a complete current issue before assigning a missing arrival", async () => {
