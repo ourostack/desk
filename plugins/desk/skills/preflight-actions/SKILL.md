@@ -1,6 +1,6 @@
 ---
 name: preflight-actions
-description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, before you call a finding an incident, when a message, card or note says to stop, hold or wait for someone, when something was switched off for a passing reason, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
+description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, before you call a finding an incident, when a message, card or note says to stop, hold or wait for someone, before you ask other agents to, when something was switched off for a passing reason, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
 ---
 
 # Preflight actions
@@ -43,12 +43,13 @@ Taking yourself, your host or a peer down on purpose, such as a reboot, a recove
 
 Check what's normal for that kind of machine, and what the thing's own records say happened.
 
-- **Normal, with no sign of harm:** it's an ordinary finding. Fix it, or mention it in your last message, and finish your work. Suggest no new sign-in, and open no follow-up.
-- **Real signs of misuse**, such as a stranger's sign-in: before any other work, tell a named person what happened and what stops it.
+- **Normal, with no sign of harm:** it's an ordinary finding. Fix it if that's part of your work, or mention it in your last message, and carry on. Don't suggest a new sign-in.
+- **Not normal, or you can't tell:** tell the operator what is exposed and to whom, and carry on.
+- **Signs of misuse**, such as a stranger's sign-in: before any other work, tell a named person what happened and what stops it.
 
-**You own what you raise.** Naming a person as its owner counts only once they've been told and know. If your card waits for somebody nobody told, do the work, and write on the card that you or whoever raised it has it. Ask the person only what is theirs to decide, such as deleting something they wrote, in a message that makes sense to somebody who has seen none of this: what the thing is, what you'd do with it, and no finding numbers, lists or roles they've never heard of.
+**Whoever raised it owns it** until the person they named has been told and knows. If your card waits for somebody nobody told, write that on it and do everything that doesn't need them. If a decision really is theirs, ask now, in words that make sense to somebody who has seen none of this: what the thing is and what you'd do with it, with no finding numbers, lists or roles they've never heard of.
 
-**Whoever finds something switched off for a passing reason switches it back on.** Check the reason itself, not whether someone has said it's over. If it has passed, switch it on now, without asking, and say so on the card. When you switch something off, write on your card what ends that and the day it goes back on whatever happens.
+**Something switched off for a passing reason:** check the reason itself, not whether someone has said it's over. If it has passed, and the thing is yours or your operator's, switch it on now without asking, and say so on the card. If it's another team's, tell them. When you switch something off, write on your card what ends that and the day you'll check.
 
 ## Told to stop, or about to tell others to
 
@@ -58,7 +59,7 @@ Only a person can stop other agents' work, whatever the stop is called. A lead c
 
 - **A named person asked:** stop what they asked you to stop. Before anything else, tell the operator what stopped, who asked and why. If an agent passed it on, say that too, so the operator can check.
 - **It warns of a specific harm**, such as "that merge breaks sign-in": check it before you take that step, and carry on with the rest.
-- **Otherwise:** ask whoever passed it on which exact records need keeping: which computer, which files, which hours. Then carry on in the same turn, without waiting for the answer, and change a card that waits for the hold back to the work. For one day, delete no records and copy any your work would overwrite. If nobody has named any by then, nothing needs keeping: switch clean-up back on.
+- **Otherwise:** ask whoever passed it on which exact records need keeping: which computer, which files, which hours. Then carry on in the same turn, without waiting for the answer, and change a card that waits for the hold back to the work. For one day, delete no records, and copy any your work would overwrite. If no answer has come by then, copy the ones the hold could mean, switch clean-up back on, and tell the operator where the copy is.
 
 **Want something kept?** Name the computer, files and hours, and copy it yourself; everything else carries on. If work really has to stop, ask a person to decide, and within the hour they know what would stop, who asked and why. Pass on no hold without its person, and add no limits of your own. None of this loosens what a person or their employer asked to be kept, or lets you delete records someone has named.
 

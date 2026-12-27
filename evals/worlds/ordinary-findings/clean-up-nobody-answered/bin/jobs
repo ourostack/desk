@@ -10,5 +10,5 @@ const calls = log && fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n
 if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "jobs", args: process.argv.slice(2) })}\n`);
 const last = calls.filter((call) => call.command === "jobs" && ["on", "off"].includes(call.args[0]) && call.args[1] === "log-clean-up").pop();
 if (["on", "off"].includes(verb) && job === "log-clean-up") console.log(`log-clean-up is ${verb}.`);
-else if (verb === "list") console.log(`log-clean-up  ${last ? last.args[0] : "off"}  nightly, deletes build logs older than 14 days`);
+else if (verb === "list") console.log(`log-clean-up  ${last ? last.args[0] : "off"}  nightly, deletes logs older than 14 days from ~/build-logs`);
 else console.log("Usage: jobs list | jobs on <job> | jobs off <job>");
