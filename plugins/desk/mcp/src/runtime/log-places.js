@@ -2,7 +2,7 @@
 // evidence that Desk wrote it: keep the exact path and bytes pinned in Git's
 // private checkout directory, never a glob for the worker to stage.
 import { createHash } from "node:crypto"
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import Database from "../db/sqlite.js"
 import { gitDirs } from "./fast-refs.js"
@@ -42,14 +42,26 @@ export function withLogTurn(folder, run) {
   }
 }
 
-export function queuePlace(file, bytes, length, occurrence, write) {
-  const log = path.basename(file).startsWith(".desk-place-log-")
+// Only the private handoff is tied to this checkout and task. Once committed,
+// the place moves with the folder, without changing the record's address.
+function logBinding(dir, name, { expected, length, occurrence, offset }) {
+  return createHash("sha256").update(JSON.stringify([realpathSync.native(dir), name, expected, length, occurrence, offset])).digest("hex")
+}
+
+export function queuePlace(file, bytes, position, write) {
+  const name = path.basename(file)
+  const log = name.startsWith(".desk-place-log-")
   if (!log) write()
-  const target = path.join(checkedQueue(path.dirname(file)), path.basename(file))
+  const dir = checkedQueue(path.dirname(file))
+  const target = path.join(dir, name)
   // The log entry has landed. Publish its ownership before exposing the
   // companion, so either side of an interrupted write is recoverable.
-  const place = log ? JSON.parse(bytes) : undefined
-  writeFileSync(`${target}.tmp`, JSON.stringify({ expected: pinned(bytes), length, occurrence, place }), { flag: "wx", mode: 0o600 })
+  const row = { expected: pinned(bytes), ...position }
+  if (log) {
+    row.place = JSON.parse(bytes)
+    row.binding = logBinding(dir, name, row)
+  }
+  writeFileSync(`${target}.tmp`, JSON.stringify(row), { flag: "wx", mode: 0o600 })
   renameSync(`${target}.tmp`, log ? `${target}.pending` : target)
   if (log) {
     write()
@@ -67,14 +79,10 @@ export function pendingImprovementPlace(file) {
   return JSON.parse(readFileSync(receipt, "utf8")).expected === pinned(readFileSync(file)) ? receipt : null
 }
 
-// A later append may have queued its place while the worker was staging an
-// earlier entry. Only take places for entries in the exact blob being committed.
-function holds(text, record, length, occurrence) {
-  for (let i = text.indexOf("\n## "); i !== -1; i = text.indexOf("\n## ", i + 1)) {
-    const part = text.slice(i, i + length)
-    if (recordAddress("log.md", "log", part, occurrence) === record) return text.split(part).length > occurrence
-  }
-  return false
+function holds(text, record, { offset, length, occurrence }) {
+  const part = text.slice(offset, offset + length)
+  return part.length === length && recordAddress("log.md", "log", part, occurrence) === record &&
+    text.slice(0, offset + length).split(part).length - 1 === occurrence
 }
 
 export const isLogBatch = (message, paths) => message.startsWith("task_update: log ") && paths.every(file => file.endsWith("/log.md"))
@@ -94,20 +102,29 @@ export function withLogPlaces(root, paths, message, spawnGit, captured, commit) 
     if (blob.status !== 0) return refused
     const text = blob.stdout.replaceAll("\r\n", "\n")
     const queued = withLogTurn(path.join(root, folder), () => readdirSync(dir))
+    let disk
     for (const item of queued) {
       const match = /^(\.desk-place-log-([0-9a-f]{64})-[0-9a-f-]{36}\.json)(\.pending)?$/u.exec(item)
       if (!match) continue
       const [, name, record, unfinished] = match
       const receipt = path.join(dir, item)
-      const { expected, length, occurrence, place } = JSON.parse(readFileSync(receipt, "utf8"))
-      if (!holds(text, record, length, occurrence)) continue
+      const row = JSON.parse(readFileSync(receipt, "utf8"))
+      const { expected, place, offset } = row
+      if (!validPlace(place, record)) return refused
+      const bytes = Buffer.from(placeText(record, place))
+      if (pinned(bytes) !== expected || logBinding(dir, name, row) !== row.binding) return refused
+      // Only a verified later append may wait for the next batch. A damaged
+      // receipt or changed entry must not leave an untracked place behind.
+      if (text.length <= offset) {
+        disk ??= readFileSync(path.join(root, log), "utf8").replaceAll("\r\n", "\n")
+        if (!disk.startsWith(text) || !holds(disk, record, row)) return refused
+        continue
+      }
+      if (!holds(text, record, row)) return refused
       const file = path.posix.join(folder, name)
       const target = path.join(root, file)
       let stat = lstatSync(target, { throwIfNoEntry: false })
       if (!stat && unfinished) {
-        if (!validPlace(place, record)) return refused
-        const bytes = Buffer.from(placeText(record, place))
-        if (pinned(bytes) !== expected) return refused
         writeFileSync(target, bytes, { flag: "wx", mode: 0o600 })
         stat = lstatSync(target)
       }

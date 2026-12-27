@@ -73,8 +73,11 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     const record = bytes => {
       written.set(file, createHash("sha256").update(bytes).digest("hex"))
       if (place.status === "known") {
-        const occurrence = bytes.toString().replaceAll("\r\n", "\n").split(entry.replaceAll("\r\n", "\n")).length - 1
-        logCompanions.push(...savePlace(place, file, "log", { part: entry, occurrence, lane: worktreePublication(), queue: onGit ? queuePlace : undefined }))
+        const log = bytes.toString().replaceAll("\r\n", "\n")
+        const part = entry.replaceAll("\r\n", "\n")
+        const offset = log.length - part.length
+        const occurrence = log.split(part).length - 1
+        logCompanions.push(...savePlace(place, file, "log", { part, occurrence, offset, lane: worktreePublication(), queue: onGit ? queuePlace : undefined }))
       }
     }
     let commitNow = false

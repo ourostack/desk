@@ -81,7 +81,7 @@ export function placeText(record, { session, machine, at }) {
   return `${JSON.stringify({ version: 1, record, session, machine, at })}\n`
 }
 
-export function savePlace(place, file, kind, { part = "", occurrence = 1, lane, queue } = {}) {
+export function savePlace(place, file, kind, { part = "", occurrence = 1, offset, lane, queue } = {}) {
   if (place.status !== "known") return []
   const record = recordAddress(file, kind, part, occurrence)
   const name = `${prefix(kind, record)}${randomUUID()}.json`
@@ -89,7 +89,7 @@ export function savePlace(place, file, kind, { part = "", occurrence = 1, lane, 
   const text = placeText(record, { ...place, at: new Date().toISOString() })
   lane?.capture(target, text)
   const write = () => writeFileSync(target, text, { flag: "wx", mode: 0o600 })
-  if (queue) queue(target, Buffer.from(text), part.replaceAll("\r\n", "\n").length, occurrence, write)
+  if (queue) queue(target, Buffer.from(text), { length: part.length, occurrence, offset }, write)
   else write()
   return [name]
 }
