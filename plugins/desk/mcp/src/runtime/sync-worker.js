@@ -362,8 +362,8 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
       const previous = localChanges(current.checkout) ? current.checkout.since : null
       const since = changes.checkout.since ?? previous
       next.checkout = { ...changes.checkout, since: Number.isFinite(Date.parse(since)) ? since : new Date().toISOString() }
-    } else if (localChanges(current.checkout) && changes.checkout?.reason === "moved") {
-      // A writer won the race. We have no new observation of the blocked files.
+    } else if (localChanges(current.checkout) && (changes.checkout?.reason === "moved" || changes.checkout?.state === "other_branch")) {
+      // A competing save or branch switch says nothing about the original blocked files.
       next.checkout = current.checkout
     }
     recordsDelivery = Object.hasOwn(changes, "delivered")

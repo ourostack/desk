@@ -184,6 +184,34 @@ test("#3731: a failed push cannot clear or restart the timer for stale reads", a
   assert.match(sync.checkout_warning, /notes\/shared\.md/u)
 })
 
+test("#3731: returning to the blocked branch after a switch during push keeps the original warning", async () => {
+  const { desk: root, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/shared.md", "incoming\n", "upstream notes")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await write(root, "notes/shared.md", "draft\n")
+  await syncWorkspace({ root, env, scheduleDelivery: noDelivery })
+  const since = new Date(Date.now() - 3_601_000).toISOString()
+  updateSyncStatus(root, env, current => ({ checkout: { ...current.checkout, since } }))
+  await commit(root, "separate.md", "local\n", "new save")
+  let switched = false
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (!switched && args.includes("push") && result.status === 0) {
+      switched = true
+      git(root, ["checkout", "-qb", "other"])
+    }
+    return result
+  }
+  await runPushWorker({ root, env, clock: instantClock, spawnGit, retryDelaysMs: [], fileProblem: () => assert.fail("no filing") })
+  assert.ok(switched)
+  assert.equal(git(root, ["branch", "--show-current"]).trim(), "other")
+  git(root, ["checkout", "-q", "main"])
+  const sync = (await desk_status({ deskRoot: root, env })).sync
+  assert.equal(sync.checkout?.since, since)
+  assert.match(sync.checkout_warning, /notes\/shared\.md/u)
+  assert.equal(await fs.readFile(path.join(root, "notes/shared.md"), "utf8"), "draft\n")
+})
+
 test("compact desk_status says degraded for a failed sync, the same line and word as boot", () => {
   const compact = compactStatus({ ...ready, sync: { ...ready.sync, last_pull: lastPull } })
   assert.equal(compact.state, "degraded")

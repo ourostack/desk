@@ -329,7 +329,7 @@ test("a staged move whose files were put back does not hold the checkout behind,
   assert.match(git(desk, ["ls-tree", "-r", "--name-only", kept(desk), "--", "tasks"]), /tasks\/_archive\/ship\.md/u)
 })
 
-test("a staged move still on disk is someone's work: the checkout stays behind with it, after clearing only the moves that were put back", async () => {
+test("#3731: a staged move still on disk blocks checkout without clearing an unrelated put-back rename", async () => {
   const shared = await mkShared()
   const { desk } = shared
   await archivedElsewhere(shared)
@@ -339,14 +339,15 @@ test("a staged move still on disk is someone's work: the checkout stays behind w
   await putBack(desk, "notes/shared.md", "notes/_moved/shared.md")
   await commit(desk, "tasks/other.md", card({ status: "doing", updated: "2026-10-28T21:04:00Z", progress: ["new card"] }), "desk: card update")
   const mine = git(desk, ["status", "--porcelain", "--", "tasks/ship.md", "tasks/_archive"])
+  const unrelated = git(desk, ["status", "--porcelain", "--", "notes"])
 
   const result = deliver({ root: desk })
 
   assert.equal(result.checkout.state, "behind")
   assert.equal(result.checkout.reason, "local_changes")
   assert.equal(git(desk, ["status", "--porcelain", "--", "tasks/ship.md", "tasks/_archive"]), mine)
-  assert.equal(git(desk, ["status", "--porcelain", "--", "notes"]), "")
-  assert.notEqual(kept(desk), "")
+  assert.equal(git(desk, ["status", "--porcelain", "--", "notes"]), unrelated)
+  assert.equal(kept(desk), "")
 })
 
 for (const step of ["write-tree", "update-ref", "update-index"]) test(`a staged move is never cleared when the index cannot be kept first (${step} refused)`, async () => {

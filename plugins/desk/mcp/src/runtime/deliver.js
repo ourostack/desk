@@ -2662,7 +2662,8 @@ function checkoutObstacles(git, head, target) {
     }
     blocked.add(file)
   }
-  return { index, blocked: [...blocked].sort(), matches, staged: staged.size > 0 }
+  const pathsInWay = [...blocked].sort()
+  return { index, blocked: pathsInWay, matches, staged: pathsInWay.some(file => staged.has(file)) }
 }
 
 // Hold Git's index lock from the snapshot through the rename so a concurrent
@@ -2680,7 +2681,7 @@ function repairIndex(git, head, { index, blocked, matches }, stillAtHead) {
   try {
     copyFileSync(index, lock)
     if (!stillAtHead()) return false
-    const repaired = blocked.length ? clearAbandonedMoves(run, head) : stageMatchingFiles(run, head, matches)
+    const repaired = blocked.length ? clearAbandonedMoves(run, head, new Set(blocked)) : stageMatchingFiles(run, head, matches)
     if (!repaired || !stillAtHead()) return false
     renameSync(lock, index)
     installed = true
@@ -2706,16 +2707,16 @@ function stageMatchingFiles(git, head, matches) {
  * A move stopped part way can leave a staged rename whose files were put back: the index holds the destination, the
  * working tree still holds the source with exactly `head`'s bytes, and the destination is gone from disk. Nobody's work
  * lives in the working tree for it, yet every catch-up refuses the stale entry. The index is first kept whole as a commit
- * under `refs/desk/abandoned-index/`, then only those renames are put back to `head`. Returns how many it put back.
+ * under `refs/desk/abandoned-index/`, then only renames obstructing this checkout are put back to `head`.
  */
-function clearAbandonedMoves(git, head) {
+function clearAbandonedMoves(git, head, blocked) {
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
-  const fields = git(["diff", "--cached", "-M", "--name-status", "-z", head]).stdout.split("\0")
+  const fields = git(["diff", "--cached", "-M", "--no-relative", "--name-status", "-z", head]).stdout.split("\0")
   const lines = []
   for (let at = 0; at < fields.length - 1; at += fields[at].startsWith("R") ? 3 : 2) {
     const [status, from, to] = fields.slice(at, at + 3)
-    if (!status.startsWith("R") || existsSync(path.join(top, to))) continue
-    const [mode, , sha] = git(["ls-tree", "--full-tree", head, "--", from]).stdout.split(/\s/u)
+    if (!status.startsWith("R") || (!blocked.has(from) && !blocked.has(to)) || existsSync(path.join(top, to))) continue
+    const [mode, , sha] = git(["--literal-pathspecs", "ls-tree", "--full-tree", head, "--", from]).stdout.split(/\s/u)
     if (sha !== git(["hash-object", "--path", from, "--", path.join(top, from)]).stdout.trim()) continue
     lines.push(`${mode} ${sha}\t${from}`, `0 ${"0".repeat(sha.length)}\t${to}`)
   }
