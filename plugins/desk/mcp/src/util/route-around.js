@@ -168,7 +168,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
   }
   if (capture && card !== null) return captureId === null ? cardRoute({ root, paths, message, readback, card, capture }) : recordedCardRoute({ root, paths, message, readback, card, captureId, deskRoot })
   if (capture && tooLongForArgv(capture)) {
-    captureId = recordCapture({ root, paths, message, capture })
+    captureId ??= recordCapture({ root, paths, message, capture, deskRoot })
     if (captureId === null) capture = null
   }
   if (capture) {
@@ -250,6 +250,8 @@ function beforePushRoute({ root, paths, committed }) {
   }
 }
 
+const MEANWHILE = "Desk also keeps trying this commit in the background, and desk_status names these files while they wait. Until they are committed, this whole checkout stops taking in newer changes as soon as somebody else's change touches one of them."
+
 /** The failure object a commit step returns: `failed` when the commit did not land, `unknown` when Desk cannot tell, always with its route. */
 export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root }) {
   if (publicationDeferred() && (committed.beforePush || committed.publication)) {
@@ -298,11 +300,16 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   }
   const readback = committed.readback === "absent" ? "absent" : "unknown"
   const capture = committed.capture ?? null
-  const captureId = card !== null && capture !== null ? recordCapture({ root, paths, message, capture }) : null
+  // Recorded for every captured change, so the background worker can finish it. A route names the record only for a card or a change too long for a command line.
+  const recorded = capture === null || committed.archiveRetry ? null : recordCapture({ root, paths, message, capture, deskRoot })
+  const captureId = recorded !== null && (card !== null || tooLongForArgv(capture)) ? recorded : null
+  const retried = recorded !== null && !publicationDeferred()
+  if (retried) void import("../runtime/sync-worker.js").then(({ retrySaves }) => retrySaves({ root: deskRoot }))
   return {
     status: readback === "absent" ? "failed" : "unknown",
     reason: committed.stderr,
     ...(committed.landed ? { landed: committed.landed } : {}),
+    ...(retried ? { meanwhile: MEANWHILE } : {}),
     route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry }),
   }
 }
@@ -339,10 +346,10 @@ export function withNext(answer, kind = UNFINISHED.COMMIT) {
   return answer
 }
 
-/** Desk's record of a card change it could not finish, or null when the state folder cannot be written (the route is then held). */
-function recordCapture({ root, paths, message, capture }) {
+/** Desk's record of a change it could not finish, or null when the state folder cannot be written (the route is then held). */
+function recordCapture({ root, paths, message, capture, deskRoot }) {
   try {
-    return writeCaptureRecord({ stateDir: resolveDeskStateDir(), root, paths, message, capture })
+    return writeCaptureRecord({ stateDir: resolveDeskStateDir(), root, paths, message, capture, deskRoot })
   } catch {
     return null
   }

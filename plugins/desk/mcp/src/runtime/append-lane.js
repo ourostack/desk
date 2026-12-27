@@ -145,8 +145,8 @@ function publishLogs({ top, dir }, logs, message, target, spawnGit) {
   return { ...published, sent }
 }
 
-/** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". Never throws. */
-export function commitWaitingLogs(root, spawnGit = spawnSync) {
+/** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". `budgetMs` is how long the commit itself may take. Never throws. */
+export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMIT_RETRY_TIMEOUT_MS } = {}) {
   try {
     const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
@@ -168,7 +168,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync) {
         const plans = built.map(({ plan }) => plan)
         if (plans.length === 0 || !setIndexEntries(top, plans.flatMap((plan) => plan.staged ?? []), spawnGit)) return "stage_failed"
         logs = built.map(({ log }) => log)
-        committed = commitIndexPaths(top, logs.map((log) => log.path), plans.map((plan) => plan.wanted), commitMessage(logs.map((log) => log.path)), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
+        committed = commitIndexPaths(top, logs.map((log) => log.path), plans.map((plan) => plan.wanted), commitMessage(logs.map((log) => log.path)), spawnGit, undefined, { budgetMs, head })
       } else {
         const ready = waiting.filter((log) => !mustWait(git, log, indexed(log)))
         if (ready.length === 0) return "stage_failed"

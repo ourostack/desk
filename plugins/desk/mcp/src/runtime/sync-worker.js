@@ -71,6 +71,7 @@ import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { adoptOlderEntries } from "./log-entries.js"
+import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
 
@@ -1237,12 +1238,15 @@ export async function runPushWorker(options) {
   const delivery = workerDelivery(options)
   if (delivery === null) return { result: "skipped", reason: "upstream_gone" }
   for (let attempt = 0; ; attempt += 1) {
-    const result = await pushRounds({ ...options, retryPendingRead: attempt < delays.length }, delivery)
+    const unsaved = {}
+    const result = await pushRounds({ ...options, unsaved, retryPendingRead: attempt < delays.length }, delivery)
     if (result?.result === "blocked" && !["pending_unreadable", "deadline"].includes(result.reason)) delivery.ageAfterBlock()
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
-    if (result?.result !== "blocked" || result.preserved) return result
+    // What a busy machine cut off is saved again here, so it does not wait for the next write. A log that cannot be staged usually waits for somebody else's text, so it gets one more look.
+    const saveAgain = attempt < delays.length && !result?.preserved && (unsaved.saves || unsaved.logs === "commit_failed" || (unsaved.logs === "stage_failed" && attempt === 0))
+    if (!saveAgain && (result?.result !== "blocked" || result.preserved)) return result
     const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
-    if (!pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result
+    if (!saveAgain && !pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result
     const effectiveDelays = pending && options.retryDelaysMs === undefined ? PENDING_RETRY_DELAYS_MS : delays
     await sleep(effectiveDelays[Math.min(attempt, effectiveDelays.length - 1)] ?? 60_000)
     // Hand off after pushRounds and the retry delay, so an older worker never stays pinned across a Desk release.
@@ -1299,7 +1303,7 @@ async function pushRounds(options, delivery) {
 
 async function pushRound({
   root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, spawnGit = spawnSync, clock = REAL_CLOCK, fileProblem = queueDeskProblemFiling,
-  stderr = process.stderr, quietMs, maxWaitMs, publicationClock, retryPendingRead,
+  stderr = process.stderr, quietMs, maxWaitMs, publicationClock, retryPendingRead, unsaved,
 }, delivery) {
   try {
     assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
@@ -1324,7 +1328,12 @@ async function pushRound({
   adoptMarkedEntries({ root, env, spawnGit })
   await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
   if ((delivery.target && !pushable) || !delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
-  const logs = commitWaitingLogs(root, spawnGit)
+  // Nobody waits for this process, so Git gets the time a busy machine needs.
+  const saveGit = patientGit(spawnGit)
+  unsaved.saves = await finishWaitingSaves({ root, env, spawnGit: saveGit })
+  const logs = commitWaitingLogs(root, saveGit, { budgetMs: SLOW_COMMIT_MS })
+  // A publication cut off here may already have opened its pull request, so only a commit on the checkout's own branch is made again.
+  unsaved.logs = deliveryIsPublication(root, spawnGit) ? null : logs
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
   if (!pushable) return { result: { result: "skipped" }, logs }
   const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, delivery, onHeadObserved: (head) => { observedHead = head } })
@@ -1441,6 +1450,11 @@ export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEB
     recordPushNotStarted({ root, env, error })
     return "blocked"
   }
+}
+
+/** Starts the worker for a save or log entry that is written but not committed. Does nothing under `node --test`. Never throws. */
+export function retrySaves({ root, env = process.env, schedule = schedulePush }) {
+  if (env.NODE_TEST_CONTEXT === undefined) schedule({ root, env })
 }
 
 // Start failures whose status write failed too, kept for the next reply of this same server process.

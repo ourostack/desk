@@ -8,9 +8,10 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, retrySaves, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { rootStatus } from "../runtime/status-root.js"
+import { savesStillWaiting } from "../runtime/waiting-saves.js"
 
 
 // desk_status's inputs are read elsewhere: `detail` where the answer is shaped for the caller (runtime/desk-session.js, which
@@ -151,6 +152,8 @@ async function statusCall({ deskRoot, person, statusContext = {}, signal, env = 
   const search = await (stage ? stage("search_status", () => searchStatus(statusContext.search)) : searchStatus(statusContext.search))
   const factoryOptions = { env, deskRoot: root.valid ? root.path : null, signal }
   const backlogPrefix = root.valid ? deskRelativePath(root.path, personPrefix(root.path, person)) : ""
+  const waitingSaves = root.valid && !statusContext.root?.worktree ? savesStillWaiting({ root: root.path, env }) : []
+  if (waitingSaves.length > 0) (statusContext.retrySaves ?? retrySaves)({ root: root.path, env })
   const readSync = () => syncStatus({ deskRoot: root.path, env, signal, worktree: statusContext.root?.worktree })
 
   return {
@@ -165,6 +168,7 @@ async function statusCall({ deskRoot, person, statusContext = {}, signal, env = 
     friction_backlog: root.valid ? await (stage ? stage("friction_backlog", () => frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : null,
     factory: await (stage ? stage("factory_status", () => factoryStatusAsync(factoryOptions)) : factoryStatusAsync(factoryOptions)),
     sync: root.valid ? await (stage ? stage("sync_status", readSync) : readSync()) : null,
+    ...(waitingSaves.length > 0 ? { waiting_saves: waitingSaves } : {}),
     summary: summaryFor({ root, activation, search }),
   }
 }

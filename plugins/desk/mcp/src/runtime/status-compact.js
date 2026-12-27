@@ -96,6 +96,14 @@ function syncLine(sync) {
   return "in sync"
 }
 
+const NAMED_SAVES = 5
+
+function waitingSavesNote(saves) {
+  const names = saves.slice(0, NAMED_SAVES).map(({ path, since }) => `${path} (since ${since})`).join(", ")
+  const more = saves.length > NAMED_SAVES ? ` and ${saves.length - NAMED_SAVES} more` : ""
+  return `Desk wrote these files but has not been able to commit them yet: ${names}${more}. They are safe on disk, and Desk keeps trying. Until they are committed, this checkout stops updating as soon as somebody else's change touches one of them. If desk_status still names them in a few minutes, call desk_save with their paths.`
+}
+
 function notesFor(payload) {
   const notes = []
   if (typeof payload.search?.old_index_removed === "string") notes.push(payload.search.old_index_removed)
@@ -106,6 +114,7 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${blockingClause}`)
   }
+  if (Array.isArray(payload.waiting_saves)) notes.push(waitingSavesNote(payload.waiting_saves))
   if (sync?.oldest_unpublished) notes.push(overdueWords(sync.oldest_unpublished))
   if (sync?.publication?.slo_exceeded === true && typeof sync.publication.duration_ms === "number") {
     const seconds = Math.round(sync.publication.duration_ms / 1000)
