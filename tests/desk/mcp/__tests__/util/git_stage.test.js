@@ -2029,8 +2029,8 @@ test("commitFileContent confirms the commit when the cut-off branch update in fa
     return spawnSync(cmd, args, opts)
   }
   const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", cutAtUpdateRef)
-  assert.equal(answer.ok, true, "the read-back finds the ref moved, so the commit is confirmed")
-  assert.equal(answer.readback, "committed")
+  assert.equal(answer.ok, true, "the read-back finds the ref moved, so the commit is confirmed straight away")
+  assert.equal(answer.readback, undefined, "a confirmed landing carries no read-back note")
   assert.match(answer.commit_id, /^[0-9a-f]{40}$/u, "the landed commit's id is returned")
   assert.equal(git(root, ["show", "HEAD:log.md"]), "entry\n", "and HEAD holds it")
 })
@@ -2038,9 +2038,12 @@ test("commitFileContent confirms the commit when the cut-off branch update in fa
 test("commitFileContent reports unknown with the made commit_id when the cut-off branch update's read-back also fails", async () => {
   const root = await mkTempRepo()
   writeFileSync(path.join(root, "seed"), ""); git(root, ["add", "seed"]); git(root, ["commit", "-qm", "c0"])
+  let committed = false
   const cutRefThenBlindReadback = (cmd, args, opts) => {
-    if (args.includes("update-ref")) { spawnSync(cmd, args, opts); return etimedoutResult() } // the ref moves, but the call is reported cut off
-    if (args.includes("rev-list")) return { status: 1, stdout: "", stderr: "read-back blinded" } // and the confirming read cannot answer, both tries
+    if (args.includes("update-ref")) { spawnSync(cmd, args, opts); committed = true; return etimedoutResult() } // the ref moves, but the call is reported cut off
+    // After the ref moved, every confirming read is blinded — both commitCaptured's ref read-back and findLandedCommit's HEAD/rev-list,
+    // across both read-back tries — so the outcome stays unknown though the commit object was made.
+    if (committed && (args.includes("rev-parse") || args.includes("rev-list"))) return { status: 128, stdout: "", stderr: "read-back blinded" }
     return spawnSync(cmd, args, opts)
   }
   const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", cutRefThenBlindReadback)
