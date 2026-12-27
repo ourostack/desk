@@ -15,7 +15,7 @@ import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/sessi
 import { readFetchOkAt, readSyncStatus, recordFetchOk, syncStatusPath, recordPullOutcome, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 
-// These tests are about the pull; the detached delivery a pull may start is covered in sync_deliver.test.js.
+// These tests are about the pull; the detached delivery a pull may start is covered in sync_deliver_recovery.test.js.
 const noDelivery = () => {}
 
 
