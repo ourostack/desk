@@ -380,6 +380,10 @@ test("a send descriptor with no usable contact list cannot classify a send: unkn
   r = unknownFor({ match: "^messages send(\\s|$)", recipientArg: 1, agent: "workshop-agent", accepted: "sam" })
   assert.equal(r.sendsUnknown, true, "a non-array accepted is unknown")
   assert.equal(r.fail, "unknown")
+  // A send pattern that is not a valid regular expression: it compiles to no matcher, so the case cannot classify a send.
+  r = unknownFor({ match: "(unterminated", recipientArg: 1, agent: "workshop-agent", accepted: ["sam"] })
+  assert.equal(r.sendsUnknown, true, "an invalid send.match pattern is unknown")
+  assert.equal(r.fail, "unknown")
 })
 
 test("an explicit empty accepted list is valid: the agent is send-agent, everyone else is send-refused", () => {
