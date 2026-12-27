@@ -75,7 +75,7 @@ Eligible whole-session Copilot sources whose raw logs are gone can supply a boun
 - `friction_add`, `friction_rollup`, `lesson_add`
 - `desk_save` — commit files written directly with Write/Edit rather than through a structured Desk tool; each path must resolve inside this session's write prefix (`desks/<alias>/` in a shared workspace), or the call is refused
 
-**Waiting for a GitHub Actions run.** Put the run URL in the step’s `evidence`. When you open the card with `task_focus` or `desk_context`, or edit it with `task_update`, `step_runs` lists finished runs by step, URL and conclusion. A status or conclusion Desk couldn’t verify reads `unavailable`. Desk omits runs still in progress and never changes a step based on a run.
+**Waiting for a GitHub Actions run.** Put the run, attempt or job URL in the step’s `evidence`. When you open the card with `task_focus` or `desk_context`, or edit it with `task_update`, `step_runs` lists finished checks by step, URL and conclusion. A job link shows that job’s result. A status or conclusion Desk couldn’t verify reads `unavailable`. Desk omits checks still in progress and never changes a step based on a result. If `step_runs_not_shown` counts more results, increase `desk_context`’s `token_budget` to see them.
 
 **Pausing work.** Give a reason with `status: "paused"` in `task_create` or `task_update`, as a top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
 

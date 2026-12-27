@@ -57,46 +57,58 @@ export function linksIn(content, repos) {
   return { links: [...links.values()], unnamed }
 }
 
-const RUN_LINK = /https:\/\/(?:www\.)?github\.com\/([\w-]+\/(?!\.{1,2}\/)[\w.-]+)\/actions\/runs\/([1-9]\d*)(?:\/job\/\d+)?\/?(?=$|[\s?#,.;:!'"`)\]>])/giu
+// A sentence can end in a run link followed by a period. A suffix such as ".json" is part of a different path.
+const RUN_LINK = /https:\/\/(?:www\.)?github\.com\/([\w-]+\/(?!\.{1,2}\/)[\w.-]+)\/actions\/runs\/([1-9]\d*)(?:\/(job|attempts)\/([1-9]\d*))?\/?(?=[?#]|[.,;:!]*(?:$|[\s'"`)\]>]))/giu
 const ACTIVE = new Set(["queued", "in_progress", "pending", "requested", "waiting"])
 const CONCLUSIONS = new Set(["success", "failure", "cancelled", "timed_out", "action_required", "neutral", "skipped", "stale", "startup_failure"])
 
 function runsIn({ id: step, state, evidence }) {
   if (SETTLED.includes(state)) return []
   const runs = new Map()
-  for (const [, name, id] of evidence.matchAll(RUN_LINK)) {
+  for (const [, name, id, target, number] of evidence.matchAll(RUN_LINK)) {
     const repo = name.toLowerCase()
-    const url = `https://github.com/${repo}/actions/runs/${id}`
-    runs.set(url, { step, url, repo, id })
+    const job = target?.toLowerCase() === "job"
+    const suffix = target ? `/${target.toLowerCase()}/${number}` : ""
+    const url = `https://github.com/${repo}/actions/runs/${id}${suffix}`
+    const route = `/repos/${repo}/actions/${job ? `jobs/${number}` : `runs/${id}${suffix}`}`
+    runs.set(url, { step, url, repo, id, job, number, route })
   }
   return [...runs.values()]
 }
 
-async function readRun(gh, { repo, id }, timeoutMs) {
+const sameId = (value, expected) => Number.isSafeInteger(value) && String(value) === expected
+
+async function readRun(gh, { repo, id, job, number, route }, timeoutMs) {
   let run
   try {
-    const result = await gh(["api", "--hostname", "github.com", `/repos/${repo}/actions/runs/${id}`], { timeoutMs })
+    const result = await gh(["api", "--hostname", "github.com", route], { timeoutMs })
     if (result.code !== 0) return null
     run = JSON.parse(result.stdout)
   } catch {
     return null
   }
-  if (!Number.isSafeInteger(run?.id) || String(run.id) !== id || typeof run.repository?.full_name !== "string" || run.repository.full_name.toLowerCase() !== repo) return null
+  if (job) {
+    if (!sameId(run?.id, number) || !sameId(run.run_id, id) || typeof run.run_url !== "string" || run.run_url.toLowerCase() !== `https://api.github.com/repos/${repo}/actions/runs/${id}`) return null
+  } else {
+    if (!sameId(run?.id, id) || typeof run.repository?.full_name !== "string" || run.repository.full_name.toLowerCase() !== repo) return null
+    if (number && !sameId(run.run_attempt, number)) return null
+  }
   if (ACTIVE.has(run.status)) return { status: run.status }
   if (run.status !== "completed") return null
   return { status: "completed", conclusion: CONCLUSIONS.has(run.conclusion) ? run.conclusion : "unavailable" }
 }
 
 /** Only finished or unchecked runs need attention. Keep the step and the link together even if the card body is cut short. */
-export async function stepRuns(rows, { env = process.env, gh, budgetMs = TIMEOUT_MS }) {
-  const links = rows.flatMap(runsIn)
-  if (links.length === 0 || (gh === undefined && looksLikeNodeTestRunner(env))) return {}
+export async function stepRuns(body, { env = process.env, gh, budgetMs = TIMEOUT_MS }) {
+  if (!/\/actions\/runs\//iu.test(body) || (gh === undefined && looksLikeNodeTestRunner(env))) return {}
+  const links = (readSteps(body).rows ?? []).flatMap(runsIn)
+  if (links.length === 0) return {}
   const run = githubReader(gh, env)
   const answers = await readStepLinks(links, (link, remaining) => readRun(run, link, remaining), budgetMs)
   const shown = []
-  for (const { step, url } of links) {
+  for (const { step, url, job } of links) {
     const answer = answers.get(url) ?? { status: "unavailable" }
-    if (!ACTIVE.has(answer.status)) shown.push({ step, url, ...answer })
+    if (!ACTIVE.has(answer.status)) shown.push({ step, url, ...(job ? { kind: "job" } : {}), ...answer })
   }
   return shown.length === 0 ? {} : { step_runs: shown }
 }
@@ -105,7 +117,7 @@ export async function settledLinks({ card, env = process.env, gh }) {
   if (TERMINAL_STATES.includes(card.data.status) || (gh === undefined && looksLikeNodeTestRunner(env))) return {}
   const [issues, runs] = await Promise.all([
     settledIssues(card, env, gh),
-    stepRuns(readSteps(card.content).rows ?? [], { env, gh }),
+    stepRuns(card.content, { env, gh }),
   ])
   return { ...issues, ...runs }
 }

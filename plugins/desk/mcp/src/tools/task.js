@@ -710,7 +710,8 @@ function cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) {
 // The next step as `report_as` shows it: credential-like text redacted (the card's text is the agent's own, and the sentence
 // is meant to be repeated to the operator), and cut at a word once it passes the cap, pointing at the card for the rest.
 const REPORT_STEP_CAP = 300
-function reportStep(step) {
+function reportStep(step, runs) {
+  if (runs) return runs.some((run) => run.status === "completed") ? "a GitHub Actions check has finished." : "GitHub Actions status is unavailable."
   if (step === null) return "no next step recorded"
   const text = redactCredentialLikeText(step)
   if (text.length <= REPORT_STEP_CAP) return text
@@ -1626,8 +1627,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // report an unfinished task with, and a line against calling it done (the reply opened "Done." over a validating card
   // in four acceptance rounds running).
   if (!terminal) {
+    Object.assign(result, await stepRuns(newBody, { env, gh }))
     const status = typeof merged.status === "string" && merged.status !== "" ? merged.status : "no recorded status"
-    result.report_as = `Task ${slug} is at ${status} (not done): ${reportStep(currentStep)}`
+    result.report_as = `Task ${slug} is at ${status} (not done): ${reportStep(currentStep, result.step_runs)}`
     result.report_note = `Do not tell the operator this task is done; it is at ${status}.`
   }
   const focus = focusNote(statusContext, { track, slug })
@@ -1646,7 +1648,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     const replaced = target === null ? committed : readCommittedCard(filePath, spawnGit, `refs/remotes/origin/${target}^`)
     Object.assign(result, droppedReadersAnswer(replaced, merged, { track, slug }))
   }
-  if (!terminal) Object.assign(result, await stepRuns(rowsAfter, { env, gh }))
   // The note is the second field, right after `status`, so it is read before the rest of the response (in boot round H a Copilot run ran `git push` on the desk after this response, with the note as the last of several fields).
   const answer = deskCommit !== null ? { status: result.status, desk_note: result.desk_note, ...result } : result
   // A commit that did not finish says what to do first, as the answer's first key: the route is easy to read past in a long answer (#623).

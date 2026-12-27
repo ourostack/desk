@@ -166,6 +166,43 @@ async function readMatchingLessons(deskRoot, person, taskQuery, maxChars) {
   }
 }
 
+// A missing lookup must not crowd a finished run out of a short answer. Keep each result and its URL together.
+function fitStepRuns(whole, charBudget, cardReserve) {
+  const runs = whole.step_runs
+  if (!runs || JSON.stringify(whole).length <= charBudget) return
+  const completed = runs.filter((run) => run.status === "completed")
+  const unavailable = runs.filter((run) => run.status === "unavailable")
+  const left = { completed: completed.length, unavailable: unavailable.length }
+  whole.step_runs = []
+  whole.step_runs_not_shown = left
+  // At the smallest budget the reminders and a PR note alone can be too long. Keep the PR facts ahead of the note.
+  const settled = whole.settled_links
+  if (settled && JSON.stringify(whole).length > charBudget) {
+    delete settled.note
+    if (settled.not_checked) settled.not_checked = "Check on GitHub."
+    if (settled.links && JSON.stringify(whole).length > charBudget) {
+      const links = settled.links
+      settled.links = []
+      settled.not_shown = links.length
+      let space = charBudget - JSON.stringify(whole).length
+      for (const link of links) {
+        space -= JSON.stringify(link).length + 1
+        if (space < 0) break
+        settled.links.push(link)
+        settled.not_shown -= 1
+      }
+    }
+  }
+  let remaining = charBudget - JSON.stringify(whole).length
+  for (const run of [...completed, ...unavailable]) {
+    const size = JSON.stringify(run).length + 1
+    if (size > remaining || (whole.step_runs.length > 0 && size + cardReserve > remaining)) continue
+    whole.step_runs.push(run)
+    left[run.status] -= 1
+    remaining -= size
+  }
+}
+
 /**
  * desk_context({ deskRoot, input, person }) -> Promise<object>
  */
@@ -190,14 +227,14 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   const nextStep = nextStepOf(card.content)
   const cleanBody = redactCredentialLikeText(card.content.trim())
 
-  // The handover reminder and what GitHub says about the card's links are always returned whole, so the rest is fitted around them.
+  const cardCap = Math.floor(charBudget * 0.55)
+  const frontmatterChars = Math.min(Math.floor(cardCap * 0.35), JSON.stringify(card.data).length)
+  fitStepRuns(whole, charBudget, frontmatterChars + 80)
   const wholeUsed = JSON.stringify(whole).length
   let remaining = Math.max(0, charBudget - wholeUsed)
 
   // 1. Task card body (up to 55% of total budget).
-  const cardCap = Math.floor(charBudget * 0.55)
-  const frontmatterChars = Math.min(Math.floor(cardCap * 0.35), JSON.stringify(card.data).length)
-  const bodyCap = Math.max(80, Math.min(remaining - frontmatterChars, cardCap - frontmatterChars))
+  const bodyCap = Math.max(whole.step_runs ? 0 : 80, Math.min(remaining - frontmatterChars, cardCap - frontmatterChars))
   const budgetedBody = truncateText(cleanBody, bodyCap)
   const cardUsed = frontmatterChars + budgetedBody.text.length
   remaining = Math.max(0, remaining - cardUsed)
@@ -235,6 +272,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
 
   const usedChars = wholeUsed + Math.min(charBudget - Math.min(charBudget, wholeUsed), cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
   const anyTruncated = Boolean(
+    whole.step_runs_not_shown ||
     budgetedBody.truncated ||
     trackContext?.truncated ||
     logRaw?.truncated ||

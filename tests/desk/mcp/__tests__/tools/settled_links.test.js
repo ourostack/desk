@@ -109,18 +109,22 @@ test("task_focus and desk_context put it beside a quiet card's next step and lea
 
 const runUrl = (id) => `https://github.com/sample/pumps/actions/runs/${id}`
 const steps = (...rows) => ["## Steps", "", "| Step | Depends on | Repo | State | Evidence |", "|---|---|---|---|---|", ...rows].join("\n")
-const runReply = (id, conclusion, status = "completed") => ({
-  code: 0, stdout: JSON.stringify({ id, repository: { full_name: "Sample/Pumps" }, status, conclusion }),
+const runReply = (id, conclusion, status = "completed", extra = {}) => ({
+  code: 0, stdout: JSON.stringify({ id, repository: { full_name: "Sample/Pumps" }, status, conclusion, ...extra }),
 })
 
-test("a new session sees both finished runs on a queued step when opening the card or editing a different step", async () => {
+async function cardWith(body) {
   const deskRoot = await mkTempDeskRoot()
   const file = path.join(deskRoot, "water", "new-pump", "task.md")
   await fs.mkdir(path.dirname(file), { recursive: true })
-  const queued = `| compare | — | pumps | in progress | queued: [first](${runUrl(71)}), ${runUrl(72)}?check_suite_focus=true |`
-  const card = `---\ntitle: New pump\nstatus: validating\n---\n\n${steps(queued, "| manual | — | pumps | pending | — |")}\n\n**Next step:** Both runs are queued.\n`
+  const card = `---\ntitle: New pump\nstatus: validating\n---\n\n${body}\n`
   await fs.writeFile(file, card)
-  const input = { track: "water", slug: "new-pump" }
+  return { deskRoot, file, card, input: { track: "water", slug: "new-pump" } }
+}
+
+test("a new session sees both finished runs on a queued step when opening the card or editing a different step", async () => {
+  const queued = `| compare | — | pumps | in progress | queued: [first](${runUrl(71)}), ${runUrl(72)}?check_suite_focus=true |`
+  const { deskRoot, file, card, input } = await cardWith(`${steps(queued, "| manual | — | pumps | pending | — |")}\n\n**Next step:** Both runs are queued.`)
   const gh = async (args) => {
     const route = args.at(-1)
     if (route === "/repos/sample/pumps/actions/runs/71") return runReply(71, "failure")
@@ -138,6 +142,8 @@ test("a new session sees both finished runs on a queued step when opening the ca
   const updated = await task_update({ deskRoot, input: { ...input, step: { id: "manual", state: "in progress" } }, gh })
   assert.equal(updated.status, "updated")
   assert.deepEqual(updated.step_runs, finished)
+  assert.doesNotMatch(updated.report_as, /queued/u)
+  assert.match(updated.report_as, /finished/u)
   assert.equal(updated.steps_refreshed, undefined)
   const saved = await fs.readFile(file, "utf8")
   assert.ok(saved.includes(queued))
@@ -150,7 +156,7 @@ test("only open steps share a run lookup, and the next read gets the new outcome
     `See ${runUrl(10)} and sample/pumps#7.`,
     steps(
       `| first | — | pumps | blocked | waiting (was: ${runUrl(11)}) |`,
-      `| second | — | pumps | pending | ${runUrl(11).toUpperCase()}/job/38#step:1, ${runUrl(11)}. |`,
+      `| second | — | pumps | pending | ${runUrl(11).toUpperCase()}#summary, ${runUrl(11)}. |`,
       `| third | — | pumps | in review | ${runUrl(12)} |`,
       `| done | — | pumps | delivered | ${runUrl(13)} |`,
       `| gone | — | pumps | dropped | ${runUrl(14)} |`,
@@ -178,13 +184,87 @@ test("only open steps share a run lookup, and the next read gets the new outcome
   assert.deepEqual(routes, [11, 12, 11, 12].map((id) => ["api", "--hostname", "github.com", `/repos/sample/pumps/actions/runs/${id}`]))
 })
 
+test("a later successful rerun cannot stand in for a failed attempt, a cancelled job or a lookalike URL", async () => {
+  const url = runUrl(71)
+  const evidence = `${url}/attempts/1, ${url}/job/38#step:1, ${url}.json, ${url}/attempts/2, ${url}/job/39.`
+  const routes = []
+  const gh = async (args) => {
+    const route = args.at(-1)
+    routes.push(route)
+    if (route.endsWith("/attempts/1")) return runReply(71, "failure", "completed", { run_attempt: 1 })
+    if (route.endsWith("/attempts/2")) return runReply(71, "success", "completed", { run_attempt: 3 })
+    if (route.endsWith("/jobs/38") || route.endsWith("/jobs/39")) {
+      const id = Number(route.split("/").at(-1))
+      return { code: 0, stdout: JSON.stringify({ id, run_id: id === 38 ? 71 : 72, run_url: "https://api.github.com/repos/sample/pumps/actions/runs/71", status: "completed", conclusion: id === 38 ? "cancelled" : "success" }) }
+    }
+    return runReply(71, "success")
+  }
+  const answer = await ask(steps(`| test | — | pumps | in progress | ${evidence} |`), gh)
+  assert.deepEqual(answer.step_runs, [
+    { step: "test", url: `${url}/attempts/1`, status: "completed", conclusion: "failure" },
+    { step: "test", url: `${url}/job/38`, kind: "job", status: "completed", conclusion: "cancelled" },
+    { step: "test", url: `${url}/attempts/2`, status: "unavailable" },
+    { step: "test", url: `${url}/job/39`, kind: "job", status: "unavailable" },
+  ])
+  assert.deepEqual(routes, ["runs/71/attempts/1", "jobs/38", "runs/71/attempts/2", "jobs/39"].map((suffix) => `/repos/sample/pumps/actions/${suffix}`))
+})
+
+test("an edit that appends the first Steps table reports the run from the saved card", async () => {
+  const { deskRoot, file, input } = await cardWith("**Next step:** Still queued.")
+  const table = steps(`| test | — | pumps | in progress | ${runUrl(1)} |`)
+  const gh = async () => runReply(1, "failure")
+  const result = await task_update({ deskRoot, input: { ...input, body_append: table }, gh })
+  assert.deepEqual(result.step_runs, [{ step: "test", url: runUrl(1), status: "completed", conclusion: "failure" }])
+  assert.deepEqual(result.step_runs, (await desk_context({ deskRoot, input, gh })).task.step_runs)
+  assert.doesNotMatch(result.report_as, /queued/u)
+  assert.ok((await fs.readFile(file, "utf8")).includes(table))
+  const offline = await task_update({ deskRoot, input: { ...input, note: "Checked the valve" }, gh: async () => ({ code: 1 }) })
+  assert.match(offline.report_as, /unavailable/u)
+  assert.doesNotMatch(offline.report_as, /queued|finished/u)
+})
+
+test("a tight context keeps completed runs ahead of unreadable links and counts what did not fit", async () => {
+  const evidence = Array.from({ length: 40 }, (_, index) => runUrl(index + 1)).join(" ")
+  const table = steps(`| test | — | pumps | in progress | ${evidence} |`)
+  const { deskRoot, input } = await cardWith(`${table}\n\n**Next step:** Queued.`)
+  const gh = async (args) => {
+    const id = Number(args.at(-1).split("/").at(-1))
+    return id <= 20 ? { code: 1 } : runReply(id, "failure")
+  }
+  const { task, budget } = await desk_context({ deskRoot, input: { ...input, token_budget: 200 }, gh })
+  assert.ok(budget.used_chars <= budget.char_budget, `${budget.used_chars} > ${budget.char_budget}`)
+  assert.ok(JSON.stringify(task.step_runs).length < budget.char_budget)
+  assert.equal(budget.truncated, true)
+  assert.deepEqual(task.step_runs[0], { step: "test", url: runUrl(21), status: "completed", conclusion: "failure" })
+  for (const status of ["completed", "unavailable"]) {
+    assert.equal(task.step_runs.filter((run) => run.status === status).length + task.step_runs_not_shown[status], 20)
+  }
+  const full = await desk_context({ deskRoot, input, gh })
+  assert.equal(full.task.step_runs.length, 40)
+  assert.equal(full.task.step_runs_not_shown, undefined)
+})
+
+test("a wait with PR reminders and run outcomes keeps the facts visible at the minimum budget", async () => {
+  const { deskRoot, input } = await cardWith(`${steps(`| check | — | pumps | in progress | ${runUrl(1)} |`)}\n\n**Next step:** Wait for sample/pumps#7.`)
+  const gh = async (args) => args[1] === "graphql" ? fakeGh()(args) : runReply(1, "failure")
+  const { task, budget } = await desk_context({ deskRoot, input: { ...input, token_budget: 200 }, gh })
+  assert.ok(budget.used_chars <= budget.char_budget)
+  assert.equal(budget.truncated, true)
+  assert.deepEqual(task.settled_links.links, ["sample/pumps#7 merged 2026-02-03T10:20Z"])
+  assert.equal(task.step_runs_not_shown.completed, 1)
+  for (const extra of ["", " sample/unknown#2"]) {
+    const crowded = await cardWith(`${steps(`| test | — | pumps | blocked | ${runUrl(1)} |`)}\n\n**Next step:** Wait for sample/pumps#7 sample/pumps#9 sample/valves#4${extra}.`)
+    const small = await desk_context({ deskRoot: crowded.deskRoot, input: { ...input, token_budget: 200 }, gh })
+    assert.ok(small.budget.used_chars <= small.budget.char_budget)
+    const pr = small.task.settled_links
+    assert.equal(pr.links.length + pr.not_shown, 3)
+    assert.equal(Boolean(pr.not_checked), Boolean(extra))
+    assert.equal(small.task.step_runs_not_shown.completed, 1)
+  }
+})
+
 test("missing or inconsistent run evidence never turns into success or refuses a card edit", async () => {
-  const deskRoot = await mkTempDeskRoot()
-  const file = path.join(deskRoot, "water", "new-pump", "task.md")
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  const input = { track: "water", slug: "new-pump" }
-  const old = steps(`| compare | — | pumps | in progress | ${runUrl(1)} |`)
-  await fs.writeFile(file, `---\ntitle: New pump\nstatus: processing\n---\n\n${old}\n`)
+  const { deskRoot, file, input } = await cardWith(steps(`| compare | — | pumps | in progress | ${runUrl(1)} |`))
   const replies = new Map([
     [2, { ...runReply(2, "success"), code: 1 }],
     [3, { code: 0, stdout: '{"status":"completed",' }],
@@ -215,10 +295,7 @@ test("missing or inconsistent run evidence never turns into success or refuses a
 })
 
 test("a fresh process without gh can still open a card and see which run it could not check", async () => {
-  const deskRoot = await mkTempDeskRoot()
-  const file = path.join(deskRoot, "water", "new-pump", "task.md")
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  await fs.writeFile(file, `---\ntitle: New pump\nstatus: validating\n---\n\n${steps(`| test | — | pumps | in progress | ${runUrl(1)} |`)}\n`)
+  const { deskRoot } = await cardWith(steps(`| test | — | pumps | in progress | ${runUrl(1)} |`))
   const module = new URL("../../../../../plugins/desk/mcp/src/tools/context.js", import.meta.url).href
   const output = execFileSync(process.execPath, ["--input-type=module", "-e", `
     import { desk_context } from ${JSON.stringify(module)}
@@ -230,9 +307,9 @@ test("a fresh process without gh can still open a card and see which run it coul
 })
 
 test("one slow GitHub read cannot swallow another run's result or hold the card indefinitely", async () => {
-  const rows = [{ id: "compare", state: "in progress", evidence: `${runUrl(1)} ${runUrl(2)}` }]
+  const body = steps(`| compare | — | pumps | in progress | ${runUrl(1)} ${runUrl(2)} |`)
   const gh = (args) => args.at(-1).endsWith("/1") ? new Promise(() => {}) : runReply(2, "failure")
-  const result = await stepRuns(rows, { gh, budgetMs: 30 })
+  const result = await stepRuns(body, { gh, budgetMs: 30 })
   assert.deepEqual(result.step_runs, [
     { step: "compare", url: runUrl(1), status: "unavailable" },
     { step: "compare", url: runUrl(2), status: "completed", conclusion: "failure" },
