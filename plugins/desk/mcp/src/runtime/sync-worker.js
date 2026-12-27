@@ -51,7 +51,8 @@ import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { updateFileSync } from "../util/update-file.js"
-import { awaitReads, NO_NETWORK, overdueSave, overdueWords, recordWaitingSaves, runReads } from "./overdue-saves.js"
+import { awaitReads, NO_NETWORK, overdueSave, recordWaitingSaves, runReads } from "./overdue-saves.js"
+import { overdueWords } from "./overdue-words.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
 import { readUpstreamRefs } from "./fast-refs.js"
@@ -750,19 +751,26 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     recordWaitingSaves({ root, env, spawnGit, commits, head, branch, upstream })
     agedAt = Date.now()
   }
-  const pending = (pushedAt = null) => {
+  const list = () => {
     const statusBefore = readSyncStatus({ root, env })
     const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
     const head = target ? `refs/heads/${target.branch}` : "HEAD"
     const upstream = target?.tracking ?? null
     const tip = run(spawnGit, root, ["rev-parse", head]).stdout.trim()
     const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds })
-    if (read.ok) {
-      age(read.commits, tip, upstream)
-      return { ...read, statusBefore, delivered, head, upstream }
-    }
+    age(read.commits, tip, upstream)
+    return { ...read, statusBefore, delivered, head, upstream }
+  }
+  // A run that stops early may still have published the oldest saves.
+  const ageAfterBlock = () => {
+    agedAt = -Infinity
+    list()
+  }
+  const pending = (pushedAt = null) => {
+    const read = list()
+    if (read.ok) return read
+    const { statusBefore } = read
     if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
-    age(null, tip, upstream)
     const detail = scrubGitFailureDetail(read.failure)
     // A timeout awaiting retry hasn't been filed, even if a newer worker picked up the retry.
     const deferred = statusBefore?.reason === "pending_unreadable" && statusBefore.pending_read_retry === true
@@ -789,15 +797,6 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
       unpushed: null,
       fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), failure: read.failure }),
     })
-  }
-  // A run that stops early may still have published the oldest saves.
-  const ageAfterBlock = () => {
-    agedAt = -Infinity
-    const delivered = readSyncStatus({ root, env })?.delivered
-    const head = target ? `refs/heads/${target.branch}` : "HEAD"
-    const tip = run(spawnGit, root, ["rev-parse", head]).stdout.trim()
-    const read = readUndeliveredCommits({ root, spawnGit, delivered: Array.isArray(delivered) ? delivered : [], head, upstream: target?.tracking ?? null, patchIds })
-    age(read.ok ? read.commits : null, tip, target?.tracking ?? null)
   }
   return { acceptsUpstream, onOriginalBranch, pending, ageAfterBlock, patchIds, held, get started() { return Boolean(target) } }
 }
@@ -1677,8 +1676,9 @@ function withOverdueSave(receipt, { root, env = process.env, spawnGit = spawnSyn
     if (isLinkedCheckout(root)) return receipt
     const until = Date.now() + OVERDUE_READS_MS
     const overdue = runReads(overdueSave({ root, env }), (args) => {
-      const timeout = until - Date.now()
-      return timeout <= 0 ? { status: null } : spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env: { ...gitEnv(), ...NO_NETWORK }, maxBuffer: 64 * 1024 * 1024 })
+      // At least 1 ms: Node reads 0 as no limit.
+      const timeout = Math.max(1, until - Date.now())
+      return spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env: { ...gitEnv(), ...NO_NETWORK }, maxBuffer: 64 * 1024 * 1024 })
     })
     if (overdue === null) return receipt
     return { ...receipt, desk_note: `${receipt.desk_note} ${overdueWords(overdue)}`, desk_oldest_unpublished: overdue }

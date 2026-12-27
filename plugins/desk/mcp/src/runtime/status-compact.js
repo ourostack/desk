@@ -12,7 +12,7 @@ import { healthWord, syncDegradation } from "./health.js"
 import { blockingEntriesFor, formatBlockingSummary } from "./admission-isolation.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { PUBLICATION_SLO_MS } from "./pr-publication.js"
-import { overdueWords } from "./overdue-saves.js"
+import { overdueWords } from "./overdue-words.js"
 
 const DETAIL_POINTER =
   "Call desk_status with { detail: true } for the full payload (index, snapshots, vector packs, admission internals), or desk_doctor for diagnostics and repairs."

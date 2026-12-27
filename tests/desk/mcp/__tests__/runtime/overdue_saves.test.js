@@ -10,7 +10,8 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
-import { missingSaves, overdueWords, runReads } from "../../../../../plugins/desk/mcp/src/runtime/overdue-saves.js"
+import { missingSaves, overdueSave, recordWaitingSaves, runReads } from "../../../../../plugins/desk/mcp/src/runtime/overdue-saves.js"
+import { overdueWords } from "../../../../../plugins/desk/mcp/src/runtime/overdue-words.js"
 import { deskPushReceipt, runPushWorker, syncStatusPath } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 const MINUTE = 60_000
@@ -262,6 +263,77 @@ test("saves that landed as one squash after an old comparison are not called unk
   shared.publishElsewhere({ [LOG]: "- Started the work\n- Found the cause\n", "track/existing/new.md": "A note\n", "track/existing/later.md": "Later\n" })
   git(shared.root, ["fetch", "-q"])
   await assertQuiet(shared.root)
+})
+
+test("whichever Git read fails or is cut short, the answer is unknown", async () => {
+  const shared = await desk()
+  const { root } = shared
+  shared.refusePushes()
+  save(root, 120, { [LOG]: "- Started the work\n- Found the cause", "track/existing/new.md": "A note\n" })
+  await work(root)
+  shared.allowPushes()
+  shared.publishElsewhere({ "track/existing/theirs.md": "Theirs\n" })
+  git(root, ["fetch", "-q"])
+  const answer = (change) => {
+    let reads = 0
+    const overdue = runReads(overdueSave({ root, env: process.env }), (args) => change(spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }), reads++))
+    return { overdue, reads }
+  }
+  const { overdue, reads } = answer((result) => result)
+  assert.ok(overdue.age_minutes >= 120)
+  assert.equal(reads, 5)
+  for (let failing = 0; failing < reads; failing += 1) {
+    assert.deepEqual(answer((result, read) => read === failing ? { status: 1, stdout: "" } : result).overdue, { unknown: true }, `read ${failing}`)
+  }
+  for (const patches of [3, 4]) {
+    assert.deepEqual(answer((result, read) => read === patches ? { ...result, stdout: result.stdout.slice(0, result.stdout.lastIndexOf("\n+")) } : result).overdue, { unknown: true }, `read ${patches} cut short`)
+  }
+  assert.deepEqual(answer((result, read) => read === 4 ? { ...result, stdout: "" } : result).overdue, { unknown: true }, "a save is missing from the answer")
+  assert.equal("desk_oldest_unpublished" in deskPushReceipt({ root, spawnGit() { throw new Error("spawn EAGAIN") }, schedulePush: () => "deferred", note: "Pushing." }), false, "the reply still comes when Git can't start")
+})
+
+test("an older comparison never replaces a newer one, and one that can't be kept is dropped", async () => {
+  const shared = await desk()
+  const { root } = shared
+  shared.refusePushes()
+  const savedAt = save(root, 120, { [LOG]: "- Started the work\n- Found the cause\n" })
+  await work(root)
+  const late = { root, commits: [], head: git(root, ["rev-parse", "HEAD"]), branch: "main", upstream: null }
+  recordWaitingSaves({ ...late, env: process.env, now: Date.now() - MINUTE * 5 })
+  await assertOverdue(root, savedAt)
+  const notAFolder = path.join(path.dirname(root), "file")
+  writeFileSync(notAFolder, "")
+  assert.doesNotThrow(() => recordWaitingSaves({ ...late, env: { ...process.env, XDG_STATE_HOME: notAFolder } }))
+})
+
+test("a new save after a quiet hour is quiet, and one a stopped worker missed for 45 minutes is unknown", async () => {
+  const shared = await desk()
+  const { root } = shared
+  await work(root)
+  const dir = path.dirname(syncStatusPath({ root, env: process.env }))
+  for (const name of readdirSync(dir).filter((file) => file.endsWith(".oldest-save.json"))) {
+    const record = JSON.parse(readFileSync(path.join(dir, name), "utf8"))
+    writeFileSync(path.join(dir, name), JSON.stringify({ ...record, read_at: record.read_at - 60 * MINUTE }))
+  }
+  save(root, 0, { "track/existing/new.md": "A note\n" })
+  await assertQuiet(root)
+  save(root, 45, { "track/existing/missed.md": "Missed\n" })
+  assert.deepEqual((await sync(root)).oldest_unpublished, { unknown: true })
+})
+
+test("a linked worktree says nothing: it publishes through its own pull request", async () => {
+  const shared = await desk()
+  const linked = path.join(path.dirname(shared.root), "linked")
+  git(shared.root, ["worktree", "add", "-q", "-b", "side", "--track", linked, "origin/main"])
+  save(linked, 90, { "track/existing/new.md": "A note\n" })
+  assert.equal("desk_oldest_unpublished" in receipt(linked), false)
+})
+
+test("the age is said in minutes, hours or days", () => {
+  const words = (minutes) => overdueWords({ saved_at: "2026-12-27T08:15:00.000Z", age_minutes: minutes })
+  assert.match(words(31), /is 31 minutes old \(saved 2026-12-27T08:15Z\)/u)
+  assert.match(words(150), /is 2 hours old/u)
+  assert.match(words(4400), /is 3 days old/u)
 })
 
 test("a branch that publishes through its own pull request says nothing, whatever was recorded for the main one", async () => {

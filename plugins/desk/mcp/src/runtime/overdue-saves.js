@@ -31,8 +31,9 @@ const TELLING = /[\p{L}\p{N}]/u
 // `-U0` patches, per file: how often each line was added and removed, and whether anything but lines changed (a binary
 // file, a mode, an empty file). Added and removed are kept apart: the same words added under one heading and removed
 // under another are two changes. Hunks are read by their counts, so a line that looks like a header is still a line.
-// `null` when a patch is cut short.
+// `null` when `text` is (Git failed) or a patch is cut short.
 function readPatches(text, onCommit) {
+  if (text === null) return null
   let files = new Map()
   let file = null
   const rows = text.split("\n")
@@ -88,8 +89,7 @@ export function* missingSaves({ commits, head, upstream }) {
   }
   const missing = new Map()
   for (const batch of batched(paths)) {
-    const diff = yield ["diff", ...PATCH, upstream, head, "--", ...batch]
-    const files = diff === null ? null : readPatches(diff)
+    const files = readPatches(yield ["diff", ...PATCH, upstream, head, "--", ...batch])
     if (files === null) return null
     for (const [name, file] of files) missing.set(name, file)
   }
@@ -97,13 +97,13 @@ export function* missingSaves({ commits, head, upstream }) {
   const saves = []
   for (const ids of batched(commits)) {
     const patches = yield ["log", "--no-walk=unsorted", "--format=%x00%H %at", "-p", ...PATCH, ...ids, "--"]
-    const read = patches === null ? null : readPatches(patches, (heading, files) => {
+    const read = readPatches(patches, (heading, files) => {
       const [id, at] = heading.split(" ")
       saves.push({ id, at: Number(at) * 1000, files })
     })
     if (read === null) return null
   }
-  if (saves.length !== commits.length || saves.some(({ at }) => !(at > 0))) return null
+  if (saves.length !== commits.length) return null
   // Newest first: when the same line was saved twice and one copy landed, the later copy is the one still waiting.
   const waiting = saves.reverse().filter(({ files }) => {
     let found = false
@@ -128,12 +128,13 @@ export function* missingSaves({ commits, head, upstream }) {
   return waiting.map(({ id, at }) => ({ id, at })).sort((a, b) => a.at - b.at)
 }
 
+const output = ({ status, stdout }) => status === 0 ? stdout : null
+
 /** Runs a generator's Git reads one after another. `git` takes the arguments and answers `{ status, stdout }`. */
 export function runReads(steps, git) {
   let step = steps.next()
   while (!step.done) {
-    const { status, stdout } = git(step.value)
-    step = steps.next(status === 0 ? stdout : null)
+    step = steps.next(output(git(step.value)))
   }
   return step.value
 }
@@ -142,8 +143,7 @@ export function runReads(steps, git) {
 export async function awaitReads(steps, git) {
   let step = steps.next()
   while (!step.done) {
-    const { status, stdout } = await git(step.value)
-    step = steps.next(status === 0 ? stdout : null)
+    step = steps.next(output(await git(step.value)))
   }
   return step.value
 }
@@ -160,8 +160,8 @@ function parsed(text) {
 }
 
 /**
- * Compares and records the answer for the tools to show. `commits` is what the worker just listed, `null` when it could
- * not; `head` is the tip it read before listing, so a save made meanwhile still counts as not compared; `branch` is the
+ * Compares and records the answer for the tools to show. `commits` is what the worker just listed, `undefined` when
+ * it could not; `head` is the tip it read before listing, so a save made meanwhile still counts as not compared; `branch` is the
  * branch both belong to. Never throws: a comparison that fails is recorded as unknown, never as nothing waiting.
  */
 export function recordWaitingSaves({ root, env, spawnGit = spawnSync, commits, head, branch, upstream, now = Date.now() }) {
@@ -169,7 +169,7 @@ export function recordWaitingSaves({ root, env, spawnGit = spawnSync, commits, h
     const run = runner(spawnGit, root)
     const git = (args) => run(args, COMPARE_TIMEOUT_MS)
     const target = git(["rev-parse", upstream ?? "@{u}"]).stdout.trim()
-    const waiting = commits === null || target === "" ? null : runReads(missingSaves({ commits, head, upstream: target }), git)
+    const waiting = commits === undefined ? null : runReads(missingSaves({ commits, head, upstream: target }), git)
     const record = { read_at: now, branch, head, upstream: target, waiting: waiting ?? [], ...(waiting === null ? { unknown: true } : {}) }
     const file = recordPath({ root, env })
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
@@ -214,17 +214,4 @@ export function* overdueSave({ root, env, now = Date.now() }) {
   if (compared && (record.head === refs.head || !overdue(record.read_at))) return null
   const dates = yield ["log", "--no-merges", "--format=%at", refs.head, "--not", refs.target, ...(compared ? [record.head] : []), "--"]
   return dates === null || dates.split("\n").some((date) => date !== "" && overdue(Number(date) * 1000)) ? { unknown: true } : null
-}
-
-function ageWords(minutes) {
-  if (minutes < 120) return `${minutes} minutes`
-  const hours = Math.floor(minutes / 60)
-  return hours < 48 ? `${hours} hours` : `${Math.floor(hours / 24)} days`
-}
-
-/** One sentence for a reply or a status note. */
-export function overdueWords(overdue) {
-  return overdue.unknown
-    ? "Desk hasn't been able to check whether every save on this machine older than 30 minutes reached the remote, so don't call them pushed."
-    : `The oldest save still only on this machine is ${ageWords(overdue.age_minutes)} old (saved ${overdue.saved_at.slice(0, 16)}Z), so nobody elsewhere can see that change yet.`
 }
