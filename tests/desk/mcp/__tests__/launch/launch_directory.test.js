@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
@@ -139,6 +140,14 @@ test("the same session keeps the repository owner's desk across repeated recheck
   assert.equal(refused.path, work)
 })
 
+// "running" alone can't tell a boot that hung from one that never got a process, so a timeout shows both files and processes.
+function bootProcesses(paths) {
+  const record = readFileSync(paths.start, "utf8")
+  const { pid } = JSON.parse(record)
+  const rows = `${spawnSync("ps", ["-axo", "pid,ppid,stat,etime,command"], { encoding: "utf8" }).stdout ?? ""}`.split("\n")
+  return [`start record: ${record}`, ...rows.filter(row => row.trim().split(/\s+/u).slice(0, 2).includes(String(pid)))].join("\n")
+}
+
 for (const replacement of [false, true]) {
   test(`the first reply and named-task boot agree with the idle server after project ${replacement ? "replacement" : "deletion"}`, async (t) => {
     const { fixture, work, project } = await ownerDesk()
@@ -159,7 +168,7 @@ for (const replacement of [false, true]) {
     const first = await ask()
     const paths = bootPaths({ key: bootKey({ folder: project }), stateDir: fixture.stateDir })
     const { boot, reason } = await awaitBoot({ paths, waitMs: 30000 })
-    assert.ok(boot, reason)
+    assert.ok(boot, `${reason}\n${bootProcesses(paths)}`)
     const replies = [...first.result.content, ...(await ask()).result.content]
     assert.ok(replies.some(item => item.text.includes(boot.text.trimEnd())), "the host received the boot")
     const status = await session.statusUntil(bound)
