@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1569 — 2026-12-27
+
+Show the turn-end note in Claude Code sessions that write to their transcript as the turn ends. The check gave up when the file grew while it was being read, so a session could leave an open card with no note.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1568 — 2026-12-27
 
 [Issue drains](docs/issue-drains.md#seeing-a-gap) for named sessions now resume large hourly listings and look-again checks across polls. A timeout saves completed checks while claims still need fresh verification. `status` shows progress and flags a drain that has gone an hour without a successful poll.
