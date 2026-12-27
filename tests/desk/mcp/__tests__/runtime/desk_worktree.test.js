@@ -19,6 +19,7 @@ import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { removeTree } from "../_remove_tree.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { withWorktreePublication } from "../../../../../plugins/desk/mcp/src/runtime/worktree-publication.js"
+import { headLogMatchesIntended } from "../../../../../plugins/desk/mcp/scripts/local-recovery.js"
 import { recordedPublication } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { assertRoute } from "../tools/_route_around.js"
 
@@ -759,6 +760,36 @@ test("a tracked log outside the sparse checkout cannot be replaced by a new log"
   assert.equal(existsSync(join(lane, "track/existing/log.md")), false)
   assert.match(git(lane, "show", "HEAD:track/existing/log.md"), /Keep this history/u)
   assert.equal(provider.pushes.length, 1)
+})
+
+test("a worktree log proof is the log's raw bytes: an invalid-UTF-8 append reads observed, a byte-swap does not (#3460 A.2)", async t => {
+  const { lane, origin, provider, call } = fixture(t)
+  const rel = "track/existing/log.md"
+  const file = join(lane, rel)
+  // Seed an existing log committed at HEAD with invalid UTF-8 bytes (`93 41 94`). Read as a UTF-8 string they fold to U+FFFD and re-encode to
+  // more bytes, so a proof built from a string (the old path) describes the wrong length. The proof must describe the file's real bytes. The
+  // seed commit is made the branch's base (origin/main) so the worktree stays a clean branch at origin/main for the publish.
+  const prefix = Buffer.from("# Log: track/existing\n\n")
+  writeFileSync(file, Buffer.concat([prefix, Buffer.from([0x93, 0x41, 0x94]), Buffer.from("\n")]))
+  git(lane, "add", rel)
+  git(lane, "commit", "-qm", "seed an invalid-UTF-8 log")
+  const seeded = git(lane, "rev-parse", "HEAD")
+  git(lane, "push", "-q", origin, `${seeded}:refs/heads/main`)
+  git(lane, "update-ref", "refs/remotes/origin/main", seeded)
+  provider.main = seeded
+  const result = await call("task_update", { ...task, log: "Appended entry" })
+  assert.equal(result.status, "logged", JSON.stringify(result))
+  const head = git(lane, "rev-parse", "HEAD")
+  const blob = execFileSync("git", ["-C", lane, "show", `${head}:${rel}`]) // raw bytes, no encoding
+  // The proof's byte length is HEAD's own raw blob, not a UTF-8 round-trip that would inflate each invalid byte to three.
+  assert.equal(result.published_log_bytes, blob.length, "the proof's byte length is the raw blob's, not a mangled UTF-8 length")
+  assert.equal(headLogMatchesIntended(lane, process.env, rel, head, result), true, "the correct append reads observed against HEAD's own blob")
+  // A clean filter that swapped the invalid bytes for U+FFFD on check-in would give HEAD a different blob (longer, different bytes): the
+  // byte-exact proof must not read that as observed, so a filter that dropped our exact bytes can never be mistaken for the entry landing.
+  const bad = blob.indexOf(Buffer.from([0x93, 0x41, 0x94]))
+  const swapped = Buffer.concat([blob.subarray(0, bad), Buffer.from([0xEF, 0xBF, 0xBD, 0x41, 0xEF, 0xBF, 0xBD]), blob.subarray(bad + 3)])
+  const filtered = (cmd, a, o) => (a.includes("show") ? { status: 0, stdout: swapped } : childProcess.spawnSync(cmd, a, o))
+  assert.equal(headLogMatchesIntended(lane, process.env, rel, head, result, filtered), false, "a byte-swapped HEAD blob is not observed")
 })
 
 test("an explicit linked root remains PR-bound from another folder, and sparse cards still exist", async t => {

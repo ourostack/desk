@@ -205,6 +205,20 @@ test("session start commits a task log entry an earlier server left uncommitted,
   assert.deepEqual(scheduled.map((options) => options.root), [cloneA])
 })
 
+// R5.3 (#3460): a deferred startup must not adopt another writer's waiting log. With publication deferred, syncCheckout skips committing
+// waiting logs and leaves them for a later ordinary (non-deferred) session start, so the entry stays in the working tree and HEAD does not move.
+test("a deferred session start does not commit a waiting log, leaving it for a later ordinary start", async () => {
+  const { cloneA } = await mkOriginWithClone()
+  await fs.mkdir(path.join(cloneA, "track", "work"), { recursive: true })
+  await writeAndCommit(cloneA, "track/work/task.md", "card\n", "card")
+  git(cloneA, ["push", "-q", "origin", "main"])
+  await fs.writeFile(path.join(cloneA, "track", "work", "log.md"), "## 2026-11-15 16:00\n\nRuling: another writer's draft.\n")
+  const headBefore = git(cloneA, ["rev-parse", "HEAD"]).trim()
+  await syncWorkspace({ scheduleDelivery: noDelivery, root: cloneA, env: { ...env, DESK_PUBLICATION: "deferred" } })
+  assert.equal(git(cloneA, ["rev-parse", "HEAD"]).trim(), headBefore, "HEAD did not move: the waiting log was not committed")
+  assert.match(git(cloneA, ["status", "--porcelain"]), /track\/work\/log\.md/u, "the waiting log is left in the working tree for a later ordinary start")
+})
+
 test("session sync reports delivery only when scheduling accepted the pending commits", async () => {
   const { cloneA: root } = await mkOriginWithClone()
   await writeAndCommit(root, "local.md", "local\n", "local save")

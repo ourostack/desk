@@ -27,6 +27,8 @@ import {
   releaseFromCheckout,
   YIELD_ENV,
   keepsUnstagedWork,
+  refreshIndexEntry,
+  commitFileContent,
 } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { finishCommit } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 import { afterLanding, beforeLanding, branchUpdate } from "../_index_commit_seam.js"
@@ -512,7 +514,12 @@ for (const indexed of [false, true]) {
       return etimedoutResult()
     }
     const result = commit(root, spawn)
-    assert.deepEqual(said(withoutCapture(root, result), "timeout", /branch update was cut off/u), { ok: false, readback: "unknown" })
+    const { commit: madeId, ...bare } = said(withoutCapture(root, result), "timeout", /branch update was cut off/u)
+    assert.deepEqual(bare, { ok: false, readback: "unknown" })
+    // R4.1 (#3460): the temporary-index commit made its object before the cut-off, so its id is carried for a later check; the path
+    // commit (commitPaths) strips it, as it always did.
+    if (indexed) assert.match(madeId, /^[0-9a-f]{40}$/u, "the made commit id is carried on the cut-off result")
+    else assert.equal(madeId, undefined)
     assert.equal(counter.commits, 1)
   })
 
@@ -529,7 +536,10 @@ for (const indexed of [false, true]) {
       return etimedoutResult()
     }
     const result = commit(root, spawn)
-    assert.deepEqual(said(withoutCapture(root, result), "timeout", /branch update was cut off/u), { ok: false, readback: "unknown" })
+    const { commit: madeId, ...bare } = said(withoutCapture(root, result), "timeout", /branch update was cut off/u)
+    assert.deepEqual(bare, { ok: false, readback: "unknown" })
+    if (indexed) assert.match(madeId, /^[0-9a-f]{40}$/u, "the made commit id is carried on the cut-off result")
+    else assert.equal(madeId, undefined)
     assert.equal(counter.commits, 1)
   })
 
@@ -1698,7 +1708,8 @@ echo theirs > a.txt && git add a.txt && git commit -q -m theirs && echo latest >
 `, { mode: 0o755 })
   await fs.writeFile(file, "ours\n")
   git(root, ["add", "a.txt"])
-  assert.deepEqual(commitPaths(root, ["a.txt"], "ours", spawnSync), { ok: true, stderr: "" })
+  const committed = commitPaths(root, ["a.txt"], "ours", spawnSync)
+  assert.deepEqual(committed, { ok: true, stderr: "" })
   assert.equal(git(root, ["log", "--format=%s"]), "ours\ntheirs\nbase\n")
   assert.equal(git(root, ["show", "HEAD^:a.txt"]).trim(), "theirs")
   assert.equal(git(root, ["show", "HEAD:a.txt"]).trim(), "latest")
@@ -1723,4 +1734,417 @@ test("a commit's tree is the one Git's own index writes, whichever folders its f
   const none = commitIndexPaths(root, paths, [], "nothing left", spawnSync)
   assert.equal(none.ok, true, none.stderr)
   assert.equal(git(root, ["rev-parse", "HEAD^{tree}"]), git(root, ["write-tree"]))
+})
+
+// #3460: after a confirmed tool commit, commitFileContent fast-forwards the real index for the one path the commit changed, so
+// the clean file does not keep reading as a staged change and block a same-session archive — `commitIndexPaths` commits through
+// a private index and leaves the real index at the old HEAD. `read-tree -m <parent> <commit>` does the whole move in Git: it
+// updates only that path, refuses when another writer has staged it (its mode too), and reads trees, so no on-disk line is ever
+// re-added. (The success path also runs through the deferred-log integration tests.)
+test("refreshIndexEntry fast-forwards the real index to the committed log and keeps unrelated staged work", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  writeFileSync(path.join(root, "other.txt"), "o0\n")
+  git(root, ["add", "log.md", "other.txt"])
+  git(root, ["commit", "-qm", "c0"])
+  const c0log = git(root, ["rev-parse", "HEAD:log.md"]).trim()
+  // The log is committed in a new version and the branch moves, as a tool commit does through its private index...
+  writeFileSync(path.join(root, "log.md"), "v0\nentry\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c1"])
+  const c1 = git(root, ["rev-parse", "HEAD"]).trim()
+  // ...but the real index was left holding the old HEAD's blob, which is why the clean file still reads as a staged change.
+  git(root, ["update-index", "--cacheinfo", `100644,${c0log},log.md`])
+  // Unrelated work staged for another commit, on a path the log commit did not touch.
+  writeFileSync(path.join(root, "other.txt"), "o1\n")
+  git(root, ["add", "other.txt"])
+  refreshIndexEntry(root, c1, spawnSync)
+  assert.equal(git(root, ["show", ":log.md"]), "v0\nentry\n", "the index now holds the committed log")
+  assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the committed log no longer reads as a staged change")
+  assert.equal(spawnSync("git", ["-C", root, "diff", "--quiet", "--", "log.md"]).status, 0, "and the working tree matches it")
+  assert.equal(git(root, ["show", ":other.txt"]), "o1\n", "unrelated staged work is kept")
+})
+
+// The three cases below each fail on the previous head's `update-index --refresh -- <log>`, which re-added the working file and
+// compared only the blob: (a) a line appended after the commit was re-staged, (b) a mode-only stage was overwritten, (c) a stage
+// landing during the two-call update was lost. The tree-based merge reads the index once and compares whole entries, so each holds.
+async function stagedLogFixture() {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c0"])
+  const c0log = git(root, ["rev-parse", "HEAD:log.md"]).trim()
+  writeFileSync(path.join(root, "log.md"), "v0\nentry\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c1"])
+  const c1 = git(root, ["rev-parse", "HEAD"]).trim()
+  git(root, ["update-index", "--cacheinfo", `100644,${c0log},log.md`]) // the real index left at the old HEAD's blob
+  return { root, c1 }
+}
+
+test("refreshIndexEntry keeps a line appended after the commit out of the index, so it stays the writer's own unstaged change", async () => {
+  const { root, c1 } = await stagedLogFixture()
+  writeFileSync(path.join(root, "log.md"), "v0\nentry\nanother writer's line\n") // appended after Desk's commit, unstaged
+  refreshIndexEntry(root, c1, spawnSync)
+  assert.equal(git(root, ["show", ":log.md"]), "v0\nentry\n", "the index holds only the committed log, not the later unstaged line")
+  assert.match(await fs.readFile(path.join(root, "log.md"), "utf8"), /another writer's line/u, "the line stays on disk")
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--quiet", "--", "log.md"]).status, 0, "it shows as the writer's own unstaged change, which archive refuses")
+})
+
+test("refreshIndexEntry keeps another writer's mode-only stage of the log, which a blob-only check would miss", async () => {
+  const { root, c1 } = await stagedLogFixture()
+  git(root, ["update-index", "--chmod=+x", "log.md"]) // same blob as the parent, only the mode differs
+  refreshIndexEntry(root, c1, spawnSync)
+  assert.equal(git(root, ["ls-files", "-s", "log.md"]).split(" ")[0], "100755", "the mode-only stage is left in place, not overwritten by the committed entry")
+})
+
+test("refreshIndexEntry keeps a stage that lands between the commit and the index update", async () => {
+  const { root, c1 } = await stagedLogFixture()
+  writeFileSync(path.join(root, "scratch"), "a racing writer's staged log\n")
+  const theirs = git(root, ["hash-object", "-w", "scratch"]).trim()
+  let raced = false
+  const racingStage = (cmd, args, opts) => {
+    const out = spawnSync(cmd, args, opts)
+    if (!raced && args.includes("rev-list")) { // the first call of the index update (the base lookup); the stage lands right after it
+      raced = true
+      spawnSync("git", ["-C", root, "update-index", "--cacheinfo", `100644,${theirs},log.md`], { encoding: "utf8" })
+    }
+    return out
+  }
+  refreshIndexEntry(root, c1, racingStage)
+  assert.equal(git(root, ["show", ":log.md"]), "a racing writer's staged log\n", "the stage that landed during the update is kept, never overwritten")
+})
+
+test("refreshIndexEntry leaves the index when another writer has staged the log, so archive still refuses it", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c0"])
+  const c0 = git(root, ["rev-parse", "HEAD"]).trim()
+  writeFileSync(path.join(root, "log.md"), "v0\nentry\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c1"])
+  const c1 = git(root, ["rev-parse", "HEAD"]).trim()
+  git(root, ["reset", "-q", "--mixed", c0])
+  // Another writer stages their own log content, which matches neither the parent nor the commit.
+  writeFileSync(path.join(root, "log.md"), "theirs\n")
+  git(root, ["add", "log.md"])
+  refreshIndexEntry(root, c1, spawnSync)
+  assert.equal(git(root, ["show", ":log.md"]), "theirs\n", "the other writer's staged log is untouched")
+})
+
+test("refreshIndexEntry handles an initial commit with no parent, through the empty tree", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "first\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c1"])
+  const c1 = git(root, ["rev-parse", "HEAD"]).trim()
+  // The real index as it stood before the initial commit: empty.
+  git(root, ["read-tree", "--empty"])
+  refreshIndexEntry(root, c1, spawnSync)
+  assert.equal(git(root, ["show", ":log.md"]), "first\n", "an initial commit's log reaches the index via the empty tree")
+})
+
+test("refreshIndexEntry gives up when Git cannot even name the empty tree", () => {
+  const fn = (_cmd, args) => {
+    if (args.includes("rev-list")) return { status: 0, stdout: "deadbeef\n" } // a confirmed root commit: just the commit, no parents
+    if (args.includes("mktree")) return { status: 128, stdout: "" }
+    return assert.fail("no read-tree once the base tree is unknown")
+  }
+  refreshIndexEntry("/r", "deadbeef", fn)
+})
+
+test("refreshIndexEntry leaves the index alone when the commit lookup fails, never wiping a staged deletion through the empty tree", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "keep.md"), "keep\n")
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "keep.md", "log.md"])
+  git(root, ["commit", "-qm", "c0"])
+  writeFileSync(path.join(root, "log.md"), "v0\nentry\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c1"])
+  const c1 = git(root, ["rev-parse", "HEAD"]).trim()
+  git(root, ["rm", "--cached", "-q", "keep.md"]) // another writer staged a deletion of a different file than the log
+  let readTree = false
+  const lookupFails = (cmd, args, opts) => {
+    if (args.includes("rev-list")) return { status: 128, stdout: "", stderr: "could not read the commit" }
+    if (args.includes("read-tree")) readTree = true
+    return spawnSync(cmd, args, opts)
+  }
+  refreshIndexEntry(root, c1, lookupFails)
+  assert.equal(readTree, false, "a failed lookup runs no read-tree, so no empty-tree base is used")
+  assert.equal(git(root, ["ls-files", "--", "keep.md"]).trim(), "", "the staged deletion of another file is kept, not wiped")
+})
+
+test("commitFileContent defaults the mode and options and commits the log at 100644, refreshing the index", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "seed"), "s\n")
+  git(root, ["add", "seed"])
+  git(root, ["commit", "-qm", "c0"])
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", spawnSync) // no options object: the mode and `{}` defaults apply
+  const { commit_id, ...rest } = answer
+  assert.deepEqual(rest, { ok: true, stderr: "" }, "the result is unchanged apart from the id")
+  assert.match(commit_id, /^[0-9a-f]{40}$/u, "the made commit's id is returned so recovery can confirm the log landed")
+  assert.equal(git(root, ["rev-parse", "HEAD"]).trim(), commit_id, "commit_id is the commit the log landed in")
+  assert.equal(git(root, ["ls-files", "-s", "log.md"]).split(" ")[0], "100644", "the default mode is used")
+  assert.equal(git(root, ["show", "HEAD:log.md"]), "entry\n")
+  assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the committed log is refreshed out of the index, so archive sees it clean")
+})
+
+// R4.2 (#3460): a deletion of a *new* log staged between the ref update and the index refresh must survive. The drain's case is a log the
+// parent commit does not have: refreshIndexEntry's two-way merge then resolves (index=nothing, base=nothing, commit=has-log) to "use the
+// commit" and re-adds it, silently undoing the deletion so archive accepts a folder the writer meant to hold back. (A *tracked* log is a
+// different two-tree case — base and commit both have it but differ — which Git refuses, so the deletion already survives there without
+// the fix; that is why this test must use a new log to be red on 0608ebccf.) commitFileContent reads the log's index entry just before
+// the ref moves and again just before refreshing, and skips the refresh when it changed. Fails on 0608ebccf, where the refresh ran
+// unconditionally and the merge re-added the new log.
+test("commitFileContent keeps a deletion of a new log staged during the commit, instead of refreshing it back in", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "other.md"), "x\n")
+  git(root, ["add", "other.md"])
+  git(root, ["commit", "-qm", "c0"]) // the commit's parent has no log.md: a new log, the drain's case
+  writeFileSync(path.join(root, "log.md"), "entry\n")
+  git(root, ["add", "log.md"]) // the new log is staged in the real index before the deferred commit
+  let raced = false
+  const stageDeletionAfterRef = (cmd, args, opts) => {
+    const out = spawnSync(cmd, args, opts)
+    if (!raced && args.includes("update-ref")) { // the compare-and-swap moved the branch; a writer stages a deletion of the new log right after
+      raced = true
+      spawnSync("git", ["-C", root, "rm", "--cached", "-q", "log.md"], { encoding: "utf8" })
+      // confirm the deletion really staged before the refresh runs: HEAD now has the new log, the index no longer does, so it reads as D
+      assert.match(spawnSync("git", ["-C", root, "diff", "--cached", "--name-status", "--", "log.md"], { encoding: "utf8" }).stdout, /^D\t/u, "the new log is staged for deletion (D) when the refresh is about to run")
+    }
+    return out
+  }
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", stageDeletionAfterRef)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.equal(git(root, ["ls-files", "--", "log.md"]).trim(), "", "the staged deletion stands: the refresh did not add the new log back")
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the folder still reads as a staged deletion, which archive refuses")
+})
+
+// R4.2 (#3460), the drain's exact case: the new log is already staged, and the deletion lands AFTER the second index read, just before the
+// refresh would run — there is no read-tree call to hook, so hook the parent lookup (`rev-list --parents`) that follows the second read.
+// The refresh must still be skipped (the staged entry differs from the parent's absent one), so the deletion stands: still `D`, archive refuses.
+test("commitFileContent keeps a new log's deletion staged after the second read, during the parent lookup", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "other.md"), "x\n")
+  git(root, ["add", "other.md"])
+  git(root, ["commit", "-qm", "c0"]) // the commit's parent has no log.md: a new log
+  writeFileSync(path.join(root, "log.md"), "entry\n")
+  git(root, ["add", "log.md"]) // the new log is staged before the deferred commit
+  let committed = false
+  let raced = false
+  const stageDeletionDuringParentLookup = (cmd, args, opts) => {
+    if (args.includes("update-ref")) committed = true
+    // the second index read is commitFileContent's own `ls-files`; the parent lookup is the `rev-list --parents` right after it
+    if (committed && !raced && args.includes("rev-list") && args.includes("--parents")) {
+      raced = true
+      spawnSync("git", ["-C", root, "rm", "--cached", "-q", "log.md"], { encoding: "utf8" })
+      assert.match(spawnSync("git", ["-C", root, "diff", "--cached", "--name-status", "--", "log.md"], { encoding: "utf8" }).stdout, /^D\t/u, "the new log is staged for deletion (D) before the refresh would run")
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", stageDeletionDuringParentLookup)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.equal(git(root, ["ls-files", "--", "log.md"]).trim(), "", "the staged deletion stands: the refresh did not add the new log back")
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the folder still reads as a staged deletion, which archive refuses")
+})
+
+// R4.2 (#3460): when Git cannot read the log's index entry to compare it across the commit, commitFileContent skips the refresh rather
+// than fast-forwarding from an unknown baseline (which could undo a stage it never saw). Only its own index-entry read is failed here,
+// not the commit's. Fails on 0608ebccf, where the refresh ran whenever the commit landed.
+test("commitFileContent skips the index refresh when it cannot read the log's index entry", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c0"])
+  const unreadableEntry = (cmd, args, opts) => (args.includes("--literal-pathspecs") && args.includes("ls-files"))
+    ? { status: 128, stdout: "", stderr: "index unreadable" } // commitFileContent's own entry read fails; the commit's own reads are left to run
+    : spawnSync(cmd, args, opts)
+  const answer = commitFileContent(root, "log.md", "v0\nentry\n", "task_update: log", unreadableEntry)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the index was left unrefreshed, not fast-forwarded from an unreadable baseline")
+})
+
+// R4.2 (#3460), the drain's second row: a new log staged with EXACTLY the content we commit, and no deletion. The index already holds our
+// blob, so the folder is clean without a refresh; the refresh is skipped because the staged entry (our blob) differs from the parent's
+// (absent), yet the result is still archivable. The committed id is returned either way.
+test("commitFileContent leaves a new log staged with the committed content archivable without refreshing", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "other.md"), "x\n")
+  git(root, ["add", "other.md"]); git(root, ["commit", "-qm", "c0"]) // parent has no log.md
+  writeFileSync(path.join(root, "log.md"), "entry\n")
+  git(root, ["add", "log.md"]) // the new log is staged with exactly what we commit
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", spawnSync)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.match(answer.commit_id, /^[0-9a-f]{40}$/u)
+  assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the index already holds our blob, so the folder is clean and archivable")
+})
+
+// R6.2 (#3460): `content` already holds HEAD's stored blob bytes for the earlier entries. Hashing it with `--path` re-applies the path's
+// clean filter (working-tree-encoding), converting those bytes a second time (café's `c3 a9` → `c3 83 c2 a9`) and rewriting earlier history
+// in the new commit. commitFileContent declines before advancing the branch — leaving the entry queued — rather than commit corruption.
+test("commitFileContent declines a deferred log whose path filter would rewrite the earlier bytes", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, ".gitattributes"), "log.md working-tree-encoding=ISO-8859-1\n")
+  writeFileSync(path.join(root, "log.md"), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a])) // "caf\xE9\n" on disk in ISO-8859-1
+  git(root, ["add", "."]); git(root, ["commit", "-qm", "c0"])
+  const head = git(root, ["rev-parse", "HEAD"]).trim()
+  const storedBlob = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout // the UTF-8 blob: 63 61 66 c3 a9 0a
+  const content = Buffer.concat([storedBlob, Buffer.from("\n## entry\n\nhi\n")])
+  const answer = commitFileContent(root, "log.md", content, "task_update: log", spawnSync, undefined, { head })
+  assert.equal(answer.ok, false, JSON.stringify(answer))
+  assert.equal(answer.readback, "absent")
+  assert.equal(git(root, ["rev-parse", "HEAD"]).trim(), head, "the branch did not move, so the earlier café bytes are never rewritten")
+})
+
+// R6.2 (#3460): a log with no transforming filter hashes the same with and without `--path`, so the guard does not false-decline it — it
+// commits, and the earlier bytes are kept byte-for-byte. Multibyte content with no attribute proves the guard keys on an actual transform.
+test("commitFileContent still commits a deferred log when the path filter leaves the bytes unchanged", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), Buffer.from("# Log\n\n## a\n\ncafé\n", "utf8"))
+  git(root, ["add", "log.md"]); git(root, ["commit", "-qm", "c0"])
+  const head = git(root, ["rev-parse", "HEAD"]).trim()
+  const storedBlob = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout
+  const content = Buffer.concat([storedBlob, Buffer.from("\n## b\n\nbye\n")])
+  const answer = commitFileContent(root, "log.md", content, "task_update: log", spawnSync, undefined, { head })
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  const after = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout
+  assert.ok(after.subarray(0, storedBlob.length).equals(storedBlob), "the earlier bytes are committed byte-for-byte")
+})
+
+// R6.2 (#3460): the filter-safety check is positive — commit only on a successful, equal verify. A second hash-object that errors or times out
+// must never let a possibly-transformed commit through: it declines, the branch does not move, and the earlier bytes are untouched.
+test("commitFileContent declines when it cannot verify the path filter leaves the bytes unchanged", async () => {
+  for (const verifyResult of [
+    { status: 128, stdout: "", stderr: "hash-object failed" }, // the verify errored
+    { status: null, signal: "SIGTERM", stdout: "", stderr: "" }, // the verify timed out
+  ]) {
+    const root = await mkTempRepo()
+    writeFileSync(path.join(root, "log.md"), "# Log\n\n## a\n\nhi\n")
+    git(root, ["add", "log.md"]); git(root, ["commit", "-qm", "c0"])
+    const head = git(root, ["rev-parse", "HEAD"]).trim()
+    const storedBlob = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout
+    const content = Buffer.concat([storedBlob, Buffer.from("\n## b\n\nbye\n")])
+    // Fail only the verify hash (hash-object without --path); the first `-w --path` hash and every other call run for real.
+    const stub = (cmd, args, opts) => (args.includes("hash-object") && !args.includes("--path") ? verifyResult : spawnSync(cmd, args, opts))
+    const answer = commitFileContent(root, "log.md", content, "task_update: log", stub, undefined, { head })
+    assert.equal(answer.ok, false, JSON.stringify(answer))
+    assert.equal(answer.readback, "absent")
+    assert.equal(git(root, ["rev-parse", "HEAD"]).trim(), head, "the branch did not move")
+    const after = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout
+    assert.ok(after.equals(storedBlob), "the earlier bytes are unchanged")
+  }
+})
+
+// R4.2 (#3460): commitFileContent refreshes the index for a TRACKED log (the parent already held it) only when the index still matches the
+// parent — exercising parentEntryOf's branch that parses a `<mode> <sha>` the parent does have, and the refresh-runs path for a tracked log.
+test("commitFileContent refreshes a tracked log whose index still matches the parent", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"]); git(root, ["commit", "-qm", "c0"])
+  const c0log = git(root, ["rev-parse", "HEAD:log.md"]).trim()
+  git(root, ["update-index", "--cacheinfo", `100644,${c0log},log.md`]) // the real index sits at the parent's blob, matching it
+  const answer = commitFileContent(root, "log.md", "v0\nentry\n", "task_update: log", spawnSync)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.equal(git(root, ["show", ":log.md"]), "v0\nentry\n", "the index was fast-forwarded to the committed tracked log")
+  assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the committed tracked log reads clean")
+})
+
+// R4.2 (#3460): when the parent entry cannot be read (parentEntryOf returns null), commitFileContent skips the refresh rather than guessing,
+// so a staged state it could not compare is left for archive to judge. Only the commit's own `rev-list --parents` is failed here.
+test("commitFileContent skips the refresh when it cannot read the parent's entry", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"]); git(root, ["commit", "-qm", "c0"])
+  const c0log = git(root, ["rev-parse", "HEAD:log.md"]).trim()
+  git(root, ["update-index", "--cacheinfo", `100644,${c0log},log.md`])
+  let committed = false
+  const parentReadFails = (cmd, args, opts) => {
+    const out = spawnSync(cmd, args, opts)
+    if (args.includes("update-ref")) committed = true
+    // after the commit lands, fail the parent lookup commitFileContent runs to compare the index across the commit
+    if (committed && args.includes("rev-list") && args.includes("--parents")) return { status: 128, stdout: "", stderr: "cannot read the commit" }
+    return out
+  }
+  const answer = commitFileContent(root, "log.md", "v0\nentry\n", "task_update: log", parentReadFails)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "with the parent unreadable the refresh was skipped, so the clean file still reads as staged")
+})
+
+// R4.2 (#3460): parentEntryOf also returns null when the commit's parent is known (rev-list --parents succeeds, non-root) but reading that
+// parent's entry fails — exercising the ls-tree-failed branch — so the refresh is again skipped and the staged state stands.
+test("commitFileContent skips the refresh when it cannot list the parent commit's entry", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"]); git(root, ["commit", "-qm", "c0"])
+  const c0log = git(root, ["rev-parse", "HEAD:log.md"]).trim()
+  git(root, ["update-index", "--cacheinfo", `100644,${c0log},log.md`])
+  let committed = false
+  const parentListFails = (cmd, args, opts) => {
+    if (args.includes("update-ref")) { const out = spawnSync(cmd, args, opts); committed = true; return out }
+    // after the commit lands, let rev-list --parents answer but fail the ls-tree that reads the parent commit's entry at the path
+    if (committed && args.includes("ls-tree")) return { status: 128, stdout: "", stderr: "cannot list the parent" }
+    return spawnSync(cmd, args, opts)
+  }
+  const answer = commitFileContent(root, "log.md", "v0\nentry\n", "task_update: log", parentListFails)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the parent's entry was unreadable, so the refresh was skipped and the clean file still reads as staged")
+})
+
+// R4.1 (#3460): commitFileContent carries the made commit's id even when the branch update was cut off, so recovery can later confirm from
+// the id whether it in fact landed. The object was committed before the cut-off (readback unknown), so commit_id is present.
+// R4.1 (#3460): the branch update being cut off does not mean the commit is lost. The ref often moved before the reply was cut off, so Desk
+// reads HEAD back: when it holds the commit, the outcome is confirmed straight away; it is unknown only when that confirming read also fails.
+// Either way the made commit's id is returned, so recovery can confirm it from the id later.
+test("commitFileContent confirms the commit when the cut-off branch update in fact moved the ref", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "seed"), ""); git(root, ["add", "seed"]); git(root, ["commit", "-qm", "c0"])
+  const cutAtUpdateRef = (cmd, args, opts) => {
+    if (args.includes("update-ref")) { spawnSync(cmd, args, opts); return etimedoutResult() } // the ref moves, but the call is reported cut off
+    return spawnSync(cmd, args, opts)
+  }
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", cutAtUpdateRef)
+  assert.equal(answer.ok, true, "the read-back finds the ref moved, so the commit is confirmed straight away")
+  assert.equal(answer.readback, undefined, "a confirmed landing carries no read-back note")
+  assert.match(answer.commit_id, /^[0-9a-f]{40}$/u, "the landed commit's id is returned")
+  assert.equal(git(root, ["show", "HEAD:log.md"]), "entry\n", "and HEAD holds it")
+})
+
+test("commitFileContent reports unknown with the made commit_id when the cut-off branch update's read-back also fails", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "seed"), ""); git(root, ["add", "seed"]); git(root, ["commit", "-qm", "c0"])
+  let committed = false
+  const cutRefThenBlindReadback = (cmd, args, opts) => {
+    if (args.includes("update-ref")) { spawnSync(cmd, args, opts); committed = true; return etimedoutResult() } // the ref moves, but the call is reported cut off
+    // After the ref moved, every confirming read is blinded — both commitCaptured's ref read-back and findLandedCommit's HEAD/rev-list,
+    // across both read-back tries — so the outcome stays unknown though the commit object was made.
+    if (committed && (args.includes("rev-parse") || args.includes("rev-list"))) return { status: 128, stdout: "", stderr: "read-back blinded" }
+    return spawnSync(cmd, args, opts)
+  }
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", cutRefThenBlindReadback)
+  assert.equal(answer.ok, false, "a confirming read that cannot answer leaves the outcome unknown")
+  assert.equal(answer.readback, "unknown")
+  assert.match(answer.commit_id, /^[0-9a-f]{40}$/u, "the made commit's id is still returned so recovery can confirm it from the id")
+})
+
+// R4.2 (#3460): a log committed as the repository's first commit (an unborn branch) has no parent, so parentEntryOf reports the parent as
+// absent and the refresh fast-forwards the index through the empty tree — the root-commit branch of parentEntryOf.
+test("commitFileContent refreshes a log committed as the repository's first commit", async () => {
+  const root = await mkTempRepo()
+  git(root, ["read-tree", "--empty"]) // unborn: no commit yet, empty index
+  const answer = commitFileContent(root, "log.md", "first\n", "task_update: log", spawnSync)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.equal(git(root, ["show", ":log.md"]), "first\n", "the root commit's log reaches the index via the empty-tree parent")
+})
+
+test("commitFileContent reports a clean failure when Git cannot write the log blob", () => {
+  const failHash = (_cmd, args) => (args.includes("hash-object") ? { status: 1, stdout: "", stderr: "disk full" } : assert.fail("no commit after the blob failed"))
+  const withStderr = commitFileContent("/r", "log.md", "x\n", "task_update: log", failHash)
+  assert.equal(withStderr.ok, false)
+  assert.match(withStderr.stderr, /could not write the log blob: disk full/u)
+  assert.equal(withStderr.readback, "absent")
+  // A blob failure that prints nothing still reports cleanly, via the "no output" fallback.
+  const quietFail = (_cmd, args) => (args.includes("hash-object") ? { status: 1, stdout: "" } : assert.fail("no commit after the blob failed"))
+  assert.match(commitFileContent("/r", "log.md", "x\n", "task_update: log", quietFail).stderr, /could not write the log blob: no output/u)
 })
