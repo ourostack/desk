@@ -37,7 +37,7 @@ import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
-import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
+import { archiveReaders, readersTold, UNREADABLE_CARD } from "../tools/task-archive-due.js"
 
 import { processIsAlive } from "../readiness/leftovers.js"
 import { ensureBootDependencies } from "./boot-dependencies.js"
@@ -729,9 +729,9 @@ function replayChanges(read, commit, canRetry) {
 }
 
 // Check both sides of an archive move, including sibling files. `files` can name the task folder itself or the files in it. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
-export function protectedArchivePaths(git, revision, files, prefix, changedCards = [], loadParser = parserForReplay()) {
+export function protectedArchivePaths(git, revision, files, prefix, loadParser = parserForReplay()) {
   const paths = new Set(files)
-  const cards = new Set(changedCards)
+  const cards = new Set()
   for (const file of paths) {
     const source = file.replace("/_archive/", "/")
     if (source === file || !paths.has(source)) continue
@@ -743,18 +743,15 @@ export function protectedArchivePaths(git, revision, files, prefix, changedCards
     const held = treeEntryOf(git, revision, card)
     if (held.ok && held.entry === null) continue
     const blob = git(["show", `${revision}:${card}`])
-    if (blob.status !== 0 || blob.error || blob.signal) {
-      blocked.push({ card, ...UNREADABLE_CARD })
+    const read = blob.status === 0 && !blob.error && !blob.signal
+    const parser = read ? loadParser() : null
+    if (read && parser === null) {
+      blocked.push({ card, readers: archiveReaders(null), ...PARSER_UNAVAILABLE })
       continue
     }
-    const parser = loadParser()
-    if (parser === null) {
-      blocked.push({ card, ...PARSER_UNAVAILABLE })
-      continue
-    }
-    const data = readMapping(blob.stdout, parser)
-    const block = data === null ? UNREADABLE_CARD : archiveBlock(data.live_readers)
-    if (block) blocked.push({ card, ...block })
+    const data = read ? readMapping(blob.stdout, parser) : null
+    const readers = archiveReaders(data)
+    if (readers.length) blocked.push({ card, readers, ...(data === null ? UNREADABLE_CARD : {}) })
   }
   return blocked
 }
@@ -860,7 +857,12 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
     if (hasArchive) {
       const changed = replayChanges(read, commit, view.GIT_NO_REPLACE_OBJECTS === "1")
       if (changed.error) return changed
-      const held = protectedArchivePaths(wt, "HEAD", changed.paths, prefix, [], loadParser)
+      let held = protectedArchivePaths(wt, "HEAD", changed.paths, prefix, loadParser)
+      if (held.length) {
+        // task_archive already named these readers to the agent that archived anyway. Only a reader it couldn't know about holds the move back.
+        const told = readersTold(read(["show", "-s", "--format=%B", commit]).stdout)
+        held = held.filter(item => item.code === PARSER_UNAVAILABLE.code || !item.readers.every(name => told.includes(name)))
+      }
       if (held.length) {
         const failure = held.find(item => item.code === PARSER_UNAVAILABLE.code) ?? held.find(item => item.code === UNREADABLE_CARD.code)
         skip(commit, held.map(item => item.card), failure)

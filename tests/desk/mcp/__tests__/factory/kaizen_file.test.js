@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, promises as fs, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
-import { FRICTION_CLASSES, MAX_CARDS_PER_DAY, PUBLIC_PLUGINS, cardBlock, fileKaizenCard, fingerprintOf, normalizeTitle, privateCard, publicCard } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
+import { FRICTION_CLASSES, MAX_CARDS_PER_DAY, PUBLIC_PLUGINS, cardBlock, fileKaizenCard, fingerprintOf, normalizeTitle, privateCard, publicCard, rewritePrivate } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
 import { readStatus, setConsent, writeMarker, writeStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { indexJob } from "./_index_helper.js"
 import { parseCard } from "../../../../../plugins/desk/mcp/src/factory/pipeline/kaizen.js"
@@ -303,3 +303,18 @@ test("fingerprintOf returns the same 32 hex the filer embeds in its marker, for 
   assert.notEqual(await fingerprintOf(env, { plugin: "crew", frictionClass: "mcp_tool", title: "Shell calls fail often" }), embedded)
   assert.notEqual(await fingerprintOf(env, { plugin: "desk", frictionClass: "hook", title: "Shell calls fail often" }), embedded)
 }))
+
+test("no made-up machine path or address is left in what a public issue gets, however it is written", () => {
+  for (const [given, wanted] of [
+    [String.raw`C:\Program Files\Contoso Payroll\run.js for josé@contoso.com at ada@münchen.de`, "<path> for <email> at <email>"],
+    [String.raw`from \\srv\Team Share\Payroll\x to C:\Work\y`, "from <path> to <path>"],
+    [String.raw`C:\Users\Ada Lovelace\code\x.js and C:/Users/Ada/x`, String.raw`<home>\code\x.js and <home>/x`],
+    [String.raw`"C:\Users\O'Brien\x"`, String.raw`"<home>\x"`],
+    ["/Users/Ada Lovelace/code failed", "<home>/code failed"],
+    ["in /Users/ada, then 'D:/work/Client One/a.js' stopped", "in <home>, then '<path>' stopped"],
+    [String.raw`path=\\srv\share path=~/Clients $env:APPDATA\Contoso\x %LOCALAPPDATA% $env:USERPROFILE\x`, String.raw`path=<path> path=<home>/Clients <path> <path> <home>\x`],
+    ["/Volumes/Client Disk/a.txt and ~/.claude/projects/-Users-ada-code/x", "<path> and <home>/.claude/projects/<path>/x"],
+    ['"ada lovelace"@contoso.com, o\'brien@contoso.com', "<email>, <email>"],
+    ["see https://github.com/o/r/pull/1, src/a.js, a~b, \\d+\\w and npm i left@1.2.3", "see https://github.com/o/r/pull/1, src/a.js, a~b, \\d+\\w and npm i left@1.2.3"],
+  ]) assert.equal(rewritePrivate(given).text, wanted)
+})

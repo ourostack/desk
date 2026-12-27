@@ -51,6 +51,8 @@ import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { updateFileSync } from "../util/update-file.js"
+import { awaitReads, NO_NETWORK, overdueSave, recordWaitingSaves, runReads } from "./overdue-saves.js"
+import { overdueWords } from "./overdue-words.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
 import { readUpstreamRefs } from "./fast-refs.js"
@@ -158,9 +160,9 @@ export function reportGitReadFailure(reason) {
 const gitReads = createGitReader({ onError: reportGitReadFailure })
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.
-async function runAsync(root, args, signal) {
+async function runAsync(root, args, signal, extraEnv = {}) {
   signal?.throwIfAborted()
-  const result = await gitReads.read({ root, args, env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1" }, timeoutMs: GIT_TIMEOUT_MS }, { signal })
+  const result = await gitReads.read({ root, args, env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", ...extraEnv }, timeoutMs: GIT_TIMEOUT_MS }, { signal })
   signal?.throwIfAborted()
   return result
 }
@@ -723,6 +725,8 @@ function postDeliverPendingUnreadableFixAttempt(outcome) {
     : "fetched upstream, then failed to list remaining local commits before replay or push"
 }
 
+const AGE_EVERY_MS = 60_000
+
 // Keep the refs, not their tips: new commits can arrive while a rebase temporarily detaches HEAD.
 // Neither another delivery nor a checkout update may follow a different branch.
 function workerDelivery({ root, env = process.env, spawnGit = spawnSync, fileProblem = queueDeskProblemFiling }) {
@@ -739,13 +743,33 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     const branch = run(spawnGit, root, ["symbolic-ref", "-q", "HEAD"])
     return branch.status === 0 && !branch.error && branch.stdout.trim() === `refs/heads/${target.branch}`
   }
-  const pending = (pushedAt = null) => {
+  // A run can publish for hours, so the age is recorded as it goes, not only when it ends.
+  let agedAt = -Infinity
+  const age = (commits, head, upstream) => {
+    if (commits?.length && Date.now() - agedAt < AGE_EVERY_MS) return
+    const branch = target?.branch ?? run(spawnGit, root, ["symbolic-ref", "-q", "--short", "HEAD"]).stdout.trim()
+    recordWaitingSaves({ root, env, spawnGit, commits, head, branch, upstream })
+    agedAt = Date.now()
+  }
+  const list = () => {
     const statusBefore = readSyncStatus({ root, env })
     const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
     const head = target ? `refs/heads/${target.branch}` : "HEAD"
     const upstream = target?.tracking ?? null
+    const tip = run(spawnGit, root, ["rev-parse", head]).stdout.trim()
     const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds })
-    if (read.ok) return { ...read, statusBefore, delivered, head, upstream }
+    age(read.commits, tip, upstream)
+    return { ...read, statusBefore, delivered, head, upstream }
+  }
+  // A run that stops early may still have published the oldest saves.
+  const ageAfterBlock = () => {
+    agedAt = -Infinity
+    list()
+  }
+  const pending = (pushedAt = null) => {
+    const read = list()
+    if (read.ok) return read
+    const { statusBefore } = read
     if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
     const detail = scrubGitFailureDetail(read.failure)
     // A timeout awaiting retry hasn't been filed, even if a newer worker picked up the retry.
@@ -774,7 +798,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
       fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), failure: read.failure }),
     })
   }
-  return { acceptsUpstream, onOriginalBranch, pending, patchIds, held, get started() { return Boolean(target) } }
+  return { acceptsUpstream, onOriginalBranch, pending, ageAfterBlock, patchIds, held, get started() { return Boolean(target) } }
 }
 
 async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, delivery }) {
@@ -1153,6 +1177,7 @@ export async function runPushWorker(options) {
   const delivery = workerDelivery(options)
   for (let attempt = 0; ; attempt += 1) {
     const result = await pushRounds({ ...options, retryPendingRead: attempt < delays.length }, delivery)
+    if (result?.result === "blocked" && !["pending_unreadable", "deadline"].includes(result.reason)) delivery.ageAfterBlock()
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
     if (result?.result !== "blocked" || result.preserved) return result
     const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
@@ -1637,8 +1662,38 @@ function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
 // What a write tool may say about the push it just scheduled.
 // ---------------------------------------------------------------------------
 
+/** `overdueSave` for desk_status, which never blocks on Git. */
+export function overdueSaveAsync({ root, env, signal }) {
+  return awaitReads(overdueSave({ root, env }), (args) => runAsync(root, args, signal, NO_NETWORK))
+}
+
+// The reply waits for these reads, so together they get this long. After that the answer is "unknown".
+const OVERDUE_READS_MS = 1500
+
+function withOverdueSave(receipt, { root, env = process.env, spawnGit = spawnSync }) {
+  try {
+    // A linked checkout publishes through its own pull request.
+    if (isLinkedCheckout(root)) return receipt
+    const until = Date.now() + OVERDUE_READS_MS
+    const overdue = runReads(overdueSave({ root, env }), (args) => {
+      // At least 1 ms: Node reads 0 as no limit.
+      const timeout = Math.max(1, until - Date.now())
+      return spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env: { ...gitEnv(), ...NO_NETWORK }, maxBuffer: 64 * 1024 * 1024 })
+    })
+    if (overdue === null) return receipt
+    return { ...receipt, desk_note: `${receipt.desk_note} ${overdueWords(overdue)}`, desk_oldest_unpublished: overdue }
+  } catch {
+    return receipt
+  }
+}
+
+/** What a write tool says about the push it scheduled, and about any older save still only on this machine. */
+export function deskPushReceipt(options) {
+  return withOverdueSave(pushReceipt(options), options)
+}
+
 /** Only a publisher's receipt confirms delivery. A worker can still be committing a log even when there is no remote. */
-export function deskPushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePush: schedule = schedulePush, note, logs = false, published = false, publishedNote }) {
+function pushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePush: schedule = schedulePush, note, logs = false, published = false, publishedNote }) {
   if (published) return { desk_push: "published", desk_pushed: true, desk_note: publishedNote }
   const queued = schedule({ root, ...(logs ? { logs: true } : {}), ...(publicationDeferred(env) ? { env } : {}) })
   const deferred = publicationDeferred(env) || queued === "deferred"
