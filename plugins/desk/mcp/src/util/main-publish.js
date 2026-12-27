@@ -231,10 +231,12 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * `merge_note` names it.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
  * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
+ * `logs`, when supplied, publishes task logs without the index: `logs.build(commit)` gives the entries to put on top of each fetched commit (a map of
+ * path to `{ mode, sha }`), or null, and `logs.takeIn(commit)` is told what was published before the checkout follows it.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [] }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [], logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -245,7 +247,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const wide = relPaths.find((rel, i) => full[i] === "." || full[i] === "" || full[i].startsWith("../"))
   if (wide !== undefined) return fail(relPaths, `${JSON.stringify(wide)} is the repository root or outside it, not a card`, "a caller passed an empty, root or escaping path", `git -C ${root} status`, "nothing was published; name the card files to publish")
   // A failed read must stop here: an empty entry list would publish the removal of every path.
-  const listed = probe(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
+  const listed = logs ? { status: 0, stdout: "" } : probe(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
   if (listed.status !== 0) return fail(relPaths, "Git could not read the staged entries", "git ls-files failed", `git -C ${root} ls-files -s -- ${relPaths.join(" ")}`, "the card is unchanged on disk; retry the write")
   let entries = new Map()
   for (const record of listed.stdout.split("\0").filter(Boolean)) {
@@ -310,7 +312,11 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         }
       }
       // A bound worktree's pull request and an unchanged-only save have already checked the paths against the default branch.
-      if (!lane && !requireUnchanged) {
+      if (logs) {
+        entries = logs.build(onto)
+        if (entries === null) return fail(relPaths, "Desk could not add the waiting entries to the logs on the default branch", "Git could not read or store a log", `git -C ${root} log -1 ${remoteRef}`, "the entries are still in the files; retry the write")
+        wanted = linesOf(entries)
+      } else if (!lane && !requireUnchanged) {
         const taken = takeNewerText({ top, gitDir, entries, full, onto, spawnGit })
         if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
         if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash })
@@ -335,7 +341,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (tree === git(["rev-parse", `${onto}^{tree}`]).stdout.trim()) {
         if (lane) return { ok: true, stderr: "", commit: onto, ...readers }
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
-        rememberVersion({ top, files: [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file)), commit: onto, spawnGit })
+        if (logs) logs.takeIn(onto)
+        else rememberVersion({ top, files: [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file)), commit: onto, spawnGit })
         return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, defaultBranch) }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
@@ -388,9 +395,10 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target, branch: defaultBranch, publication }) })
       git(["update-ref", remoteRef, target])
+      logs?.takeIn(target)
       const answer = publishedAnswer(git, target, localCapture(), commit)
       // The branch may stay behind what it just published, so the next save from here must know that version as its own.
-      const own = [...new Set([...guarded, ...[...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file))])]
+      const own = logs ? [] : [...new Set([...guarded, ...[...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file))])]
       const landed = own.length > 0 ? treeLines(spawnGit, top, target, own) : []
       for (const file of own.filter((name) => lineOf(landed, name) === lineOf(wanted, name))) {
         if (NEWER_TEXT_FILE.test(file)) rememberVersion({ top, files: [file], commit: target, spawnGit })
@@ -400,7 +408,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")
   } finally {
-    saveEnded(top, entries.keys())
+    if (!logs) saveEnded(top, entries.keys())
     git(["update-ref", "-d", fetchedRef])
     rmSync(indexFile, { force: true })
   }

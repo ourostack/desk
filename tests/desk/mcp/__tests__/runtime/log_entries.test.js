@@ -279,18 +279,16 @@ test("another writer's commit of the same log during the commit is kept, and the
   assert.equal(git(root, ["diff", "--cached"]), "")
 })
 
-test("a checkout on another branch publishes only Desk's entries, and waits while somebody has the log staged", async (t) => {
+test("a checkout on another branch publishes only Desk's entries, and what somebody staged stays as they left it", async (t) => {
   const { root, origin } = await desk(t)
   git(root, ["remote", "set-head", "origin", "main"])
   git(root, ["switch", "-qc", "side"])
   await append(root, "Staged by somebody.\n")
   git(root, ["add", "--", LOG])
   await deskWrites(root, entry("Ours."))
-  assert.equal(commitWaitingLogs(root), "stage_failed")
-  assert.equal(git(origin, ["show", `main:${LOG}`]), "Earlier.\n")
-  git(root, ["reset", "-q", "--", LOG])
   assert.equal(commitWaitingLogs(root), "committed")
   assert.equal(git(origin, ["show", `main:${LOG}`]), `Earlier.\n${entry("Ours.")}`)
+  assert.equal(git(root, ["show", `:${LOG}`]), "Earlier.\nStaged by somebody.\n")
   assert.equal(await read(root), `Earlier.\nStaged by somebody.\n${entry("Ours.")}`)
 })
 

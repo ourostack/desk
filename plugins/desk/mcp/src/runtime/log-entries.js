@@ -68,13 +68,20 @@ function stillInPlace({ top }, file) {
   })
 }
 
-/**
- * The commit each log's text here was made from, as a function of its path. That is `head`, except on a branch that publishes to the default
- * branch: there it is the version of the default branch the log was made from, which HEAD may lack and may have added other text to.
- */
-function baseCommit(top, head, spawnGit) {
+/** The default branch as last fetched, when this checkout is on another branch and publishes there. Null when it commits to its own branch. */
+function publishesTo(top, spawnGit) {
   const target = defaultBranchForPublication(top, spawnGit)
-  return (file) => (target === null ? head : logMadeFrom({ top, file, onto: `refs/remotes/origin/${target}`, spawnGit }))
+  return target === null ? null : `refs/remotes/origin/${target}`
+}
+
+/**
+ * The versions of a log its text here can have come from, as a checkout would write them, or "" for one that isn't there: HEAD's, and on a
+ * branch that publishes to the default branch also the version of that branch it was made from and the newest one.
+ */
+function knownVersions(top, file, spawnGit) {
+  const onto = publishesTo(top, spawnGit)
+  const commits = onto === null ? ["HEAD"] : ["HEAD", logMadeFrom({ top, file, onto, spawnGit }), onto]
+  return commits.map((commit) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]))
 }
 
 const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
@@ -247,16 +254,21 @@ function otherTextIn(checkout, place, spawnGit) {
   const file = spell(place)
   const disk = logOnDisk(checkout.top, file)
   if (disk === null) return false
-  const head = logGit(checkout.top, spawnGit)(["cat-file", "--filters", `${baseCommit(checkout.top, "HEAD", spawnGit)(file)}:${file}`])
-  if (head === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
+  const versions = knownVersions(checkout.top, file, spawnGit)
+  if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
   const texts = records.filter((record) => spell(record.path) === file).flatMap((record) => record.texts)
-  return compareLog(head ?? "", disk, texts).rest !== lf(head ?? "")
+  const { rest } = compareLog("", disk, versions.length === 1 ? [] : texts)
+  if (versions.length === 1) return compareLog(versions[0] ?? "", disk, texts).rest !== lf(versions[0] ?? "")
+  // The file on a branch may hold what it committed there and what the default branch has, in no single version.
+  const known = new Set(versions.flatMap((text) => lf(text ?? "").split("\n")))
+  return rest.split("\n").some((line) => !known.has(line))
 }
 
 /**
  * The recorded entries and what the commit `head` (`""` for an unborn branch) holds of them, one item per log:
- * `[{ path, disk, entry, inHead, base, records, missing, whole }]`. `entry` is the `{ mode, sha }` of the version the log was made from (`baseCommit`) or null, `inHead` HEAD's, `base` the text of `entry` as a
- * checkout would write it. Null when Git could not read HEAD. Drops the records that are finished with: HEAD holds the entry, or
+ * `[{ path, disk, entry, inHead, base, records, missing, whole }]`. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
+ * (HEAD's, or the default branch's when this checkout publishes there), and `base` its text as a
+ * checkout would write it. Null when Git could not read them. Drops the records that are finished with: that version holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
  * another repository, has nothing missing: Desk never publishes it. `landed` names records this process has just committed, which need no settling time.
  */
@@ -265,18 +277,17 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const records = spelledRecords(checkout, spawnGit)
   if (records === null) return null
   const paths = [...new Set(records.map((record) => record.path))]
-  const entries = headEntries(git, head, paths)
+  const entries = entriesAt(git, head, paths)
   const ignored = entries === null ? null : ignoredLogs(checkout.top, paths, spawnGit)
   if (ignored === null) return null
   const logs = []
-  const commitOf = baseCommit(checkout.top, head, spawnGit)
+  const onto = publishesTo(checkout.top, spawnGit)
+  const published = onto === null ? entries : entriesAt(git, onto, paths)
+  if (published === null) return null
   for (const file of paths) {
-    const from = commitOf(file)
     const inHead = entries.get(file) ?? null
-    const made = from === head ? entries : headEntries(git, from, [file])
-    if (made === null) return null
-    const entry = made.get(file) ?? null
-    const base = entry === null ? "" : git(["cat-file", "--filters", `--path=${file}`, entry.sha])
+    const entry = published.get(file) ?? null
+    const base = logText(git, file, entry)
     if (base === null) return null
     const own = records.filter((record) => record.path === file)
     const disk = ignored.has(file) || !stillInPlace(checkout, file) ? "" : logOnDisk(checkout.top, file) ?? ""
@@ -292,7 +303,13 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   return logs
 }
 
-function headEntries(git, head, paths) {
+/** The text of `entry` (`{ mode, sha }`, or null for no log) as a checkout would write it at `file`, or null when Git could not read it. */
+export function logText(git, file, entry) {
+  return entry === null ? "" : git(["cat-file", "--filters", `--path=${file}`, entry.sha])
+}
+
+/** The logs at `paths` in the commit `head` (`""` for an unborn branch), as a map of path to `{ mode, sha }`. Null when Git could not say. */
+export function entriesAt(git, head, paths) {
   if (head === "" || paths.length === 0) return new Map()
   const listed = git(["ls-tree", "-z", head, "--", ...paths])
   return listed === null ? null : new Map(listed.split("\0").filter(Boolean).map((record) => {
@@ -333,20 +350,21 @@ export function adoptOlderEntries(root, spawnGit) {
   const files = utf8Paths(changed).map((entry) => entry.slice(3))
   const records = spelledRecords(checkout, spawnGit)
   if (records === null) return false
-  const commitOf = baseCommit(checkout.top, "HEAD", spawnGit)
   for (const file of files) {
     const disk = logOnDisk(checkout.top, file)
     if (disk === null || logOnDisk(checkout.top, path.posix.join(path.posix.dirname(file), "task.md")) === null) continue
-    const base = lf(git(["cat-file", "--filters", `${commitOf(file)}:${file}`]) ?? "")
-    const { rest } = compareLog(base, disk, records.filter((record) => record.path === file).flatMap((record) => record.texts))
-    if (!rest.startsWith(base)) continue
+    const versions = knownVersions(checkout.top, file, spawnGit).map((text) => lf(text ?? ""))
+    const own = records.filter((record) => record.path === file).flatMap((record) => record.texts)
+    // The longest version the file starts with is the one it was made from.
+    const [base, rest] = versions.map((text) => [text, compareLog(text, disk, own).rest]).filter(([text, all]) => all.startsWith(text)).sort((a, b) => b[0].length - a[0].length)[0] ?? []
+    if (base === undefined) continue
     const added = rest.slice(base.length)
     const header = base === "" ? HEADER.exec(added)?.[0] ?? "" : ""
     const entries = `\n${added.slice(header.length)}`.split(ENTRY_START).slice(1)
     if (entries.length === 0) continue
     // `split` dropped the newline that ends each entry but the last.
-    const texts = [header, ...entries.map((text, i) => i === entries.length - 1 ? text : `${text}\n`)].filter(Boolean)
-    recordLogEntry(checkout.top, file, texts.map((text) => Buffer.from(text, "latin1").toString("utf8")))
+    const texts = [header, ...entries.map((text, i) => i === entries.length - 1 ? text : `${text}\n`)].filter((text) => text !== "" && !versions.some((version) => version.includes(text)))
+    if (texts.length > 0) recordLogEntry(checkout.top, file, texts.map((text) => Buffer.from(text, "latin1").toString("utf8")))
   }
   return true
 }

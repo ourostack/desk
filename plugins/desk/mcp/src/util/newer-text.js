@@ -11,7 +11,7 @@
 
 import { spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { gitEnv } from "../runtime/deliver.js"
@@ -322,7 +322,6 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   const joined = []
   // What each file here will have been made from once it is written: its own path, and the old one when it moved.
   const taken = new Map()
-  let changed
   try {
     for (const [file, main] of theirs) {
       if (!NEWER_TEXT_FILE.test(file) || main.sha === entries.get(file)?.sha) continue
@@ -330,8 +329,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const target = entries.has(file) ? file : moved.get(file)
       const mine = entries.get(target)
       const from = remembered(git, file)
-      const log = path.posix.basename(file) === "log.md"
-      const base = log ? filesAt(spawnGit, top, logMadeFrom({ top, file, onto, spawnGit }), [file])?.get(file) ?? null : (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
+      const base = (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
       const lost = from !== "" && mine && !rewritten.has(keyOf(top, file)) && wasPutBack({ git, head, made: base, mine })
       if (main.sha === base?.sha && !lost) continue
       if (!mine && !base) {
@@ -351,7 +349,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
-      const answer = log ? joinLog(sides) : joinEdits(sides)
+      const answer = path.posix.basename(file) === "log.md" ? joinLog(sides) : joinEdits(sides)
       if (answer.clash) return { clash: { ...clash, ...answer.clash } }
       const stored = git(["hash-object", "-w", "--stdin"], Buffer.from(answer.text, "latin1"))
       const sha = stored.out.trim()
@@ -360,23 +358,15 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       taken.set(target, [file, target])
       if (sha !== mine.sha) joined.push(target)
     }
-    changed = [...next].filter(([file, entry]) => entry.sha !== entries.get(file)?.sha)
-      .map(([file, entry]) => ({ file, ...entry, old: entries.get(file), live: path.join(top, file) }))
-    // The file on disk must still be the one that was staged: other text there may be another session's.
-    for (const change of changed) {
-      change.was = change.old ? stagedText({ git, live: change.live, file: change.file, sha: change.old.sha }) : existsSync(change.live) ? undefined : null
-      if (change.was !== undefined) continue
-      if (!change.old || path.posix.basename(change.file) !== "log.md" || !existsSync(change.live)) return { failed: `${change.file} changed while Desk was saving it` }
-      // A log keeps text nobody has saved yet, such as a draft: the file gets the newer text around it, and what is published does not hold it.
-      const now = readFileSync(change.live, "latin1")
-      const [base, main] = [change.old.sha, change.sha].map((sha) => git(["cat-file", "--filters", `--path=${change.file}`, sha]))
-      if (base.status !== 0 || main.status !== 0) return { failed: `Git could not read ${change.file}: ${base.status === 0 ? main.said : base.said}` }
-      const both = joinEdits({ base: base.out, main: main.out, mine: now, git, scratch })
-      if (both.clash) return { clash: { file: change.file, target: change.file, known: held.has(change.file), ...both.clash } }
-      Object.assign(change, { was: now, text: both.text })
-    }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
+  }
+  const changed = [...next].filter(([file, entry]) => entry.sha !== entries.get(file)?.sha)
+    .map(([file, entry]) => ({ file, ...entry, old: entries.get(file), live: path.join(top, file) }))
+  // The file on disk must still be the one that was staged: other text there may be another session's.
+  for (const change of changed) {
+    change.was = change.old ? stagedText({ git, live: change.live, file: change.file, sha: change.old.sha }) : existsSync(change.live) ? undefined : null
+    if (change.was === undefined) return { failed: `${change.file} changed while Desk was saving it` }
   }
   const stage = (lines) => git(["update-index", "--add", "-z", "--index-info"], Buffer.from(lines.join("")))
   if (changed.length > 0) {
@@ -384,8 +374,8 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
     if (staged.status !== 0) return { failed: `Git could not stage the text from the default branch: ${staged.said}` }
   }
   const remember = (file) => rememberVersion({ top, files: taken.get(file) ?? [], commit: onto, spawnGit })
-  for (const [i, { file, sha, live, was, text }] of changed.entries()) {
-    const why = writeOver({ git, gitDir, live, file, sha, was, text })
+  for (const [i, { file, sha, live, was }] of changed.entries()) {
+    const why = writeOver({ git, gitDir, live, file, sha, was })
     if (why === null) {
       remember(file)
       taken.delete(file)
@@ -398,4 +388,48 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   // Lets a plain `git diff` see that the files match what is staged.
   if (changed.length > 0) git(["update-index", "-q", "--refresh"])
   return { entries: next, joined }
+}
+
+/**
+ * Brings the log `file` on disk up to the version in `onto`, which Desk has just published with this checkout's entries in it. Text nobody has
+ * saved, and text only this branch has, stays in the file around it. A file that can't be joined with it (both changed the same lines) is left as it is,
+ * and keeps the version it was made from. The index follows only when the file is then exactly `onto`'s and nobody has staged another
+ * version, so that the checkout can move to `onto`. The answer, `{ path, sha, was }`, then says what is staged now and what was before. Otherwise it is null.
+ */
+export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
+  const git = gitIn(spawnGit, top)
+  const live = path.join(top, file)
+  const entryIn = (commit) => filesAt(spawnGit, top, commit, [file])?.get(file)
+  const read = (entry) => git(["cat-file", "--filters", `--path=${file}`, entry.sha])
+  const inHead = entryIn("HEAD")
+  const version = entryIn(onto)
+  const from = entryIn(logMadeFrom({ top, file, onto, spawnGit }))
+  const [there, made] = [version, from].map((entry) => (entry && REGULAR.test(entry.mode) ? read(entry) : { status: entry ? null : 0, out: "" }))
+  if (!version || there.status !== 0 || made.status !== 0 || !lstatSync(live, { throwIfNoEntry: false })?.isFile()) return null
+  // Where Git writes every line with a carriage return, Desk's own lines have none until the next checkout.
+  const converts = there.out.includes("\r\n") && !/(?:^|[^\r])\n/u.test(there.out)
+  const plain = (text) => (converts ? text.replaceAll("\r\n", "\n") : text)
+  const now = readFileSync(live, "latin1")
+  const [main, mine, old] = [there.out, now, made.out].map(plain)
+  // What both sides have added is no change of either, wherever each of them put it.
+  const shared = entriesOf(main).flatMap((part) => part.split(/^(?=# Log: )/mu)).map((part) => `\n${bare(part)}\n`).filter((part) => !`\n${old}`.includes(part) && `\n${mine}`.includes(part))
+  const base = old === "" ? shared.join("").slice(1) : old + shared.join("")
+  let text = mine
+  if (mine !== main && base !== main) {
+    const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
+    const joined = joinEdits({ base, main, mine, git, scratch })
+    rmSync(scratch, { recursive: true, force: true })
+    if (joined.clash) return null
+    text = joined.text
+  }
+  const same = text === main
+  const out = same ? there.out : converts ? text.replaceAll("\n", "\r\n") : text
+  if (text !== mine && writeOver({ git, gitDir, live, file, was: now, text: out }) !== null) return null
+  rememberVersion({ top, files: [file], commit: onto, spawnGit })
+  // The log may also be missing from the index: its removal is staged, or the index was lost. The file is here, so it goes back in.
+  const staged = git(["ls-files", "-s", "-z", "--", file]).out
+  if (!same || !["", inHead && `${inHead.mode} ${inHead.sha} 0\t${Buffer.from(file, "utf8").toString("latin1")}\0`].includes(staged)) return null
+  git(["update-index", "--add", "-z", "--index-info"], Buffer.from(`${version.mode} ${version.sha}\t${file}\0`))
+  git(["update-index", "-q", "--refresh"])
+  return { path: file, sha: version.sha, was: staged === "" ? { mode: "0", sha: "0".repeat(onto.length) } : inHead }
 }
