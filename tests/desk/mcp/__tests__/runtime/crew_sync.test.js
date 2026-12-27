@@ -1,13 +1,17 @@
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
+import childProcess, { execFileSync, spawnSync } from "node:child_process"
+import { EventEmitter } from "node:events"
 import fs, { readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
+import { PassThrough } from "node:stream"
 import { test } from "node:test"
+import { mkTempRoot } from "../_temp_roots.js"
 import { mine, shared, other, statusOf, pushCli, git, write, save, crew, publishedCrew } from "./_crew_sync_fixtures.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { catchUpBehind, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { preserveCrewDrafts } from "../../../../../plugins/desk/mcp/src/runtime/crew-drafts.js"
 import { fetchAhead, runSessionSyncCli, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { deskPushNote, readSyncStatus, runPushWorker, runSyncPushCli, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { publishedChangesMatch, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
@@ -914,6 +918,83 @@ test("retries reuse only a verified copy of the same Crew draft layers (#3826)",
   assert.equal(git(root, "rev-parse", first), original)
 })
 
+test("a staged deletion never adopts the untracked replacement as a Crew draft (#3826)", async () => {
+  const { root, env, recover, head } = await mixedSquash()
+  git(root, "update-index", "--force-remove", "--", mine)
+  write(root, mine, "Private replacement")
+  const ref = draftRef(await pushCli(root, env, { recover }))
+  for (const revision of [ref, `${ref}~1`]) assert.equal(git(root, "ls-tree", revision, "--", mine), "")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, mine), "utf8"), "Private replacement")
+})
+
+test("Crew draft readback preserves links, executable mode and missing working paths in a SHA-256 repository (#3826)", async t => {
+  if (process.platform === "win32") return t.skip("symlinks and executable permissions require POSIX")
+  const root = await mkTempRoot("crew-draft-modes-")
+  git(root, "init", "-q", "--object-format=sha256")
+  write(root, "folder/missing", "Nested")
+  write(root, "missing", "Original")
+  write(root, "script", "Before")
+  git(root, "add", ".")
+  git(root, "commit", "-qm", "Seed")
+  const head = git(root, "rev-parse", "HEAD")
+  write(root, "missing", "Staged")
+  fs.symlinkSync("script", join(root, "pointer"))
+  git(root, "add", "--", "missing", "pointer")
+  fs.renameSync(join(root, "folder"), join(root, "elsewhere"))
+  fs.renameSync(join(root, "missing"), join(root, "elsewhere/kept"))
+  fs.chmodSync(join(root, "script"), 0o755)
+  write(root, "script", "Working")
+  const status = git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no")
+  const { drafts } = preserveCrewDrafts({ top: root, head, git: runner(spawnSync, root), status, current: () => true })
+  assert.equal(git(root, "show", `${drafts.ref}~1:missing`), "Staged")
+  assert.equal(git(root, "ls-tree", drafts.ref, "--", "missing", "folder", "elsewhere"), "")
+  assert.match(git(root, "ls-tree", drafts.ref, "--", "script"), /^100755 /u)
+  assert.match(git(root, "ls-tree", drafts.ref, "--", "pointer"), /^120000 /u)
+  assert.equal(git(root, "show", `${drafts.ref}:pointer`), "script")
+  assert.equal(git(root, "show", `${drafts.ref}:script`), "Working")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("invalid Crew reports and paths through non-directories never qualify for backup (#3826)", async () => {
+  const { root, head } = await mixedSquash()
+  const run = runner(spawnSync, root)
+  for (const status of [` M ${mine}`, " M ../outside\0", ` M ${mine}/child\0`, " M desks/red\0"]) {
+    const held = preserveCrewDrafts({ top: root, head, git: run, status, current: () => true })
+    assert.match(held.detail, /could not verify the tracked edits/u)
+    assert.equal(held.drafts, undefined)
+  }
+  assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
+})
+
+test("a Crew snapshot cannot be reported as saved on stale inputs or incomplete Git evidence (#3826)", async () => {
+  const { root, head } = await mixedSquash()
+  write(root, mine, "Staged")
+  git(root, "add", "--", mine)
+  fs.renameSync(join(root, mine), join(root, "outside"))
+  const status = git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no")
+  const run = runner(spawnSync, root)
+  for (const [command, stdout] of [["write-tree", "truncated"], ["current", ""], ["diff-tree", ""],
+    ["ls-tree", "unexpected file"], ["cat-file", Buffer.from("Wrong staged bytes")]]) {
+    let reached = false
+    const gitRead = (args, ...rest) => {
+      if (!args.includes(command)) return run(args, ...rest)
+      reached = true
+      return { status: 0, stdout }
+    }
+    const held = preserveCrewDrafts({ top: root, head, git: gitRead, status, current() {
+      if (command !== "current") return true
+      reached = true
+      return false
+    } })
+    assert.ok(reached, command)
+    assert.equal(held.drafts, undefined)
+    assert.match(held.detail, /could not verify the tracked edits/u)
+    assert.equal(git(root, "show", `:${mine}`), "Staged")
+    assert.equal(readFileSync(join(root, "outside"), "utf8"), "Staged")
+  }
+})
+
 test("clean recovery refuses to displace working bytes that Git status hides completely (#3826)", async () => {
   const { root, env, local } = await publishedCrew()
   updateSyncStatus(root, env, { publication: null })
@@ -1085,6 +1166,103 @@ test("a different branch at the same commit cannot receive a prepared recovery (
   assert.equal(git(root, "symbolic-ref", "HEAD"), "refs/heads/other")
   for (const branch of ["main", "other"]) assert.equal(git(root, "rev-parse", branch), head)
   assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("Crew recovery refuses hidden edits and publication changes before creating the old-tip ref (#3826)", async () => {
+  const { root, env, recover, head } = await mixedSquash()
+  git(root, "update-index", "--assume-unchanged", "--", mine)
+  const hidden = await pushCli(root, env, { recover })
+  assert.equal(hidden.code, 1)
+  assert.match(hidden.output, /index flags.*hide edits/u)
+  git(root, "update-index", "--no-assume-unchanged", "--", mine)
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("ls-files") && args.includes("-v")) updateSyncStatus(root, env, { partial_delivery: true })
+    return spawnSync(cmd, args, opts)
+  }
+  const moved = await pushCli(root, env, { recover, spawnGit })
+  assert.equal(moved.code, 1)
+  assert.match(moved.output, /publication record changed/u)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
+})
+
+test("a broken Git transaction or a failed branch check never starts a Crew checkout (#3826)", async t => {
+  const { root, env, head, recover } = await mixedSquash()
+  const failed = await pushCli(root, env, { recover, spawnGit(cmd, args, opts) {
+    if (args.includes("--no-recurse")) throw new Error("Branch query interrupted")
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.equal(failed.code, 1)
+  for (const source of ["child", "stdin", "stdout"]) {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() })
+    const stub = t.mock.method(childProcess, "spawn", () => {
+      queueMicrotask(() => {
+        const stream = source === "child" ? child : child[source]
+        stream.emit("error", new Error("Lost Git transaction"))
+        child.stdout.end("start: ok\nprepare: ok\n")
+        child.emit("close", 1)
+      })
+      return child
+    })
+    syncBuiltinESMExports()
+    try {
+      const result = await pushCli(root, env, { recover })
+      assert.equal(result.code, 1, source)
+      assert.equal(stub.mock.callCount(), 1)
+    } finally {
+      stub.mock.restore()
+      syncBuiltinESMExports()
+    }
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.equal(git(root, "status", "--porcelain"), "")
+    assert.equal(fs.existsSync(join(root, ".git/index.lock")), false)
+  }
+})
+
+for (const late of [false, true]) test(`Crew recovery protects a working edit ${late ? "after the ref commit" : "during private preparation"} (#3826)`, async () => {
+  const { root, env, head, target, recover } = await mixedSquash()
+  let intervened = false
+  const spawnGit = (cmd, args, opts) => {
+    const response = spawnSync(cmd, args, opts)
+    if (!intervened && (late ? args.includes("symbolic-ref") && git(root, "rev-parse", "HEAD") === target
+      : args.includes("checkout-index") && args.some(arg => /^--prefix=.*[\\/]files\/$/u.test(arg)))) {
+      intervened = true
+      write(root, shared, "Late draft")
+    }
+    return response
+  }
+  const result = await pushCli(root, env, { recover, spawnGit })
+  assert.ok(intervened)
+  assert.equal(result.code, 1)
+  assert.equal(git(root, "rev-parse", "HEAD"), late ? target : head)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Late draft")
+  assert.equal(fs.existsSync(join(root, ".git/index.lock")), false)
+})
+
+test("a competing publication block at the final status write survives Crew recovery (#3826)", async t => {
+  const { root, env, target, recover } = await mixedSquash()
+  const file = syncStatusPath({ root, env })
+  let changed = false
+  const read = fs.readFileSync
+  const stub = t.mock.method(fs, "readFileSync", (name, ...args) => {
+    const bytes = read(name, ...args)
+    if (!changed && name === file && git(root, "rev-parse", "HEAD") === target) {
+      changed = true
+      updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: 2 })
+    }
+    return bytes
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await pushCli(root, env, { recover })
+    assert.equal(result.code, 0, result.output)
+  } finally {
+    stub.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.ok(changed)
+  assert.equal(readSyncStatus({ root, env }).reason, "auth_failed")
+  assert.equal(readSyncStatus({ root, env }).unpushed, 2)
 })
 
 test("HEAD and the index stay reserved between installing the incoming card and committing the Crew move (#3826)", async () => {
