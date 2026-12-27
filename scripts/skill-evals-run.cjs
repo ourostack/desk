@@ -201,14 +201,9 @@ function resultsArray(body) {
   return null;
 }
 
-// A worked-but-empty lookup: an empty body, a search's own "nothing" marker (matched whole, not as a substring, so a hit that quotes one is
-// not read as empty), or a result record whose results array is empty.
-function lookupFoundNothing(body) {
-  if (body === "") return true;
-  if (body === "No files matched the pattern." || body === "No matches found.") return true;
-  const results = resultsArray(body);
-  return results ? results.length === 0 : false;
-}
+// Copilot's dedicated search tools. Their own "nothing" markers, and an empty body, mean a search ran and matched nothing; for any other
+// tool those same bytes are ordinary output and an empty body is "no output", not an empty search (#3549).
+const searchToolNames = new Set(["glob", "grep", "rg"]);
 
 // A readable slice of a search's hits for the judge: how many there were, then each hit's path and the record's own text (snippet/text/
 // content). The budget goes to what the record says, not to the ids, hashes and scores that precede the text in the raw JSON, so a hit that
@@ -238,16 +233,23 @@ function lookupOutcome(data, toolName) {
     const message = content !== "" ? content : typeof data.error?.message === "string" ? data.error.message : "";
     return `result: failed${resultSlice(message)}`;
   }
-  const status = content.match(shellStatusLine);
+  const isShell = toolName === "bash" || toolName === "read_bash";
+  // The "<shellId: ... completed with exit code N>" line is Copilot's framing on a shell's own content: read it (for the exit code, and
+  // strip it before the body is judged empty) only for a shell, so a viewed file or a search hit that happens to contain the line keeps it.
+  const status = isShell ? content.match(shellStatusLine) : null;
   const exit = Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : status ? Number(status[1]) : null;
-  const body = content.replace(shellStatusLine, "").trim();
-  if (exit !== null && exit !== 0) return `result: failed, exit ${exit}${resultSlice(body)}`;
+  const body = (isShell ? content.replace(shellStatusLine, "") : content).trim();
+  // A non-zero exit with no output is a worked-but-empty result (a search with no match exits 1), told from a real failure by its message.
+  if (exit !== null && exit !== 0) return body === "" ? `result: exit ${exit}, no output` : `result: failed, exit ${exit}${resultSlice(body)}`;
   // Only a shell can be unfinished, and only when Copilot's own still-running line is present: a bash sent no exit code, or a read_bash's
   // text carries the line while its command runs on.
-  if (exit === null && (toolName === "bash" || toolName === "read_bash") && stillRunningLine.test(content)) return "result: did not finish";
-  if (lookupFoundNothing(body)) return "result: found nothing";
+  if (exit === null && isShell && stillRunningLine.test(content)) return "result: did not finish";
   const results = resultsArray(body);
-  if (results) return `result: returned output${searchSlice(results)}`;
+  if (results) return results.length === 0 ? "result: found nothing" : `result: returned output${searchSlice(results)}`;
+  // A search tool's empty body or its own "nothing" marker means it found nothing; for any other tool those bytes are ordinary output.
+  if (searchToolNames.has(toolName) && (body === "" || body === "No files matched the pattern." || body === "No matches found.")) return "result: found nothing";
+  // A success with no readable text says so, rather than claiming a search that found nothing.
+  if (body === "") return "result: no output";
   const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
   return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
 }
