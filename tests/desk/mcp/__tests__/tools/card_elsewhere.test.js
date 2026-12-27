@@ -121,6 +121,16 @@ test("a card on no desk names the desks looked on and those that could not be re
   }
 })
 
+test("the first error stands when the card has turned up where the tool looked, and a missing registry leaves only this desk", async () => {
+  const here = await desk()
+  const { HOME: _, ...env } = await registered({ solo: [["mine", here]] })
+  const error = Object.assign(new Error("task_update: task does not exist at t/work"), { code: "task_update_task_does_not_exist_at" })
+  const call = { tool: "task_update", deskRoot: here, input: { track: "t", slug: "work" }, env: { ...env, DESK_REGISTRY: path.join(here, "missing.md") } }
+  assert.equal((await withCardElsewhere(error, call)).message, `${error.message}. Desk looked on: ${path.basename(here)}.`)
+  await card(here, "t", "work")
+  assert.equal(await withCardElsewhere(error, call), error)
+})
+
 test("a desk that fails or never answers neither fails the call nor holds it", async () => {
   const [here, broken, stuck] = [await desk(), await desk(), await desk()]
   const env = await registered({ solo: [["mine", here], ["broken", broken], ["stuck", stuck]] })

@@ -162,10 +162,12 @@ test("#3846: once a push by hand delivers the blocked work, the next answers dro
   git(root, ["pull", "-q", "--rebase", "-X", "theirs", "origin", "main"])
   assert.equal((await update(root, { note: "Still waiting." })).desk_push_blocked, "conflict", "a rebase delivers nothing")
 
+  // The push and the save below must be younger than the block, and Git keeps whole seconds.
+  const beforePush = new Date(Date.now() - 1000).toISOString()
   git(root, ["push", "-q", "origin", "main"])
   assert.equal((await desk_status({ deskRoot: root, env: process.env })).sync.blocked, false)
-  // The save below must be younger than the block, and Git keeps whole seconds.
-  updateSyncStatus(root, process.env, { at: new Date(Date.now() - 5000).toISOString() })
+  assert.deepEqual(deskPushNote({ root, note: "Saved.", hasPendingLocal: true }), { desk_note: "Saved." }, "a log that waits to be sent says nothing about the old block")
+  updateSyncStatus(root, process.env, { at: beforePush })
   const reply = await update(root, { note: "After the push." })
   assert.equal("desk_push_blocked" in reply, false, reply.desk_note)
   assert.equal(readSyncStatus({ root, env: process.env }).blocked, true, "only the worker clears the record")

@@ -71,10 +71,10 @@ function registryFiles({ homeDir, root, env }) {
 }
 
 /** The files that list this machine's desks, without reading them. */
-export const machineRegistries = ({ homeDir = os.homedir(), env = process.env } = {}) => registryFiles({ homeDir, root: null, env })
+export const machineRegistries = ({ homeDir, env }) => registryFiles({ homeDir, root: null, env })
 
 /** The folder of every desk those files list, as written there, without reading any of the folders. */
-export function registeredFolders(files, { homeDir = os.homedir() } = {}) {
+export function registeredFolders(files, { homeDir }) {
   return [...new Set(files.flatMap((file) => parseDeskRegistry(readText(file) ?? "", { homeDir }).map((desk) => desk.path)))]
 }
 
