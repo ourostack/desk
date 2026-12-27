@@ -2354,7 +2354,11 @@ for (const row of carryCases) test(`carry instructions: ${row[0]}`, async () => 
   assert.match(guidance, /If refused or still blocked, write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next/u)
   assert.equal(guidance.match(/Look again by:/gu).length, 1)
   assert.match(message, /review accepts the whole current change.*nothing blocks it.*open one protected pull request this turn/iu)
-  assert.match(message, /Pull request: <URL>.*clean copy without private history.*keep auto-merge off.*do not merge/u)
+  assert.match(guidance, /Pull request: <URL>.*clean copy without private history/u)
+  assert.match(guidance, /required pre-merge evaluation.*check for a run or result first.*issue says to wait.*docs.*start.*join.*approval.*name.*say why/iu)
+  assert.match(guidance, /report its status in the pull request.*keep auto-merge off.*do not merge until it passes/iu)
+  assert.match(guidance, /check needs the release this merge produces.*record it on the issue.*keep the issue open.*never hold the merge for that check.*other holds and refusals still stand/iu)
+  assert.doesNotMatch(guidance, /If (?:an )?evaluation is (?:pending|outstanding)/iu)
   if (items.some(item => item.kind === "waiting")) {
     assert.match(guidance, /Recheck each wait.*ask.*directly.*not a role/iu)
   }

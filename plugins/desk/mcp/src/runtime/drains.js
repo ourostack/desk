@@ -282,7 +282,9 @@ function carryAction(claims) {
     kinds.has("waiting") && "Recheck each wait. If still blocked, ask the person who can clear it directly, not a role.",
     "If refused or still blocked, write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "Use the intended pull request if one exists. Record `Pull request: <URL>` on its own claim line instead of opening another.",
-    "Otherwise, once review accepts the whole current change and nothing blocks it, you or your worker open one protected pull request this turn. Publish only a clean copy without private history. If evaluation is pending, say so, keep auto-merge off and do not merge before the result.",
+    "Otherwise, once review accepts the whole current change and nothing blocks it, you or your worker open one protected pull request this turn. Publish only a clean copy without private history.",
+    "For a required pre-merge evaluation, check for a run or result first. If neither exists and no issue says to wait, follow the repository docs to start it or join its group. Seek approval only if the docs name an approver. If you can't run it, say why. Report its status in the pull request, keep auto-merge off and do not merge until it passes.",
+    "If a check needs the release this merge produces, record it on the issue and keep the issue open. Never hold the merge for that check. Other holds and refusals still stand.",
   ].filter(Boolean).join(" ")
 }
 

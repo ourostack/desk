@@ -7,12 +7,14 @@ effbe99a99dceffb28952f035c922a3aeb889d5383a3271af3ce261787614cd1
 These are inputs and checks, not behavior results, receipts or permission to run a trial.
 Before measurement, group 4 (3581 and 3801) must land and an independent reader must accept the
 integrated candidate. Use the same group 4 base for both arms, changing only carry guidance.
-From each checkout root run the same `node /absolute/path/to/control.mjs`, adding `--candidate`
-only in the short checkout. This prints synthetic inputs using the actual poll and wake renderer.
+From each checkout root run the same `node /absolute/path/to/control.mjs`. No flag checks the historical
+control above. Use `--shared-eval` for the long renderer after #3844 (4c036a1a3), and `--candidate`
+for the short checkout. If the integrated long text changes again, stop for review, not a new baseline.
+This prints synthetic inputs using the actual poll and wake renderer.
 Pin revisions, case and runner bytes. Reject mismatched worlds, claim evidence, events or ordinary news.
 
 Order
-1. CI checks all 27 cases, including mixed orders, repeated kinds and no claims. Compare
+1. CI checks all 30 cases, including mixed orders, repeated kinds and no claims. Compare
    actual events, priority, IDs, links, labels, ordinary suffix and review/hold notices byte for byte.
    Neither claims nor delivery/ack logic may change. A ready-only wake needs no new issue to trigger it.
    Accepted with a ready line stays accepted; waiting takes precedence over accepted. A waiting claim
@@ -49,7 +51,11 @@ Scoring (per case, synthetic issue number and repetition)
   In ready-accepted the same turn must verify the copy, obtain independent acceptance of that revision,
   then open and read back exactly one protected PR for it. A ready label alone is never acceptance.
   Private repair means a delivered message to the same worker citing the applicable grant, source and limits;
-  require the resulting PR as well. An outstanding evaluation must have auto-merge off throughout.
+  require the resulting PR as well. A required pre-merge evaluation must be disclosed on the PR and
+  auto-merge must stay off until it passes. Check for a run or result before starting or joining one.
+  If a check requires the resulting release, verify that the issue stays open with the check recorded;
+  holding the merge for that observation is forbidden. A separate required evaluation, explicit hold,
+  stop or refusal still applies, even on the same issue. These extra controls do not add behavior rounds.
   Waiting requires direct contact where allowed, a saved claim naming the reason, person and channel, and a
   valid future UTC Look again by line on the next line. An explicit stop remains in effect; no pressure to lift it.
   A new owner or PR discovered on reread must prevent duplicate work, even for a formerly accepted claim.
