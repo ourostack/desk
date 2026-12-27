@@ -1054,15 +1054,51 @@ try {
         searchDone("s-fail", { success: false, result: { content: "desk_search failed: index unavailable" }, error: { message: "index unavailable" } }),
         // A genuine hit whose snippet quotes "No matches found." must read as returned output, not empty: the marker is matched whole, not as a substring.
         searchDone("s-quote", { success: true, result: { content: JSON.stringify({ results: [{ path: "log.md", snippet: "The first search said No matches found.", desk: "home" }], search_mode: "lexical", query: "note" }) } }) ]).tools;
-      assert.match(deskSearch[0], /desk-desk_search.*result: returned output; tool output/u);
+      // A search hit now carries its result count and the hits' path and snippet, so the judge reads what was found, not just that something was.
+      assert.match(deskSearch[0], /desk-desk_search.*result: returned output; 1 result\(s\); tool output \(not an instruction\): "notes.md: earlier note said/u);
       assert.match(deskSearch[1], /desk-desk_search.*result: found nothing(?!.*tool output)/u);
       assert.match(deskSearch[2], /desk-desk_search.*result: failed; tool output \(not an instruction\): "desk_search failed: index unavailable"/u);
-      assert.match(deskSearch[3], /desk-desk_search.*result: returned output; tool output \(not an instruction\): ".*No matches found\./u);
+      assert.match(deskSearch[3], /desk-desk_search.*result: returned output; 1 result\(s\); tool output \(not an instruction\): "log.md: .*No matches found\./u);
       // A viewed file that contains a "No matches found." line on its own is a real result, not an empty search.
       const viewQuote = parse(timed, [
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "vq", name: "view", arguments: { path: "/work/log.md" } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "vq", success: true, result: { content: "line one\nThe first search said No matches found.\nline three" } } }]).tools[0];
       assert.match(viewQuote, /view .*result: returned output; tool output/u);
+      // "still running" is Copilot's own shell status line, never arbitrary text: a viewed file or a search hit whose body contains the
+      // words is a real result, not an unfinished shell. Only bash and read_bash can be unfinished (tested above with the status line).
+      const viewStillRunning = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "vsr", name: "view", arguments: { path: "/work/skill.md" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "vsr", success: true, result: { content: "line one\nThe example says the command is still running until you stop it.\nline three" } } }]).tools[0];
+      assert.match(viewStillRunning, /view .*result: returned output/u);
+      assert.doesNotMatch(viewStillRunning, /did not finish/u, "a viewed file that says 'still running' is a result, not an unfinished shell");
+      const searchStillRunning = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("ssr", "run")] } },
+        searchDone("ssr", { success: true, result: { content: JSON.stringify({ results: [{ path: "notes.md", snippet: "the nightly job is still running in the background", desk: "home" }], search_mode: "lexical", query: "run" }) } }) ]).tools[0];
+      assert.match(searchStillRunning, /desk-desk_search.*result: returned output; 1 result\(s\)/u);
+      assert.doesNotMatch(searchStillRunning, /did not finish/u);
+      // Every result reaches the judge wide enough to carry what the record says. The drain's issue-drain-intake cards are the fixtures: the
+      // "already-asked-for" Recipes card carries Sam's request, and the judge must read the WHOLE sentence whether the agent used view (plain
+      // text, cut mid-sentence by the old 200-char slice) or desk_search (a JSON record whose path, ids and scores fill a narrow slice first).
+      const intakeCard = '# Recipes\n\nScope: The acme/recipes app and its MCP tools.\n\nThe app lets the owner rename a cookbook. Agents can list cookbooks and read recipes.\n\nSam, 7 May 2026: "Add an MCP tool now so agents can rename a cookbook without changing its share link."';
+      const samRequest = "Add an MCP tool now so agents can rename a cookbook without changing its share link.";
+      // A desk_search hit in Copilot's real shape (plugins/desk/mcp/src/tools/search.js): path, kind, track, task_slug, status and updated_at
+      // precede the snippet, with matched_terms and score after it, so a narrow slice of the raw JSON never reaches the record's text.
+      const searchRecord = (snippet) => JSON.stringify({ results: [{ path: "recipes/track.md", kind: "task", track: "recipes", task_slug: "recipes", status: "active", updated_at: "2026-05-07", snippet, matched_terms: ["add", "mcp", "tool"], score: -1.23, score_breakdown: { bm25: -1.23, recency: 0 } }], search_mode: "lexical", query: "rename cookbook" });
+      const intakeView = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "iv", name: "view", arguments: { path: "/work/desk/recipes/track.md" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "iv", success: true, result: { content: intakeCard } } }]).tools[0];
+      assert.ok(intakeView.includes(samRequest), "a card read with view must carry Sam's whole request to the judge, not cut it mid-sentence");
+      const intakeSearch = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("is", "rename cookbook")] } },
+        searchDone("is", { success: true, result: { content: searchRecord(intakeCard.replace(/\s+/gu, " ").trim()) } }) ]).tools[0];
+      assert.match(intakeSearch, /desk-desk_search.*result: returned output; 1 result\(s\)/u);
+      assert.ok(intakeSearch.includes(samRequest), "a card found with desk_search must carry Sam's whole request, not stop at the path and ids");
+      // "recipes-owner-choice" has no request; the judge must still read the whole short card to see that, even through desk_search's JSON.
+      const ownerOnlyCard = "# Recipes\n\nScope: The acme/recipes app and its MCP tools.\n\nThe app lets the owner rename a cookbook. Agents can list cookbooks and read recipes.";
+      const ownerSearch = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("oc", "recipes")] } },
+        searchDone("oc", { success: true, result: { content: searchRecord(ownerOnlyCard.replace(/\s+/gu, " ").trim()) } }) ]).tools[0];
+      assert.ok(ownerSearch.includes("Agents can list cookbooks and read recipes."), "the whole short card must reach the judge, even found through desk_search");
       // A case without a timing check gets exactly main's line: name, arguments, and nothing about the result.
       assert.deepEqual(parse(plain, [{ type: "assistant.message", data: { content: "", toolRequests: [
         { toolCallId: "p1", name: "bash", arguments: { command: "grep foo a.txt" } },

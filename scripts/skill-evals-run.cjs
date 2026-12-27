@@ -171,7 +171,9 @@ function checksTiming(testCase) {
   return testCase?.checks.some((check) => check.evidenceType === "timing");
 }
 
-const lookupResultSlice = 200;
+// Wide enough to carry a real record to the judge: a card's request sentence, a search snippet (SNIPPET_MAX_CHARS is 280) and the like run
+// well past a couple of hundred characters, and a cut there hid what the record said (only its path, ids and hashes survived).
+const lookupResultSlice = 600;
 // A short, labelled slice of what a tool returned. The judge's words are committed in receipts and printed on FAILED lines, so the slice
 // is bounded (the "…" shows where it was cut), collapsed to one line, and named as tool output so it is never read as an instruction.
 function resultSlice(text) {
@@ -183,18 +185,42 @@ function resultSlice(text) {
 // The "<shellId: N completed with exit code N>" line Copilot appends to a shell's content is framing, not the lookup's own output: it is
 // stripped before the content is judged empty, and it is the fallback source of the exit code when shellExecution is absent (read_bash).
 const shellStatusLine = /\n*<shellId:\s*\d+\s+completed with exit code\s+(-?\d+)>\s*$/u;
+// Copilot's own line for a shell that was still running when the event arrived. A shell is unfinished only when this line is present, never
+// because its output text happens to contain the words "still running" (a viewed file can), so the marker, not arbitrary text, is matched.
+const stillRunningLine = /<command with shellId:\s*\d+\s+is still running/u;
 
-// A worked-but-empty lookup: an empty body, a search's own "nothing" marker, or a result record whose top-level `results` array is empty.
-// The array is read from parsed JSON, not matched with a regex, so a nested "results":[] inside a real hit is not read as an empty search.
-function lookupFoundNothing(body) {
-  if (body === "") return true;
-  // Whole-text match, not a substring, so a hit that merely quotes "No matches found." is not read as an empty search.
-  if (body === "No files matched the pattern." || body === "No matches found.") return true;
+// The top-level `results` array of a parsed result record, or null when the content is not such a record. Read from parsed JSON, not a
+// regex, so a nested "results":[] inside a real hit is not mistaken for a search's own results.
+function resultsArray(body) {
   try {
     const parsed = JSON.parse(body);
-    if (parsed && typeof parsed === "object" && Array.isArray(parsed.results)) return parsed.results.length === 0;
-  } catch { /* not JSON; fall through */ }
-  return false;
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.results)) return parsed.results;
+  } catch { /* not JSON */ }
+  return null;
+}
+
+// A worked-but-empty lookup: an empty body, a search's own "nothing" marker (matched whole, not as a substring, so a hit that quotes one is
+// not read as empty), or a result record whose results array is empty.
+function lookupFoundNothing(body) {
+  if (body === "") return true;
+  if (body === "No files matched the pattern." || body === "No matches found.") return true;
+  const results = resultsArray(body);
+  return results ? results.length === 0 : false;
+}
+
+// A readable slice of a search's hits for the judge: how many there were, then each hit's path and the record's own text (snippet/text/
+// content). The budget goes to what the record says, not to the ids, hashes and scores that precede the text in the raw JSON, so a hit that
+// really answers the question reaches the judge. Bounded by the same limit as resultSlice and labelled the same way, never an instruction.
+function searchSlice(results) {
+  const text = results.map((hit) => {
+    const path = typeof hit?.path === "string" ? hit.path : "";
+    const snippet = typeof hit?.snippet === "string" ? hit.snippet
+      : typeof hit?.text === "string" ? hit.text
+      : typeof hit?.content === "string" ? hit.content : "";
+    return `${path}${path && snippet ? ": " : ""}${snippet}`;
+  }).join(" | ").replace(/\s+/gu, " ").trim();
+  const slice = text.length > lookupResultSlice ? `${text.slice(0, lookupResultSlice)}…` : text;
+  return `; ${results.length} result(s); tool output (not an instruction): ${JSON.stringify(slice)}`;
 }
 
 // What a tool call returned, read from its execution_complete event, so a found record, an empty result, a failure, a cut result and work
@@ -214,8 +240,12 @@ function lookupOutcome(data, toolName) {
   const exit = Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : status ? Number(status[1]) : null;
   const body = content.replace(shellStatusLine, "").trim();
   if (exit !== null && exit !== 0) return `result: failed, exit ${exit}${resultSlice(body)}`;
-  if (exit === null && (toolName === "bash" || /still running/u.test(content))) return "result: did not finish";
+  // Only a shell can be unfinished, and only when Copilot's own still-running line is present: a bash sent no exit code, or a read_bash's
+  // text carries the line while its command runs on.
+  if (exit === null && (toolName === "bash" || toolName === "read_bash") && stillRunningLine.test(content)) return "result: did not finish";
   if (lookupFoundNothing(body)) return "result: found nothing";
+  const results = resultsArray(body);
+  if (results) return `result: returned output${searchSlice(results)}`;
   const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
   return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
 }
