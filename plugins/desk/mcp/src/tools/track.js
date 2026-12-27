@@ -69,9 +69,9 @@ function stageAndCommitTrackCard(filePath, message, spawnGit, deskRoot) {
   const dir = path.dirname(filePath)
   const basename = path.basename(filePath)
   const staged = stagePaths(dir, [basename], spawnGit)
-  if (!staged.ok) return { commit: { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: [basename], message, readback: "absent", deskRoot }) } }
+  if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: [basename], message, readback: "absent", deskRoot }) }
   const committed = commitPaths(dir, [basename], message, spawnGit)
-  return committed.ok ? { merge_note: committed.merge_note } : { commit: commitFailure({ root: dir, paths: [basename], message, committed, deskRoot }) }
+  return committed.ok ? { merge_note: committed.merge_note } : commitFailure({ root: dir, paths: [basename], message, committed, deskRoot })
 }
 
 /**
@@ -145,7 +145,8 @@ export async function track_create({ deskRoot, input, person = null, search, spa
   await writeMarkdown(filePath, data, values.body ?? "")
   let commit
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
-    commit = stageAndCommitTrackCard(filePath, `track_create: ${slug}`, spawnGit, deskRoot).commit
+    const saved = stageAndCommitTrackCard(filePath, `track_create: ${slug}`, spawnGit, deskRoot)
+    if (saved.status) commit = saved
     if (!commit) schedulePush({ root: deskRoot })
   }
   search?.noteChange(relPath(deskRoot, filePath))
@@ -230,12 +231,13 @@ export async function track_update({ deskRoot, input, person = null, search, spa
   beforeWrite(filePath, { spawnGit, rewrite: true })
   const stage = stagingAllowed(filePath, spawnGit)
   await writeMarkdown(filePath, merged, newBody)
-  const { commit, merge_note } = stage ? stageAndCommitTrackCard(filePath, `track_update: ${slug}`, spawnGit, deskRoot) : {}
+  const saved = stage ? stageAndCommitTrackCard(filePath, `track_update: ${slug}`, spawnGit, deskRoot) : {}
+  const commit = saved.status ? saved : undefined
   if (stage && !commit) schedulePush({ root: deskRoot })
   search?.noteChange(relPath(deskRoot, filePath))
   const result = { status: "updated", path: relPath(deskRoot, filePath) }
   if (scopeNote !== undefined) result.scope_note = scopeNote
-  if (merge_note !== undefined) result.merge_note = merge_note
+  if (saved.merge_note !== undefined) result.merge_note = saved.merge_note
   if (commit) result.commit = commit
   return withNext(result)
 }

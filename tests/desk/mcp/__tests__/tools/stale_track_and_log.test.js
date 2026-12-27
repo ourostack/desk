@@ -374,7 +374,7 @@ for (const [when, at] of [["is fetching", "fetch"], ["writes the file", "update-
   assert.deepEqual((await fs.readdir(path.join(mine, "track/outcome"))).sort(), ["log.md", "task.md"])
 })
 
-for (const [when, at, reason] of [["joins", "merge-file", /changed while Desk was saving it/u], ["writes", "--index-info", /could not write/u]]) test(`a file changed while Desk ${when} it keeps that change, and nothing is published`, async () => {
+for (const [when, at, reason] of [["joins", "merge-file", /changed while Desk was saving it/u], ["writes", "--index-info", /does not have the text from the default branch: the file changed while Desk was saving it/u]]) test(`a file changed while Desk ${when} it keeps that change, and nothing is published`, async () => {
   const { mine, theirs, main } = await fixture()
   await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
   const before = main(TRACK)

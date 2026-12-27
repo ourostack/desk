@@ -25,7 +25,7 @@ const TIMEOUT_MS = 10_000
 function gitIn(spawnGit, top) {
   return (args, input) => {
     const run = spawnGit("git", ["-C", top, ...args], { windowsHide: true, encoding: "latin1", timeout: TIMEOUT_MS, env: gitEnv(), input, maxBuffer: 64 * 1024 * 1024 })
-    return { status: run.error ? null : run.status, out: String(run.stdout ?? "") }
+    return { status: run.error ? null : run.status, out: String(run.stdout ?? ""), said: String(run.stderr ?? "").trim() || run.error?.message || "Git gave no reason" }
   }
 }
 
@@ -91,30 +91,32 @@ export function saveEnded(top, files) {
  * Call it just before a tool writes a `track.md` or `log.md`. The file may have been put back to an older version
  * (`git restore`, `git stash`), taken from the default branch, or deleted. That only shows until the write: without this,
  * everything newer would look removed by this session. `rewrite` says the tool replaces the text instead of adding to it.
+ * True when the file is a `track.md` or `log.md` in a Git checkout.
  */
 export function beforeWrite(file, { spawnGit = spawnSync, rewrite = false } = {}) {
-  if (!NEWER_TEXT_FILE.test(file.split(path.sep).join("/"))) return
+  if (!NEWER_TEXT_FILE.test(file.split(path.sep).join("/"))) return false
   const at = located(file, spawnGit)
-  if (at === null) return
+  if (at === null) return false
   const { git, top, rel, commit, now } = at
   const remember = (from) => git(["update-ref", refFor(rel), from])
   if (now === "") {
     // Nothing is there, so the new text is made from no version: the ref names an empty folder.
     if (commit !== "") remember(git(["hash-object", "-t", "tree", "-w", "--stdin"], "").out.trim())
-    return
+    return true
   }
   if (now !== at.made) {
     if (now === at.blob("HEAD")) {
       if (commit !== "") remember("HEAD")
-      return
+      return true
     }
     const versions = ["refs/remotes/origin/HEAD", commit].filter(Boolean)
       .flatMap((tip) => git(["--literal-pathspecs", "log", "--raw", "--no-abbrev", "--no-renames", "--format=%H", `HEAD..${tip}`, "--", rel]).out.split(/\n(?=[0-9a-f]{40,64}\n)/u))
     const same = versions.find((version) => new RegExp(` ${now} [A-Z]`, "u").test(version))
-    if (!same) return
+    if (!same) return true
     remember(same.trim().split("\n")[0])
   }
   if (rewrite) rewritten.add(keyOf(top, rel))
+  return true
 }
 
 const linesIn = (text) => new Set(text.split("\n").filter((line) => line.trim() !== "" && !line.startsWith("updated:")))
@@ -240,11 +242,11 @@ function moves(git, full) {
 
 /**
  * Puts the text of `sha` in `file` on disk. `was` is what the file held when it was staged, or null for a file that isn't
- * there. An entry added to the file meanwhile stays at its end, for the next save. False when anything else changed it.
+ * there. An entry added to the file meanwhile stays at its end, for the next save. Returns null, or why the text isn't there.
  */
 function writeOver({ git, gitDir, live, file, sha, was }) {
   const text = git(["cat-file", "--filters", `--path=${file}`, sha])
-  if (text.status !== 0) return false
+  if (text.status !== 0) return text.said
   const folder = path.dirname(live)
   mkdirSync(folder, { recursive: true })
   // Out of the desk when the disk is the same, so a call that is killed leaves nothing a folder save would pick up.
@@ -262,16 +264,16 @@ function writeOver({ git, gitDir, live, file, sha, was }) {
       }
     }
     renameWithRetry(fresh, live)
-    if (was === null) return true
+    if (was === null) return null
     const now = readFileSync(old, "latin1")
     if (now.startsWith(was)) {
       if (now !== was) appendFileSync(live, now.slice(was.length), "latin1")
-      return true
+      return null
     }
     renameWithRetry(old, live)
-    return false
-  } catch {
-    return false
+    return "the file changed while Desk was saving it"
+  } catch (error) {
+    return error.message
   } finally {
     for (const file of [fresh, old]) rmSync(file, { force: true })
   }
@@ -302,7 +304,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   // A branch with no commit yet holds nothing.
   const unborn = held === null && git(["rev-parse", "--verify", "--quiet", "HEAD"]).status === 1
   if (unborn) held = new Map()
-  if (theirs === null || held === null) return { failed: "Git could not list the files on the default branch or in this checkout" }
+  if (theirs === null || held === null) return { failed: "git ls-tree gave no list of the files on the default branch or in this checkout" }
   const next = new Map(entries)
   const moved = moves(git, full)
   // Only a path this save was asked to publish may be added to it.
@@ -335,12 +337,14 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       if (!mine || ![main, mine, ...(base ? [base] : [])].every((version) => REGULAR.test(version.mode))) return { clash }
       if (lost) return { clash: { ...clash, lost: true } }
       const texts = [base, main, mine].map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: null }))
-      if (texts.some((text) => text.status !== 0)) return { failed: `Git could not read ${file}` }
+      const unread = texts.find((text) => text.status !== 0)
+      if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
       const answer = path.posix.basename(file) === "log.md" ? joinLog(sides) : joinEdits(sides)
       if (answer.clash) return { clash: { ...clash, ...answer.clash } }
-      const sha = git(["hash-object", "-w", "--stdin"], Buffer.from(answer.text, "latin1")).out.trim()
-      if (sha === "") return { failed: `Git could not store ${target}` }
+      const stored = git(["hash-object", "-w", "--stdin"], Buffer.from(answer.text, "latin1"))
+      const sha = stored.out.trim()
+      if (sha === "") return { failed: `Git could not store ${target}: ${stored.said}` }
       next.set(target, { mode: mine.mode, sha })
       taken.set(target, [file, target])
       if (sha !== mine.sha) joined.push(target)
@@ -355,17 +359,21 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
     change.was = change.old ? stagedText({ git, live: change.live, file: change.file, sha: change.old.sha }) : existsSync(change.live) ? undefined : null
     if (change.was === undefined) return { failed: `${change.file} changed while Desk was saving it` }
   }
-  const stage = (lines) => lines.length === 0 || git(["update-index", "--add", "-z", "--index-info"], Buffer.from(lines.join(""))).status === 0
-  if (!stage(changed.map(({ mode, sha, file }) => `${mode} ${sha}\t${file}\0`))) return { failed: "Git could not stage the text from the default branch" }
+  const stage = (lines) => git(["update-index", "--add", "-z", "--index-info"], Buffer.from(lines.join("")))
+  if (changed.length > 0) {
+    const staged = stage(changed.map(({ mode, sha, file }) => `${mode} ${sha}\t${file}\0`))
+    if (staged.status !== 0) return { failed: `Git could not stage the text from the default branch: ${staged.said}` }
+  }
   const remember = (file) => rememberVersion({ top, files: taken.get(file) ?? [], commit: onto, spawnGit })
   for (const [i, { file, sha, live, was }] of changed.entries()) {
-    if (writeOver({ git, gitDir, live, file, sha, was })) {
+    const why = writeOver({ git, gitDir, live, file, sha, was })
+    if (why === null) {
       remember(file)
       taken.delete(file)
       continue
     }
     stage(changed.slice(i).map((change) => (change.old ? `${change.old.mode} ${change.old.sha}\t${change.file}\0` : `0 ${"0".repeat(sha.length)}\t${change.file}\0`)))
-    return { failed: `Desk could not write the text from the default branch to ${file}` }
+    return { failed: `${file} does not have the text from the default branch: ${why}` }
   }
   for (const file of taken.keys()) remember(file)
   // Lets a plain `git diff` see that the files match what is staged.
