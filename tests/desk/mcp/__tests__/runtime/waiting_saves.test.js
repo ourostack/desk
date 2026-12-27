@@ -145,6 +145,8 @@ test("a save Git cut off says what it holds up, is named by desk_status, and is 
   const status = await desk_status({ deskRoot: shared.root, statusContext: { retrySaves: (options) => retried.push(options.root) } })
   assert.deepEqual(status.waiting_saves.map((save) => save.path), [CARD])
   assert.deepEqual(retried, [shared.root])
+  // Without a stand-in, it is the real start, which does nothing in a test run.
+  assert.deepEqual((await desk_status({ deskRoot: shared.root })).waiting_saves, status.waiting_saves)
   const note = compactStatus({ status: "ok", state: "ready", ...status }).notes.find((line) => line.includes(CARD))
   assert.match(note, /has not been able to commit them yet/u)
 
