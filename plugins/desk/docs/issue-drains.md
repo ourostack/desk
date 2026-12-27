@@ -207,7 +207,9 @@ A named drain without `claimAs` can normally report a review straight from an un
 
 Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains.
 
-A later deadline, hold ending or issue change can carry an unanswered deadline forward. It does not repeat a manually offered or saved hold ending. Until the runner saves a hold pickup, the winning observer retries its original receipt on an unchanged issue. If news arrives or one wait disappears, the replacement carries the remaining unsaved parts. A peer that cannot verify the save leaves that change for the winning observer. Other issues continue independently.
+A later deadline, hold ending or issue change can carry an unanswered deadline forward. It does not repeat a manually offered or saved hold ending. Until the runner saves a hold pickup, the winning observer retries its original receipt on an unchanged issue. If news arrives or one wait disappears, the replacement carries the remaining parts still awaiting a manual offer or a runner save.
+
+The journal can accept a pickup before the winner gets the reply. A peer cannot tell whether the winner offered it manually or saved it. While the hold pickup is unconfirmed and a part remains, the peer leaves changes to that issue for the winning observer. Run `drains poll` there. A marked claim or answer lets peers verify the outcome. Other issues continue independently.
 
 While a pickup is unconfirmed, only its winning observer can renew the review. Its 90 minutes start when the runner saves the pickup, or when Desk prints it for manual pickup. Until the runner saves, the same offer keeps its ID. A marked claim or answer settles that pickup. If the time remains, any observer can offer a fresh review 90 minutes after the marked comment, with the usual ownership checks.
 

@@ -1273,13 +1273,13 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
     const retryFrom = confirmedAt ?? (unconfirmed ? undefined : now)
     if (retryFrom !== undefined && reviews?.length) recordReviewOffer(state, key, reviews, retryFrom)
   }
-  // A peer cannot tell whether to carry an unsaved hold or retire a saved one.
+  // A peer cannot tell whether the winner released the hold for review.
   // Leave the change unread for the winner, without delaying other issues.
   if (marker.goneAt === undefined && holdDelivery(state.pickupAttempts?.[key], pickup) === "unknown") {
     const outstanding = reviewKeys(pickup)
     const live = liveReviews(outstanding, marker.lookAgain)
     if ((why || live.length !== outstanding.length) && live.some(validHoldKey)) {
-      throw Object.assign(new Error(`Run drains poll on the winning observer to check the pending hold receipt for #${key}.`), { code: "drains_issues_deferred" })
+      throw Object.assign(new Error(`Run drains poll on the winning observer to check the pending hold pickup for #${key}.`), { code: "drains_issues_deferred" })
     }
   }
   seen[key] = marker

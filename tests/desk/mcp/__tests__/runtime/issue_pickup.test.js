@@ -2116,7 +2116,7 @@ test("a hold pickup awaiting a runner save keeps its receipt while another revie
   assert.equal(clock.endedHolds, undefined)
 })
 
-test("new work keeps an outstanding deadline without replaying a manually offered hold", async () => {
+for (const answered of [false, true]) test(`a peer ${answered ? "can follow a marked answer" : "defers to the winner"} without replaying a manually offered hold`, async () => {
   const w = await localQueue()
   await w.poll(0)
   w.set(1)
@@ -2127,38 +2127,55 @@ test("new work keeps an outstanding deadline without replaying a manually offere
   assert.deepEqual(first.endedHolds, ["h7:build"])
   assert.deepEqual(first.lookAgain, [time])
   w.issues[0].updated_at = at(2)
+  if (answered) w.comments.push({ id: 1, user: { login: "maintainer" }, body: `Checked.\n${first.answerMarker}`, updated_at: at(2) })
   w.comments.push({ id: 2, user: { login: "reader" }, body: "New information", updated_at: at(2) })
-  const [changed] = (await w.poll(2, { peer: true })).pickups
+  const other = await w.poll(2, { peer: true })
+  if (!answered) {
+    assert.deepEqual(other.pickups, [])
+    assert.equal(other.errors[0]?.code, "drains_issues_deferred")
+  }
+  const [changed] = answered ? other.pickups : (await w.poll(3)).pickups
   assert.equal(changed.why, "comment 2 by reader")
-  assert.deepEqual(changed.lookAgain, [time])
+  assert.deepEqual(changed.lookAgain, answered ? undefined : [time])
   assert.equal(changed.endedHolds, undefined)
   assert.doesNotMatch(changed.message, /h7:build/u)
 })
 
-for (const news of [false, true]) test(`an unsaved hold survives ${news ? "ordinary news" : "another part being withdrawn"} on the same issue`, async () => {
+for (const lostReply of [false, true]) for (const news of [false, true]) test(`${lostReply ? "an unprinted manual hold" : "an unsaved hold"} survives ${news ? "ordinary news" : "another part being withdrawn"} on the same issue`, async () => {
   const w = await localQueue()
-  const peer = { ...receipts, peer: true }
+  const mode = lostReply ? {} : receipts
+  const peer = { ...mode, peer: true }
   const wait = key => `Look again by: 2026-12-01T17:00Z\nHold: h7:${key}`
   w.set(0)
   const note = { id: 1, user: { login: "maintainer" }, body: `${wait("build")}\n${wait("delete")}\n<!-- ouro-drain-status -->`, updated_at: at(0) }
   w.comments = [note]
-  await w.poll(0, receipts)
+  await w.poll(0, mode)
   writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding }], endedHolds: ["h7:build", "h7:delete"] }))
-  const [first] = (await w.poll(1, receipts)).pickups
-  assert.deepEqual(first.endedHolds, ["h7:build", "h7:delete"])
+  if (lostReply) w.afterPush = () => { throw new Error("Lost admission reply") }
+  const admitted = await w.poll(1, mode)
+  delete w.afterPush
+  const [first] = admitted.pickups
+  if (lostReply) {
+    assert.deepEqual(admitted.pickups, [])
+    assert.equal(admitted.errors.length, 1)
+  } else assert.deepEqual(first.endedHolds, ["h7:build", "h7:delete"])
+  const owner = w.current.issues[7].owner
   if (news) w.comments.push({ id: 2, user: { login: "reader" }, body: "New information", updated_at: at(2) })
   else Object.assign(note, { body: `${wait("delete")}\n<!-- ouro-drain-status -->`, updated_at: at(2) })
   w.set(2)
   w.issues.push({ number: 8, title: "Also due", updated_at: at(2), created_at: at(2) })
   const other = await w.poll(2, peer)
   assert.deepEqual(other.pickups.map(event => event.number), [8])
-  const [replacement] = (await w.poll(3, receipts)).pickups
+  assert.equal(w.current.issues[7]?.owner, owner)
+  const [replacement] = (await w.poll(3, mode)).pickups
   assert.deepEqual(replacement?.endedHolds, news ? ["h7:build", "h7:delete"] : ["h7:delete"])
   assert.equal(replacement.why, news ? "comment 2 by reader" : "hold ended")
-  assert.deepEqual(await w.ack(first.pickupId), stale)
-  assert.deepEqual((await w.poll(4, receipts)).pickups, [replacement])
-  assert.deepEqual(await w.ack(replacement.pickupId), saved)
-  assert.deepEqual((await w.poll(5, receipts)).pickups, [])
+  if (!lostReply) {
+    assert.deepEqual(await w.ack(first.pickupId), stale)
+    assert.deepEqual((await w.poll(4, receipts)).pickups, [replacement])
+    assert.deepEqual(await w.ack(replacement.pickupId), saved)
+  }
+  assert.deepEqual((await w.poll(5, mode)).pickups, [])
 })
 
 test("two journal observers racing on an untouched look-again time admit one review per time", async t => {
