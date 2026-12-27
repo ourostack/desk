@@ -126,6 +126,53 @@ test("a diverged clone's retained block is in the next task_update reply, with t
   assert.match(reply.desk_note, /Fix: run node .*sync-push\.js.* --root /u, "the reply names the recovery command")
 })
 
+test("#3846: a file several commits are blocked on is listed once, with when the push failed and that this save is queued", async () => {
+  const shared = await fixture()
+  const { root } = shared
+  await conflictWithOrigin(shared)
+  for (const text of ["mine again\n", "mine once more\n"]) {
+    await fs.writeFile(path.join(root, "notes.txt"), text)
+    git(root, ["commit", "-qam", "more local notes"])
+  }
+  await runPushWorker({ root, clock: instantClock, retryDelaysMs: [], fileProblem() {} })
+  const { at, paths } = readSyncStatus({ root, env: process.env })
+  assert.deepEqual(paths, ["notes.txt"])
+
+  const queued = { schedulePush: args => schedulePush({ ...args, spawnWorker() {} }) }
+  const reply = await update(root, { note: "Next update." }, queued)
+  assert.equal(reply.desk_push, "pending")
+  assert.equal(reply.desk_push_failed_at, at)
+  assert.equal(reply.desk_note.split("notes.txt").length, 2, reply.desk_note)
+  assert.match(reply.desk_note, /^This save is queued: /u)
+  assert.ok(reply.desk_note.includes(`the last push failed at ${at} because`), reply.desk_note)
+  const { log } = await update(root, { note: "And a log.", log: "Entry." }, queued)
+  assert.ok(log.desk_note.includes(at), log.desk_note)
+
+  const full = await desk_status({ deskRoot: root, env: process.env })
+  assert.equal(full.sync.failed_at, at)
+  const compact = compactStatus(full)
+  for (const text of [compact.sync, ...compact.notes.filter(note => note.startsWith("Pushing"))]) assert.ok(text.includes(`last push failed at ${at}`), text)
+})
+
+test("#3846: once a push by hand delivers the blocked work, the next answers drop the block", async () => {
+  const shared = await fixture()
+  const { root } = shared
+  await conflictWithOrigin(shared)
+  await runPushWorker({ root, clock: instantClock, retryDelaysMs: [], fileProblem() {} })
+  git(root, ["pull", "-q", "--rebase", "-X", "theirs", "origin", "main"])
+  assert.equal((await update(root, { note: "Still waiting." })).desk_push_blocked, "conflict", "a rebase delivers nothing")
+
+  // The push and the save below must be younger than the block, and Git keeps whole seconds.
+  const beforePush = new Date(Date.now() - 1000).toISOString()
+  git(root, ["push", "-q", "origin", "main"])
+  assert.equal((await desk_status({ deskRoot: root, env: process.env })).sync.blocked, false)
+  assert.deepEqual(deskPushNote({ root, note: "Saved.", hasPendingLocal: true }), { desk_note: "Saved." }, "a log that waits to be sent says nothing about the old block")
+  updateSyncStatus(root, process.env, { at: beforePush })
+  const reply = await update(root, { note: "After the push." })
+  assert.equal("desk_push_blocked" in reply, false, reply.desk_note)
+  assert.equal(readSyncStatus({ root, env: process.env }).blocked, true, "only the worker clears the record")
+})
+
 test("a pending read that fails neither clears an earlier block nor stays silent in the reply", async () => {
   const shared = await fixture()
   await conflictWithOrigin(shared)
