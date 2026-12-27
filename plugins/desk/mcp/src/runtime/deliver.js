@@ -181,14 +181,21 @@ function readFailureOf(result) {
   }
 }
 
+// Only name the failed check. Git's stdout can contain private commit IDs, paths and file contents.
+function pendingFailure(result, invalidOutput, command = "git rev-list") {
+  const failure = { command, ...readFailureOf(result) }
+  if (result.status === 0 && !result.error && !result.signal) failure.invalidOutput = invalidOutput
+  return { ok: false, failure }
+}
+
 // A process can handle SIGTERM and exit zero after spawnSync timed out. Only retry here, where even the second answer is checked for a spawn error.
 function pendingList(spawnGit, root, args, { localOnly = false } = {}) {
   const git = runner(spawnGit, root, { retryTimedOutExit: true })
   const env = localOnly ? { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } : {}
   const result = git(["rev-list", "--reverse", "--no-merges", ...args], undefined, env)
-  if (result.status !== 0 || result.error || result.signal) return { ok: false, failure: readFailureOf(result) }
+  if (result.status !== 0 || result.error || result.signal) return pendingFailure(result)
   const commits = result.stdout.split(/\r?\n/u)
-  if (commits.pop() !== "" || commits.some((sha) => !OBJECT_ID.test(sha))) return { ok: false, failure: readFailureOf(result) }
+  if (commits.pop() !== "" || commits.some((sha) => !OBJECT_ID.test(sha))) return pendingFailure(result, "incomplete or invalid commit list")
   return { ok: true, commits }
 }
 
@@ -206,16 +213,24 @@ function repeatedPatches(git, omitted, cache) {
     const diff = git(["-c", "core.fsmonitor=false", "diff-tree", "--stdin", "--root", "--always", "--no-ext-diff", "--no-textconv",
       "--no-color", "--no-relative", "--no-renames", "--full-index", "-p"], batch.map(id => `${id}\n${REPLAY_END}`).join(""), original)
     const records = diff.stdout.split(/^\/END\n/mu)
-    if (diff.status !== 0 || diff.error || diff.signal || diff.stderr || diff.stdout.includes("\uFFFD") ||
-        records.pop() !== "" || records.length !== batch.length || records.some((row, i) => !row.startsWith(`${batch[i]}\n`))) return { failure: readFailureOf(diff) }
+    const invalidDiff = diff.stdout.includes("\uFFFD") || records.pop() !== "" || records.length !== batch.length ||
+      records.some((row, i) => !row.startsWith(`${batch[i]}\n`))
+    if (diff.status !== 0 || diff.error || diff.signal || diff.stderr || invalidDiff) {
+      return pendingFailure(diff, invalidDiff ? "incomplete or invalid commit diffs" : undefined, "git diff-tree")
+    }
     // Empty commits have no patch ID. Every other requested ID must appear once, even on a zero-exit short read.
     const expected = records.filter((row, i) => row !== `${batch[i]}\n`)
     const ids = git(["patch-id", "--stable"], records.join(""))
     const rows = ids.stdout.split(/\r?\n/u)
-    if (ids.status !== 0 || ids.error || ids.signal || ids.stderr || rows.pop() !== "" || rows.length !== expected.length) return { failure: readFailureOf(ids) }
-    for (const [i, row] of rows.entries()) {
-      const [patch, commit] = row.split(" ")
-      if (!OBJECT_ID.test(patch) || !OBJECT_ID.test(commit) || !expected[i].startsWith(`${commit}\n`)) return { failure: readFailureOf(ids) }
+    if (ids.status !== 0 || ids.error || ids.signal || rows.pop() !== "" || rows.length !== expected.length) {
+      return pendingFailure(ids, "missing or unexpected patch IDs", "git patch-id")
+    }
+    const pairs = rows.map(row => row.split(" "))
+    if (pairs.some(([patch, commit], i) => !OBJECT_ID.test(patch) || !OBJECT_ID.test(commit) || !expected[i].startsWith(`${commit}\n`))) {
+      return pendingFailure(ids, "invalid patch ID or mismatched commit", "git patch-id")
+    }
+    if (ids.stderr) return pendingFailure(ids, undefined, "git patch-id")
+    for (const [i, [patch, commit]] of pairs.entries()) {
       // Patch IDs omit line numbers. Identical hunks in two places need separate evidence.
       const location = expected[i].match(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/gmu)?.join(";")
       patches.set(commit, { patch, location })
@@ -234,41 +249,49 @@ function repeatedPatches(git, omitted, cache) {
 }
 
 /**
- * Like `undeliveredCommits`, but retains Git's exit status, signal, errno, stderr, and timeout-retry flag when the
- * read fails so callers can record and file bounded diagnostics instead of discarding the cause. When `upstream` is
+ * Like `undeliveredCommits`, but retains the command, Git failure or failed output check, and retries so callers
+ * can record and file bounded diagnostics instead of discarding the cause. When `upstream` is
  * omitted, falls back to the named tracking ref from `upstreamOf` whenever `@{u}` itself fails to resolve (for example
  * when the remote's fetch rule omits this branch, regardless of Git's locale).
  */
 export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null, localOnly = false, patchIds }) {
   const git = runner(spawnGit, root)
-  const list = (ref) => {
-    const compare = () => pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${head}`], { localOnly })
-    let result = compare()
+  const list = (ref, canRecheck = !OBJECT_ID.test(ref) || !OBJECT_ID.test(head)) => {
+    // A named tip can move between any two reads. Recheck the whole comparison once,
+    // never combining a new list with old counts or retrying a failed Git command.
+    const inconsistent = (read, detail) => {
+      if (!canRecheck) return pendingFailure(read, detail)
+      const fresh = list(ref, false)
+      if (!fresh.ok) fresh.failure.rechecked = true
+      return fresh
+    }
+    const result = pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${head}`], { localOnly })
     if (!result.ok) return result
     const local = (args, input, original) => git(args, undefined, { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", ...(original ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, input)
     const range = `${ref}..${head}`
     const done = new Set(delivered)
     const count = local(["rev-list", "--no-merges", "--count", range])
-    if (count.status !== 0 || count.error || count.signal || !/^\d+\r?\n$/u.test(count.stdout)) return { ok: false, failure: readFailureOf(count) }
+    if (count.status !== 0 || count.error || count.signal || !/^\d+\r?\n$/u.test(count.stdout)) return pendingFailure(count, "missing or invalid local commit count")
+    const total = Number(count.stdout)
+    if (total < result.commits.length) return inconsistent(count, "pending commit list exceeds the local count")
     // A successful but truncated list can be missing a whole row. Require a separate count of
     // equivalent changes before treating even one omitted save as published.
-    if (Number(count.stdout) > result.commits.length) {
+    if (total > result.commits.length) {
       const marked = local(["rev-list", "--right-only", "--cherry-mark", "--count", "--no-merges", `${ref}...${head}`])
       const totals = /^(\d+)\t(\d+)\r?\n$/u.exec(marked.stdout)
-      if (marked.status !== 0 || marked.error || marked.signal || !totals || Number(totals[1]) + Number(totals[2]) !== Number(count.stdout)) {
-        return { ok: false, failure: readFailureOf(marked) }
+      if (marked.status !== 0 || marked.error || marked.signal || !totals) return pendingFailure(marked, "missing or invalid pending and equivalent commit counts")
+      if (Number(totals[1]) + Number(totals[2]) !== total) {
+        return inconsistent(marked, "pending and equivalent commit counts disagree with the local count")
       }
-      // A writer may have moved the named branch between reads. A captured pair of IDs cannot move.
-      if (Number(totals[1]) !== result.commits.length && (!OBJECT_ID.test(ref) || !OBJECT_ID.test(head))) result = compare()
-      if (!result.ok) return result
-      if (Number(totals[1]) !== result.commits.length) return { ok: false, failure: readFailureOf(marked) }
+      if (Number(totals[1]) !== result.commits.length) return inconsistent(marked, "pending commit list and count disagree")
     }
-    if (Number(count.stdout) <= result.commits.length + 1) return { ok: true, commits: result.commits.filter(id => !done.has(id)) }
+    if (total <= result.commits.length + 1) return { ok: true, commits: result.commits.filter(id => !done.has(id)) }
     const all = pendingList(spawnGit, root, [range], { localOnly: true })
     if (!all.ok) return all
     const pending = new Set(result.commits)
     const omitted = all.commits.filter(id => !pending.has(id))
-    if (all.commits.length !== Number(count.stdout) || omitted.length + pending.size !== all.commits.length) return { ok: false, failure: readFailureOf(count) }
+    if (all.commits.length !== total) return inconsistent(count, "local commit list and count disagree")
+    if (omitted.length + pending.size !== all.commits.length) return inconsistent(count, "pending commits are missing from the local list")
     if (omitted.some(id => !done.has(id))) {
       const { groups, failure } = repeatedPatches(local, omitted, patchIds)
       if (failure) return { ok: false, failure }
@@ -277,7 +300,8 @@ export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered =
         // Compare one occurrence with the upstream and ask Git for just the number of matching commits.
         const matches = local(["rev-list", "--left-only", "--cherry-mark", "--count", "--no-merges", `${ref}...${copies[0]}`, `^${copies[0]}^`])
         const counts = /^\d+\s+(\d+)\r?\n$/u.exec(matches.stdout)
-        if (matches.status !== 0 || matches.error || matches.signal || !counts || !Number(counts[1])) return { ok: false, failure: readFailureOf(matches) }
+        if (matches.status !== 0 || matches.error || matches.signal || !counts) return pendingFailure(matches, "missing or invalid upstream match count")
+        if (!Number(counts[1])) return pendingFailure(matches, "no upstream match for a repeated change")
         // A receipt for a later copy consumes a match before any inference about an earlier save.
         const waiting = copies.filter(id => !done.has(id))
         const available = Math.max(0, Number(counts[1]) - (copies.length - waiting.length))
@@ -1960,7 +1984,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     if (!pending.ok) {
       return failedState(
         "pending_unreadable",
-        scrubGitFailureDetail({ command: "git rev-list", ...pending.failure }),
+        scrubGitFailureDetail(pending.failure),
         {
           ...promotedMeta(activeQuarantine, promoted), fetched: true, retried: pending.failure.retried,
           pendingReadTimedOut: pending.failure.code === "ETIMEDOUT",
