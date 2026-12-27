@@ -77,6 +77,8 @@ Eligible whole-session Copilot sources whose raw logs are gone can supply a boun
 
 **Saving in another desk.** Pass its registered name, repo or absolute folder as `desk` on each `desk_save` call. Give `paths` for existing files or `files` for text to write. Both `paths` and `files[].path` are relative to the selected desk. Select a nested desk separately. In another Crew, use the alias your GitHub account has on that roster (`desks/<alias>/`); `files` can also write `_shared/`. When you pass `desk`, the reply includes `desk_root`.
 
+**Waiting for a GitHub Actions run.** Put the run, attempt or job URL in the step’s `evidence`. When you open the card with `task_focus` or `desk_context`, or edit it with `task_update`, `step_runs` lists finished checks by step, URL and conclusion. A job link shows that job’s result. A status or conclusion Desk couldn’t verify reads `unavailable`. Desk omits checks still in progress and never changes a step based on a result. Increase `desk_context`’s `token_budget` to see results counted in `step_runs_not_shown` or unchecked GitHub links counted in `settled_links.unchecked_omitted`.
+
 **Pausing work.** Give a reason with `status: "paused"` in `task_create` or `task_update`, as a top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
 
 Desk checks a `step` against the card’s unfinished steps. It checks the form of `operator_words`, `error`, `url` and `id`. Quote the actual request and verify external evidence yourself.

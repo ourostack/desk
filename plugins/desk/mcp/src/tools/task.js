@@ -56,6 +56,7 @@ import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move
 import { nextStepOf } from "../desk/active-tasks.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { focusNote, shelvedLessons } from "./task-focus.js"
+import { stepRuns } from "./settled-links.js"
 import { applyStep, readSteps, readyOf, setDerived } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
@@ -709,7 +710,8 @@ function cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) {
 // The next step as `report_as` shows it: credential-like text redacted (the card's text is the agent's own, and the sentence
 // is meant to be repeated to the operator), and cut at a word once it passes the cap, pointing at the card for the rest.
 const REPORT_STEP_CAP = 300
-function reportStep(step) {
+function reportStep(step, runs) {
+  if (runs) return runs.some((run) => run.status === "completed") ? "a GitHub Actions check has finished." : "GitHub Actions status is unavailable."
   if (step === null) return "no next step recorded"
   const text = redactCredentialLikeText(step)
   if (text.length <= REPORT_STEP_CAP) return text
@@ -1181,7 +1183,7 @@ const LOOKS_BODY_READ = /^(?:next|block|wait)/u
 
 const BLOCKER_NOTE = "Use `body_append` with a `Blocker: <what>` line to show the blocker at boot and in lists: Desk reads a blocker from the card's body, and this frontmatter key is kept but not read."
 
-export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi }) {
+export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
   const unknown = Object.keys(values).filter((key) => !TASK_UPDATE_FIELDS.includes(key))
@@ -1626,8 +1628,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // report an unfinished task with, and a line against calling it done (the reply opened "Done." over a validating card
   // in four acceptance rounds running).
   if (!terminal) {
+    Object.assign(result, await stepRuns(newBody, { env, gh }))
     const status = typeof merged.status === "string" && merged.status !== "" ? merged.status : "no recorded status"
-    result.report_as = `Task ${slug} is at ${status} (not done): ${reportStep(currentStep)}`
+    result.report_as = `Task ${slug} is at ${status} (not done): ${reportStep(currentStep, result.step_runs)}`
     result.report_note = `Do not tell the operator this task is done; it is at ${status}.`
   }
   const focus = focusNote(statusContext, { track, slug })
