@@ -25,7 +25,7 @@ const GIT_TIMEOUT_MS = 10_000
 export function logAlreadyDirty(root, rel, spawnGit) {
   // `--untracked-files=all` overrides a desk's `status.showUntrackedFiles=no`: an existing untracked `log.md` that Git would
   // otherwise hide must still read as dirty, so Desk leaves it for the operator instead of adopting it into a commit.
-  const status = spawnGit("git", ["-C", root, "status", "--porcelain", "--untracked-files=all", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  const status = spawnGit("git", ["-C", root, "--literal-pathspecs", "status", "--porcelain", "--untracked-files=all", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
   return status.status !== 0 || status.stdout.trim() !== ""
 }
 

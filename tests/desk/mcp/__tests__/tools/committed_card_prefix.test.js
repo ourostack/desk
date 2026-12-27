@@ -11,7 +11,7 @@ const git = (cwd, ...a) => spawnSync("git", ["-C", cwd, ...a], { encoding: "utf8
 // `readCommittedCard` compared the committed card at a top and prefix read from Git. It called `.trim()` on both `--show-toplevel`
 // and `--show-prefix`, which eats a leading or trailing space in the path, so a card under a repo whose own path ends in a space was
 // looked for at the wrong top and read as absent. Strip only Git's trailing newline, as the rest of the publish path does (#3460).
-test("readCommittedCard finds a card under a repo whose top path ends in a space", () => {
+test("readCommittedCard finds a card under a repo whose top path ends in a space", { skip: process.platform === "win32" && "Windows drops a trailing space from a folder name" }, () => {
   const parent = mkdtempSync(path.join(os.tmpdir(), "desk-cc-"))
   const top = path.join(parent, "desk ") // trailing space: `.trim()` on `--show-toplevel` would point the read one directory up
   mkdirSync(path.join(top, "work", "one"), { recursive: true })

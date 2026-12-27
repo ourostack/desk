@@ -11,6 +11,7 @@ import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { logAlreadyDirty, commitDeskLogLocally, headSha, headLogAt, logIgnored } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
+import { assertCleanContentTarget } from "../../../../../plugins/desk/mcp/src/desk/content-home.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 
 // A spawnGit that runs git for real but makes the branch-moving `update-ref` look cut off (it never dispatches, so the
@@ -208,6 +209,16 @@ test("logAlreadyDirty: a failed status read, or any porcelain output, is dirty; 
   assert.equal(logAlreadyDirty("/r", "x", () => ({ status: 1, stdout: "" })), true, "a failed read is treated as dirty")
   assert.equal(logAlreadyDirty("/r", "x", status(" M x\n")), true, "porcelain output means changed")
   assert.equal(logAlreadyDirty("/r", "x", status("")), false, "no output means clean")
+})
+
+test("a clean log under a bracketed name is not read as dirty because a sibling the name matches is (#3460)", async () => {
+  const shared = await fixture(["[ab]", "a"])
+  writeFileSync(path.join(shared.root, "track/a/log.md"), "another task's waiting log\n")
+  assert.equal(logAlreadyDirty(shared.root, "track/[ab]/log.md", spawnSync), false)
+  assert.doesNotThrow(() => assertCleanContentTarget(shared.root, "track/[ab]/log.md", {}, "task_update"))
+  const logged = await update(shared.root, { slug: "[ab]", log: "Bracket note." })
+  assert.equal(logged.committer, "this_session", JSON.stringify(logged))
+  assert.equal(git(shared.root, ["show", "--name-only", "--format=", "HEAD"]), "track/[ab]/log.md")
 })
 
 // Fault 2 (#3460): a desk whose `status.showUntrackedFiles=no` hid an untracked `log.md` from `git status`, so Desk read it

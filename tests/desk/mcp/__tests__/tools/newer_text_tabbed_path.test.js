@@ -14,7 +14,7 @@ const git = (cwd, ...a) => {
 
 // `filesAt` read main's version of a `track.md`/`log.md` by splitting each `ls-tree` line on every tab. A path that itself holds a tab
 // was cut short, so the file was not found and its newer text was dropped on publication. It must split at the first tab only (#3460).
-test("filesAt keeps the whole name of a file under a path that holds a tab", () => {
+test("filesAt keeps the whole name of a file under a path that holds a tab", { skip: process.platform === "win32" && "Windows refuses a tab in a file name" }, () => {
   const top = mkdtempSync(path.join(os.tmpdir(), "desk-nt-"))
   git(top, "init", "-b", "main")
   git(top, "config", "user.email", "t@example.com")
