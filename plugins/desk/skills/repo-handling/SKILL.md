@@ -47,7 +47,7 @@ defaults:
   clone_root: ~/code   # where new clones go on this machine (default: ~/code)
 ```
 
-**A committed `local_path` is always in tilde form.** An absolute path on a card (`C:\src\...`, `/Users/<alias>/...`) is a bug that breaks every other machine. Move it to this machine's `.machine-local.yml` and set the card back to `~/code/<repo-name>` with `task_update` (the whole corrected `repos` list in `frontmatter`, plus a `note`); `task_update` commits the card, and the desk's pre-commit hook refuses a hand commit of one. Say in one line that you did it. When discovery finds an operator-specific path, record it in `.machine-local.yml` rather than on the card; when it finds a portable one, record it on the card with `mode: local`.
+**A committed `local_path` is always in tilde form.** An absolute path on a card (`C:\src\...`, `/Users/<alias>/...`) is a bug that breaks every other machine. Move it to this machine's `.machine-local.yml` and set the card back to `~/code/<repo-name>` with `task_update` (the whole corrected `repos` list in `frontmatter`, plus a `note`); `task_update` commits the card. Say in one line that you did it. When discovery finds an operator-specific path, record it in `.machine-local.yml` rather than on the card; when it finds a portable one, record it on the card with `mode: local`.
 
 ## When nothing resolves
 
