@@ -1881,6 +1881,15 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
   }
+  // The mixed-input comparison keeps a separate observation only after the verdict is final.
+  if (attemptId !== null && context.isolated && options.noReceipt && !options.dryRun &&
+      context.suiteId === "pump-service" && ["pump-service-01", "pump-service-02"].includes(testCase.id)) {
+    try {
+      await require("./skill-evals-worktree.cjs").retain(context, testCase, workspace, baselines, attemptId, isolation.confined, subjectRun.stdout);
+    } catch {
+      context.log(`  ${context.suiteId}/${testCase.id}: could not save supplemental evidence. Treat this attempt as unverified.`);
+    }
+  }
   return { id: testCase.id, checks: verdictChecks };
 }
 
@@ -1968,6 +1977,10 @@ function warmCopilotCache(command, cache) {
   spawnSync("/bin/sh", ["-c", script, "sh", cache], { env: { ...process.env, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true" } });
 }
 
+function copyRunnerScripts(directory) {
+  for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(directory, name));
+}
+
 // What an isolated suite adds: readable copies of the plugins and of this script, since the subject's user cannot read the checkout, and
 // the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote. The plugins (the wording
 // under test) come from pluginsRoot, which may be a second checkout; this script always comes from __dirname (main), so no code from the
@@ -1977,7 +1990,7 @@ function isolatedSuite(directory, suite, context) {
   const { pluginsRoot, model } = context;
   const readable = path.join(directory, "readable");
   fs.cpSync(path.join(pluginsRoot, "plugins"), path.join(readable, "plugins"), { recursive: true });
-  for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
+  copyRunnerScripts(readable);
   // The CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on --version, so warm it once here with one
   // bounded headless run (offline, so it spends nothing); the subject then reads the unpacked runtime from its read-only copy
   // instead of trying to create the cache, which its sandbox forbids.
@@ -2201,7 +2214,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
+module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
