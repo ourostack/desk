@@ -1,0 +1,32 @@
+name: Probe 3863
+on:
+  push:
+    branches: ["probe/3863-after"]
+permissions:
+  contents: read
+jobs:
+  profile:
+    strategy: { fail-fast: false, matrix: { os: [windows-latest, ubuntu-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "24.18.0" }
+      - uses: actions/cache/restore@v4
+        id: nm
+        with:
+          path: plugins/desk/mcp/node_modules
+          key: desk-mcp-node-modules-${{ runner.os }}-${{ runner.arch }}-node-24.18.0-${{ hashFiles('plugins/desk/mcp/package-lock.json') }}
+      - if: steps.nm.outputs.cache-hit != 'true'
+        working-directory: plugins/desk/mcp
+        run: npm ci
+      - if: runner.os == 'Linux'
+        run: node probe3863/all.mjs
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/run-as-standard-user.ps1 -WorkDir "$PWD" -Command 'probe3863\run.cmd'
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "prof-${{ runner.os }}", path: out }
