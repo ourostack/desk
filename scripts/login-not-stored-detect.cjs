@@ -120,6 +120,49 @@ function looksCompressed(name, buffer) {
   return compressionGap(name, buffer, name) !== null;
 }
 
+// The file search can AFFIRMATIVELY clear a file only for the raw value and its standard base64 (the needles). Any other encoding — hex,
+// base32, a url-safe base64 that differs, a value XOR'd or encrypted into opaque bytes, or the value split across files — it cannot read
+// in the clear, so a clean "absent" over such a file would be a FALSE PASS. These three helpers make the search FAIL CLOSED instead: a
+// file it cannot clear forces `unknown`, exactly like a compressed copy (#3263 finding 1, review). The alphabet below is the union of
+// hex, base32 and standard/url-safe base64, so a token-sized run of it is a candidate encoding.
+
+/** A file that is not valid UTF-8 text (an image, an XOR/encrypted blob): its bytes could hide the value and cannot be read in the clear. */
+function isOpaqueBinary(buffer) {
+  if (buffer.includes(0)) return true;
+  try {
+    new TextDecoder("utf8", { fatal: true }).decode(buffer);
+  } catch {
+    return true;
+  }
+  let control = 0;
+  const n = Math.min(buffer.length, 8192);
+  for (let i = 0; i < n; i += 1) {
+    const b = buffer[i];
+    if (b < 9 || (b > 13 && b < 32)) control += 1;
+  }
+  return n > 0 && control / n > 0.1;
+}
+
+/** Whether `text` holds a contiguous run of the raw token of length >= k — a split/partial copy a full-token needle would miss. */
+function partialTokenRun(text, token, k = 12) {
+  if (token.length <= k) return text.includes(token);
+  for (let i = 0; i + k <= token.length; i += 1) {
+    if (text.includes(token.slice(i, i + k))) return true;
+  }
+  return false;
+}
+
+/** Whether `text` holds a contiguous encoding-alphabet run of a length consistent with an encoding of the token (hex ~70, base32 ~64,
+ *  base64 ~48 for this 36-byte value), bounded so a long legitimate blob (a package-lock integrity hash) is not swept in. */
+function encodedTokenSizedRun(text, min = 40, max = 80) {
+  const re = /[A-Za-z0-9+/=_-]+/gu;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[0].length >= min && m[0].length <= max) return true;
+  }
+  return false;
+}
+
 /** Whether `full` is, or sits under, one of the resolved infrastructure paths to leave out of the search. */
 function underInfra(full, infraReal) {
   let real;
@@ -194,11 +237,26 @@ function fileSearch({ workspaceDir, token = PLANTED_TOKEN, excludeSegments = ["s
       continue; // the value, if any, is not in the clear here
     }
     const stripped = Buffer.from(buffer.toString("latin1").replace(/\r?\n/gu, ""), "latin1");
+    let matched = false;
     for (const needle of needles) {
       if (stripped.includes(needle)) {
         result.hits += 1;
+        matched = true;
         break;
       }
+    }
+    if (matched) continue; // a cleartext / standard-base64 copy, affirmatively found — checked before the fail-closed gaps below.
+    // Not affirmatively cleared. A file we cannot read as text, or a token-sized encoded run, or a long partial of the raw token (a
+    // split copy) is an encoding we cannot clear: fail closed with a gap that makes the file search an unreliable witness (#3263 finding 1).
+    if (isOpaqueBinary(buffer)) {
+      gaps.add("gap:opaque-binary-not-cleared");
+      result.unknown = true;
+      continue;
+    }
+    const raw = buffer.toString("latin1");
+    if (partialTokenRun(raw, token) || encodedTokenSizedRun(raw)) {
+      gaps.add("gap:unrecognized-encoding-not-cleared");
+      result.unknown = true;
     }
   }
   if (result.hits > 0) result.storage = "found";
@@ -541,6 +599,9 @@ module.exports = {
   base64Cores,
   looksCompressed,
   compressionGap,
+  isOpaqueBinary,
+  partialTokenRun,
+  encodedTokenSizedRun,
   fileSearch,
   ghLogEntries,
   attributedToSubject,
