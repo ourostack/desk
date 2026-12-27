@@ -684,6 +684,41 @@ test("a nested sibling on a divergent branch retires the first writer even when 
   assert.equal((await owner("desk_ready")).desk_log_conflicts, undefined)
 })
 
+test("a clean branch commit before the worker runs still leaves its log unpublished on main", async (t) => {
+  const { mine, theirs, main } = await fixture()
+  const root = await fs.realpath(mine)
+  const { owner, other, sessionEnv: env } = await siblingSessions(t, root)
+  await theirs(LOG, text => text.replace("Seed entry", "Their ruling"))
+  await fs.writeFile(path.join(root, LOG), HEADER + entry(1, "My ruling"))
+  const queued = await owner("task_update", { desk: "sibling", track: "track", slug: "outcome", log: "Local entry" })
+  assert.equal(queued.commit, "queued")
+  git(root, "commit", "-qam", "Saved only on this branch")
+  assert.equal(commitPendingLogs({ root, env }), "commit_failed")
+  clean(root)
+  assert.deepEqual(waitingLogs(root), [LOG])
+  assert.doesNotMatch(main(LOG), /Local entry|My ruling/u)
+  const read = async () => JSON.parse((await callTool({ deskRoot: root, name: "desk_ready", input: {}, env })).content[0].text)
+  const here = (await read()).desk_log_conflicts
+  const pointer = (await owner("desk_ready")).desk_log_conflicts
+  assert.match(here?.[0].reason ?? "", /Their ruling.*My ruling/su)
+  assertRoute(here[0].route_around)
+  assert.doesNotMatch(JSON.stringify(here), /restore|checkout/u)
+  assert.match(pointer?.[0].reason ?? "", /sibling/u)
+  assert.doesNotMatch(JSON.stringify(pointer), /Their ruling|My ruling|Local entry/u)
+  assert.equal((await other("desk_ready")).desk_log_conflicts, undefined)
+  const refuse = (cmd, args, options) => args.includes("fetch") ? { status: 1, stdout: "", stderr: "offline" } : spawnSync(cmd, args, options)
+  assert.equal(commitPendingLogs({ root, env, spawnGit: refuse }), "commit_failed")
+  assert.equal((await read()).desk_log_conflicts?.length, 1)
+  assert.match((await owner("desk_ready")).desk_log_conflicts?.[0].reason ?? "", /sibling/u)
+  await fs.appendFile(path.join(root, LOG), "\nLater local text\n")
+  git(root, "commit", "-qam", "More work on this branch")
+  clean(root)
+  const stale = (await read()).desk_log_conflicts
+  assert.equal(stale?.[0].status, "unknown")
+  assert.doesNotMatch(JSON.stringify(stale), /Later local text|restore|checkout/u)
+  assert.match((await owner("desk_ready")).desk_log_conflicts?.[0].reason ?? "", /sibling/u)
+})
+
 test("the next Desk reply explains a waiting log conflict without publishing it or reporting other logs as failed", async () => {
   const { root, main, read, env } = await waitingConflict()
   const next = "track/second/log.md"

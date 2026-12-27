@@ -10,6 +10,7 @@ import { attributeDeskPath } from "./admission-isolation.js"
 import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
 import { commandArgument } from "./pr-publication.js"
+import { checkoutOf, compareLog, readLogRecords } from "./log-entries.js"
 import { logsMayBePending, logVersion, readLogBlobs, readLogStates, readSyncStatus } from "./sync-worker.js"
 
 function ownLog(record, person) {
@@ -30,14 +31,21 @@ function passage(text, range) {
   return Buffer.from(normalized.slice(start, start + length), "latin1").toString("utf8")
 }
 
-async function localPassage(root, person, record) {
+async function localPassage(root, person, record, clean) {
   try {
     const segments = record.path.split("/").slice(-3)
     const file = await resolveWriteTarget({ deskRoot: root, person, segments, createPersonRoot: false })
     if (!(await fs.lstat(file)).isFile()) return null
     const bytes = await fs.readFile(file, { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })
-    if (createHash("sha256").update(bytes).digest("hex") !== record.disk) return null
-    return passage(bytes.toString("latin1"), record.passages[1])
+    const disk = bytes.toString("latin1")
+    if (createHash("sha256").update(bytes).digest("hex") === record.disk) return passage(disk, record.passages[1])
+    if (clean) {
+      // A restore takes the queued entry out of the file; a local commit can keep it alongside a later edit.
+      const checkout = checkoutOf(root)
+      const texts = checkout && readLogRecords(checkout).filter(item => item.path === record.gitPath).flatMap(item => item.texts)
+      if (texts?.length && !compareLog("", disk, texts).missing.length) return undefined
+    }
+    return null
   } catch {
     // The warning survives a moved, linked or unreadable log, but never advises replacing it.
     return null
@@ -82,10 +90,11 @@ async function ownConflicts({ root, env, person = null, signal }) {
   for (const record of own) {
     const { path: file, gitPath, branch, mainBlob, passages, known, lost } = record
     const main = read(mainBlob, passages[0])
-    // The worker restores the previous index. Only the exact working file with no staged edits can get recovery commands.
-    if (states && !states.has(gitPath)) continue
-    const mine = await localPassage(root, person, record)
-    if (main === null || mine === null || ![" M", "??"].includes(states?.get(gitPath))) {
+    // Committing the waiting entry here leaves a clean file without putting it on the default branch.
+    const clean = states && !states.has(gitPath)
+    const mine = await localPassage(root, person, record, clean)
+    if (mine === undefined) continue
+    if (main === null || mine === null || (!clean && ![" M", "??"].includes(states?.get(gitPath)))) {
       conflicts.push({ path: file, status: "unknown", reason: `Desk found a log conflict in ${file} and can't confirm both versions still match what it saw. Keep all edits. Run git status in the desk and compare the working file and the staged version with ${branch} before saving it.` })
       continue
     }
@@ -95,7 +104,7 @@ async function ownConflicts({ root, env, person = null, signal }) {
     }
     const committed = clashAnswer({
       top: root, relPaths: [file], full: [file], remoteRef: `refs/remotes/${branch}`, branch, preview: scrubPublicGitText,
-      clash: { file, target: file, known, lost, main, mine },
+      clash: { file, target: file, known, lost, main, mine, localCommit: clean },
     })
     conflicts.push({ path: file, ...commitFailure({ root, paths: [file], committed }) })
   }
@@ -133,11 +142,11 @@ export async function logConflictFields({ root, env, person, signal, siblingLogs
     if (!paths.size) siblingLogs.delete(sibling)
     if (!ours.length) continue
     const states = await readLogStates(sibling, ours, signal)
-    if (states) {
-      for (const record of ours) if (!states.has(record.gitPath ?? record.path)) paths.delete(record.path)
-      if (!paths.size) siblingLogs.delete(sibling)
+    for (const record of ours) {
+      if (states && !states.has(record.gitPath) && await localPassage(sibling, attributeDeskPath(record.path).desk, record, true) === undefined) paths.delete(record.path)
     }
-    if (!states || states.size) conflicts.push({ status: "waiting", reason: `A log you queued in ${name} conflicts with the default branch. Open that desk and call desk_status to compare the versions before saving.` })
+    if (!paths.size) siblingLogs.delete(sibling)
+    if (ours.some(record => paths.has(record.path))) conflicts.push({ status: "waiting", reason: `A log you queued in ${name} conflicts with the default branch. Open that desk and call desk_status to compare the versions before saving.` })
   }
   return conflicts.length ? { desk_log_conflicts: conflicts } : {}
 }

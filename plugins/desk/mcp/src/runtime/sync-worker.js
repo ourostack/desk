@@ -155,12 +155,12 @@ export function commitPendingLogs({ root, env, spawnGit = spawnSync }) {
   const previous = Array.isArray(observed) ? observed.filter(record => typeof record?.path === "string") : []
   const report = { conflicts: [], saved: [] }
   const result = commitWaitingLogs(root, spawnGit, report)
-  const { conflicts, saved } = report
+  const { conflicts, saved, waiting } = report
   if (conflicts.length || previous.length) {
     try {
-      const changed = previous.length ? logStates(run(spawnGit, root, logStatusArgs(previous))) : null
       const replaced = new Set(conflicts.map(record => record.path))
-      const cleared = previous.filter(record => replaced.has(record.path) || saved.includes(record.gitPath) || (changed && !changed.has(record.gitPath)))
+      // A clean branch may still hold an entry the default branch lacks. Use the worker's publication comparison.
+      const cleared = previous.filter(record => replaced.has(record.path) || saved.includes(record.gitPath) || (waiting && !waiting.has(record.gitPath)))
       if (!cleared.length && !conflicts.length) return result
       updateSyncStatus(root, env, (current) => {
         const records = Array.isArray(current.log_conflicts) ? current.log_conflicts : []
@@ -225,14 +225,14 @@ function readLogObjects(root, mode, input, signal) {
   }, { signal })
 }
 
-/** A successful publication can advance the log's remembered version without moving this checkout's HEAD. */
+/** Only the publication ref identifies this log's last save: a local commit can move HEAD while the same entry waits. */
 export async function logVersion(root, file, signal) {
   const args = ["rev-parse", "--show-prefix"]
   const prefix = fastGitAnswer(root, args) ?? await gitReads.read({ root, args, env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS }, { signal })
   if (prefix.status !== 0) return null
   // The publisher keys the ref from the repository top, even when Git reads the log from a nested desk.
   const gitPath = path.posix.join(prefix.stdout.trim(), file)
-  const read = await readLogObjects(root, "--batch-check", `HEAD:./${file}\n${madeFromRef(gitPath)}:./${file}\n`, signal)
+  const read = await readLogObjects(root, "--batch-check", `${madeFromRef(gitPath)}:./${file}\n`, signal)
   return read.status === 0 ? read.stdout : null
 }
 

@@ -1892,7 +1892,8 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
       full = result
       if (deliverTo !== null) {
         quiet = true
-        const output = formatBootText(result)
+        // This text can be attached much later, even to a doctor report. Only live replies may show excerpts and recovery commands.
+        const output = formatBootText({ ...result, desk_log_conflicts: undefined, check_waiting_logs: Boolean(result.desk_log_conflicts?.length) })
         try {
           deliverText(deliverTo, output)
         } catch (error) {

@@ -129,6 +129,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, report) {
       const head = headOf(top, spawnGit)
       const waiting = head === null ? null : readWaitingLogs(checkout, head, spawnGit)?.filter((log) => log.missing.length > 0 && !held.has(log.path))
       if (!waiting) return "commit_failed"
+      if (report && !report.waiting) report.waiting = new Set(waiting.map(log => log.path))
       if (waiting.length === 0) return held.size === 0 ? "empty" : "commit_failed"
       const index = indexEntries(top, waiting.map((log) => log.path), spawnGit)
       if (index === null) return "stage_failed"

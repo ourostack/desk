@@ -205,14 +205,16 @@ const shown = (text) => {
 const argument = (value) => (/^[\w./:\\-]+$/u.test(value) ? value : commandArgument(value))
 
 // Neither text is dropped, and the caller sees both.
-export function clashAnswer({ top, relPaths, full, remoteRef, branch, preview = shown, clash: { file, target, known, lost, main, mine, mainBlob, link } }) {
+export function clashAnswer({ top, relPaths, full, remoteRef, branch, preview = shown, clash: { file, target, known, lost, main, mine, mainBlob, link, localCommit } }) {
   const inTop = argument(top)
   const named = argument(file)
   const what = lost ? `${file} here no longer has any of what ${branch} changed in it since this branch left. Desk can't tell whether you took that out or the file was put back to an older version` : main === "" && mine === ""
     ? `${branch} has a newer ${file} that Desk can't join with this save, which would have undone it`
     : `${branch} has a change to ${file} in the same place as yours, and this save would have undone it. There it says ${JSON.stringify(preview(main))}; here it says ${JSON.stringify(preview(mine))}`
   // Once this branch has the newer text, leaving it out is plainly this session's choice.
-  const again = target === file && known
+  const again = localCommit
+    ? `Your entry is committed on this branch only. Compare the versions with git -C ${inTop} diff ${remoteRef} -- ${named}, keep both changes, then save the reconciled log with desk_save`
+    : target === file && known
     ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
     : target === file ? `Copy what you need from the file, run git -C ${inTop} checkout ${branch} -- ${named}, and make the change again with track_update or desk_save (\`files\`)`
     : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it`
