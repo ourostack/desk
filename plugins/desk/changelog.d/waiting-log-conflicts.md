@@ -1,0 +1,1 @@
+**Desk tells you when a log entry is still waiting** ([#3780](https://github.com/ourostack/desk/issues/3780)). If another session changed the same lines on the default branch, the next Desk reply and session start show what differs and how to keep both changes.

@@ -11,6 +11,11 @@ import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/
 import { commitWaitingLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { holdsOtherText, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { beforeWrite, logMadeFrom } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
+import { runPushWorker, readSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { bootOnce } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
+import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
+import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
 
@@ -530,6 +535,82 @@ test("text a save took in from main is not called somebody else's draft", async 
   const unread = (command, args, options) => (args.includes("ls-tree") && args.includes(published) ? { status: 1, stdout: "", stderr: "no" } : spawnSync(command, args, options))
   assert.equal(commitWaitingLogs(mine, unread), "commit_failed", "Desk can't build on a version it can't read")
   assert.equal(commitWaitingLogs(mine), "committed")
+})
+
+async function waitingConflict({ mine = "My ruling", other = "Their ruling" } = {}) {
+  const { origin, theirs, main } = await fixture()
+  const root = path.join(path.dirname(origin), "desk")
+  git(path.dirname(origin), "clone", "-q", origin, root)
+  git(root, "config", "user.email", "test@example.com")
+  git(root, "config", "user.name", "Test")
+  git(root, "switch", "-qc", "work")
+  await theirs(LOG, (text) => text.replace("Seed entry", other))
+  await fs.writeFile(path.join(root, LOG), HEADER + entry(1, mine))
+  assert.equal((await log(root, "My later entry")).commit, "queued")
+  const env = { ...process.env, DESK: root, XDG_STATE_HOME: path.join(path.dirname(origin), "state") }
+  const read = async (options = {}) => {
+    const reply = await callTool({ deskRoot: root, name: "desk_ready", input: {}, env, ...options })
+    assert.ok(!reply.isError, reply.content[0].text)
+    return JSON.parse(reply.content[0].text)
+  }
+  return { root, main, read, env }
+}
+
+test("the next Desk reply explains a waiting log conflict without publishing it or reporting other logs as failed", async () => {
+  const { root, main, read, env } = await waitingConflict()
+  const next = "track/second/log.md"
+  await fs.mkdir(path.join(root, "track/second"))
+  await fs.writeFile(path.join(root, "track/second/task.md"), CARD)
+  await task_update({ deskRoot: root, input: { track: "track", slug: "second", log: "Another entry" }, schedulePush: push })
+  const before = await fs.readFile(path.join(root, LOG), "utf8")
+  await runPushWorker({ root, env, quietMs: 0, debounceMs: 0 })
+  assert.match(main(LOG), /Their ruling/u)
+  assert.doesNotMatch(main(LOG), /My ruling|My later entry/u)
+  assert.equal(await fs.readFile(path.join(root, LOG), "utf8"), before)
+  assert.equal(count(main(next), "Another entry"), 1)
+  const reply = await read()
+  assert.equal(reply.desk_log_conflicts?.length, 1, JSON.stringify(reply))
+  const [conflict] = reply.desk_log_conflicts
+  assert.equal(conflict.path, LOG)
+  assert.match(conflict.reason, /Their ruling.*My ruling/su)
+  assert.doesNotMatch(conflict.reason, /second|Another entry/u)
+  assertRoute(conflict.route_around)
+  assert.equal(spawnSync("git", conflict.route_around.steps[0].argv.slice(1)).status, 1)
+  assert.match(conflict.route_around.steps[1].step, /Copy .*restore .*merge origin\/main/u)
+  const status = await read({ name: "desk_status" })
+  assert.deepEqual(compactStatus(status).desk_log_conflicts, reply.desk_log_conflicts)
+  assert.doesNotMatch(JSON.stringify(readSyncStatus({ root, env })), /Their ruling|My ruling|My later entry/u)
+  assert.equal((await read({ person: "someone-else" })).desk_log_conflicts, undefined)
+  assert.equal((await read({ env: { ...env, DESK_HOSTED: "1" } })).desk_log_conflicts, undefined)
+  assert.equal((await read({ env: { ...env, DESK_READ_ONLY_CHILD: "1" } })).desk_log_conflicts, undefined)
+  assert.equal((await read({ deskRoot: await mkTempDeskRoot() })).desk_log_conflicts, undefined)
+  git(root, "restore", "--staged", "--worktree", "--", LOG)
+  assert.equal((await read()).desk_log_conflicts, undefined)
+  await runPushWorker({ root, env, quietMs: 0, debounceMs: 0 })
+  assert.equal(readSyncStatus({ root, env }).log_conflicts, undefined)
+})
+
+test("a later reply quotes only the conflict, with credentials removed from both sides", async () => {
+  const { root, env, read } = await waitingConflict({ mine: "I chose café, token=local-example", other: "They chose tea, password=remote-example" })
+  await runPushWorker({ root, env, quietMs: 0, debounceMs: 0 })
+  const { desk_log_conflicts: conflicts } = await read()
+  assert.match(conflicts[0].reason, /They chose tea.*I chose café/su)
+  assert.doesNotMatch(JSON.stringify(conflicts), /local-example|remote-example|My later entry/u)
+  assert.doesNotMatch(JSON.stringify(readSyncStatus({ root, env })), /café|chose tea|local-example|remote-example/u)
+})
+
+test("startup shows a conflict it finds itself, including the two versions and how to continue", async () => {
+  const { root, env } = await waitingConflict()
+  await fs.mkdir(path.join(root, "_meta"), { recursive: true })
+  await fs.mkdir(path.join(root, "_archive"), { recursive: true })
+  const boot = await bootOnce({
+    env, cwd: root, homeDir: root, gh: async () => ({ code: 0, stdout: "", stderr: "" }),
+    jq: async () => ({ code: 0, stdout: "jq-1.7\n", stderr: "" }), migrationsFn: async () => [],
+    cardGuardFn: () => ({ state: "skipped" }), backgroundFetchFn: () => {}, staleDeskFn: () => null,
+    otherSessionsFn: () => null, pluginUpdateFn: () => null, releaseAlertFn: () => null,
+  })
+  assert.equal(boot.desk_log_conflicts?.length, 1)
+  assert.match(formatBootText(boot), /track\/outcome\/log\.md.*Their ruling.*My ruling.*git .*diff .*restore .*merge origin\/main/su)
 })
 
 test("a long ruled line isn't mistaken for a merge mark", async () => {

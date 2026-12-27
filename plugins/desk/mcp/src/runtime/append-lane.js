@@ -104,7 +104,7 @@ function commitPlans(top, plans, index, message, head, target, spawnGit) {
 }
 
 /** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". Never throws. */
-export function commitWaitingLogs(root, spawnGit = spawnSync) {
+export function commitWaitingLogs(root, spawnGit = spawnSync, conflicts = []) {
   try {
     const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
@@ -127,6 +127,8 @@ export function commitWaitingLogs(root, spawnGit = spawnSync) {
       if (plans.length === 0 || !setIndexEntries(top, plans.flatMap((plan) => plan.staged ?? []), spawnGit)) return "stage_failed"
       const committed = commitPlans(top, plans, index, commitMessage(rels), head, target, spawnGit)
       if (committed.clashed !== undefined) {
+        const file = path.relative(root, path.join(top, committed.clashed)).split(path.sep).join("/")
+        conflicts.push({ path: file, ...committed.conflict })
         held.add(committed.clashed)
         again -= 1
         continue

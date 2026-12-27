@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { adoptMarkedEntries, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, caughtUpStatus, clearLogsPending, commitPendingLogs, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -19,7 +19,6 @@ import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } fr
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode, publicationDeferred, withPublicationMode } from "./publication-mode.js"
-import { commitWaitingLogs } from "./append-lane.js"
 import { axCli } from "./ax-cli.js"
 import { isHosted } from "./hosted.js"
 
@@ -193,7 +192,7 @@ async function syncCheckout(options) {
   if (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env })) {
     logsChecked.add(options.root)
     adoptMarkedEntries({ root: options.root, env: options.env })
-    if (["committed", "empty"].includes(commitWaitingLogs(options.root))) clearLogsPending({ root: options.root, env: options.env })
+    if (["committed", "empty"].includes(commitPendingLogs({ root: options.root, env: options.env }))) clearLogsPending({ root: options.root, env: options.env })
   }
   const result = await runSync(options)
   // `desk_status` reads this back, so its health word carries a failed sync the way boot's does.

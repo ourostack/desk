@@ -201,6 +201,7 @@ export function compactStatus(payload) {
       ...(typeof payload.write_scope?.source === "string" ? { source: payload.write_scope.source } : {}),
     },
     sync: syncLine(payload.sync),
+    ...(payload.desk_log_conflicts ? { desk_log_conflicts: payload.desk_log_conflicts } : {}),
     ...(syncBlockingOf(payload.sync).length > 0 ? { sync_blocking: syncBlockingOf(payload.sync) } : {}),
     ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
     plugin_version: payload.runtime?.plugin?.version ?? null,

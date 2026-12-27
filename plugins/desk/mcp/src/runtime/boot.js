@@ -97,6 +97,7 @@ import { deferredToolsHint, deferredToolsHintShort } from "../util/deferred-tool
 import { recordUnsigned, signoffInstructions } from "../desk/unsigned-deliveries.js"
 import { noteSignoffListed } from "./signoff-listed.js"
 import { ownerWarningNote, stuckSaves } from "./unmerged-saves.js"
+import { logConflictFields } from "./log-conflicts.js"
 import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { readDesks } from "../desk/read-desks.js"
@@ -1822,6 +1823,7 @@ export async function bootOnce({
     desk_problems: releaseFinding?.desk_problems ?? null,
     unmerged_saves: headless ? [] : stuckSaves({ root: root.path, env, now: Date.now }),
     unmerged_warnings: headless ? "" : ownerWarningNote({ root: root.path, env }),
+    ...await logConflictFields({ root: root.path, env, person: member?.person }),
     needs_operator: needsOperator(instructionContext),
     // Only for the plain-text boot (`runBootCli` leaves it out of `--json`).
     text_instructions: buildTextInstructions(instructionContext),

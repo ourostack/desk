@@ -344,7 +344,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
           continue
         }
       }
-      const clash = { file, target: target ?? file, known: Boolean(head), main: "", mine: "" }
+      const clash = { file, target: target ?? file, known: Boolean(head), main: "", mine: "", blobs: [main.sha, mine?.sha] }
       if (!mine || ![main, mine, ...(base ? [base] : [])].every((version) => REGULAR.test(version.mode))) return { clash }
       if (lost) return { clash: { ...clash, lost: true } }
       const texts = [base, main, mine].map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: null }))
@@ -352,7 +352,14 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
       const answer = log ? joinLog(sides) : joinEdits(sides)
-      if (answer.clash) return { clash: { ...clash, ...answer.clash } }
+      if (answer.clash) {
+        // A later reply can read just the conflicting passages from Git without saving another copy of either log.
+        const passages = ["main", "mine"].map((side) => {
+          const text = answer.clash[side]
+          return [sides[side].indexOf(text), text.length]
+        })
+        return { clash: { ...clash, ...answer.clash, passages } }
+      }
       const stored = git(["hash-object", "-w", "--stdin"], Buffer.from(answer.text, "latin1"))
       const sha = stored.out.trim()
       if (sha === "") return { failed: `Git could not store ${target}: ${stored.said}` }

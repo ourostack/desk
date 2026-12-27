@@ -10,17 +10,21 @@ import { parentPort, Worker, workerData } from "node:worker_threads"
 const FAILED = { status: 1, stdout: "" }
 
 /** Run one read from this thread: resolves with `{ status, stdout }`, where `status` is 0 only when Git ran and exited 0. Never rejects. Aborting `signal` kills the Git process, and the read then resolves as failed once that process has exited and its output has closed; a read asked with a signal that has already aborted starts no process. */
-export function runGitRead({ root, args, env, timeoutMs }, { execGit = execFile, signal } = {}) {
+export function runGitRead({ root, args, env, timeoutMs, input, encoding = "utf8" }, { execGit = execFile, signal } = {}) {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve(FAILED)
     try {
       // Not execFile's own `signal` option: with it Node calls back as soon as it has sent the kill, while the process may still be working in the folder. A killed child calls back when it has closed.
       const kill = () => child?.kill()
-      const child = execGit("git", ["-C", root, ...args], { encoding: "utf8", timeout: timeoutMs, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
+      const child = execGit("git", ["-C", root, ...args], { encoding, timeout: timeoutMs, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
         signal?.removeEventListener("abort", kill)
         resolve(error || typeof stdout !== "string" ? FAILED : { status: 0, stdout })
       })
       signal?.addEventListener("abort", kill, { once: true })
+      if (input !== undefined) {
+        child.stdin.on("error", kill)
+        child.stdin.end(input)
+      }
     } catch {
       resolve(FAILED)
     }

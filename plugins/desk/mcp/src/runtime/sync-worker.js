@@ -139,6 +139,27 @@ export function clearLogsPending({ root, env }) {
   try { if (readFileSync(logsPendingPath({ root, env }), "utf8") !== "") unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
 }
 
+/** The push worker and session start both leave the same notice for the next reply. Never clear a concurrent worker's notice. */
+export function commitPendingLogs({ root, env, spawnGit }) {
+  const observed = readSyncStatus({ root, env })?.log_conflicts
+  const previous = Array.isArray(observed) ? observed : []
+  const conflicts = []
+  const result = commitWaitingLogs(root, spawnGit, conflicts)
+  if (conflicts.length || (previous.length && ["empty", "committed"].includes(result))) {
+    try {
+      updateSyncStatus(root, env, (current) => {
+        const records = Array.isArray(current.log_conflicts) ? current.log_conflicts : []
+        const kept = records.filter(entry => entry && !previous.some(seen => isDeepStrictEqual(entry, seen)))
+        const next = [...kept, ...conflicts.filter(entry => !kept.some(other => other.path === entry.path))]
+        return { log_conflicts: next.length ? next : undefined }
+      })
+    } catch {
+      process.stderr.write("Desk could not record the waiting log conflicts. Check the Desk state folder permissions and compare the staged logs with the default branch.\n")
+    }
+  }
+  return result
+}
+
 function readJsonIfPresent(file) {
   try {
     return JSON.parse(readFileSync(file, "utf8"))
@@ -176,6 +197,15 @@ export function reportGitReadFailure(reason) {
 }
 
 const gitReads = createGitReader({ onError: reportGitReadFailure })
+
+/** Read the two sides of all waiting log conflicts in one local Git call, off the thread serving desk_status. */
+export function readLogBlobs(root, records, signal) {
+  const input = records.map(({ path, branch }) => `refs/remotes/${branch}:./${path}\n:./${path}\n`).join("")
+  return gitReads.read({
+    root, args: ["cat-file", "--batch"], input, encoding: "latin1", timeoutMs: GIT_TIMEOUT_MS,
+    env: { ...gitEnv(), ...NO_NETWORK, GIT_OPTIONAL_LOCKS: "0" },
+  }, { signal })
+}
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.
 async function runAsync(root, args, signal, extraEnv = {}) {
@@ -1273,7 +1303,7 @@ async function pushRound({
   adoptMarkedEntries({ root, env, spawnGit })
   await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
   if ((delivery.target && !pushable) || !delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
-  const logs = commitWaitingLogs(root, spawnGit)
+  const logs = commitPendingLogs({ root, env, spawnGit })
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
   if (!pushable) return { result: { result: "skipped" }, logs }
   const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, delivery, onHeadObserved: (head) => { observedHead = head } })

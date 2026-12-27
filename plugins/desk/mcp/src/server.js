@@ -19,6 +19,7 @@
 // from this server and none to be added without its own approval.
 
 import { withStuckSaves } from "./runtime/unmerged-saves.js"
+import { logConflictFields } from "./runtime/log-conflicts.js"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fileURLToPath } from "node:url"
@@ -355,8 +356,9 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
         }
       }
     }
+    const targetPerson = target.person === undefined ? person : target.person
     const invoke = () => impl({
-      deskRoot: target.deskRoot, input: target.input, person: target.person === undefined ? person : target.person, statusContext: target.statusContext, search: target.search,
+      deskRoot: target.deskRoot, input: target.input, person: targetPerson, statusContext: target.statusContext, search: target.search,
       queryRouter: searchRouter(target.search), signal, env,
     })
     let stageStore = null
@@ -373,6 +375,10 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     if (stageStore?.summaries.length === 1) emitNativeStageSummary(stageStore.summaries[0], traceRequestId, traceWrite)
     // desk_skill answers with the skill's own text: its result is already an MCP answer.
     if (name === "desk_skill" && Array.isArray(result?.content)) return result
+    // Doctor reports can leave this desk. Keep log excerpts in the session.
+    if (name !== "desk_doctor" && result !== null && typeof result === "object" && !Array.isArray(result)) {
+      result = { ...result, ...await logConflictFields({ root: target.deskRoot, env, person: targetPerson, signal }) }
+    }
     // A save that has waited past ten minutes in an unmerged publication PR is named in every reply of every session on this desk.
     return {
       content: [{ type: "text", text: JSON.stringify(withStuckSaves(result, { root: deskRoot, env, now: Date.now })) }],

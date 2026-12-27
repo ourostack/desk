@@ -205,12 +205,12 @@ const shown = (text) => {
 const argument = (value) => (/^[\w./:\\-]+$/u.test(value) ? value : commandArgument(value))
 
 // Neither text is dropped, and the caller sees both.
-function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, target, known, lost, main, mine } }) {
+export function clashAnswer({ top, relPaths, full, remoteRef, branch, preview = shown, clash: { file, target, known, lost, main, mine, blobs, passages } }) {
   const inTop = argument(top)
   const named = argument(file)
   const what = lost ? `${file} here no longer has any of what ${branch} changed in it since this branch left. Desk can't tell whether you took that out or the file was put back to an older version` : main === "" && mine === ""
     ? `${branch} has a newer ${file} that Desk can't join with this save, which would have undone it`
-    : `${branch} has a change to ${file} in the same place as yours, and this save would have undone it. There it says ${JSON.stringify(shown(main))}; here it says ${JSON.stringify(shown(mine))}`
+    : `${branch} has a change to ${file} in the same place as yours, and this save would have undone it. There it says ${JSON.stringify(preview(main))}; here it says ${JSON.stringify(preview(mine))}`
   // Once this branch has the newer text, leaving it out is plainly this session's choice.
   const again = target === file && known
     ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
@@ -220,6 +220,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
     ...fail(relPaths, what, "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
     newer: { top, files: [file], remoteRef, again },
     clashed: relPaths[full.indexOf(target)],
+    conflict: { branch, known, lost, blobs, passages },
   }
 }
 
