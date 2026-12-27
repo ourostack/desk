@@ -448,16 +448,17 @@ function restNews(slot) {
     heads: sources.filter((n) => n.source.__typename === "PullRequest").map((n) => [`${n.source.repository.nameWithOwner}#${n.source.number}`, n.source.headRefName]),
   }
 }
-/**
- * The API as the judging of `repo`'s changed issues sees it: their comments, events and cross-references from one GraphQL read
- * (`api.newsOf`, from a moment before the earliest any judging asks for), each REST read it cannot answer whole (more comments or
- * events than its pages hold, another issue) asked over REST as before. A failed or unaffordable read leaves REST to answer everything.
- */
 const unlessTokenRefused = (fallback) => error => {
   if (error?.code === "drains_gh_token_refused") throw error
   return fallback
 }
 
+/**
+ * The API as the judging of `repo`'s changed issues sees it: their comments, events and cross-references from one GraphQL read
+ * (`api.newsOf`, from a moment before the earliest any judging asks for), each REST read it cannot answer whole (more comments or
+ * events than its pages hold, another issue) asked over REST as before. A failed or unaffordable read leaves REST to answer everything,
+ * except a refused environment token, which stops the poll.
+ */
 async function newsView(api, repo, items, affordable) {
   if (!api.newsOf || items.length === 0 || !affordable()) return api
   const news = await api.newsOf(repo, items, affordable).catch(unlessTokenRefused(null))
