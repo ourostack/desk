@@ -2693,7 +2693,7 @@ test("a delivered look-again batch names every hold and retries only the unanswe
   assert.deepEqual(retry.events.map(event => [event.number, event.why, event.lookAgain]), [
     [23, "title or body edited", [one]], [25, "look-again time passed", [two]],
   ])
-  assert.match(retry.message, /a reminder to check.*each issue/iu)
+  assert.match(retry.message, /reminders to review.*each issue/iu)
 })
 
 test("a named claim owner rechecks a legacy look-again delivery on a 304 before retrying a moved deadline", async () => {
