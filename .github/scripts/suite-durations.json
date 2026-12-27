@@ -428,6 +428,7 @@
   "runtime/status_observation.test.js": 0.5,
   "runtime/status_process_latency.test.js": 3.2,
   "runtime/sync_budget.test.js": 60.5,
+  "runtime/sync_deliver_interrupted.test.js": 130,
   "runtime/sync_deliver_publication.test.js": 129.2,
   "runtime/sync_deliver_recovery.test.js": 129.4,
   "runtime/sync_deliver_replay.test.js": 154.1,

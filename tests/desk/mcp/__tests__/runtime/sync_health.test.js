@@ -164,6 +164,11 @@ test("#3731: boot and status name every draft and keep the first blocked time ac
   assert.notEqual(readSyncStatus({ root, env }).checkout.state, "behind")
 })
 
+test("#3745: boot leads with an unfinished index update instead of a generic sync failure", () => {
+  const warning = "Preserve the index"
+  assert.equal(syncSummary({ sync: { state: "unresolved", cause: "index_unverified", checkout_warning: warning } }), warning)
+})
+
 test("#3731: a failed push cannot clear or restart the timer for stale reads", async () => {
   const { desk: root, elsewhere } = await mkShared()
   await commit(elsewhere, "notes/shared.md", "incoming\n", "upstream notes")
