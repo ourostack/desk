@@ -63,8 +63,13 @@ async function taskWithLog() {
   return f
 }
 
-async function lockedArchive(fault) {
+async function lockedArchive({fault,large = false} = {}) {
   const f = await taskWithLog()
+  if (large) {
+    for (let i = 0; i < 200; i++) await fs.writeFile(path.join(f.source,`evidence-${i}.txt`),"kept\n")
+    git(f.root,"add","--",source)
+    git(f.root,"commit","-qm","task evidence")
+  }
   const before = git(f.root,"rev-parse","HEAD")
   if (fault === "changed card") await fs.appendFile(path.join(f.source,"task.md"),"\nLocal edit\n")
   const lock = path.join(f.root,".git","index.lock")
@@ -90,7 +95,7 @@ async function lockedArchive(fault) {
   git(f.root,"add","--","other.txt")
   await fs.appendFile(path.join(f.root,"other.txt"),"unstaged\n")
   const read = (...extra) => spawnSync(check.argv[0],[...check.argv.slice(1),...extra],{encoding:"utf8"})
-  return {...f,before,head,read,recover,log,check}
+  return {...f,before,head,read,recover,log,check,proof:pending.route_around.committed_locally_when}
 }
 
 test("#3739: a matching log committed after the index lock failure lets the returned check route the unstaged move back to task_archive",async () => {
@@ -119,9 +124,37 @@ test("#3739: a matching log committed after the index lock failure lets the retu
   assert.equal(f.read().status,0,"only the full move counts as committed")
 })
 
+test("#3739: a destination-only log capture cannot prove an archive while the source survives",async () => {
+  const f = await lockedArchive()
+  const [node,script] = f.check.argv
+  const log = `100644 ${git(f.root,"rev-parse",`HEAD:${f.log}`)}\t${f.log}`
+  const answer = spawnSync(node,[script,"--root",f.root,"--branch","main","--before",f.before,"--message","task_archive: t/mode-proof",
+    "--path",destination,"--entry",log,"--check-archive"],{encoding:"utf8"})
+  assert.equal(answer.status,4,answer.stdout || answer.stderr)
+  assert.equal(JSON.parse(answer.stdout).state,"held")
+  assert.equal(git(f.root,"ls-tree","--name-only",`HEAD:${destination}`),"log.md")
+  assert.equal(git(f.root,"ls-tree","--name-only",`HEAD:${source}`),"log.md\ntask.md")
+})
+
+test("#3739: a large archive keeps its recorded capture through repeated successful read-backs",async () => {
+  const f = await lockedArchive({large:true})
+  assert.ok(f.check.argv.includes("--capture-id"))
+  assert.equal(f.read().status,3)
+  const recovered = await retry(f,{input:f.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  const head = git(f.root,"rev-parse","HEAD")
+  assert.equal(git(f.root,"rev-parse",`HEAD:${destination}`),git(f.root,"rev-parse",`${f.before}:${source}`))
+  for (const [cmd,...args] of [f.check.argv,f.proof.argv,f.check.argv]) {
+    const answer = spawnSync(cmd,args,{encoding:"utf8"})
+    assert.equal(answer.status,0,answer.stdout || answer.stderr)
+    assert.equal(JSON.parse(answer.stdout).state,"committed")
+  }
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+})
+
 for (const fault of ["different log","different mode","extra path","changed card","partial staging"])
 test(`#3739: the recovery read preserves an unresolved archive after ${fault}`,async () => {
-  const f = await lockedArchive(fault)
+  const f = await lockedArchive({fault})
   if (fault === "partial staging") git(f.root,"add","--",`${destination}/task.md`)
   const index = git(f.root,"ls-files","-s")
   const card = await fs.readFile(path.join(f.destination,"task.md"))

@@ -72,8 +72,9 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   }
 }
 
-// A failed stage can leave the whole move on disk and only its log in a later commit. This proof permits
-// task_archive to recheck the files, never a hand commit or a replay on top of an uncertain history.
+const committed = head => ({ state: "committed", reason: "HEAD holds exactly the captured change at these paths", head })
+
+// Validate the whole move before accepting even an exact match: a capture of the log alone can match HEAD.
 function checkArchiveRetry({ root, paths, wanted, before, spawnGit }, head, now) {
   const [source, destination] = paths
   const log = `${destination}/log.md`
@@ -82,15 +83,17 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit }, head, now)
   if (!before || !head || paths.length !== 2 || split < 1 || destination !== `${source.slice(0, split)}/_archive${source.slice(split)}` ||
       !saved || !wanted.some(line => line.endsWith(`\t${destination}/task.md`)))
     return held("The capture does not identify a task and log to move. Keep the files and inspect the archive.")
-  const onlyLog = singlePathAdvance(spawnGit, root, before, head, log)
-  if (onlyLog === null) return { state: "unknown", reason: "Git did not return the parent or changed paths for the log commit. Keep the files and repeat the check." }
-  if (!onlyLog) return held("The branch did not advance by just one log-only commit. Keep the files and inspect the new commits.")
   const failure = {}
   const was = treeLines(spawnGit, root, before, paths, failure)
   if (was === null) return { state: "unknown", reason: `Keep the files and repeat the check. Git did not return the original entries: ${failure.stderr}` }
   const moved = was.map(line => line.replace(`\t${source}/`, () => `\t${destination}/`)).sort()
-  if (!was.every(line => line.includes(`\t${source}/`)) || !same(moved, wanted) || !same([...was, saved].sort(), now))
-    return held("The archived log or the captured move differs from the original files. Keep the files and inspect the archive.")
+  if (!was.every(line => line.includes(`\t${source}/`)) || !same(moved, wanted))
+    return held("The captured move differs from the original files. Keep the files and inspect the archive.")
+  if (same(now, wanted)) return committed(head)
+  const onlyLog = singlePathAdvance(spawnGit, root, before, head, log)
+  if (onlyLog === null) return { state: "unknown", reason: "Git did not return the parent or changed paths for the log commit. Keep the files and repeat the check." }
+  if (!onlyLog || !same([...was, saved].sort(), now))
+    return held("The branch did not advance by just one commit adding the matching log. Keep the files and inspect the new commits.")
   const staged = git(spawnGit, root, ["diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=none", head, "--", ...paths])
   if (!staged.cut && staged.status === 1) return held("The archive paths have staged changes. Keep them and inspect the index.")
   if (!staged.ok || staged.cut) return { state: "unknown", reason: `Keep the files and repeat the index check. git diff --cached reported: ${staged.stderr}` }
@@ -109,8 +112,8 @@ function qualify(capture, parent) {
   if (head === null) return { state: "unknown", reason: "Git could not read HEAD" }
   const now = head === "" ? [] : treeLines(spawnGit, root, head, paths)
   if (now === null) return { state: "unknown", reason: "Git could not read HEAD's entries at these paths" }
-  if (same(now, wanted)) return { state: "committed", reason: "HEAD holds exactly the captured change at these paths", head }
   if (checkArchive) return checkArchiveRetry(capture, head, now)
+  if (same(now, wanted)) return committed(head)
   if (head !== before) {
     const back = readBackCommit(root, paths, message, before, wanted, spawnGit)
     if (back.landed) return held("the change was committed, but HEAD no longer holds it there; only a person can say what these paths should hold now", { landed: back.landed })
@@ -182,7 +185,7 @@ export function runFinishCommitCli(argv = process.argv.slice(2), { spawnGit = sp
 
 /**
  * A finish that names Desk's record by its id: the record supplies the change, and the command line must name the same checkout,
- * paths and message as the record, or the finish is held. The record is removed once its commit is proven landed.
+ * paths and message as the record, or the finish is held. The archive check keeps the record for repeat verification.
  */
 function finishRecorded(options, { spawnGit, env }) {
   const stateDir = resolveDeskStateDir({ env })
@@ -193,6 +196,6 @@ function finishRecorded(options, { spawnGit, env }) {
   if (JSON.stringify([...record.paths].sort()) !== JSON.stringify([...options.paths].sort())) return held("the paths named are not the paths Desk recorded for this change")
   if (record.message !== options.message) return held("the message named is not the one Desk recorded for this change")
   const answer = finishCommit({ root: record.root, paths: record.paths, expected: record.expected, before: record.before, branch: record.branch, message: record.message, commit: options.commit, checkArchive: options.checkArchive, recorded: true, spawnGit, env })
-  if (answer.state === "committed" || answer.state === "finished") removeCaptureRecord({ stateDir, id: record.id })
+  if (!options.checkArchive && (answer.state === "committed" || answer.state === "finished")) removeCaptureRecord({ stateDir, id: record.id })
   return answer
 }
