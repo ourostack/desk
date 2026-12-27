@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1568 — 2026-12-27
+
+[Issue drains](docs/issue-drains.md#seeing-a-gap) for named sessions now resume large hourly listings and look-again checks across polls. A timeout saves completed checks while claims still need fresh verification. `status` shows progress and flags a drain that has gone an hour without a successful poll.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1567 — 2026-12-26
 
 Desk's MCP server now vendors Ouro UI v1.3.1392, moved by Ouro Current.
