@@ -93,13 +93,15 @@ async function localShepherd(env, action) {
       if (path.basename(bin) === "shepherd.mjs" && path.basename(path.dirname(bin)) === "bin") {
         const module = action === "retire" ? "schedule-retirement.mjs" : "index.mjs"
         const partner = await import(pathToFileURL(path.resolve(path.dirname(bin), "../src", module)))
-        if (action === "confirm") return partner
-        if (typeof partner.retireLegacySchedule === "function") return partner.retireLegacySchedule
+        const check = action === "retire" ? partner.retireLegacySchedule : partner.confirmScheduleReceipt
+        if (typeof check === "function") return check
       }
     }
   } catch { /* A missing or incompatible local library cannot fence this landing. */ }
   const code = action === "retire" ? "schedule-retire-unavailable" : "schedule-confirm-unavailable"
-  throw new AxError({ code, exit: 1, thing: `schedule ${action}`, problem: "the local Shepherd cannot check this occurrence", fix: "Use the updated Shepherd on this home and retry the same command." })
+  throw new AxError({ code, exit: 1, thing: `schedule ${action}`, problem: "the local Shepherd cannot check this occurrence", fix: action === "retire"
+    ? "Use the updated Shepherd on this home and retry the same command."
+    : "Leave the finding held. Use Shepherd with check-only schedule receipts on this home and retry the same command." })
 }
 
 /** A poll or status result with the Desk it ran from, its status line first and the refreshed launcher. */
@@ -216,17 +218,17 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         return { ...whyOf(readDrainStates(paths.state), target[1], Number(target[2])), relays: relaysOfPull(relays, relayStates, target[1], Number(target[2])) }
       }),
       command("schedule poll", { effect: "private", summary: "Check all schedule files and print at most one due prompt per schedule. Selecting a schedules.d file runs only that owner.", flags: { config: CONFIG, state: STATE } }, async (input) => {
-        return withDesk(await pollSchedules({ ...scheduleArgs(input), now: now(), loadShepherd: () => localShepherd(env, "confirm") }), { script, env })
+        return withDesk(await pollSchedules({ ...scheduleArgs(input), now: now() }), { script, env })
       }),
       command("schedule ack", ACK("schedule", { name: { type: "string", required: true, placeholder: "<schedule>", description: "The schedule the wake was for." }, config: CONFIG }), (input) => {
         const paths = pathsOf(schedulePaths({ env }), input)
         return ackSchedule({ paths, name: input.name, wake: input.wake, error: input.error, now: now() })
       }),
       command("schedule confirm", {
-        effect: "private", summary: "Authorize one landed follow-up for Shepherd to check on the next poll, without resending it. Use the original IDs from shepherd wakes status --json.",
+        effect: "private", summary: "Ask Shepherd to check one landed follow-up and confirm its receipt without resending. Use the original IDs from shepherd wakes status --json.",
         flags: LANDING,
       }, async (input) => confirmSchedule({
-        ...scheduleArgs(input), occurrence: input.occurrence, offer: input.offer, now: now(), shepherd: await localShepherd(env, "confirm"),
+        ...scheduleArgs(input), occurrence: input.occurrence, offer: input.offer, confirm: await localShepherd(env, "confirm"),
       })),
       command("schedule retire", {
         effect: "private", summary: "Give up one landed legacy run without a receipt or delivery credit. Use the original IDs from shepherd wakes status --json.",

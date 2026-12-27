@@ -212,10 +212,10 @@
     {
       "id": "cli:drains schedule confirm",
       "group": "drains-schedule",
-      "when": "Authorizing Shepherd to check one landed follow-up on its next poll without another send, even after the original alert was retired",
+      "when": "Authorizing Shepherd to check one landed follow-up without another send, even after the original alert was retired",
       "effect": "write",
       "errors": [
-        { "code": "schedule-confirm-unavailable", "means": "The local Shepherd cannot verify the landing", "fix": "Use the updated Shepherd on the runner's home and repeat the command" },
+        { "code": "schedule-confirm-unavailable", "means": "The local Shepherd cannot check this landing without a send", "fix": "Use Shepherd with check-only schedule receipts on the runner's home and repeat the command" },
         { "code": "desk-schedule-confirm-held", "means": "The landing does not match one outstanding finding", "fix": "Compare schedule status and shepherd wakes status --json with the original poll paths and leave the finding held." }
       ]
     },

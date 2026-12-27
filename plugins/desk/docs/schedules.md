@@ -92,7 +92,9 @@ Use `schedule status` on the runner's home, even if the original alert was retir
 node <state>/ouroboros-skills/desk/drains/run.mjs schedule confirm --occurrence <full-occurrence> --offer <original-offerId>
 ```
 
-Use the original poll's `--config` and `--state` overrides. This authorizes one check, **not a send or a receipt**. Wait for Shepherd's next regular poll. Desk checks the saved finding, destination, callback and landing again before returning the exact offer to Shepherd. Shepherd checks the original session without sending and runs only the pinned callback on a fresh match. Nothing else is acknowledged.
+Use the original poll's `--config` and `--state` overrides. This requires a local Shepherd with check-only schedule receipts. Without that support, the command refuses and the finding stays held. A regular poll cannot confirm the finding.
+
+Desk matches the saved finding, destination and callback when Shepherd checks the landing. Only Shepherd can check the original session without sending and run the pinned callback on a fresh match. Desk never queues a replacement or runs the callback itself.
 
 Check both status reports again. The finding should no longer need confirmation and the landing should leave Shepherd's open offers. If either side cannot verify the offer, leave it held. Do not replay the message or run `done` yourself.
 

@@ -8,7 +8,7 @@ import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { constants, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import * as path from "node:path"
-import { findingLanding, legacyCallback, pollMarker, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
+import { callbackCopy, legacyCallback, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { shellQuote } from "../util/shell-quote.js"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
@@ -809,66 +809,75 @@ function findings(schedule, states) {
 }
 
 function findingStatus(schedule, states) {
-  return findings(schedule, states).map(({ entry }) => {
-    const { occurrence } = entry.manifest
-    return entry.confirm
-      ? ` Finding ${occurrence}: receipt check authorized for the next poll.`
-      : ` If shepherd wakes status --json shows this finding landed, use schedule confirm --occurrence ${occurrence} --offer <original-offerId>.`
-  }).join("")
+  const pending = findings(schedule, states)
+  if (!pending.length) return ""
+  const commands = pending.map(({ entry }) => `schedule confirm --occurrence ${entry.manifest.occurrence} --offer <original-offerId>`)
+  return ` For findings marked landed in shepherd wakes status --json only: ${commands.join("; ")}.`
 }
 
 const callbackFor = ({ ackCommand, passConfig, paths, ackFlags }, name, id) =>
   [...ackCommand, "schedule", "ack", ...(passConfig ? ["--config", paths.config] : []), "--name", name, "--wake", id, ...ackFlags]
 const UNVERIFIED_FINDING = "Desk cannot match one outstanding finding to the original landing"
-const CHECK_STATUS = "check schedule status and shepherd wakes status --json"
-const findingProblem = detail => problem("desk_schedule_confirm_held", "schedule confirm", detail, CHECK_STATUS, "leave it held; do not resend it or run its callback")
-
-function checkFinding({ states, schedule, hold, id, entry, dir, paths, shepherd, done, offer, now }) {
+function outstandingFinding({ paths, dir, occurrence }) {
+  if (!lstatSync(paths.state).isFile()) throw new Error(UNVERIFIED_FINDING)
+  const states = readScheduleStates(paths.state)
+  const matches = readScheduleConfig(paths.config, { forPoll: true }).flatMap(schedule =>
+    findings(schedule, states).filter(({ entry }) => entry.manifest.occurrence === occurrence).map(item => ({ schedule, ...item })))
+  if (matches.length !== 1) throw new Error(UNVERIFIED_FINDING)
+  const { schedule, hold, id, entry } = matches[0]
   const { manifest } = entry
-  const { occurrence, nextAt } = manifest
+  const { nextAt } = manifest
   const claimed = Object.values(states).some(row => row?.owedKey === id || row?.offered === id ||
     (row?.hold?.id !== hold.id && row?.hold?.pending?.[id]))
-  if (claimed || !Object.hasOwn(hold.pending, id) || hold.notice.offered === id ||
+  if (claimed || hold.notice.offered === id ||
       (!hold.retired && !unverifiable(schedule.name, states)) || hold.scope !== scope(paths) || hold.authority !== authority(schedule) ||
       !fullIds(occurrence, id) || manifest.receipt !== RECEIPT || manifest.id !== id ||
       manifest.session !== schedule.session || manifest.name !== schedule.name || !exactTime(nextAt) ||
       manifest.seenAt !== nextAt || occurrence !== scheduleOccurrence(schedule, nextAt) || withheldPoll(dir, entry.runner)) {
     throw new Error(UNVERIFIED_FINDING)
   }
-  return findingLanding(dir, shepherd, manifest, done, offer, now)
+  return { manifest, holdId: hold.id }
 }
 
-// Authorization belongs to a single outbox entry, not to the schedule or its original hold.
-export function confirmSchedule(options) {
-  const { paths, occurrence, offer } = options
+// This is a read-only authorization, never a poll offer. Only Shepherd can fence a landing
+// at consumption, check the original destination without dispatch and run the pinned callback.
+export async function confirmSchedule(options) {
+  const { dir, occurrence, offer, confirm } = options
   try {
-    if (!fullIds(occurrence, offer) || !lstatSync(paths.state).isFile()) throw new Error(UNVERIFIED_FINDING)
-    return updateStates(paths.state, states => {
-      const matches = readScheduleConfig(paths.config, { forPoll: true }).flatMap(schedule =>
-        findings(schedule, states).filter(({ entry }) => entry.manifest.occurrence === occurrence).map(item => ({ schedule, ...item })))
-      if (matches.length !== 1) throw new Error(UNVERIFIED_FINDING)
-      const { schedule, hold, entry, id } = matches[0]
-      const done = callbackFor(options, schedule.name, id)
-      const { wakeId } = checkFinding({ ...options, ...matches[0], done, states })
-      const changed = entry.confirm?.wakeId !== wakeId
-      entry.confirm = { offer, wakeId }
-      saveHold(states, schedule.name, hold)
-      return { write: changed, result: { ok: true, changed, occurrence, offerId: offer,
-        status: "Receipt check authorized for the next Shepherd poll. No message sent or delivery recorded. Check schedule status and shepherd wakes status --json after the poll." } }
-    })
-  } catch (error) {
-    throw findingProblem(error.code ?? UNVERIFIED_FINDING)
+    if (!fullIds(occurrence, offer)) throw new Error(UNVERIFIED_FINDING)
+    const { manifest, holdId } = outstandingFinding(options)
+    const { id, name, session } = manifest
+    const done = callbackFor(options, name, id)
+    let authorized = false
+    const authorize = pin => {
+      const current = outstandingFinding(options)
+      const script = pin.done[1]
+      authorized = current.holdId === holdId && JSON.stringify(current.manifest) === JSON.stringify(manifest) &&
+        pin.occurrence === occurrence && pin.offerId === offer && pin.phase === "landed" &&
+        pin.name === name && pin.session === session && pin.message === manifest.message &&
+        JSON.stringify(pin.manifest) === JSON.stringify(manifest) && Boolean(callbackCopy(dir, script)) &&
+        JSON.stringify(done.with(1, script)) === JSON.stringify(pin.done) && lstatSync(script).isFile()
+      return authorized
+    }
+    const result = await confirm({ occurrence, offerId: offer, authorize })
+    const settled = companions(readScheduleStates(options.paths.state), name).find(hold => hold.id === holdId)
+    if (!authorized || result.ok !== true || result.changed !== true || result.id !== id ||
+        result.occurrence !== occurrence || result.offerId !== offer || !settled || Object.hasOwn(settled.pending, id) ||
+        !exactTime(settled.lastSentAt) || settled.lastSentAt < manifest.seenAt) throw new Error(UNVERIFIED_FINDING)
+    return { ok: true, changed: true, occurrence, offerId: offer, status: "Confirmed this finding only. No message was sent." }
+  } catch {
+    throw new Error(deskFailure({
+      code: "desk_schedule_confirm_held", thing: "schedule confirm", probably: UNVERIFIED_FINDING,
+      look: "check schedule status and shepherd wakes status --json",
+      keepWorking: "the receipt is unconfirmed", fix: "leave it held; do not resend it or run its callback",
+    }))
   }
 }
 
-function publishFollowUps({ hold, wakes, done, recovered, paths, schedule, original, check }) {
+function publishFollowUps({ hold, wakes, done, recovered, paths, schedule, original }) {
   const printing = []
   const { notice } = hold
   for (const [id, entry] of Object.entries(hold.outbox ?? {})) {
-    if (entry.confirm) {
-      check(id, entry)
-      continue
-    }
     const file = withheldPoll(drainsHome(), entry.runner)
     if (!file) continue
     recovered.add(file)
@@ -907,7 +916,7 @@ function publishFollowUps({ hold, wakes, done, recovered, paths, schedule, origi
  * queued) leaves exactly one prompt waiting, never a pile. Each wake names its own text as `replaces`, so a runner takes an
  * older copy still queued in the session back before it sends the new one.
  */
-export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], passConfig, gate = runWhenGate, clock = Date.now, dir = drainsHome(), loadShepherd }) {
+export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], passConfig, gate = runWhenGate, clock = Date.now }) {
   // Keep the due-slot clock fixed. Gates run in sequence, so their results can be minutes apart.
   const started = clock()
   let latest = started
@@ -1019,13 +1028,8 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       done: done(id),
     })
   }
-  let shepherd, loadError
-  if (loadShepherd && pollMarker(dir, process.env.DESK_SCHEDULE_RUNNER) && schedules.some(schedule => findings(schedule, stored).some(({ entry }) => entry.confirm))) {
-    try { shepherd = await loadShepherd() } catch (error) { loadError = error.message }
-  }
-  const { states, visible, accepted, recovered, errors } = withSchedules(paths, undefined, (states, latest, byName) => {
+  const { states, visible, accepted, recovered } = withSchedules(paths, undefined, (states, latest, byName) => {
     const accepted = []
-    const errors = []
     const recovered = new Set()
     for (const schedule of schedules) {
       const { name } = schedule
@@ -1033,21 +1037,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       if (JSON.stringify(states[name]) !== JSON.stringify(stored[name]) || JSON.stringify(byName.get(name)) !== JSON.stringify(schedule)) continue
       const done = callback.bind(null, name)
       const publish = (hold, wakes) => {
-        // Never replace the original runner. Withholding a receipt check proves nothing about the send.
-        const check = (id, entry) => {
-          if (!shepherd && !loadError) return
-          const { offer, wakeId } = entry.confirm
-          delete entry.confirm
-          if (loadError) return errors.push({ name, error: loadError })
-          try {
-            const pin = checkFinding({ states, schedule, hold, id, entry, dir, paths, shepherd, done: done(id), offer, now })
-            if (pin.wakeId !== wakeId) throw new Error(UNVERIFIED_FINDING)
-            accepted.push({ ...entry.manifest, done: pin.done })
-          } catch {
-            errors.push({ name, error: findingProblem(UNVERIFIED_FINDING).message })
-          }
-        }
-        accepted.push(...publishFollowUps({ hold, wakes, done, recovered, paths, schedule, original: states[name], check }))
+        accepted.push(...publishFollowUps({ hold, wakes, done, recovered, paths, schedule, original: states[name] }))
         saveHold(states, name, hold)
       }
       const retired = readHold(states, name, true)
@@ -1066,7 +1056,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       if (states[name].offer) states[name].offer.evidence = evidence(name, states[name])
       if (wakes.has(name)) accepted.push(wakes.get(name))
     }
-    return { write: true, result: { states, visible: latest, accepted, recovered, errors } }
+    return { write: true, result: { states, visible: latest, accepted, recovered } }
   })
   if (recovered.size) {
     for (const row of Object.values(states)) {
@@ -1074,6 +1064,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     }
     for (const file of recovered) rmSync(file, { force: true })
   }
+  const errors = []
   for (const schedule of visible) {
     const { name } = schedule
     const state = currentState(schedule, states)
