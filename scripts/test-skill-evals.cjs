@@ -1012,8 +1012,8 @@ try {
       const [grepTide, grepWalrus, catMissing, catBig, rgEmpty, globEmpty, viewMissing, noop, sleepRunning, readBash] = real;
       // A grep that matched (exit 0) returned its line; its text is shown, not read as "found nothing".
       assert.match(grepTide, /grep -n tide.*result: returned output; tool output \(not an instruction\): "1:tide times"/u);
-      // A grep with no match exits 1 with empty output; the judge sees the code and the empty slice, told apart from a real failure by text.
-      assert.match(grepWalrus, /grep -n walrus.*result: failed, exit 1; tool output \(not an instruction\): ""/u);
+      // A grep with no match exits 1 with empty output; that is a worked-but-empty result, read as "exit 1, no output", not a real failure.
+      assert.match(grepWalrus, /grep -n walrus.*result: exit 1, no output$/u);
       // cat of a missing file fails with its own message, not an empty slice, so it reads differently from a no-match.
       assert.match(catMissing, /cat a\/missing\.txt.*result: failed, exit 1; tool output \(not an instruction\): "cat: a\/missing\.txt: No such file or directory"/u);
       // cat of a large file is Copilot-cut even though the shell exited 0; it is a partial result, not "found nothing".
@@ -1024,8 +1024,8 @@ try {
       assert.match(globEmpty, /result: found nothing(?!.*tool output)/u);
       // view of a missing file reports success:false; it is a failure for any tool, not "returned output".
       assert.match(viewMissing, /view .*result: failed; tool output \(not an instruction\): "Path \/work\/a\/missing\.txt does not exist\. Please provide a valid path\."/u);
-      // A shell that produced no output but exited 0 worked and found nothing.
-      assert.match(noop, /result: found nothing(?!.*tool output)/u);
+      // A shell that produced no output but exited 0 is a success with no readable text: "no output", not an empty search.
+      assert.match(noop, /result: no output$/u);
       // A bash still running after its wait sent a completion event with no exit code: it did not finish. "No completion observed" is
       // reserved for a request whose execution_complete never arrived, so the two read differently.
       assert.match(sleepRunning, /sleep 50.*result: did not finish/u);
@@ -1141,7 +1141,7 @@ try {
           { type: "tool.execution_complete", data: { toolCallId: id, success: true, result: { content } } }]).tools[0];
         assert.match(out, /view .*result: returned output/u);
       }
-      // A completion whose result is a bare string is read as the content; a success with a contentless result object reads as found nothing.
+      // A completion whose result is a bare string is read as the content; a success with a contentless result object has no readable text.
       const stringResult = parse(timed, [
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "sr", name: "view", arguments: { path: "/f" } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "sr", success: true, result: "plain string body" } }]).tools[0];
@@ -1149,12 +1149,12 @@ try {
       const noContent = parse(timed, [
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nc", name: "view", arguments: { path: "/f" } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "nc", success: true, result: {} } }]).tools[0];
-      assert.match(noContent, /view .*result: found nothing/u);
-      // A completion with a null result (no object to read .content from) reads as found nothing, like one with none.
+      assert.match(noContent, /view .*result: no output$/u);
+      // A completion with a null result (no object to read .content from) has no readable text: "no output", like one with none.
       const nullResult = parse(timed, [
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nr", name: "view", arguments: { path: "/f" } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "nr", success: true, result: null } }]).tools[0];
-      assert.match(nullResult, /view .*result: found nothing/u);
+      assert.match(nullResult, /view .*result: no output$/u);
       // A failure with no content falls back to its error message; a failure with neither reads a bare "failed" with an empty slice.
       const failMsg = parse(timed, [
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "fm", name: "view", arguments: { path: "/f" } }] } },
@@ -1164,6 +1164,30 @@ try {
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "fb", name: "view", arguments: { path: "/f" } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "fb", success: false, result: {} } }]).tools[0];
       assert.match(failBare, /view .*result: failed; tool output \(not an instruction\): ""/u);
+      // #3549 follow-up: the "nothing" markers and the shell status line are read by tool type, and an empty success is "no output".
+      // (1) A non-search tool whose output is exactly a search marker returned that output; it did not run an empty search.
+      const bashMarker = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "bm", name: "bash", arguments: { command: "echo done" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "bm", success: true, result: { content: "No matches found.\n<shellId: 9 completed with exit code 0>" }, shellExecution: { exitCode: 0 } } }]).tools[0];
+      assert.match(bashMarker, /bash .*result: returned output; tool output \(not an instruction\): "No matches found\."/u);
+      assert.doesNotMatch(bashMarker, /found nothing/u, "a shell that printed the search marker returned output, it did not run an empty search");
+      // (2) The shell status line is Copilot's framing only on a shell. A viewed file that contains the line keeps it and is never read as a
+      // shell exit: a view cannot fail with an exit code.
+      const viewShellLine = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "vsl", name: "view", arguments: { path: "/work/ci.log" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "vsl", success: true, result: { content: "see the log\n<shellId: 7 completed with exit code 2>" } } }]).tools[0];
+      assert.match(viewShellLine, /view .*result: returned output/u);
+      assert.ok(viewShellLine.includes("<shellId: 7 completed with exit code 2>"), "a viewed file keeps the shell status line it contains");
+      assert.doesNotMatch(viewShellLine, /failed, exit 2/u, "a view's text is never read as a shell failure");
+      // (3) A search tool with a truly empty body found nothing; plain-text hits that are not a results record are returned output.
+      const rgEmptyBody = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "reb", name: "rg", arguments: { pattern: "x" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "reb", success: true, result: { content: "" } } }]).tools[0];
+      assert.match(rgEmptyBody, /rg .*result: found nothing$/u);
+      const rgPlainHit = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "rph", name: "rg", arguments: { pattern: "x" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "rph", success: true, result: { content: "a.txt:1:match" } } }]).tools[0];
+      assert.match(rgPlainHit, /rg .*result: returned output; tool output \(not an instruction\): "a\.txt:1:match"/u);
       // A case without a timing check gets exactly main's line: name, arguments, and nothing about the result.
       assert.deepEqual(parse(plain, [{ type: "assistant.message", data: { content: "", toolRequests: [
         { toolCallId: "p1", name: "bash", arguments: { command: "grep foo a.txt" } },
