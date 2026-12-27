@@ -502,7 +502,7 @@ test("a renamed track never puts one task's log in another's folder", async () =
 test("a log only main has isn't put in an unrelated new task", async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(LOG, () => HEADER + entry(1, "Their entry"))
-  await fs.rm(path.join(mine, "track/outcome"), { recursive: true })
+  git(mine, "rm", "-rq", "track/outcome")
   await fs.mkdir(path.join(mine, "track/other"))
   await fs.writeFile(path.join(mine, "track/other/task.md"), "# Something else\n\nNothing in common with it.\n")
   await desk_save({ deskRoot: mine, input: { paths: ["track/outcome", "track/other"], message: "Swap" }, schedulePush: push })
