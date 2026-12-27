@@ -59,10 +59,15 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
   assert.equal(first.more, true)
   assert.equal(bare(origin, ["show", `main:${file}`]), "shared notes\n")
   assert.deepEqual(undeliveredCommits({ root: desk }), [last], "even a worker without a receipt must see the reapplication")
-  for (const fault of ["bad count", "range failed", "range short", "wrong patch owner"]) {
+  for (const fault of ["bad count", "range failed", "range short", "wrong patch owner", "patch warning", "diff warning", "no match"]) {
     const spawnGit = (cmd, args, opts) => {
       const result = spawnSync(cmd, args, opts)
-      if (args.includes("patch-id") && fault === "wrong patch owner") return { ...result, stdout: result.stdout.replace(last, "0".repeat(last.length)) }
+      if (fault === "diff warning" && args.includes("diff-tree")) return { ...result, stderr: "warning: unrelated Git setting\n" }
+      if (fault === "no match" && args.includes("--left-only")) return { ...result, stdout: "1\t0\n" }
+      if (args.includes("patch-id") && (fault === "wrong patch owner" || fault === "patch warning")) {
+        const stdout = fault === "wrong patch owner" ? result.stdout.replace(last, "0".repeat(last.length)) : result.stdout
+        return { ...result, stdout, stderr: "warning: unrelated Git setting\n" }
+      }
       if (args.at(-1) !== "@{u}..HEAD") return result
       if (args.includes("--count")) return fault === "bad count" ? { ...result, stdout: "unknown\n" } : result
       if (fault === "range failed") return { ...result, status: 128 }
@@ -70,6 +75,10 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
       return result
     }
     assert.equal(undeliveredCommits({ root: desk, spawnGit }), null, fault)
+    if (fault === "wrong patch owner") assert.match(deliver({ root: desk, spawnGit }).error, /git patch-id.*mismatched commit/u)
+    if (fault === "patch warning") assert.match(deliver({ root: desk, spawnGit }).error, /git patch-id.*unrelated Git setting/u)
+    if (fault === "diff warning") assert.match(deliver({ root: desk, spawnGit }).error, /git diff-tree.*unrelated Git setting/u)
+    if (fault === "no match") assert.match(deliver({ root: desk, spawnGit }).error, /no upstream match for a repeated change/u)
   }
   for (const step of ["diff-tree", "patch-id", "--left-only", "--right-only"]) {
     let cut = false
@@ -83,6 +92,11 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
     }
     assert.equal(undeliveredCommits({ root: desk, spawnGit }), null, `${step} lost a whole record`)
     assert.ok(cut)
+    const outcome = deliver({ root: desk, spawnGit })
+    assert.equal(outcome.reason, "pending_unreadable")
+    const command = step.endsWith("-only") ? "rev-list" : step
+    assert.ok(outcome.error.startsWith(`git ${command} exited 0:`), outcome.error)
+    assert.doesNotMatch(outcome.error, /[0-9a-f]{40}|no stderr/u)
   }
   const inspected = []
   const watch = (cmd, args, opts) => {
@@ -170,6 +184,40 @@ test("a receipt for a second identical hunk never consumes the first, conflictin
   assert.equal(subjectsOnOrigin(origin).filter(s => s === "second location").length, 1)
 })
 
+test("a peer publishing between the list and count leaves only the remaining save pending (#3684)", async () => {
+  const { desk } = await mkShared()
+  logBacklog(desk, 2)
+  const last = git(desk, ["rev-parse", "HEAD"]).trim()
+  let published = false
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (!published && args.includes("--cherry-pick")) {
+      git(desk, ["push", "-q", "origin", "HEAD^:refs/heads/main"])
+      published = true
+    }
+    return result
+  }
+  assert.deepEqual(undeliveredCommits({ root: desk, spawnGit }), [last])
+})
+
+test("two pending saves against a persistent count of one stay local with an unknown count (#3684)", async () => {
+  const { desk, origin } = await mkShared()
+  logBacklog(desk, 2)
+  const before = bare(origin, ["rev-parse", "main"])
+  let counts = 0
+  const spawnGit = intercept(args => args.includes("rev-list") && args.includes("--count"), () => {
+    counts++
+    return { status: 0, stdout: "1\n", stderr: "" }
+  })
+  const reports = []
+  const result = await runPushWorker({ root: desk, spawnGit, clock: instantClock, fileProblem: report => reports.push(report) })
+  assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(bare(origin, ["rev-parse", "main"]), before)
+  assert.equal(counts, 2)
+  assert.equal(readSyncStatus({ root: desk, env: process.env }).unpushed, null)
+  assert.match(reports[0].reason, /pending commit list.*local count/u)
+})
+
 test("an entire missing pending row cannot authorize checkout or publication (#3551)", async () => {
   const { origin, desk } = await mkDiverged()
   const local = git(desk, ["rev-parse", "HEAD"])
@@ -195,6 +243,12 @@ test("an empty save alongside a published copy cannot hide a later save (#3551)"
   git(desk, ["fetch", "-q", "origin"])
   await commit(desk, "later.md", "still local\n", "later")
   assert.deepEqual(undeliveredCommits({ root: desk }), [git(desk, ["rev-parse", "HEAD"]).trim()])
+  // The count still agrees if the sole pending row names an upstream commit instead of the local save.
+  const other = git(desk, ["rev-parse", "@{u}"])
+  const wrongRow = intercept(args => args.includes("--cherry-pick"), () => ({ status: 0, stdout: other, stderr: "" }))
+  const outcome = deliver({ root: desk, spawnGit: wrongRow })
+  assert.equal(outcome.reason, "pending_unreadable")
+  assert.match(outcome.error, /pending commits are missing from the local list/u)
 })
 
 test("a refused prefix is checked again with the repair in the final save (#3551)", async () => {
