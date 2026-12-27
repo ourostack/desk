@@ -10,6 +10,7 @@ import { task_update } from "../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase, gitSeam } from "../../../../plugins/desk/mcp/src/desk/content-home.js"
 import { updateSyncStatus } from "../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { recordToolCommit } from "../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { removeTree } from "./_remove_tree.js"
 
 const POLICY = {
@@ -614,4 +615,48 @@ test("a failed Git root lookup cannot supply delivery evidence for a nested writ
     ? { status: 1, stdout: `${root}\n`, stderr: "incomplete read" }
     : spawnSync(command, args, options))
   await assert.rejects(update(nested, { note: "No verified root.", content_home: context() }), /content_home_unpublished_base/u)
+})
+
+for (const [source, record] of [
+  ["delivery", (dir, sha) => updateSyncStatus(dir, process.env, { delivered: [sha] })],
+  ["tool provenance", (dir, sha) => recordToolCommit(dir, process.env, sha)],
+]) {
+  test(`retargeting a parent link cannot transfer ${source} to another checkout at the same commit`, async (t) => {
+    const { root, prior } = await nestedWithHeldCommit(t)
+    const base = await mkTempRoot("desk-content-retarget-")
+    const link = path.join(base, "current")
+    const checkout = path.join(link, "desk")
+    for (const name of ["first", "second"]) await fs.cp(root, path.join(base, name, "desk"), { recursive: true })
+    await fs.symlink(path.join(base, "first"), link, "junction")
+    record(checkout, prior)
+    admitContent({ deskRoot: path.join(checkout, "member"), tool: "task_update", declaration: context(), subjects: [] })
+    await fs.rename(link, path.join(base, "previous"))
+    await fs.symlink(path.join(base, "second"), link, "junction")
+    const write = (dir) => update(path.join(dir, "member"), { note: "After retargeting.", content_home: context() })
+    await assert.rejects(write(checkout), /content_home_unpublished_base/u)
+    assert.equal(git(checkout, ["rev-parse", "HEAD"]), prior)
+    assert.equal((await write(path.join(base, "first/desk"))).status, "updated")
+  })
+}
+
+test("a literal backslash in a POSIX checkout name cannot borrow a neighbour's delivery", { skip: process.platform === "win32" }, async (t) => {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const base = await mkTempRoot("desk-content-backslash-")
+  const literal = path.join(base, "a\\b")
+  const neighbour = path.join(base, "a", "b")
+  await fs.cp(root, literal, { recursive: true })
+  await fs.cp(root, neighbour, { recursive: true })
+  const other = path.join(neighbour, "other")
+  await fs.symlink(path.join(literal, "member"), other, "dir")
+  updateSyncStatus(neighbour, process.env, { delivered: [prior] })
+  await assert.rejects(update(other, { note: "Wrong checkout.", content_home: context() }), /content_home_unpublished_base/u)
+  assert.equal(git(literal, ["rev-parse", "HEAD"]), prior)
+})
+
+test("malformed delivery lists do not qualify an unpublished base", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
+  for (const delivered of [{}, prior, [null]]) {
+    updateSyncStatus(root, process.env, { delivered })
+    await assert.rejects(update(nested, { note: "No delivery proof.", content_home: context() }), /content_home_unpublished_base/u)
+  }
 })

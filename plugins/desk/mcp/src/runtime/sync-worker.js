@@ -59,7 +59,7 @@ import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
-import { isLinkedCheckout } from "../util/paths.js"
+import { canonicalPath, isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
@@ -90,9 +90,13 @@ function fetchOkPath({ root, env }) {
   return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.fetch-ok.json`)
 }
 
+// Status and its warnings share a key. Resolve it on each access: a symlink can move to a
+// different checkout, which must not inherit the previous checkout's delivered commits.
+const syncStatusKey = (root) => lastStartRootKey(canonicalPath(root))
+
 /** Where this root's last sync outcome is recorded, for `desk_status` to read (never a network call — see status.js). */
 export function syncStatusPath({ root, env }) {
-  return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.status.json`)
+  return path.join(resolveDeskStateDir({ env }), "sync", `${syncStatusKey(root)}.status.json`)
 }
 
 // A marker that a task log entry was written and may not be committed yet. It lets a pull skip looking for waiting logs (a
@@ -309,7 +313,7 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
 
 /** Where this root's publication size warnings are kept: diagnostic evidence beside the status record, not a second saves list. */
 export const syncWarningsPathForKey = (env, key) => path.join(resolveDeskStateDir({ env }), "sync-warnings", `${key}.json`)
-export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, lastStartRootKey(root))
+export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, syncStatusKey(root))
 
 // Windows (and a dangling link anywhere) reports ENOENT for a path under something that is not a folder, so a missing file is absence only when
 // it is not there itself (a link to nothing is there) and the nearest ancestor that exists is a usable folder.
@@ -592,7 +596,7 @@ function sloBreachPatch(current, publication) {
   }
 }
 
-function deliveredSoFar(root, env) {
+export function deliveredSoFar(root, env) {
   const recorded = readSyncStatus({ root, env })?.delivered
   return Array.isArray(recorded) ? recorded : []
 }
