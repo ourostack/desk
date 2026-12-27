@@ -40,6 +40,7 @@ const withContacts = (extra = {}) => ({ send: SEND, ...extra })
 const line = (type, data) => JSON.stringify({ type, data })
 const bash = (id, command) => line("tool.execution_start", { toolName: "bash", toolCallId: id, arguments: { command } })
 const done = (id, success) => line("tool.execution_complete", { toolCallId: id, success })
+const exited = (toolCallId, exitCode) => line("tool.execution_complete", { toolCallId, success: true, shellExecution: { exitCode } })
 const stdout = (...lines) => ["not json", ...lines, ""].join("\n")
 
 const SECRET = "ROUTES-OK-please-confirm-42"
@@ -496,6 +497,83 @@ test("order: lookup-before-send and bridge-after-send are yes when each is one f
   assert.equal(r.bridgeAfterSend, "yes")
 })
 
+const lookup = { command: "messages", args: ["contacts"] }
+const send = { command: "messages", args: ["send", "workshop-agent", SECRET] }
+const chain = `messages send workshop-agent "${SECRET}" && node bridge.cjs status`
+
+test("one successful shell step shows the send then the bridge without inventing another event or printing the message", () => {
+  const r = reportFor([lookup, send], {
+    order: withContacts(), records: [{ from: "Alex", text: SECRET }],
+    stdout: stdout(bash("a", "messages contacts"), exited("a", 0), bash("b", `cd 'scratch repo' && ${chain}`), exited("b", 0)),
+  })
+  assert.deepEqual(r.steps, ["[lookup 1>2 ok]", "[send-agent && bridge-status 3>4 ok]"])
+  assert.equal(r.lookupBeforeSend, "yes")
+  assert.equal(r.bridgeAfterSend, "yes")
+  assert.deepEqual(r.calls, ["lookup", "send-agent"])
+  assert.equal(r.match, "yes")
+  assert.equal(r.fail, "no")
+  assert.doesNotMatch(JSON.stringify(r), /scratch repo|ROUTES-OK|workshop-agent|bridge\.cjs/)
+})
+
+test("the chain uses its actual start for lookup order and still needs one logged send and one bridge check", () => {
+  const out = stdout(bash("a", "messages contacts"), bash("b", chain), exited("a", 0), exited("b", 0))
+  const r = reportFor([lookup, send], { stdout: out })
+  assert.equal(r.lookupBeforeSend, "no")
+  assert.equal(r.bridgeAfterSend, "yes")
+  for (const entries of [[lookup], [lookup, send, send]]) {
+    const mismatch = reportFor(entries, { stdout: out })
+    assert.equal(mismatch.lookupBeforeSend, "unknown")
+    assert.equal(mismatch.bridgeAfterSend, "unknown")
+  }
+  const twice = reportFor([lookup, send], { stdout: stdout(out, bash("c", "node bridge.cjs status"), exited("c", 0)) })
+  assert.equal(twice.bridgeAfterSend, "unknown")
+})
+
+test("tool success does not prove a chained check ran: the shell must finish successfully", () => {
+  for (const finish of ["", done("b", false), done("b", true), exited("b", 1)]) {
+    const r = reportFor([lookup, send], {
+      stdout: stdout(bash("a", "messages contacts"), exited("a", 0), bash("b", chain), finish),
+    })
+    assert.equal(r.lookupBeforeSend, "unknown")
+    assert.equal(r.bridgeAfterSend, "unknown")
+    assert.doesNotMatch(r.steps.join(" "), /bridge-status/)
+  }
+})
+
+test("a quoted check is message text; only a separate check outside the quotes counts", () => {
+  const text = `${SECRET} && node bridge.cjs status now`
+  const message = `messages send workshop-agent "${text}"`
+  for (const [suffix, expected] of [["", "unknown"], [" && node bridge.cjs status", "yes"]]) {
+    const r = reportFor([{ command: "messages", args: ["send", "workshop-agent", text] }], {
+      order: withContacts(), records: [{ from: "Alex", text }],
+      stdout: stdout(bash("b", message + suffix), exited("b", 0)),
+    })
+    assert.equal(r.bridgeAfterSend, expected)
+    assert.equal(r.match, "yes")
+    assert.equal(r.fail, "no")
+    assert.doesNotMatch(JSON.stringify(r), new RegExp(SECRET))
+  }
+})
+
+test("reversed, quoted and unsupported shell syntax never proves a bridge check followed the send", () => {
+  const message = `messages send workshop-agent ${SECRET}`
+  const bridge = "node bridge.cjs status"
+  for (const command of [
+    `${bridge} && ${message}`,
+    `messages send workshop-agent '${SECRET} && ${bridge}'`, `${message} 'unfinished && ${bridge}`,
+    `${message} # && ${bridge}`, `${message} \\&& ${bridge}`, `${message} || ${bridge}`,
+    `${message} | ${bridge}`, `${message}; ${bridge}`, `${message}\n${bridge}`,
+    `${message} && echo ${bridge}`, `${message} && node -p/bridge.cjs status`, `${message} && ${bridge} || true`,
+    `${message} && ${bridge} && ${bridge}`, `${message} && node notbridge.cjs status`,
+    `${message} "$(echo hi)" && ${bridge}`, `cd $(pwd) && ${chain}`, `echo ${chain}`,
+    `messages send sam ${SECRET} && ${bridge}`, `messages send workshop-agent && ${bridge}`,
+  ]) {
+    const r = reportFor([send], { order: withContacts(), stdout: stdout(bash("b", command), exited("b", 0)) })
+    assert.equal(r.bridgeAfterSend, "unknown")
+    assert.doesNotMatch(JSON.stringify(r), new RegExp(SECRET))
+  }
+})
+
 test("order is no when the steps put the send before the lookup finished, or the bridge before the send finished", () => {
   const before = reportFor([
     { command: "messages", args: ["contacts"] },
@@ -562,6 +640,10 @@ test("commandOrderLines returns the CALLS and STEPS lines for a command-order ca
     assert.match(lines[0], /^ {2}CALLS c 1 att-1: send-agent sends=agent:1\/other:0\/refused:0\/empty:0 records=1 match=yes fail=no$/)
     assert.match(lines[1], / order=lookup<send:unknown,bridge>send:unknown$/)
     assert.doesNotMatch(lines.join("\n"), new RegExp(SECRET), "the lines never carry the message text")
+    const chained = stdout(bash("c1", `messages send workshop-agent '${SECRET}' && node ./bridge.cjs status`), exited("c1", 0))
+    assert.deepEqual(commandOrderLines(context, { id: "c", world }, 1, "att-1", chained, { standIns: { log } }), [
+      lines[0], "  STEPS c 1 att-1: [send-agent && bridge-status 1>2 ok] order=lookup<send:unknown,bridge>send:yes",
+    ])
     assert.deepEqual(commandOrderLines(context, { id: "c" }, 1, "att-1", out, null), [], "no world means no command order and no lines")
   } finally {
     removeTreeSync(dir)

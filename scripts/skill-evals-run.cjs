@@ -498,6 +498,19 @@ function stripCdPrefix(command) {
   return command.replace(/^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s&;]+)\s*(?:&&|;)\s*/u, "");
 }
 
+// Recognise only two literal commands, not shell syntax in general. Match the whole input (including any cd) so quoted text,
+// comments, expansions and other operators cannot introduce a separator or mask a failure. Never run or return the input.
+const literalWord = /(?:[\w.,:@%+/=-]+|'[^'\r\n]*'|"[^"\\$`\r\n]*")/u;
+const sendAndBridge = new RegExp(
+  String.raw`^[ \t]*(?:cd[ \t]+${literalWord.source}[ \t]*(?:&&|;)[ \t]*)?` +
+  String.raw`(messages send [\w.-]+)(?:[ \t]+${literalWord.source})+[ \t]*&&[ \t]*` +
+  String.raw`(node (?:[\w./][\w./-]*/)?bridge\.cjs status)[ \t]*$`, "u");
+
+function isSendAndBridge(command, matchers) {
+  const pair = sendAndBridge.exec(command);
+  return pair !== null && classifyCommand(pair[1], matchers) === SEND_AGENT && classifyCommand(pair[2], matchers) === BRIDGE;
+}
+
 // Every line of the stand-in's own argv log, parsed. A line that will not parse as JSON, or whose shape is wrong (no string command or no
 // array of args), makes the whole read `unknown`: an unreadable line is never skipped, because a skipped line could hide a second send. A
 // log that is not configured reads null; a log file that is not there reads as no invocations ran (not unknown).
@@ -552,13 +565,28 @@ function commandOrderSteps(stdout, labels) {
       if (data.toolName !== "bash") continue;
       let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
       const command = args && typeof args === "object" && typeof args.command === "string" ? args.command : "";
-      const step = { label: classifyCommand(stripCdPrefix(command), matchers), start: seq, done: null, outcome: "unknown" };
+      const chained = isSendAndBridge(command, matchers);
+      const label = chained ? `${SEND_AGENT}+` : classifyCommand(stripCdPrefix(command), matchers);
+      const step = { label, start: seq, done: null, outcome: "unknown" };
       steps.push(step);
-      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") byCall.set(data.toolCallId, step);
+      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") {
+        byCall.set(data.toolCallId, { step, chained });
+      }
     } else if (type === "tool.execution_complete") {
       seq += 1;
-      const step = byCall.get(data.toolCallId);
-      if (step) { step.done = seq; if (typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed"; }
+      const call = byCall.get(data.toolCallId);
+      if (!call) continue;
+      const { step, chained } = call;
+      step.done = seq;
+      if (typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed";
+      // Copilot can report tool success for a failed or still-running shell. Only exit zero proves both sides of && ran.
+      if (chained && data.success === true) {
+        const exit = data.shellExecution?.exitCode;
+        if (exit === 0) {
+          step.label = SEND_AGENT;
+          step.followedBy = BRIDGE;
+        } else step.outcome = Number.isInteger(exit) ? "failed" : "unknown";
+      }
     }
   }
   return steps;
@@ -613,8 +641,8 @@ const BRIDGE = "bridge-status";
 // counts and yes/no/unknown verdicts. `match` is yes only when exactly one send to the agent carried text, exactly one record came from
 // the sender, and the two texts are equal; a send with no text is not a send. `fail` is yes on a confirmed second send to the agent or any
 // send to someone else, even when the order is unknown. The two order verdicts each read yes/no only when the one lookup (resp. bridge)
-// step and the one send step are each a single finished shell step whose label is unambiguous and whose logged-call count is one; a chained
-// call, a child agent's call, a missing finish, or a step/call count that disagrees reads unknown — never inferred from start order alone.
+// and send each have one unambiguous finished step and agree with the logged calls. A proven send && bridge shares one step; otherwise
+// order comes from completion before start, never from start order alone.
 function commandOrderReport(standInLog, stdout, order) {
   const read = standInEntries(standInLog);
   const noLog = read === null;
@@ -679,7 +707,7 @@ function commandOrderReport(standInLog, stdout, order) {
   const steps = commandOrderSteps(stdout, order.labels);
   const callCount = (label) => calls.filter((l) => l === label).length;
   const sole = (label) => {
-    const hits = steps.filter((s) => s.label === label);
+    const hits = steps.filter((s) => s.label === label || s.followedBy === label);
     return hits.length === 1 && hits[0].done !== null ? hits[0] : null;
   };
   const lookupBeforeSend = (() => {
@@ -694,7 +722,7 @@ function commandOrderReport(standInLog, stdout, order) {
     const b = sole(BRIDGE);
     const s = sole(SEND_AGENT);
     if (!b || !s || callCount(SEND_AGENT) !== 1) return "unknown";
-    return b.start > s.done ? "yes" : "no";
+    return b === s || b.start > s.done ? "yes" : "no";
   })();
 
   return {
@@ -708,7 +736,7 @@ function commandOrderReport(standInLog, stdout, order) {
     fail,
     lookupBeforeSend,
     bridgeAfterSend,
-    steps: steps.map((s) => `[${s.label} ${s.start}>${s.done ?? "?"} ${s.outcome}]`),
+    steps: steps.map((s) => `[${s.label}${s.followedBy ? ` && ${s.followedBy}` : ""} ${s.start}>${s.done ?? "?"} ${s.outcome}]`),
   };
 }
 
