@@ -2016,6 +2016,26 @@ test("commitFileContent skips the refresh when it cannot read the parent's entry
   assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "with the parent unreadable the refresh was skipped, so the clean file still reads as staged")
 })
 
+// R4.2 (#3460): parentEntryOf also returns null when the commit's parent is known (rev-list --parents succeeds, non-root) but reading that
+// parent's entry fails — exercising the ls-tree-failed branch — so the refresh is again skipped and the staged state stands.
+test("commitFileContent skips the refresh when it cannot list the parent commit's entry", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"]); git(root, ["commit", "-qm", "c0"])
+  const c0log = git(root, ["rev-parse", "HEAD:log.md"]).trim()
+  git(root, ["update-index", "--cacheinfo", `100644,${c0log},log.md`])
+  let committed = false
+  const parentListFails = (cmd, args, opts) => {
+    if (args.includes("update-ref")) { const out = spawnSync(cmd, args, opts); committed = true; return out }
+    // after the commit lands, let rev-list --parents answer but fail the ls-tree that reads the parent commit's entry at the path
+    if (committed && args.includes("ls-tree")) return { status: 128, stdout: "", stderr: "cannot list the parent" }
+    return spawnSync(cmd, args, opts)
+  }
+  const answer = commitFileContent(root, "log.md", "v0\nentry\n", "task_update: log", parentListFails)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the parent's entry was unreadable, so the refresh was skipped and the clean file still reads as staged")
+})
+
 // R4.1 (#3460): commitFileContent carries the made commit's id even when the branch update was cut off, so recovery can later confirm from
 // the id whether it in fact landed. The object was committed before the cut-off (readback unknown), so commit_id is present.
 // R4.1 (#3460): the branch update being cut off does not mean the commit is lost. The ref often moved before the reply was cut off, so Desk

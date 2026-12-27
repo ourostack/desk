@@ -229,6 +229,23 @@ test("an uncertain commit outcome is reported as commit:unknown on a log with a 
   assert.notEqual(result.log.commit, "queued", "it is not reported as cleanly queued")
 })
 
+// Fault 3 / R4.1 (#3460): the uncertain outcome can also arrive with no commit object made — the commit was cut off before `commit-tree`,
+// so there is nothing to return an id for, yet the read-back still cannot rule the entry out. It is reported commit:unknown with no commit_id,
+// so a successor re-reads rather than trusting an id that was never made.
+test("an uncertain commit cut off before the commit object was made is unknown with no commit_id", async () => {
+  const shared = await fixture()
+  let attempted = false
+  const cutAtCommitTree = (cmd, args, opts) => {
+    if (args.includes("commit-tree")) { attempted = true; return { status: null, signal: "SIGTERM", stdout: "", stderr: "" } } // no commit object is made
+    if (attempted && args.includes("rev-parse") && args.includes("HEAD")) return { status: 128, stdout: "", stderr: "HEAD read-back blinded" } // and the read-back cannot rule it out
+    return spawnSync(cmd, args, opts)
+  }
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit: cutAtCommitTree })
+  assert.equal(logged.commit, "unknown", "the uncertain outcome is surfaced as unknown")
+  assert.equal(logged.commit_id, undefined, "no commit object was made, so no id is offered")
+  assert.equal(logged.desk_push, "deferred", "it is still a deferred log")
+})
+
 test("commitDeskLogLocally commits the given content as its own blob, locally, never the live file", async () => {
   const shared = await fixture()
   await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nseed\n")

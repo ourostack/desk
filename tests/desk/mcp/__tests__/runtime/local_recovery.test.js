@@ -771,6 +771,7 @@ test("deferredEntryInHead: its branches, driven directly", async () => {
   assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn(lsOk, { status: 0, stdout: Buffer.from("ab") })), "clear", "HEAD's log is shorter than our entry")
   assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn(lsOk, { status: 0, stdout: Buffer.from("zzzz") })), "clear", "HEAD's log does not begin with our bytes")
   assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn(lsOk, { status: 0, stdout: Buffer.from("abcd and a later line") })), "committed", "HEAD's log begins with our bytes")
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn(lsOk, { status: 0, stdout: "abcd as a string" })), "committed", "a string blob is read as bytes too")
 })
 
 // R4.1 point 2 (#3460): a deferred log left `queued` (the file was already dirty, so Desk made no commit and returned no id) carries the
