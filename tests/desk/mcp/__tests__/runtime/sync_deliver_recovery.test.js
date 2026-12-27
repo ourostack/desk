@@ -1212,15 +1212,39 @@ test("#3802: a crash after installing the index but before moving the branch sur
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
 })
 
-test("#3802: a save after the index was installed does not leave a reverted write staged", async () => {
+test("#3802: restoring the original file before publishing a save leaves nothing to repair", async () => {
+  const { desk, elsewhere } = await behindBy(root => write(root, "z.txt", "two\n"))
+  dieAt(desk, ["read-tree"], "after")
+  await write(desk, "z.txt", "a draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["z.txt"])
+  await commit(desk, "saved.md", "saved\n", "an intervening save")
+  git(desk, ["restore", "--worktree", "--", "z.txt"])
+  await commit(elsewhere, "z.txt", "three\n", "a newer edit")
+  git(elsewhere, ["push", "-q"])
+  assert.deepEqual(deliver({ root: desk }).checkout, { state: "caught_up" })
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "three\n")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
+for (const edited of [false, true]) test(`#3802: a save after the index was installed does not leave a reverted write staged${edited ? " after resolving a draft" : ""}`, async () => {
   const { desk, elsewhere } = await behindBy(root => write(root, "z.txt", "two\n"))
   dieAt(desk, ["update-ref", "-m"], "before")
   await commit(desk, "saved.md", "saved\n", "an intervening save")
   await write(desk, "draft.md", "keep staged\n")
   git(desk, ["add", "draft.md"])
+  if (edited) await write(desk, "z.txt", "a real draft\n")
   await commit(elsewhere, "z.txt", "one\n", "undo the change")
   git(elsewhere, ["push", "-q"])
-  assert.deepEqual(deliver({ root: desk }).checkout, { state: "caught_up" })
+  const { checkout } = deliver({ root: desk })
+  if (edited) {
+    const blocked = { state: "behind", reason: "local_changes", paths: ["z.txt"] }
+    assert.deepEqual(checkout, blocked)
+    assert.deepEqual(catchUpBehind({ root: desk }), blocked)
+    assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "a real draft\n")
+    assert.equal(git(desk, ["show", ":z.txt"]), "two\n")
+    await write(desk, "z.txt", "one\n")
+    assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  } else assert.deepEqual(checkout, { state: "caught_up" })
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "one\n")
   assert.equal(git(desk, ["show", "origin/main:saved.md"]), "saved\n")
   assert.equal(git(desk, ["status", "--porcelain"]), "A  draft.md\n")
@@ -1399,6 +1423,7 @@ test("#3802: a one-shot index lookup failure or incomplete comparison cannot adv
   for (const failed of [
     args => args.includes("merge-base") && !args.includes("--is-ancestor"),
     args => args.includes("diff-tree") && args.at(-1) === recorded,
+    args => args.includes("diff-tree") && args.at(-2) === recorded,
     args => args.includes("diff-index") && args.includes(recorded),
     args => args.includes("hash-object"),
     args => args.includes("write-tree"),

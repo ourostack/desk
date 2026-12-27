@@ -2804,6 +2804,16 @@ function checkoutObstacles(git, head, target, earlier) {
   const different = cached(target)
   const work = paths(["ls-files", "--modified", "--others", "-z"])
   if (!incoming || !staged || !different || !work) return null
+  if (earlier) {
+    // A revert has no HEAD-to-target diff. If the interrupted move installed
+    // its index, compare the working file against both versions as usual.
+    const otherStaging = cached(earlier.target)
+    const newer = incomingEntries(git, earlier.target, target, { GIT_NO_REPLACE_OBJECTS: "1" })
+    if (!otherStaging || !newer) return null
+    for (const [file, entry] of newer) {
+      if (staged.has(file) && earlier.entries.has(file) && !otherStaging.has(file)) incoming.set(file, entry)
+    }
+  }
   const incomingPaths = new Set([...incoming.keys()].filter(file => different.has(file)))
   // An earlier move that was cut short has already written or deleted some paths.
   // Those are finished, not drafts.
@@ -2817,13 +2827,6 @@ function checkoutObstacles(git, head, target, earlier) {
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
   if (earlier) {
-    // A revert has no HEAD-to-target diff. The interrupted move may already
-    // have installed its index, but a different staged edit is not ours.
-    const otherStaging = cached(earlier.target)
-    if (!otherStaging) return null
-    for (const file of staged) {
-      if (!incoming.has(file) && earlier.entries.has(file) && !otherStaging.has(file)) incomingPaths.add(file)
-    }
     const candidates = [...touched].filter(file => earlier.entries.has(file) && !finished.has(file) &&
       (incomingPaths.has(file) || (!incoming.has(file) && !staged.has(file))))
     const verified = finishedPaths(git, top, candidates, earlier.entries)
@@ -3258,7 +3261,7 @@ function catchUp({ git, index, upstream, head, target, earlier }) {
   if (earlier) {
     const obstacles = checkoutObstacles(git, head, target, earlier)
     if (!obstacles) return changed
-    if (obstacles.resumed.length) return attempt(obstacles)
+    if (obstacles.matches.length || obstacles.blocked.length) return attempt(obstacles)
   }
   // Git's index may hold stale file stamps, and refreshing them stats every file; do it only when the move is refused for them.
   let first = attempt(null)
