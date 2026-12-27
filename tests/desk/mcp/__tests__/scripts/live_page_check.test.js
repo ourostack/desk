@@ -326,7 +326,7 @@ async function attempt(agent) {
   return { line: lines.find((text) => text.startsWith("  LIVE-PAGE ")), record: JSON.parse(readFileSync(path.join(keep, raw, "live-page.json"), "utf8")), raw, script }
 }
 
-test("the runner logs and keeps the record of each attempt, for one that hands over a page and one that crashes", { skip: process.platform === "win32" }, async () => {
+test("the runner logs and keeps the record of each attempt, for one that hands over a page, one that crashes and one that says nothing", { skip: process.platform === "win32" }, async () => {
   const shown = await attempt(`
 import { spawn } from "node:child_process"
 const child = spawn(process.execPath, [process.argv[2]], { detached: true, stdio: "ignore" })
@@ -347,4 +347,7 @@ setTimeout(() => process.exit(0), 50)
   const crashed = await attempt("process.exit(1)")
   assert.match(crashed.line, /served\(light=no,dark=no\) reply-led-to\(no-reply\) after-exit\(light=no,dark=no,reply-links=none\)$/u)
   assert.equal(crashed.record.reply, null)
+
+  const silent = await attempt("process.exit(0)")
+  assert.equal(silent.record.reply, null, "an agent that finishes without a word gave no reply either")
 })
