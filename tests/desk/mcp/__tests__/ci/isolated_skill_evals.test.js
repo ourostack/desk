@@ -83,7 +83,7 @@ function runArguments(t, { main, candidate }, suites, plugins) {
   // Run the shipped shell, capturing each invocation instead of starting models or verifying real receipts. A same-commit run writes a
   // receipt (noReceipt is false), so plant one on the `run` call for the find/verify step to pick up; a mixed run writes none.
   const plant = sameCommit ? `mkdir -p "${path.dirname(receipt)}"; printf '{}' > "${receipt}"` : "true"
-  const capture = `node() { if [ "\${2:-}" = run ]; then ${plant}; fi; command node -e 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(1)]))' "$@"; }`
+  const capture = `node() { if [ "\${2:-}" = run ]; then ${plant}; : > "$keep/.judged-pass"; fi; command node -e 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(1)]))' "$@"; }`
   const result = spawnSync("bash", ["-c", `${capture}\n${step.run}`], {
     cwd: main, encoding: "utf8", timeout: 10000,
     env: {
@@ -133,7 +133,7 @@ test("verify_receipts reds the job when a receipt fails to verify", skipOffShell
   const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-bad-"))
   try {
     const receipt = path.join(main, "evals/receipts/comparison.json")
-    const stub = `node() { if [ "\${2:-}" = run ]; then mkdir -p "${path.dirname(receipt)}"; printf '{}' > "${receipt}"; fi; if [ "\${2:-}" = verify ]; then return 1; fi; command node -e 'process.stdout.write("")' "$@"; }`
+    const stub = `node() { if [ "\${2:-}" = run ]; then mkdir -p "${path.dirname(receipt)}"; printf '{}' > "${receipt}"; : > "$keep/.judged-pass"; fi; if [ "\${2:-}" = verify ]; then return 1; fi; command node -e 'process.stdout.write("")' "$@"; }`
     const result = stepResult(main, { stub })
     assert.equal(result.status, 1, `a failing verify must red the job:\n${result.stdout}\n${result.stderr}`)
     assert.match(result.stdout, /did not verify/u)
@@ -145,7 +145,7 @@ test("verify_receipts reds the job when a receipt fails to verify", skipOffShell
 test("verify_receipts reds a passing same-commit run that writes no receipt", skipOffShell, () => {
   const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-missing-"))
   try {
-    const stub = `node() { command node -e 'process.stdout.write("")' "$@"; }`
+    const stub = `node() { : > "$keep/.judged-pass"; }`
     const result = stepResult(main, { stub })
     assert.equal(result.status, 1, `a passing run that certifies nothing must red:\n${result.stdout}\n${result.stderr}`)
     assert.match(result.stdout, /[Nn]o receipt was written/u)
@@ -157,9 +157,10 @@ test("verify_receipts reds a passing same-commit run that writes no receipt", sk
 test("verify_receipts stays green for a comparison run that writes no receipt", skipOffShell, () => {
   const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-mixed-"))
   try {
-    const stub = `node() { command node -e 'process.stdout.write("")' "$@"; }`
+    const stub = `node() { : > "$keep/.judged-pass"; }`
     const result = stepResult(main, { stub, env: { PLUGINS_FROM: "candidate" } })
     assert.equal(result.status, 0, `a mixed comparison legitimately writes no receipt:\n${result.stdout}\n${result.stderr}`)
+    assert.match(result.stdout, /every case's checks passed/u)
   } finally {
     removeTreeSync(main)
   }
@@ -169,7 +170,7 @@ test("the cases input passes --case through to the run, and a plain run adds non
   const main = mkdtempSync(path.join(realpathSync(tmpdir()), "cases-"))
   try {
     // Echo each node invocation's argv so --case can be seen reaching the run call.
-    const stub = `node() { command node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$@"; }`
+    const stub = `node() { : > "$keep/.judged-pass"; command node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$@"; }`
     const runCallFrom = (result) => result.stdout.split("\n").filter((l) => l.startsWith("[")).map((l) => JSON.parse(l)).find((a) => a[1] === "run")
     const chosen = stepResult(main, { stub, env: { CASES: "one,two", VERIFY_RECEIPTS: "false" } })
     assert.equal(chosen.status, 0, chosen.stderr)
@@ -188,7 +189,7 @@ test("the cases input passes --case through to the run, and a plain run adds non
 test("verify_receipts does not red a partial (cases) run that legitimately writes no receipt", skipOffShell, () => {
   const main = mkdtempSync(path.join(realpathSync(tmpdir()), "cases-receipt-"))
   try {
-    const stub = `node() { command node -e 'process.stdout.write("")' "$@"; }`
+    const stub = `node() { : > "$keep/.judged-pass"; }`
     const result = stepResult(main, { stub, env: { CASES: "one" } })
     assert.equal(result.status, 0, `a partial run writes no receipt by design and must not red:\n${result.stdout}\n${result.stderr}`)
   } finally {
@@ -196,35 +197,111 @@ test("verify_receipts does not red a partial (cases) run that legitimately write
   }
 })
 
-for (const [name, env, planted, status, says = ""] of [
-  ["a comparison with failed cases ends green with a warning", { PLUGINS_FROM: "candidate" }, true, 0],
-  ["a stale-source trial with failed cases ends green with a warning", { ALLOW_STALE: "true" }, true, 0],
-  ["a same-commit run with failed cases ends red", {}, true, 1],
-  ["a trial where no case ran ends red", { ALLOW_STALE: "true" }, false, 1],
-  ["a trial whose case was not judged ends red", { ALLOW_STALE: "true" }, true, 1, "skill-evals: harness error in comparison (not a behavior failure; this case was not judged): the judge process exited 1"],
+for (const [name, env, artifact, status, says = "", exit = 1] of [
+  ["a comparison with failed cases ends green with a warning", { PLUGINS_FROM: "candidate" }, ".judged-failure", 0],
+  ["a stale-source trial with failed cases ends green with a warning", { ALLOW_STALE: "true" }, ".judged-failure", 0],
+  ["a same-commit run with failed cases ends red", {}, ".judged-failure", 1],
+  ["a trial where no case ran ends red", { ALLOW_STALE: "true" }, "", 1],
+  ["a trial whose case was not judged ends red", { ALLOW_STALE: "true" }, "artifact", 1, "skill-evals: harness error in comparison (not a behavior failure; this case was not judged): the judge process exited 1"],
+  ["a timeout beside a judged miss keeps a trial red", { PLUGINS_FROM: "candidate" }, "artifact", 1, "[0:30] UNFINISHED comparison: 0/1 check(s) passed across 1 case(s); 1 more case(s) did not finish\n  FAILED cache.location: wrong fallback\nskill-evals: suite(s) failed: comparison.\ncomparison: case other: the subject process timed out:"],
+  ["raw output alone cannot turn a crashed trial green", { ALLOW_STALE: "true" }, "attempt.raw", 1],
+  ["a partial verdict and failure text cannot stand in for a complete round", { PLUGINS_FROM: "candidate" }, "one.json", 1, "  FAILED cache.location: wrong fallback\nNo receipt written: a check failed outside the cases knownFailure names."],
+  ["an interrupted runner stays red even after marking a judged miss", { ALLOW_STALE: "true" }, ".judged-failure", 1, "", 137],
 ]) {
   test(name, skipOffShell, () => {
     const main = mkdtempSync(path.join(realpathSync(tmpdir()), "trial-end-"))
     try {
-      // A failed case leaves something in the keep folder; a suite that stopped in setup leaves it empty.
-      const stub = `node() { k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; ${planted ? '[ -n "$k" ] && : > "$k/artifact"; ' : ""}echo "${says}" >&2; return 1; }`
+      const stub = `node() {
+        k=""; prev=""
+        for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done
+        [ -d "$k" ] && [ "\${DESK_EVAL_HOSTED_ROUND:-}" = 1 ] || return 2
+        ${artifact ? `: > "$k/${artifact}"` : ""}
+        echo "${says}" >&2
+        return ${exit}
+      }`
       const result = stepResult(main, { stub, env: { VERIFY_RECEIPTS: "false", ROUNDS: "2", ...env } })
       assert.equal(result.status, status, `${result.stdout}\n${result.stderr}`)
       if (status === 0) assert.match(result.stdout, /::warning title=Trial: cases failed::2 suite round/u)
       else assert.doesNotMatch(result.stdout, /::warning title=Trial/u)
-      if (says) assert.match(result.stdout, /round 2 — .*: a case was not judged/u)
+      if (says.includes("harness error")) assert.match(result.stdout, /round 2 — .*: a case was not judged/u)
+      if (says.includes("UNFINISHED")) assert.match(result.stdout, /round 2 — .*: a case did not finish/u)
+      if (["attempt.raw", "one.json"].includes(artifact) || exit === 137) assert.match(result.stdout, /round 2 — .*: incomplete result \(runner exit \d+, log exit 0\)/u)
     } finally {
       removeTreeSync(main)
     }
   })
 }
 
+test("an unchanged selection is a successful skip, not evidence or a reason to skip the next suite", skipOffShell, t => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "trial-skip-"))
+  t.after(() => removeTreeSync(main))
+  const stub = `node() { if [ "$3" = --changed ]; then : > "$keep/.no-suites"; else : > "$keep/.judged-pass"; fi; }`
+  for (const verify of ["true", "false"]) {
+    const skip = stepResult(main, { stub, env: { SUITES: "--changed", VERIFY_RECEIPTS: verify } })
+    assert.equal(skip.status, 0, skip.stdout)
+    assert.match(skip.stdout, /skipped: no suites changed/u)
+    assert.doesNotMatch(skip.stdout, /checks passed|No receipt to verify/u)
+  }
+  const mixed = stepResult(main, { stub, env: { SUITES: `--changed ${file}` } })
+  assert.equal(mixed.status, 1, mixed.stdout)
+  assert.match(mixed.stdout, /No receipt to verify/u)
+  for (const env of [{ SUITES: " " }, { ROUNDS: "0" }]) {
+    const empty = stepResult(main, { stub, env: { VERIFY_RECEIPTS: "false", ...env } })
+    assert.equal(empty.status, 1, empty.stdout)
+    assert.match(empty.stdout, /No round started/u)
+  }
+})
+
+test("a zero exit cannot stand in for a judgment, and a lost log never certifies a round", skipOffShell, t => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "trial-no-grade-"))
+  t.after(() => removeTreeSync(main))
+  for (const stub of [
+    `node() { echo "every case's checks passed"; }`,
+    `node() { : > "$keep/.no-suites"; }`,
+    `node() { : > "$keep/.judged-pass"; }; tee() { cat; return 1; }`,
+    `node() { : > "$keep/.judged-failure"; return 1; }; tee() { cat; return 1; }`,
+  ]) {
+    const result = stepResult(main, { stub, env: { ALLOW_STALE: "true", VERIFY_RECEIPTS: "false" } })
+    assert.equal(result.status, 1, result.stdout)
+    assert.match(result.stdout, /round 1 — .*: incomplete result/u)
+    assert.doesNotMatch(result.stdout, /::warning title=Trial|round 1 — .*: every case's checks passed/u)
+  }
+})
+
+test("a known failure can finish successfully without claiming every check passed", skipOffShell, t => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "trial-known-"))
+  t.after(() => removeTreeSync(main))
+  const result = stepResult(main, { stub: `node() { : > "$keep/.known-failure"; }`, env: { VERIFY_RECEIPTS: "false" } })
+  assert.equal(result.status, 0, result.stdout)
+  assert.match(result.stdout, /known failure/u)
+  assert.doesNotMatch(result.stdout, /every case's checks passed/u)
+})
+
+test("a second invocation of the same suite cannot reuse an earlier failure marker", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "trial-repeat-"))
+  try {
+    const stub = `node() {
+      k=""; prev=""
+      for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done
+      [ -d "$k" ] || return 2
+      if [ ! -f first ]; then : > first; : > "$k/.judged-failure"; else : > "$k/attempt.raw"; fi
+      return 1
+    }`
+    const result = stepResult(main, { stub, env: { SUITES: `${file} ${file}`, ALLOW_STALE: "true", VERIFY_RECEIPTS: "false" } })
+    assert.equal(result.status, 1, result.stdout)
+    assert.match(result.stdout, /one or more cases failed[\s\S]+incomplete result/u)
+    assert.doesNotMatch(result.stdout, /::warning title=Trial/u)
+  } finally {
+    removeTreeSync(main)
+  }
+})
+
 test("a failed suite's receipt is disqualified while a sibling suite that passed every round keeps its commit wording", skipOffShell, () => {
   const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-per-suite-"))
   try {
     // One run, two suites: a.json fails a round (plant its receipt and a keep artifact so it's a failed case, not an empty setup stop),
     // b.json passes every round (plant its receipt, exit 0). Each prints, but only a.json is disqualified.
-    const stub = `node() { if [ "\${2:-}" = run ]; then base=$(basename "$3"); mkdir -p evals/receipts; printf '{}' > "evals/receipts/$base"; k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; if [ "$base" = a.json ]; then [ -n "$k" ] && : > "$k/artifact"; return 1; fi; return 0; fi; command node -e 'process.stdout.write("")' "$@"; }`
+    const stub = `node() { if [ "\${2:-}" = run ]; then base=$(basename "$3"); mkdir -p evals/receipts; printf '{}' > "evals/receipts/$base"; k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; if [ "$base" = a.json ]; then [ -n "$k" ] && : > "$k/artifact"; return 1; fi; : > "$k/.judged-pass"; return 0; fi; command node -e 'process.stdout.write("")' "$@"; }`
     const result = stepResult(main, { stub, env: { SUITES: "evals/a.json evals/b.json" } })
     assert.equal(result.status, 1, `a run with a failed suite must red:\n${result.stdout}\n${result.stderr}`)
     assert.match(result.stdout, /receipt written this run: evals\/receipts\/a\.json — a round of this suite failed, so this receipt does not qualify — do not commit it/u)
@@ -239,7 +316,7 @@ test("a suite named by id, not file, still has its failed round's receipt disqua
   try {
     // SUITES are given by id ("a b"), the way a dispatch may name them. The runner still writes each
     // receipt at evals/receipts/<id>.json, so the note loop must match the recorded failure by id too.
-    const stub = `node() { if [ "\${2:-}" = run ]; then base=$(basename "$3" .json); mkdir -p evals/receipts; printf '{}' > "evals/receipts/$base.json"; k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; if [ "$base" = a ]; then [ -n "$k" ] && : > "$k/artifact"; return 1; fi; return 0; fi; command node -e 'process.stdout.write("")' "$@"; }`
+    const stub = `node() { if [ "\${2:-}" = run ]; then base=$(basename "$3" .json); mkdir -p evals/receipts; printf '{}' > "evals/receipts/$base.json"; k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; if [ "$base" = a ]; then [ -n "$k" ] && : > "$k/artifact"; return 1; fi; : > "$k/.judged-pass"; return 0; fi; command node -e 'process.stdout.write("")' "$@"; }`
     const result = stepResult(main, { stub, env: { SUITES: "a b" } })
     assert.equal(result.status, 1, `a run with a failed suite must red:\n${result.stdout}\n${result.stderr}`)
     assert.match(result.stdout, /receipt written this run: evals\/receipts\/a\.json — a round of this suite failed, so this receipt does not qualify — do not commit it/u)

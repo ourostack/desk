@@ -13,7 +13,8 @@
 import { spawnSync } from "node:child_process"
 import { statSync } from "node:fs"
 import * as path from "node:path"
-import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
+import { operationAnswer } from "../util/cas-commit.js"
+import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { takeInLog } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
@@ -164,6 +165,8 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
       let logs, committed
       // A log that cannot be built, such as one in conflict, waits by itself and holds up no other.
       if (target === null) {
+        // Checked before anything is staged: during a merge or rebase, a staged entry would go into somebody's own commit or stop them from undoing it.
+        if (commitBranchRefusal(top, spawnGit) !== null || operationAnswer(spawnGit, top)) return "commit_failed"
         const built = waiting.map((log) => ({ log, plan: planLog(git, log, indexed(log)) })).filter(({ plan }) => plan !== null)
         const plans = built.map(({ plan }) => plan)
         if (plans.length === 0 || !setIndexEntries(top, plans.flatMap((plan) => plan.staged ?? []), spawnGit)) return "stage_failed"

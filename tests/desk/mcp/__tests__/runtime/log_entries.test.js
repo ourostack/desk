@@ -256,6 +256,28 @@ test("a log in conflict, or one that is a link, is left alone", { skip: process.
   assert.equal(commitWaitingLogs(root), "stage_failed")
 })
 
+test("an entry logged during a merge is not staged, so the merge can be undone, and is committed afterwards", async (t) => {
+  const { root } = await desk(t)
+  const other = path.join(root, "clash.md")
+  const save = async (text) => {
+    await fs.writeFile(other, text)
+    git(root, ["add", "."])
+    git(root, ["commit", "-qm", text])
+  }
+  await save("Start")
+  git(root, ["switch", "-qc", "side"])
+  await save("Side")
+  git(root, ["switch", "-q", "main"])
+  await save("Main")
+  spawnSync("git", ["-C", root, "merge", "-q", "side"])
+  await deskWrites(root, entry("Mine."))
+  assert.equal(commitWaitingLogs(root), "commit_failed")
+  assert.equal(git(root, ["diff", "--cached", "--name-only", "--", LOG]), "")
+  git(root, ["merge", "--abort"])
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.match(git(root, ["show", `HEAD:${LOG}`]), /Mine\./u)
+})
+
 test("another writer's commit of the same log during the commit is kept, and the entries go on top of it", async (t) => {
   const { root } = await desk(t)
   await deskWrites(root, entry("Ours."))
