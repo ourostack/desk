@@ -113,17 +113,16 @@ test("#3846: desk_status drops a block whose commits reached the remote, even on
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "more.md", "more\n", "more")
   const at = new Date(Date.now() + 1000).toISOString()
-  seedStatus(cloneA, { blocked: true, reason: "conflict", paths: ["more.md"], unpushed: 1, at })
+  seedStatus(cloneA, { blocked: true, reason: "conflict", paths: ["more.md"], unpushed: 1, at, blocked_ref: "main refs/remotes/origin/main" })
   const sync = async () => (await desk_status({ deskRoot: cloneA, env })).sync
   assert.equal((await sync()).failed_at, at, "still only here")
 
   // Squashed into a newer commit nobody pushed, or left behind on another branch, the work is still only here.
   git(cloneA, ["commit", "-q", "--amend", "--no-edit", "--date", new Date(Date.now() + 60_000).toISOString()])
   assert.equal((await sync()).blocked, true, "newer than the block, but never pushed")
-  const old = { blocked: true, reason: "conflict", paths: ["more.md"], unpushed: 1, at: new Date(Date.now() - 60_000).toISOString() }
+  const old = { blocked: true, reason: "conflict", paths: ["more.md"], unpushed: 1, at: new Date(Date.now() - 60_000).toISOString(), blocked_ref: "main refs/remotes/origin/main" }
   git(cloneA, ["checkout", "-q", "-b", "side", "origin/main"])
-  git(cloneA, ["push", "-q", "-u", "origin", "side"])
-  seedStatus(cloneA, { ...old, blocked_upstream: "refs/remotes/origin/main" })
+  seedStatus(cloneA, old)
   assert.equal((await sync()).blocked, true, "another branch says nothing about this one")
   git(cloneA, ["checkout", "-q", "main"])
 
@@ -133,7 +132,6 @@ test("#3846: desk_status drops a block whose commits reached the remote, even on
   git(cloneB, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "theirs"])
   git(cloneB, ["push", "-q", "origin", "main"])
   git(cloneA, ["fetch", "-q"])
-  seedStatus(cloneA, { ...old, blocked_upstream: "refs/remotes/origin/main" })
   assert.deepEqual(await sync(), { blocked: false, ahead: 0, behind: 1, last_push_at: null })
 
   git(cloneA, ["commit", "-q", "--allow-empty", "-m", "newer", "--date", new Date(Date.now() + 60_000).toISOString()])

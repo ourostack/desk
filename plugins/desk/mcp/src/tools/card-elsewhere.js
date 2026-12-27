@@ -4,7 +4,7 @@
 import { promises as fs } from "node:fs"
 import { homedir } from "node:os"
 import * as path from "node:path"
-import { registeredFolders } from "../desk/machine-desks.js"
+import { machineRegistries, registeredFolders } from "../desk/machine-desks.js"
 import { readDesks } from "../desk/read-desks.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { deskRelativePath } from "../util/paths.js"
@@ -25,18 +25,17 @@ const NO_CARD = new Set([
 const LOOK_MS = 2000
 
 // A folder on a dead mount holds its reader until the mount answers. `readDesks` reads on the main thread, so it is told
-// which folders didn't answer. Each unanswered check holds one of Node's few file threads, so a folder has one at a time.
+// which folders didn't answer. Each unanswered check holds one of Node's few file threads, so a path has one at a time.
 const asked = new Map()
 
-async function silentFolders({ env, stat }) {
-  const folders = registeredFolders({ homeDir: env.HOME || homedir(), env })
-  const silent = new Set(folders)
+async function silentOf(paths, stat) {
+  const silent = new Set(paths)
   let timer
   const late = new Promise((resolve) => { timer = setTimeout(resolve, LOOK_MS) })
-  await Promise.race([late, Promise.all(folders.map(async (folder) => {
-    if (!asked.has(folder)) asked.set(folder, stat(folder).catch(() => {}).finally(() => asked.delete(folder)))
-    await asked.get(folder)
-    silent.delete(folder)
+  await Promise.race([late, Promise.all(paths.map(async (file) => {
+    if (!asked.has(file)) asked.set(file, stat(file).catch(() => {}).finally(() => asked.delete(file)))
+    await asked.get(file)
+    silent.delete(file)
   }))])
   clearTimeout(timer)
   return silent
@@ -90,7 +89,11 @@ export async function withCardElsewhere(error, { tool, deskRoot, person = null, 
   const { track, slug } = input
   if (!NO_CARD.has(error?.code) || typeof track !== "string" || typeof slug !== "string") return error
   try {
-    const { targets, skipped } = readDesks({ deskRoot, person, primary, env, silent: await silentFolders({ env, stat }) })
+    const homeDir = env.HOME || homedir()
+    const registries = machineRegistries({ homeDir, env })
+    if ((await silentOf(registries, stat)).size > 0) return error
+    const silent = await silentOf(registeredFolders(registries, { homeDir }), stat)
+    const { targets, skipped } = readDesks({ deskRoot, person, primary, env, homeDir, silent })
     const looks = await Promise.all(targets.map((desk) => look(desk, { track, slug, find })))
     const here = targets.find((desk) => desk.current)?.name ?? path.basename(deskRoot)
     const found = looks.find(({ desk, card }) => desk.current && card)

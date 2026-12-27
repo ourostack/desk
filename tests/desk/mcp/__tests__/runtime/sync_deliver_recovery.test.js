@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { removeTree } from "../_remove_tree.js"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, intercept, mkDiverged, write, card } from "./_sync_delivery.js"
-import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { blockedRef, deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { catchUpBehind, deliver, deliveryPaths, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
@@ -202,7 +202,7 @@ test("boot starts delivery for local commits unless the remote cannot be used, a
   assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: null, paths: [] })
   // #3846: once this clone has pushed, a block older than the only commit left here is about commits the remote has taken.
   const [before, after] = [-60_000, 60_000].map(ms => new Date(Date.now() + ms).toISOString())
-  updateSyncStatus(desk, process.env, { blocked: true, reason: "conflict", paths: ["state.json"], unpushed: 1, at: after })
+  updateSyncStatus(desk, process.env, { blocked: true, reason: "conflict", paths: ["state.json"], unpushed: 1, at: after, ...blockedRef(desk) })
   assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: "conflict", paths: ["state.json"], failed_at: after })
   updateSyncStatus(desk, process.env, { at: before })
   assert.equal((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed.reason, "conflict", "nothing was pushed")

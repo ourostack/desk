@@ -722,9 +722,15 @@ export function blockDelivered({ root, spawnGit, recorded, pending }) {
 
 const LAST_PUSH = ["log", "-g", "-1", "--grep-reflog=update by push", "--date=unix", "--format=%gd", "@{u}"]
 
-// Whether a block counted commits, on the upstream this checkout still follows.
+// The branch and upstream a block is about: a new branch from origin/main follows the same upstream as main.
+export function blockedRef(root) {
+  const refs = readUpstreamRefs(root)
+  return { blocked_ref: refs ? `${refs.branch} ${refs.tracking}` : undefined }
+}
+
+// Whether a block counted commits, on the branch and upstream this checkout is still on.
 const countedHere = (root, recorded) => recorded.unpushed > 0 && !Number.isNaN(Date.parse(recorded.at ?? "")) &&
-  (typeof recorded.blocked_upstream !== "string" || readUpstreamRefs(root)?.tracking === recorded.blocked_upstream)
+  typeof recorded.blocked_ref === "string" && blockedRef(root).blocked_ref === recorded.blocked_ref
 
 // Each line holds one time in whole seconds: an author date, or a reflog entry such as origin/main@{1700000000}.
 function allAfter({ status, stdout }, recorded) {
@@ -975,7 +981,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         changed = !isDeepStrictEqual(current, statusBefore)
         return changed ? {} : {
           blocked: true, reason: "publication_blocked", ...blockedCount(unpushed, queue),
-          error: settledPending.error, publication,
+          error: settledPending.error, publication, ...blockedRef(root),
           ...sloBreachPatch(current, publication),
           at: new Date().toISOString(),
         }
@@ -1167,7 +1173,7 @@ function recordBlocked({
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at: new Date().toISOString(),
       pending_read_retry: retryPendingRead || undefined,
-      blocked_upstream: readUpstreamRefs(root)?.tracking,
+      ...blockedRef(root),
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
     if (checkpoint && !isDeepStrictEqual(current, checkpoint.before)) return failure
@@ -1771,7 +1777,7 @@ function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
   const after = updateSyncStatus(root, env, current => {
     if (!isDeepStrictEqual(snapshot(current), snapshot(existing ?? {}))) return {}
     if (current.blocked) return queue || unknown ? counted : {}
-    return { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() }
+    return { blocked: true, reason, paths: current.paths ?? [], ...counted, ...blockedRef(root), at: new Date().toISOString() }
   })
   // The receipt can predate a new save. Check the current tips, then recount once against the new delivery record.
   if (!rechecked && after?.blocked === false && after.unpushed === 0) {

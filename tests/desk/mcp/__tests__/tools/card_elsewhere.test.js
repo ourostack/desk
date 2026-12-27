@@ -155,6 +155,8 @@ test("a desk whose folder never answers is left out, and asked only once until i
   const say = async () => (await withCardElsewhere(error, { tool: "task_update", deskRoot: here, input: { track: "t", slug: "work" }, env, stat })).message
   for (let i = 0; i < 2; i += 1) assert.match(await say(), /Desk looked on: mine, reports\. It could not look on: dead \(Its folder did not answer in time\)\.$/u)
   assert.equal(asks, 1)
+  const registryDead = (file) => file === "/dead/desks.md" ? new Promise(() => {}) : fs.stat(file)
+  assert.equal(await withCardElsewhere(error, { tool: "task_update", deskRoot: here, input: { track: "t", slug: "work" }, env: { ...env, DESK_REGISTRY: "/dead/desks.md" }, stat: registryDead }), error)
   answer()
   await new Promise(setImmediate)
   const { message } = await withCardElsewhere(error, { tool: "task_update", deskRoot: here, input: { track: "t", slug: "work" }, env })
