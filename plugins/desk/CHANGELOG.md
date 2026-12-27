@@ -1,5 +1,45 @@
 # desk plugin — changelog
 
+## 3.2.1581 — 2026-12-27
+
+When another issue holds up a fix, the drain now checks who is working on it and starts the missing work if it can. If the current machine cannot run a check, the drain looks for an allowed machine that can. If none is available, it tells the next worker on the issue what remains to be done.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1580 — 2026-12-27
+
+Desk's MCP server now vendors Ouro UI core v1.17.7, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1579 — 2026-12-27
+
+Claude Code now gets current instructions when it loads an outdated Desk skill. A running session hears which files changed on its next prompt, including a scheduled turn. Desk also points to the current files when Claude restores stale skills after a resume or compaction. Sessions that started before this update have to pick up the hooks on restart and load the skill again. [How Desk checks skills](README.md#under-claude-code).
+
+Desk's MCP server now vendors Ouro UI core v1.17.5 and Ouro UI v1.3.1401, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1578 — 2026-12-27
+
+[Issue drains](docs/issue-drains.md#review-a-wait) now offer a review on the next poll when a named part of a hold ends, even before the look-again time. Use `drains why --hold h7` to find the issues waiting on that hold. Only the alias and part need to appear on the issue.
+
+An ordinary finding, such as a sign-in file that every development machine has, could turn into an incident, with a person named as its owner who had never heard of it. Agents now check what's normal for that machine and whether anyone misused it before they raise an alarm, and real misuse still reaches a named person first. Whoever raises something owns it until the person they named knows. What was switched off for a passing reason goes back on once the reason has passed. When nobody answers which records to keep, the agent copies the ones at risk after a day and turns clean-up back on, so silence neither deletes anything nor stops the work. `task_focus` and `desk_context` point to these rules on a card that is waiting or has something switched off. The rules are in [`preflight-actions`](skills/preflight-actions/SKILL.md#before-you-call-it-an-incident).
+
+When a save has been only on this machine for more than 30 minutes, [the replies of Desk's write tools](mcp/src/runtime/sync-worker.js), `task_update` among them, and [`desk_status`](mcp/src/tools/status.js) now say so, with the age of the oldest one. Before, saves could wait for hours while each reply only said that Desk was pushing ([#3551](https://github.com/ourostack/desk/issues/3551)). The age is that of the oldest save with [a change the remote still lacks](mcp/src/runtime/overdue-saves.js), so text that was replaced before it could be published doesn't raise it. If Desk couldn't compare, it says that instead of implying that everything was published.
+
+If an index lock interrupts `task_archive` and the next commit saves only the matching archived log, the recovery steps now check the original move and send it back to `task_archive` to verify and finish. Other staged and unstaged edits stay in place.
+
+Finishing or archiving a task now keeps dated progress notes on the card even when they follow the next step without a blank line. Only the old step and its wait list come back in `replaced_next_step`.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1577 — 2026-12-27
+
+When the session boot can't start because the computer refuses to launch it, Desk now says so and gives the reason straight away. Before, the first Desk reply waited and then said the boot had not finished, and no later reply ever explained why.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1576 — 2026-12-27
 
 In a shared desk, `desk_save` saves a new file whose name search skips, such as `list.txt`, instead of refusing it. `name_note` in the reply says others will not find it by searching, and which names they would find.
