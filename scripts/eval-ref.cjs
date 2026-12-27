@@ -1,0 +1,62 @@
+"use strict";
+
+// The hosted eval workflow (.github/workflows/isolated-skill-evals.yml) checks out the "wording under test" at a ref the
+// operator names at dispatch. `actions/checkout` resolves a full 40-char commit SHA or a branch/tag name, but NOT an
+// abbreviated ("short") SHA — a `git checkout <short>` in a freshly fetched checkout fails because the object was never
+// fetched (ourostack/desk#3460, run 51983002544). This module turns a short SHA into its full SHA before the checkout, so a
+// short SHA works like the input's own description promises, and leaves a full SHA or a branch/tag name untouched.
+
+// A commit SHA is lowercase hex. A full one is exactly 40 characters; GitHub accepts an abbreviation of at least 4, but the
+// workflow only needs to expand the ones `checkout` would reject, so treat 7..39 hex as a short SHA to resolve and 40 as full.
+// Anything else (a branch, a tag, a partial of fewer than 7 that would be ambiguous anyway) is a name passed through as-is.
+function refKind(ref) {
+  if (typeof ref !== "string" || ref === "") return "empty";
+  if (/^[0-9a-f]{40}$/u.test(ref)) return "full";
+  if (/^[0-9a-f]{7,39}$/u.test(ref)) return "short";
+  return "name";
+}
+
+// resolve(short) returns the full 40-char SHA for a short SHA (it is only ever called for a "short" ref). It throws if the
+// short SHA names no commit; resolveRef surfaces that as a clear "could not resolve" error so the dispatch reds early with a
+// message instead of failing deep inside `actions/checkout`.
+function resolveRef(ref, resolve) {
+  switch (refKind(ref)) {
+    case "empty":
+      throw new Error("a ref is required: a full commit SHA, a short SHA, or a branch or tag name");
+    case "full":
+    case "name":
+      return ref;
+    default: {
+      let full;
+      try {
+        full = resolve(ref);
+      } catch (error) {
+        throw new Error(`could not resolve the short commit ${ref} to a full SHA (${error.message}); pass a full 40-character SHA or a branch name`);
+      }
+      full = typeof full === "string" ? full.trim() : "";
+      if (!/^[0-9a-f]{40}$/u.test(full)) throw new Error(`could not resolve the short commit ${ref} to a full SHA; pass a full 40-character SHA or a branch name`);
+      return full;
+    }
+  }
+}
+
+module.exports = { refKind, resolveRef };
+
+// CLI: `node scripts/eval-ref.cjs <ref>` prints the ref to check out (a short SHA expanded, anything else unchanged) and
+// nothing else, so the workflow can do `full=$(node scripts/eval-ref.cjs "$REF")`. It expands a short SHA with the GitHub
+// API through `gh`, which the hosted runner has signed in; the repository comes from $GITHUB_REPOSITORY.
+if (require.main === module) {
+  const ref = process.argv[2];
+  const resolve = (short) => {
+    const repository = process.env.GITHUB_REPOSITORY;
+    if (!repository) throw new Error("GITHUB_REPOSITORY is not set");
+    const { execFileSync } = require("node:child_process");
+    return execFileSync("gh", ["api", `repos/${repository}/commits/${short}`, "--jq", ".sha"], { encoding: "utf8" });
+  };
+  try {
+    process.stdout.write(resolveRef(ref, resolve));
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  }
+}
