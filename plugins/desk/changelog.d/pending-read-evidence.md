@@ -1,1 +1,0 @@
-[Desk sync](mcp/src/runtime/deliver.js) now rechecks the list and counts together if they disagree while another writer saves. If Git still returns inconsistent or incomplete results, Desk keeps the pending count unknown and reports which check failed ([#3684](https://github.com/ourostack/desk/issues/3684)).
