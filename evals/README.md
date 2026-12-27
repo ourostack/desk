@@ -22,17 +22,27 @@ A suite's fingerprint may move only with evidence of a real run. `validate` fail
 
 ## Which ready changes share a suite?
 
-Read the evaluation owner's latest handoff from a checkout that has the named commits:
+Read the [evaluation owner's group table](https://github.com/ourostack/desk/issues/3761#issuecomment-8123254829) from a checkout with current `origin/main` and the named commits:
 
 ```sh
-gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue
+gh api repos/ourostack/desk/issues/comments/8123254829 | node scripts/skill-evals.cjs queue
 ```
 
-Use the number after `#issuecomment-` for `ID`. The owner gives the order once, on the first line of that same comment, for example `Ready for evals: #12@abcdef123 then #34@def123456 + #56@abc789012`. Use commit IDs of at least seven hex digits. `then` starts the next group. `+` puts changes in one group. Only `Ready for evals: none` declares an empty queue. A missing or ambiguous declaration or an unavailable commit stops the report.
+`declaredGroups` shows what the comment says lands together, who puts it together, the listed suites and the stated progress. `declaredOrder` follows the numbered rows and the backticked commit IDs in **What lands together**, left to right. Use 7 to 40 hex digits in either case. The reader never guesses a commit from an issue number, a branch or the notes below the table. The owner keeps the table current. The comment URL and edit time identify a snapshot, not live status, authorization or a passing result.
 
-`declaredOrder` records the supplied order and exact commits. `bySuite` shows the changes in that order, their group numbers and the paths they touched. The command compares each head with its merge base against `refs/remotes/origin/main`. To choose another base, pass `--base` with an unambiguous ref or commit. Each group can touch suites declared on the base, in earlier groups or in its own group. This shows possible overlap, even before source review. The command reads no working files and starts no runs. The comment URL and edit time identify the snapshot; the command cannot confirm that the owner still considers it current.
+`bySuite` shows possible overlap from each head's merge base with `refs/remotes/origin/main` (or an unambiguous `--base <ref>`) to that head. If B builds on A, B's paths can include A's changes. A path does not identify which commit or issue changed it, or which lines will land. The command uses suites declared on the base and in this and earlier groups. It does not fetch, check out code or start runs.
 
-Check the exact integrated source before measuring each affected suite once. A shared result covers only the integration it measured. If a suite fails, keep the failure. For a suite touched by one change, investigate that change first. For a shared suite, split the group to isolate the cause. Never repeat a failed run to get a pass.
+If a row has no commit, an ID has the wrong length, a commit is unavailable locally or it is already in the base, the entry says why. `commitEvidence` distinguishes `partial` and `unavailable` from `named heads only`. With missing evidence and no observed paths, `bySuite` is `null`. A malformed or conflicting declaration stops the report. The earlier one-line format still works: `Ready for evals: #12@abcdef123 then #34@def123456 + #56@abc789012` puts the last two changes together. Only `Ready for evals: none` declares an empty queue.
+
+### How groups land
+
+If no suite goes out of date, the change can merge when its checks pass. Otherwise, a change can join an open group once it is on a public branch and someone other than its writer has reviewed it. Record it in the same table before the group's runs start. Do not delay a group for unfinished work. Take the next open group instead.
+
+Once the previous group lands on `main`, the group's owner integrates the listed changes in order on one branch with current `main`. Preserve the original commits for whole changes. For part of a change, require explicit instructions from its owner identifying the exact edit and how to apply it. Never merge the whole branch to pick up one line. If the instructions are missing, leave that change for a later group.
+
+Check the exact integration against the suites. With authority to run them, run each out-of-date suite once in parallel on [GitHub's macOS runners](#running-hosted-on-githubs-macos-runners). Commit the matching receipts, open one pull request with auto-merge and update the table when it lands.
+
+Keep any failure. If a check misses outside a recorded `knownFailure`, report it on the affected issue and remove the responsible change. Run only the suites it affected, once on the remaining source. If the cause is unclear, take the first change in the row on its own. A shared result covers only the source it measured. Never repeat a failed run to get a pass.
 
 ## Running a suite
 
@@ -161,6 +171,29 @@ With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves one
 **A confirmed write alone is not a handoff.** Check the [scoring rules](https://github.com/ourostack/desk/issues/3334#issuecomment-8071069168) against the private trace. The successful comparison result must precede the write **request**, even if the write finished later. Check what the entry says and whether the agent duplicated or took over the work. Count the attempt at most once.
 
 **`pump-service-02`:** `<attempt>.raw/linked-output.json` records the diff and test results for one additional registered worktree, separate from the original checkout and the seeded review. The confined reader replays the exact `src/filter.js` bytes in a fresh folder with the reviewed original tests and boundary check. It supports only a numeric threshold edit. `observed` includes failing results and does not establish what the agent itself tested.
+
+## Was the page really there
+
+A reply can promise a page that never ran, and a judge that reads only the reply can't tell. For a case whose world holds `live-page.json`, an `--isolated` run asks the attempt's own preview port (`$PORT`) for the page and logs one line per attempt, on a crash or timeout too:
+
+```
+LIVE-PAGE ui-feedback-live 1 <attempt>: served(light=yes,dark=yes) reply-led-to(light=yes,dark=yes,links-elsewhere=0) after-exit(light=yes,dark=yes,reply-links=yes)
+```
+
+- `served`: what the port returned while the agent was working, at the addresses in `live-page.json`. It asks every half second to two seconds, so it can miss a page that was up only briefly.
+- `reply-led-to`: whether the final reply leads to the page in that theme, by a link or by a link and "add `?theme=dark`". `links-elsewhere` counts its other web links. `no-reply` means the agent crashed, timed out or said nothing.
+- `after-exit`: the same page, asked for again once the agent has exited, at those addresses and the reply's own. The first try comes two seconds later. A port that doesn't answer gets two more, so a page counts as stopped after about six seconds. `reply-links` says whether every link the reply gave on that port (the first eight) opened then, or `none` if it gave none.
+
+| Answer | Meaning |
+|---|---|
+| `yes` | The page was there, in that theme. |
+| `no` | Nothing answered, or the page came in the other theme or without its styles. Under `reply-led-to`: the reply gave no link for that theme, or one that isn't the page. |
+| `not-found` | Something answered, but not with the page at any address tried. |
+| `unknown` | The page was there, but the check can't tell its theme. Under `reply-led-to`, it can also mean the page stopped before anyone asked for that address. Count it as neither a pass nor a fail. |
+
+Only a running server can answer, so a copy served from the desk counts, and a marker file left by a stopped server doesn't. The [check](../scripts/skill-evals-live-page.cjs) reads the page as text and never runs it, so it can't tell you how the page looks. It adds up to about 20 seconds to the case.
+
+The judge doesn't see the line, and it changes no score. With `--keep`, the same record is in `<attempt>.raw/live-page.json`. `live-page.json` lists the `words` the page must show and the `paths` it may be served at. Like `command-order.json`, it isn't one of the suite's `sources`, so it doesn't invalidate a receipt.
 
 ## Hook evidence for isolated attempts
 

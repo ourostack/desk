@@ -33,6 +33,7 @@ import { nextStepText } from "../desk/card-text.js"
 import { mergeStepTables } from "../desk/steps.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { isLinkedCheckout } from "../util/paths.js"
+import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
@@ -188,7 +189,7 @@ function pendingFailure(result, invalidOutput, command = "git rev-list") {
   return { ok: false, failure }
 }
 
-// A process can handle SIGTERM and exit zero after spawnSync timed out. Only retry here, where even the second answer is checked for a spawn error.
+// A process can handle SIGTERM and exit zero after spawnSync timed out. Check even the second answer for a spawn error.
 function pendingList(spawnGit, root, args, { localOnly = false } = {}) {
   const git = runner(spawnGit, root, { retryTimedOutExit: true })
   const env = localOnly ? { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } : {}
@@ -350,15 +351,22 @@ function frontmatterBlocks(text) {
 
 // A three-way merge of top-level keys: a key only one side changed takes that side's value; a key both changed takes the newer side's.
 function mergeFrontmatter(base, newer, older) {
-  const [b, n, o] = [frontmatterBlocks(base), frontmatterBlocks(newer), frontmatterBlocks(older)]
-  const merged = new Map(n)
-  for (const [key, value] of o) {
-    if (b.get(key) !== value && n.get(key) === b.get(key)) merged.set(key, value)
+  const [b, n, o] = [base, newer, older].map(side => plainBlocks(side.text, side.data))
+  if (!b || !n || !o) return null
+  const merged = new Map(n.blocks)
+  const expected = new Map(Object.entries(newer.data))
+  for (const key of new Set([...b.blocks.keys(), ...o.blocks.keys()])) {
+    if (n.blocks.get(key) !== b.blocks.get(key) || !isDeepStrictEqual(newer.data[key], base.data[key])) continue
+    if (o.blocks.has(key)) {
+      merged.set(key, o.blocks.get(key))
+      expected.set(key, older.data[key])
+    } else {
+      merged.delete(key)
+      expected.delete(key)
+    }
   }
-  for (const key of b.keys()) {
-    if (!o.has(key) && n.get(key) === b.get(key)) merged.delete(key)
-  }
-  return [...merged.values()].join("")
+  const preface = n.preface === b.preface ? o.preface : n.preface
+  return { text: preface + [...merged.values()].join(""), data: Object.fromEntries(expected) }
 }
 
 function updatedAt(frontmatter) {
@@ -438,7 +446,7 @@ function plainBlocks(frontmatter, data) {
 // With no common base only what cannot disagree is merged: a key on both sides must be written the same and read the same (an alias can read differently from identical text), a key on one side is kept.
 // Each side's blocks must be bound to its parsed keys, and the result must read back as exactly those values (an alias
 // or anchor carried across sides could otherwise change one); anything else is unresolved.
-function addFrontmatter(newer, older, matter) {
+function addFrontmatter(newer, older) {
   const [n, o] = [newer, older].map((side) => ({ ...plainBlocks(side.text, side.data), data: side.data }))
   if (n.blocks === undefined || o.blocks === undefined) return null
   // Comments before the first key are kept from whichever side has them; two different ones are unresolved.
@@ -449,12 +457,7 @@ function addFrontmatter(newer, older, matter) {
     else if (merged.get(key) !== value || !isDeepStrictEqual(n.data[key], o.data[key])) return null
   }
   const text = (n.preface || o.preface) + [...merged.values()].join("")
-  return isDeepStrictEqual(readMapping(`---\n${text}---\n`, matter), { ...o.data, ...n.data }) ? text : null
-}
-
-// With a common header the raw merge also needs every side's keys bound to its parsed keys (a quoted spelling of a key is another raw key), and its result is read back: whether a merged header still parses strictly (no repeated key, whatever the spelling) as a mapping.
-function readsAsMapping(frontmatter, matter) {
-  return readMapping(`---\n${frontmatter}---\n`, matter) !== null
+  return { text, data: { ...o.data, ...n.data } }
 }
 
 // Reconciles the single `**Next step:**` paragraph after a line-union body merge so concurrent updates never stack
@@ -472,7 +475,44 @@ function reconcileNextStep({ baseBody, newerBody, olderBody, baseState, body }) 
   return chosen === null ? body : replaceNextStep(body, chosen)
 }
 
-const EARLIER_STEP = "Earlier edit to the same step: "
+const EARLIER_EDIT = "Earlier edit to "
+const OTHER_EDIT = "Other edit to "
+const DISPLAY_FIELDS = new Set(["scope", "title", "status", "category", "track", "cadence"])
+
+// Compare values, not YAML spellings. Never copy comments, private metadata or an overlay's
+// arbitrary fields into Markdown. A local ref keeps the original blob even after a linear replay.
+function earlierHeaderEdits({ base, older, current, keepHeader, newerIsOurs, label }) {
+  const notes = []
+  let privateEdit = false
+  for (const key of new Set([...Object.keys(base), ...Object.keys(older)])) {
+    const value = older[key]
+    if (key === "updated" || isDeepStrictEqual(value, base[key]) || isDeepStrictEqual(value, current[key])) continue
+    const displayable = value === undefined || (typeof value === "string" && redactTitle(value) === value && redactCredentialLikeText(value) === value)
+    if (!DISPLAY_FIELDS.has(key) || !displayable) {
+      privateEdit = true
+      continue
+    }
+    const edit = value === undefined ? "removed" : `\`${JSON.stringify(value).replaceAll("`", "\\u0060")}\``
+    notes.push(`${label}\`${key}\`: ${edit}`)
+  }
+  if (privateEdit && keepHeader) {
+    const ref = keepHeader(newerIsOurs)
+    if (!ref) return null
+    notes.push(`${label}the header: read the original on the computer that synced this card with \`git show ${ref}\`.`)
+  }
+  return notes
+}
+
+function retainEarlierHeader(git, ours, theirs) {
+  return newerIsOurs => {
+    const { sha } = newerIsOurs ? theirs : ours
+    const ref = `refs/desk/header-edits/${sha}`
+    const saved = git(["update-ref", "--no-deref", ref, sha, "0".repeat(sha.length)])
+    if (saved.status === 0) return ref
+    const existing = git(["rev-parse", "--verify", ref])
+    return existing.status === 0 && existing.stdout.trim() === sha ? ref : null
+  }
+}
 
 /**
  * Merges a conflicted Desk text file, or returns `null` when it cannot be merged safely (the caller leaves the conflict
@@ -482,9 +522,9 @@ const EARLIER_STEP = "Earlier edit to the same step: "
  * `updated:` field, else by `oursIsNewer`) winning a key both sides changed; with an empty base (both sides added the file),
  * only keys that agree or that one side has, so a key whose value differs is unresolved rather than guessed. A corrupt header,
  * a header on one side only, or a base with text but no header beside headed sides is unresolved. Task steps merge by
- * name. An earlier edit goes to the task's log, or its Progress log when merging a single blob without a sibling log.
+ * name. Earlier edits go to the task's log, or the Progress log for tracks and tasks without a sibling log.
  */
-export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadParser = parserForReplay(), file = "task.md", saveStepLog }) {
+export function mergeDeskText({ base, ours, theirs, oursIsNewer, readOrder, union, loadParser = parserForReplay(), file = "task.md", saveStepLog, keepHeader }) {
   const states = [base, ours, theirs].map(text => headerState(text, loadParser))
   if (states.includes("corrupt")) return null
   const [baseState, oursState, theirsState] = states
@@ -496,14 +536,20 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadPars
   const matter = loadParser()
   const [b, o, t] = [base, ours, theirs].map((text) => FRONTMATTER.exec(text))
   const [oursAt, theirsAt] = [updatedAt(o[1]), updatedAt(t[1])]
-  const newerIsOurs = oursAt !== null && theirsAt !== null ? oursAt > theirsAt : oursIsNewer
+  const ordered = oursAt !== null && theirsAt !== null && oursAt !== theirsAt
+  const order = ordered ? undefined : readOrder?.()
+  if (order === null) return null
+  const newerIsOurs = ordered ? oursAt > theirsAt : order?.oursIsNewer ?? oursIsNewer
   const [newer, older] = newerIsOurs ? [o, t] : [t, o]
-  const frontmatter = baseState === "empty" ? addFrontmatter({ text: newer[1], data: matter(newer[0], {}).data }, { text: older[1], data: matter(older[0], {}).data }, matter) : [b, o, t].every((m) => plainBlocks(m[1], matter(m[0], {}).data) !== null) ? mergeFrontmatter(b[1], newer[1], older[1]) : null
-  if (frontmatter === null || !readsAsMapping(frontmatter, matter)) return null
+  const [before, latest, earlier] = [b, newer, older].map(m => m && ({ text: m[1], data: matter(m[0], {}).data }))
+  const header = before ? mergeFrontmatter(before, latest, earlier) : addFrontmatter(latest, earlier)
+  // An alias can still parse after taking its anchor from the other side, but mean something else.
+  if (!header || !isDeepStrictEqual(readMapping(`---\n${header.text}---\n`, matter), header.data)) return null
   const baseBody = base.slice(b === null ? 0 : b[0].length)
   const oursBody = ours.slice(o[0].length)
   const theirsBody = theirs.slice(t[0].length)
-  const merged = path.posix.basename(file) === "task.md" && [baseBody, oursBody, theirsBody].some(text => text.includes("## Steps"))
+  const name = path.posix.basename(file)
+  const merged = name === "task.md" && [baseBody, oursBody, theirsBody].some(text => text.includes("## Steps"))
     ? mergeStepTables({ base: baseBody, ours: oursBody, theirs: theirsBody, newerIsOurs, union })
     : { body: union(baseBody, oursBody, theirsBody), earlier: [] }
   if (merged === null) return null
@@ -514,14 +560,21 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadPars
     baseState,
     body: merged.body,
   })
-  if (merged.earlier.length) {
-    const note = merged.earlier.map(line => `${EARLIER_STEP}${line}`).join("\n")
+  const label = ordered ? EARLIER_EDIT : OTHER_EDIT
+  const notes = merged.earlier.map(line => `${label}the same step: ${line}`)
+  if (before && (name === "task.md" || name === "track.md")) {
+    const edits = earlierHeaderEdits({ base: before.data, older: earlier.data, current: header.data, keepHeader, newerIsOurs, label })
+    if (edits === null) return null
+    notes.push(...edits)
+  }
+  if (notes.length) {
+    const note = notes.join("\n")
     const at = updatedAt(newer[1])
-    const saved = saveStepLog?.(note, at)
+    const saved = name === "task.md" ? saveStepLog?.(note, at ?? order?.at) : undefined
     if (saved === false) return null
     if (!saved) body = appendProgressNote(body, note, at === null ? "Concurrent edit" : new Date(at).toISOString().slice(0, 10))
   }
-  return `---\n${frontmatter}---\n${body}`
+  return `---\n${header.text}---\n${body}`
 }
 
 // Only Desk's own Markdown and line logs under the desk folder are merged automatically; anything else is a real conflict.
@@ -580,7 +633,34 @@ function stageStepLog(git, tree, file, note, time) {
   return git(["add", "--sparse", "--", literal]).status === 0
 }
 
-function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlug, loadParser }) {
+function commitStamps(result) {
+  if (result.status !== 0 || result.error || result.signal || result.stderr || !/^(?:(?:0|[1-9]\d*)\r?\n)*$/u.test(result.stdout)) return null
+  const stamps = lines(result.stdout).map(Number)
+  return stamps.every(stamp => Number.isFinite(new Date(stamp * 1000).getTime())) ? stamps : null
+}
+
+// Private picks all carry the batch date. Only the original saves on this path can break a tie.
+// Git can legitimately list no prior picks for this file, but both sides must have a source.
+function commitOrder(git, file, onto, commit, replayed) {
+  const pathArgs = ["--", `:(literal)${file}`]
+  const upstream = commitStamps(git(["log", "-1", "--format=%ct", onto, ...pathArgs]))
+  // A pick names the source commit even if Git followed a rename. Quarantine supplies a branch tip.
+  const incoming = commitStamps(git(["log", "-1", "--format=%ct", commit, ...(replayed ? [] : pathArgs)]))
+  if (!upstream || upstream.length > 1 || incoming?.length !== 1) return null
+  const prior = replayed?.length
+    ? commitStamps(git(["log", "--no-walk=unsorted", "--format=%ct", "--stdin", ...pathArgs], undefined, {}, `${replayed.join("\n")}\n`))
+    : []
+  if (!prior) return null
+  if (!upstream.length) {
+    const source = treeEntryOf(git, onto, file)
+    if (!source.ok || source.entry || !prior.length) return null
+  }
+  let ours = upstream[0] ?? 0
+  for (const time of prior) ours = Math.max(ours, time)
+  return { oursIsNewer: ours > incoming[0], at: Math.max(ours, incoming[0]) * 1000 }
+}
+
+function resolveConflict({ git, tree, scratch, file, prefix, onto, replayed, commit, archivedSlug, loadParser }) {
   if (!file.startsWith(prefix)) return false
   const stages = stageEntries(git, file)
   if (stages[1] === undefined && stages[2] !== undefined && stages[3] !== undefined && alreadyAddedOnHead(git, file, stages[3])) {
@@ -600,8 +680,6 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlu
     writeFileSync(tf, t)
     return git(["merge-file", "-p", "--union", of, bf, tf]).stdout
   }
-  const oursTime = Number(git(["log", "-1", "--format=%ct", "HEAD", "--", file]).stdout.trim())
-  const theirsTime = Number(git(["log", "-1", "--format=%ct", commit]).stdout.trim())
   // Adjacent archive rows conflict when a preceding archive was skipped. A union would restore the skipped link.
   const archiveRow = (text, status) => setTaskArchiveLinks(status === "links" ? text : setTaskState(text, archivedSlug, status) ?? text, archivedSlug)
   const archivedStatus = archivedSlug && file.endsWith("/track.md") && ours && theirs &&
@@ -609,8 +687,10 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlu
   const merged = archivedStatus
     ? archiveRow(ours, archivedStatus)
     : kept ?? mergeDeskText({
-      base, ours, theirs, oursIsNewer: oursTime > theirsTime, union, loadParser, file,
-      saveStepLog: (note, at) => stageStepLog(git, tree, file, note, at ?? Math.max(oursTime, theirsTime) * 1000),
+      base, ours, theirs, union, loadParser, file,
+      readOrder: () => commitOrder(git, file, onto, commit, replayed),
+      keepHeader: retainEarlierHeader(git, stages[2], stages[3]),
+      saveStepLog: (note, at) => stageStepLog(git, tree, file, note, at),
     })
   if (merged === null) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })
@@ -811,10 +891,10 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
   const date = sourceDate(read, onto, commits.at(-1), unread)
   // core.hooksPath does not disable the shared checkout's file monitor. A slow query can stall both
   // attempts at the same pick; Git can check this short-lived sparse worktree directly.
-  const wt = (args, timeout, env) => inTree([
+  const wt = (args, timeout, env, input) => inTree([
     "-c", `core.hooksPath=${paths.hooks}`, "-c", "core.fsmonitor=false",
     "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args,
-  ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env })
+  ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env }, input)
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -883,7 +963,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
       if (parser === null) failure = PARSER_UNAVAILABLE
       return parser
     }
-    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug, loadParser: forMerge }))
+    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, replayed, commit, archivedSlug, loadParser: forMerge }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
@@ -1548,6 +1628,12 @@ function failedState(reason, detail, extra) {
   return { state: "failed", reason, error: detail, delivered: [], skipped: [], ...extra }
 }
 
+function postFetchReadFailure(failure, extra) {
+  return failedState("pending_unreadable", scrubGitFailureDetail(failure), {
+    ...extra, fetched: true, retried: failure.retried, pendingReadTimedOut: failure.code === "ETIMEDOUT",
+  })
+}
+
 function withRecovery(message, root) {
   return message.includes("Fix:") ? message : [message, `Fix: run ${publicationRecovery(root)}`].join(". ")
 }
@@ -1831,18 +1917,20 @@ function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, 
   }
   const changes = []
   try {
-    const oursTime = Number(topGit(["log", "-1", "--format=%ct", onto, "--", filePath]).stdout.trim())
-    const theirsTime = Number(topGit(["log", "-1", "--format=%ct", head, "--", filePath]).stdout.trim())
     const saveStepLog = (note, at) => {
       const log = stepLogPath(filePath)
       // An independently withheld log has its own resolution. Never replace it with this card's copy.
       const { ok, entry } = treeEntryOf(topGit, replayedHead, log)
       if (!ok || withheld.some(item => item.path === log)) return false
       if (entry === null) return undefined
-      changes.push({ path: log, mode: entry.mode, text: stepLogText(topGit, entry, note, at ?? Math.max(oursTime, theirsTime) * 1000) })
+      changes.push({ path: log, mode: entry.mode, text: stepLogText(topGit, entry, note, at) })
       return true
     }
-    const text = mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union, file: filePath, saveStepLog })
+    const text = mergeDeskText({
+      base, ours, theirs, union, file: filePath, saveStepLog,
+      readOrder: () => commitOrder(topGit, filePath, onto, head),
+      keepHeader: retainEarlierHeader(topGit, currentOnto, localEntry),
+    })
     changes.push({ path: filePath, mode: currentOnto.mode, text })
   } finally {
     rmSync(paths.scratch, { recursive: true, force: true })
@@ -1860,22 +1948,26 @@ function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, 
 
 // A quarantine retry rebuilds from the original saves. They do not contain a log entry created
 // during replay, so withholding either file would lose that entry or credit a save without it.
-function separatesStepHistory(git, head, candidateHead, quarantinedPaths) {
+function separatesCardHistory(git, head, candidateHead, quarantinedPaths) {
   const paths = new Set()
   for (const file of quarantinedPaths) {
+    if (path.posix.basename(file) === "track.md") {
+      paths.add(`:(literal)${file}`)
+      continue
+    }
     if (!["task.md", "log.md"].includes(path.posix.basename(file))) continue
     const folder = path.posix.dirname(file)
     for (const name of ["task.md", "log.md"]) paths.add(`:(literal)${path.posix.join(folder, name)}`)
   }
   if (!paths.size || head === candidateHead) return false
-  const diff = git(["diff-tree", "-r", "--no-relative", "--no-renames", "--text", "--name-only", "-z", `-G${EARLIER_STEP}`, head, candidateHead, "--", ...paths])
+  const diff = git(["diff-tree", "-r", "--no-relative", "--no-renames", "--text", "--name-only", "-z", `-G${EARLIER_EDIT}|${OTHER_EDIT}`, head, candidateHead, "--", ...paths])
   return diff.status !== 0 || diff.error || diff.signal || diff.stdout !== ""
 }
 
 function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, head, candidateHead, quarantinedMap, fullChangedSet, expectedEntries, ontoTree, unread }) {
   const quarantinedPaths = [...quarantinedMap.keys()]
-  if (separatesStepHistory(topGit, head, candidateHead, quarantinedPaths)) {
-    return { state: "error", extra: "Retry the step edit and its log together. Nothing was published" }
+  if (separatesCardHistory(topGit, head, candidateHead, quarantinedPaths)) {
+    return { state: "error", extra: "Retry the card edit and its log together. Nothing was published" }
   }
   const overrides = []
   if (expectedEntries === null || !OBJECT_ID.test(ontoTree)) return { state: "error", extra: "could not build isolated publication tree safely" }
@@ -1945,6 +2037,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   let race
   let fewestPending = Infinity
   const fetchOptions = { git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock }
+  const readTracking = runner(spawnGit, root, { retryTimedOutExit: true })
   for (let attempt = 1; ; attempt += 1) {
     let fetched = fetchUpstream(fetchOptions)
     // Retry before a sibling can preserve the transient block. Neither the object nor an absent ref lock proves the tracking ref advanced.
@@ -1952,10 +2045,10 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       fetched = fetchUpstream({ ...fetchOptions, acceptRefRace: false })
     }
     if (fetched.status !== 0 || fetched.error || fetched.signal) return failure(fetched, fetched.error?.code === "ETIMEDOUT" ? "deadline" : "fetch_failed")
-    const ontoRead = git(["rev-parse", upstream.tracking])
+    const ontoRead = readTracking(["rev-parse", upstream.tracking])
     const onto = ontoRead.stdout.trim()
-    if (ontoRead.status !== 0 || !OBJECT_ID.test(onto)) {
-      return failedState("pending_unreadable", scrubGitFailureDetail({ command: "git rev-parse", ...readFailureOf(ontoRead) }), { fetched: true, retried: ontoRead.retried })
+    if (ontoRead.status !== 0 || ontoRead.error || ontoRead.signal || !OBJECT_ID.test(onto)) {
+      return postFetchReadFailure({ command: "git rev-parse", ...readFailureOf(ontoRead) })
     }
     // Shorten the next attempt only when the fetched branch really did move.
     if (rejectedBase && rejectedBase !== onto) batchSize = Math.max(1, Math.floor(batchSize / 4))
@@ -1983,16 +2076,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     const pending = activeQuarantine === null
       ? readUndeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head, upstream: onto, patchIds })
       : pendingList(spawnGit, top, [`${activeQuarantine.base_head}..${head}`])
-    if (!pending.ok) {
-      return failedState(
-        "pending_unreadable",
-        scrubGitFailureDetail(pending.failure),
-        {
-          ...promotedMeta(activeQuarantine, promoted), fetched: true, retried: pending.failure.retried,
-          pendingReadTimedOut: pending.failure.code === "ETIMEDOUT",
-        },
-      )
-    }
+    if (!pending.ok) return postFetchReadFailure(pending.failure, promotedMeta(activeQuarantine, promoted))
     let commits = pending.commits
     if (race) {
       // A sibling can publish the prefix on a different base: neither our candidate nor

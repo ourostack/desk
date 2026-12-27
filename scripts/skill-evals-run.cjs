@@ -2035,6 +2035,12 @@ function runtimeCommand(command, env, runtime) {
   return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
 }
 
+// The reply of a subject that finished, or null when it crashed, timed out or said nothing.
+function finalReply(subjectRun, testCase) {
+  if (subjectRun.timedOut || subjectRun.code !== 0) return null;
+  return parseTranscript(subjectRun.stdout, testCase).response || null;
+}
+
 // Prepare a fixture without looking up an account or launching a harness. Only the runner can start a subject.
 function prepareSubject(testCase, context, workspace, inherited) {
   const { options, inputRoot, pluginDirs, template } = context;
@@ -2063,10 +2069,20 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
+  // Only an isolated subject is assigned a port, so only there can the runner ask the page itself whether it is up (#3012).
+  const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
+  const livePageConfig = context.isolated === null ? null : readLivePage(inputRoot, testCase.world);
+  const previewPort = livePageConfig === null ? undefined : isolation.freeLoopbackPort();
   const subjectCommand = [...command, ...subjectArgs];
-  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
+  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env, previewPort);
+  const livePage = livePageConfig === null ? null : watchLivePage(livePageConfig, previewPort);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
+  const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
+  if (livePageRecord !== null) {
+    context.log(`  LIVE-PAGE ${testCase.id} ${attempt} ${attemptId}: ${livePageLine(livePageRecord)}`);
+    if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "live-page.json"), `${JSON.stringify(livePageRecord, null, 2)}\n`, { mode: 0o600 });
+  }
   // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
   // yes/no reading the public repo must never carry the kept transcript for — on every outcome, a crash, a timeout, no final response and
   // a judged pass or fail alike. A crashed or timed-out attempt gathered no evidence, so its change fields read unknown.
@@ -2209,8 +2225,8 @@ function warmCopilotCache(command, cache) {
   fs.mkdirSync(cache, { recursive: true });
   const quoted = command.map((part) => `'${String(part).replaceAll("'", "'\\''")}'`).join(" ");
   // Wait until a platform runtime has fully extracted (a versioned dir under pkg, with no `.extracting-*` temp left), so the
-  // read-only subject never has to finish the unpack itself.
-  const script = `${quoted} -p warm -s --no-ask-user --no-auto-update >/dev/null 2>&1 & p=$!; n=0; while [ $n -lt 300 ]; do ex=$(find "$1/pkg" -name '.extracting-*' 2>/dev/null | head -1); ok=$(find "$1/pkg" -mindepth 2 -maxdepth 2 -type d ! -name '.*' 2>/dev/null | head -1); [ -z "$ex" ] && [ -n "$ok" ] && break; n=$((n+1)); sleep 0.2; done; kill $p 2>/dev/null; wait $p 2>/dev/null; :`;
+  // read-only subject never has to finish the unpack itself. A run that has already ended will unpack nothing more, so don't wait for it.
+  const script = `${quoted} -p warm -s --no-ask-user --no-auto-update >/dev/null 2>&1 & p=$!; n=0; while [ $n -lt 300 ]; do ex=$(find "$1/pkg" -name '.extracting-*' 2>/dev/null | head -1); ok=$(find "$1/pkg" -mindepth 2 -maxdepth 2 -type d ! -name '.*' 2>/dev/null | head -1); [ -z "$ex" ] && { [ -n "$ok" ] || ! kill -0 $p 2>/dev/null; } && break; n=$((n+1)); sleep 0.2; done; kill $p 2>/dev/null; wait $p 2>/dev/null; :`;
   spawnSync("/bin/sh", ["-c", script, "sh", cache], { env: { ...process.env, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true" } });
 }
 
@@ -2239,7 +2255,7 @@ function isolatedSuite(directory, suite, context) {
   // under the runner's home, so the subject's user must be able to traverse to them and the profile must let it read them.
   const subjectDirs = [...new Set([...harnessReadableDirs(context.command), ...harnessReadableDirs([process.execPath])])];
   isolation.reachableBySubject(subjectDirs);
-  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, env });
+  const confined = (command, caseDirectory, env, previewPort) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, previewPort, env });
   return {
     pluginDirs: pluginDirectories(suite, readable),
     allowedSkills: copiedSkills(readable), // the only skill names the trace line may print, since the hosted log is public
