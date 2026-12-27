@@ -653,6 +653,32 @@ test("a published sibling entry never attributes the next writer's conflict to t
   assert.equal((await owner("desk_ready")).desk_log_conflicts, undefined)
 })
 
+test("a nested sibling on a divergent branch retires the first writer even when HEAD stays put", async (t) => {
+  const { mine, other: writer, main, theirs } = await fixture()
+  const full = `inside/${LOG}`
+  await fs.cp(path.join(writer, "track"), path.join(writer, "inside/track"), { recursive: true })
+  await theirs(full, text => text)
+  git(mine, "merge", "--ff-only", "origin/main")
+  git(mine, "commit", "--allow-empty", "-qm", "Only on my branch")
+  const head = git(mine, "rev-parse", "HEAD")
+  const root = await fs.realpath(path.join(mine, "inside"))
+  const { owner, other, sessionEnv: env } = await siblingSessions(t, root)
+  // A linked checkout doesn't start a detached worker. Run its commit step explicitly.
+  const queue = (session, log) => session("task_update", { desk: "sibling", track: "track", slug: "outcome", log })
+  assert.equal((await queue(owner, "First nested entry")).commit, "queued")
+  assert.equal(commitPendingLogs({ root, env }), "committed")
+  assert.match(main(full), /First nested entry/u)
+  assert.equal(git(mine, "rev-parse", "HEAD"), head)
+  await theirs(full, text => text.replace("Seed entry", "Remote ruling"))
+  const file = path.join(root, LOG)
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Seed entry", "Local ruling"))
+  assert.equal((await queue(other, "Second nested entry")).commit, "queued")
+  assert.equal(commitPendingLogs({ root, env }), "commit_failed")
+  assert.equal(git(mine, "rev-parse", "HEAD"), head)
+  assert.match((await other("desk_ready")).desk_log_conflicts[0].reason, /sibling/u)
+  assert.equal((await owner("desk_ready")).desk_log_conflicts, undefined)
+})
+
 test("the next Desk reply explains a waiting log conflict without publishing it or reporting other logs as failed", async () => {
   const { root, main, read, env } = await waitingConflict()
   const next = "track/second/log.md"

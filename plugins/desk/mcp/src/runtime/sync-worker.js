@@ -55,7 +55,7 @@ import { awaitReads, NO_NETWORK, overdueSave, recordWaitingSaves, runReads } fro
 import { overdueWords } from "./overdue-words.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
-import { readUpstreamRefs } from "./fast-refs.js"
+import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
@@ -226,7 +226,12 @@ function readLogObjects(root, mode, input, signal) {
 
 /** A successful publication can advance the log's remembered version without moving this checkout's HEAD. */
 export async function logVersion(root, file, signal) {
-  const read = await readLogObjects(root, "--batch-check", `HEAD:./${file}\n${madeFromRef(file)}:./${file}\n`, signal)
+  const args = ["rev-parse", "--show-prefix"]
+  const prefix = fastGitAnswer(root, args) ?? await gitReads.read({ root, args, env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS }, { signal })
+  if (prefix.status !== 0) return null
+  // The publisher keys the ref from the repository top, even when Git reads the log from a nested desk.
+  const gitPath = path.posix.join(prefix.stdout.trim(), file)
+  const read = await readLogObjects(root, "--batch-check", `HEAD:./${file}\n${madeFromRef(gitPath)}:./${file}\n`, signal)
   return read.status === 0 ? read.stdout : null
 }
 
