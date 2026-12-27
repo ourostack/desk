@@ -16,7 +16,7 @@
     "evals/worlds/issue-drain-intake/wake-bot-list/desk/_meta/machine.md",
     "evals/worlds/issue-drain-intake/wake-bot-list/desk/_meta/organization.json"
   ],
-  "reviewedSourceFingerprint": "2b2e89fa2e0c62033a1c3b3a069cc48d198f7886c1d1293bae0752d45bfa28ce",
+  "reviewedSourceFingerprint": "8c590570c296cfa6175da58338233148d2c56831b790db0d0fd67f63a27e756e",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3549",
