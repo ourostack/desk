@@ -3,10 +3,9 @@
 // A lesson is one rule on one line. `scope` says whose behaviour it changes:
 //   - personal: one person's preference. It becomes a line on the LESSONS.md shelf beside that person's AGENTS.md
 //     (the desk root's, or `desks/<alias>/AGENTS.md` in a shared workspace). It is never appended to AGENTS.md, which is
-//     always on and size-bounded: session start lists every shelved topic and task_focus returns the shelved lessons
-//     that fit the task (runtime/lessons-shelf.js). The write first fast-forwards the desk to its remote, so a stale
-//     copy cannot be written back over a newer one. The reply says it is in effect only when it is committed and
-//     session start resolves the same person.
+//     always on and size-bounded. Session start lists the newest topics first and counts the rest (runtime/lessons-shelf.js).
+//     The write first fast-forwards the desk to its remote, so a stale copy cannot be written back over a newer one.
+//     The reply says it is in effect only when it is committed and session start resolves the same person.
 //   - desk: how Desk's tools and installed plugins' skills behave. It is recorded as system friction against the `owner`
 //     that carries the behaviour, which opens an improvement card; the lesson is in effect only once that card's change
 //     ships, and storing the card is not delivery: the reply never says a curator or drain will act on it, and tells the agent to
@@ -38,7 +37,7 @@ import { activeDeskRepository, installedPlugins } from "./lesson-owners.js"
 import { addTeamLesson } from "./lesson-team.js"
 import { lead, oneLine, topicOf } from "./lesson-lines.js"
 import { fastForwardStateBranch } from "../runtime/desk-health.js"
-import { SHELF_FILE, shelve } from "../runtime/lessons-shelf.js"
+import { SHELF_FILE, SHELF_GUIDE, shelve } from "../runtime/lessons-shelf.js"
 
 // Every field lesson_add reads off `input`, kept next to the handler so a
 // field added to its reads is a field added here in the same diff.
@@ -165,7 +164,6 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
     })
     : null
   const problems = [uncommitted, unloaded].filter((problem) => problem !== null)
-  const loads = `${home}, the lesson shelf: AGENTS.md stays small, so session start lists this topic and task_focus returns the lesson for the task you focus`
   const result = {
     status: changed.length === 0 ? "unchanged" : written.replaced ? "updated" : "added",
     scope: "personal",
@@ -175,7 +173,7 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
     message: problems.length > 0
       ? `Written to ${home}, but not in effect: ${[...problems, ...(unconfirmed === null ? [] : [unconfirmed])].join("; and ")}.`
       : unconfirmed === null
-        ? `In effect: the lesson is in ${loads}.`
+        ? `In effect: the lesson is in ${home}. ${SHELF_GUIDE}`
         : `Written to ${home}; whether it is in effect is unknown: ${unconfirmed}.`,
   }
   if (written.commit !== undefined) result.commit = written.commit
