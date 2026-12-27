@@ -1088,7 +1088,7 @@ test("macOS shows the note first when one command writes and runs a standalone P
     [claudeCall, `cat <<'PY' >private.py\np.chromium.launch(env={"HOME": scratch})\nPY`, `python3 private.py`],
   ]) {
     const command = `${write}\n${run}`
-    assertNoteFirst(call(command), options, /normal HOME.*temporary profile/u, command)
+    assertNoteFirst(call(command), options, /Leave HOME as it is.*temporary profile/u, command)
     for (const text of [write, `${write}\nnode other.js`, `${write}\ncd other\n${run}`]) {
       const note = noteOf(decide(call(text), options), text)
       assert.match(note, /temporary HOME only to the app/u)
@@ -1101,7 +1101,7 @@ test("macOS shows the note first when one command writes and runs a standalone P
     assert.deepEqual(decide(call(command), { ...options, platform: "linux" }), {})
   }
   const inherited = `cat >capture.cjs <<JS\nchromium.launch()\nJS\nHOME=./scratch node capture.cjs`
-  assertNoteFirst(copilotCall(inherited), options, /normal HOME/u, inherited)
+  assertNoteFirst(copilotCall(inherited), options, /Leave HOME as it is/u, inherited)
 })
 
 test("macOS recognizes standalone scripts after interpreter flags without mistaking a flag operand for the script", async () => {
@@ -1110,8 +1110,8 @@ test("macOS recognizes standalone scripts after interpreter flags without mistak
     [`cat >capture.py <<'PY'\np.chromium.launch(env={"HOME": scratch})\nPY`, "python3 -u capture.py", "python3 -m capture.py"],
     [`cat >capture.mjs <<'JS'\nchromium.launch({env: {...process.env, HOME: scratch}})\nJS`, "node --no-warnings capture.mjs", "node --check capture.mjs"],
   ]) {
-    assertNoteFirst(copilotCall(`${write}\n${run}`), options, /normal HOME/u, run)
-    assert.match(noteOf(decide(copilotCall(`${write}\n${other}`), options)), /normal HOME/u)
+    assertNoteFirst(copilotCall(`${write}\n${run}`), options, /Leave HOME as it is/u, run)
+    assert.match(noteOf(decide(copilotCall(`${write}\n${other}`), options)), /Leave HOME as it is/u)
   }
 })
 
