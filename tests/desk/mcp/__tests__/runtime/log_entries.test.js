@@ -55,7 +55,7 @@ const log = (root, text, extra = {}) => task_update({ deskRoot: root, input: { t
 const worker = (root) => runPushWorker({ root, clock: { sleep: () => Promise.resolve() }, quietMs: 0 })
 const entry = (text, stamp = "2026-01-02 03:04") => `\n## ${stamp}\n\n${text}\n`
 async function deskWrites(root, text, rel = LOG) {
-  assert.equal(recordLogEntry(root, rel, [text]), true)
+  assert.ok(recordLogEntry(root, rel, [text]))
   await append(root, text, rel)
 }
 // A Git whose named command gives `answer` instead of running.
@@ -152,7 +152,7 @@ test("a record whose entry is already in HEAD goes only once its own text has ha
   await deskWrites(root, entry("Same."))
   assert.equal(commitWaitingLogs(root), "committed")
   // The same text again in the same minute: recorded, and not yet appended when a worker looks.
-  assert.equal(recordLogEntry(root, LOG, [entry("Same.")]), true)
+  assert.ok(recordLogEntry(root, LOG, [entry("Same.")]))
   assert.equal(commitWaitingLogs(root), "empty")
   assert.equal(records(root).length, 1)
   await append(root, entry("Same."))
@@ -256,6 +256,28 @@ test("a log in conflict, or one that is a link, is left alone", { skip: process.
   assert.equal(commitWaitingLogs(root), "stage_failed")
 })
 
+test("an entry logged during a merge is not staged, so the merge can be undone, and is committed afterwards", async (t) => {
+  const { root } = await desk(t)
+  const other = path.join(root, "clash.md")
+  const save = async (text) => {
+    await fs.writeFile(other, text)
+    git(root, ["add", "."])
+    git(root, ["commit", "-qm", text])
+  }
+  await save("Start")
+  git(root, ["switch", "-qc", "side"])
+  await save("Side")
+  git(root, ["switch", "-q", "main"])
+  await save("Main")
+  spawnSync("git", ["-C", root, "merge", "-q", "side"])
+  await deskWrites(root, entry("Mine."))
+  assert.equal(commitWaitingLogs(root), "commit_failed")
+  assert.equal(git(root, ["diff", "--cached", "--name-only", "--", LOG]), "")
+  git(root, ["merge", "--abort"])
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.match(git(root, ["show", `HEAD:${LOG}`]), /Mine\./u)
+})
+
 test("another writer's commit of the same log during the commit is kept, and the entries go on top of it", async (t) => {
   const { root } = await desk(t)
   await deskWrites(root, entry("Ours."))
@@ -279,18 +301,16 @@ test("another writer's commit of the same log during the commit is kept, and the
   assert.equal(git(root, ["diff", "--cached"]), "")
 })
 
-test("a checkout on another branch publishes only Desk's entries, and waits while somebody has the log staged", async (t) => {
+test("a checkout on another branch publishes only Desk's entries, and what somebody staged stays as they left it", async (t) => {
   const { root, origin } = await desk(t)
   git(root, ["remote", "set-head", "origin", "main"])
   git(root, ["switch", "-qc", "side"])
   await append(root, "Staged by somebody.\n")
   git(root, ["add", "--", LOG])
   await deskWrites(root, entry("Ours."))
-  assert.equal(commitWaitingLogs(root), "stage_failed")
-  assert.equal(git(origin, ["show", `main:${LOG}`]), "Earlier.\n")
-  git(root, ["reset", "-q", "--", LOG])
   assert.equal(commitWaitingLogs(root), "committed")
   assert.equal(git(origin, ["show", `main:${LOG}`]), `Earlier.\n${entry("Ours.")}`)
+  assert.equal(git(root, ["show", `:${LOG}`]), "Earlier.\nStaged by somebody.\n")
   assert.equal(await read(root), `Earlier.\nStaged by somebody.\n${entry("Ours.")}`)
 })
 
@@ -298,7 +318,7 @@ test("a first commit, a desk below the checkout's top and a folder outside Git",
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "desk-log-entries-bare-"))
   t.after(() => removeTree(base))
   await fs.mkdir(path.join(base, "sub/work"), { recursive: true })
-  assert.deepEqual([waitingLogs(base), commitWaitingLogs(base), recordLogEntry(base, "log.md", ["x"]), holdsOtherText(base, "log.md", spawnSync)], [[], "empty", false, false])
+  assert.deepEqual([waitingLogs(base), commitWaitingLogs(base), recordLogEntry(base, "log.md", ["x"]), holdsOtherText(base, "log.md", spawnSync)], [[], "empty", null, false])
   assert.equal(adoptOlderEntries(base, spawnSync), false)
   await settleLogs(base, { sleep: () => assert.fail("nothing waits") })
   git(base, ["init", "-q", "-b", "main"])
@@ -397,6 +417,19 @@ test("the first pull of a session commits what an older server and this release 
   assert.match(git(root, ["show", `HEAD:${LOG}`]), /Left by this release\.\n\n## .+\n\nLeft by an older one\.\n$/u)
 })
 
+test("entries a pull could not commit are looked at again by the next pull", async (t) => {
+  const { root } = await desk(t)
+  const sync = () => syncWorkspace({ root, env: process.env, scheduleDelivery() {} })
+  await log(root, "Ours.")
+  const lock = path.join(root, ".git/index.lock")
+  await fs.writeFile(lock, "")
+  await sync()
+  assert.deepEqual([logsMayBePending({ root, env: process.env }), git(root, ["show", `HEAD:${LOG}`])], [true, "Earlier.\n"])
+  await fs.rm(lock)
+  await sync()
+  assert.deepEqual([logsMayBePending({ root, env: process.env }), count(git(root, ["show", `HEAD:${LOG}`]), "\nOurs.\n")], [false, 1])
+})
+
 test("the worker waits for the entries to go quiet, from the desk's own folder", async (t) => {
   const { root } = await desk(t)
   await deskWrites(root, entry("Ours."))
@@ -421,6 +454,28 @@ test("a log under a folder with accents keeps its history", async (t) => {
   await worker(root)
   assert.equal(git(origin, ["show", `main:${rel}`]), `Earlier.\n${entry("Ours.")}${entry("Older.")}`)
   assert.equal(git(root, ["status", "--porcelain"]), "")
+})
+
+test("a log under a folder with tabs in its name keeps its history, on the default branch and on another one", { skip: process.platform === "win32" && "Windows allows no tab in a name" }, async (t) => {
+  const { root, origin } = await desk(t)
+  const rel = "track/a\tb\tc/log.md"
+  await fs.mkdir(path.join(root, path.dirname(rel)))
+  await fs.writeFile(path.join(root, path.dirname(rel), "task.md"), CARD)
+  await fs.writeFile(path.join(root, rel), "Earlier.\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Tabs"])
+  git(root, ["push", "-q", "origin", "HEAD:main"])
+  await deskWrites(root, entry("Ours."), rel)
+  await append(root, DRAFT, rel)
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(git(root, ["show", `HEAD:${rel}`]), `Earlier.\n${entry("Ours.")}`)
+  git(root, ["push", "-q", "origin", "HEAD:main"])
+  git(root, ["remote", "set-head", "origin", "main"])
+  git(root, ["switch", "-qc", "other"])
+  await deskWrites(root, entry("Later."), rel)
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(git(origin, ["show", `main:${rel}`]), `Earlier.\n${entry("Ours.")}${entry("Later.")}`)
+  assert.equal(await read(root, rel), `Earlier.\n${entry("Ours.")}${DRAFT}${entry("Later.")}`)
 })
 
 test("a log an ignore rule covers stays local, and its replies do not call its entries somebody else's", async (t) => {

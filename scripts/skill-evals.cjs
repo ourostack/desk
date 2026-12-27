@@ -108,15 +108,18 @@ function readJson(file) {
 }
 
 const queueUsage = `gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue [--base <ref>]
-The comment starts with "Ready for evals: #12@<commit> then #34@<commit> + #56@<commit>" or "Ready for evals: none".
-Use at least 7 hex digits per commit. + groups changes. Order comes only from the comment.
+Read the owner's Group table. Only backticked commit IDs in "What lands together" supply Git evidence.
+Also accepts a first line "Ready for evals: #12@<commit> then #34@<commit> + #56@<commit>" or "Ready for evals: none".
+Use 7 to 40 hex digits per table reference. Paths span the merge base to each head, including earlier changes.
+The comment declares order, not authorization or results.
 Reads local Git objects against refs/remotes/origin/main by default. No checkout, model run or receipt.`;
 
-function queueGit(args, input) {
+function queueGit(args, input, allowMissing = false) {
   const result = require("node:child_process").spawnSync("git", ["-c", "core.warnAmbiguousRefs=true", ...args], {
     input, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
   });
+  if (allowMissing && result.status !== 0) return null;
   if (result.status !== 0) fail(`Queue unavailable: git ${args.join(" ")} failed. Check that the base, commits and their history are available locally.`);
   // rev-parse can warn about an ambiguous ref and still exit successfully with one of the possible commits.
   if (args[0] === "rev-parse" && result.stderr.length) fail(`Queue unavailable: ambiguous or unverified revision ${args.at(-1)}. Use a full ref name or commit id.`);
@@ -150,6 +153,46 @@ function queueSuites(commit) {
   return suites;
 }
 
+function queueDeclaration(body) {
+  const { markdownTables } = require("../plugins/desk/mcp/src/desk/crew-roster.js");
+  const tables = markdownTables(body);
+  const lines = body.trim().split(/\r?\n/u);
+  const prefix = "Ready for evals:";
+  if (tables.length) {
+    const [{ header, rows }] = tables;
+    if (tables.length !== 1 || header.join("|") !== "group|what lands together|who puts it together|suites|state" ||
+        !rows.length || lines.some(line => line.trim().startsWith(prefix))) {
+      fail(`Queue unavailable: supply one Group table or one "${prefix}" line. Fix: ${queueUsage}`);
+    }
+    let previous = 0;
+    const declaredGroups = rows.map(row => {
+      const [number, changes, owner, suites, state] = row;
+      const group = Number(number);
+      if (row.length !== 5 || !row.every(hasText) || !Number.isSafeInteger(group) || String(group) !== number || group <= previous) {
+        fail("Queue unavailable: check the five cells and increasing group numbers in the handoff.");
+      }
+      previous = group;
+      return { group, changes, owner, suites, state };
+    });
+    // A reference may cover several issues or only part of a change. Never assign the hash to a nearby issue.
+    const groups = declaredGroups.map(({ changes }) => {
+      const refs = [...changes.matchAll(/`([^`]+)`/gu)].map(match => match[1]).filter(ref => /^[a-f0-9]+$/iu.test(ref));
+      return refs.length ? refs.map(change => ({ change, short: change.toLowerCase() })) : [{ change: null, short: null }];
+    });
+    return { declaredGroups, groups };
+  }
+  if (!lines[0].startsWith(prefix) || lines.slice(1).some(line => line.trim().startsWith(prefix))) {
+    fail(`Queue unavailable: need a Group table or one "${prefix}" line at the start of the handoff. Fix: ${queueUsage}`);
+  }
+  const order = lines[0].slice(prefix.length).trim();
+  const groups = order === "none" ? [] : order.split(" then ").map(group => group.split(" + ").map(item => {
+    const match = /^(#[1-9]\d*)@([a-f0-9]{7,40})$/u.exec(item);
+    if (!match) fail(`Queue unavailable: expected #number@commit. Fix: ${queueUsage}`);
+    return { change: match[1], short: match[2] };
+  }));
+  return { groups };
+}
+
 function queueReport(input, baseRef) {
   let comment;
   try {
@@ -163,29 +206,27 @@ function queueReport(input, baseRef) {
   }
   utcTimestamp(comment.updated_at, "Queue unavailable: comment updated_at");
   const source = { html_url: comment.html_url, updated_at: comment.updated_at };
-  const lines = comment.body.trim().split(/\r?\n/u);
-  const prefix = "Ready for evals:";
-  if (!lines[0].startsWith(prefix) || lines.slice(1).some(line => line.trim().startsWith(prefix))) {
-    fail(`Queue unavailable: need one "${prefix}" line at the start of the handoff. Fix: ${queueUsage}`);
-  }
-
-  const resolve = ref => queueGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).toString().trim();
+  const { declaredGroups, groups } = queueDeclaration(comment.body);
+  const resolve = (ref, allowMissing) => queueGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], undefined, allowMissing)?.toString().trim();
   const base = baseRef === undefined ? queueGit(["show-ref", "--verify", "--hash", "refs/remotes/origin/main"]).toString().trim() : resolve(baseRef);
-  const order = lines[0].slice(prefix.length).trim();
   const changes = new Set();
   const heads = new Set();
-  const declaredOrder = order === "none" ? [] : order.split(" then ").map(group => group.split(" + ").map(item => {
-    const match = /^(#[1-9]\d*)@([a-f0-9]{7,40})$/u.exec(item);
-    if (!match) fail(`Queue unavailable: expected #number@commit. Fix: ${queueUsage}`);
-    const [, change, short] = match;
-    const head = resolve(short);
-    if (!head.startsWith(short)) fail(`Queue unavailable: ${short} does not identify that commit. Use the full commit id.`);
-    if (changes.has(change) || heads.has(head)) fail(`Queue unavailable: duplicate change or commit for ${change}. Check the handoff.`);
+  const declaredOrder = groups.map(group => group.map(({ change, short }) => {
+    if (!short) return { change, head: null, mergeBase: null, unavailable: "No commit named in this group." };
+    if (!/^[a-f0-9]{7,40}$/u.test(short)) return { change, head: null, mergeBase: null, unavailable: "Use 7 to 40 hex digits for a commit ID." };
+    if (changes.has(change)) fail(`Queue unavailable: duplicate change ${change}. Check the handoff.`);
     changes.add(change);
+    const head = resolve(short, Boolean(declaredGroups));
+    if (!head) return { change, head: null, mergeBase: null, unavailable: "Cannot resolve this commit locally." };
+    if (!head.startsWith(short)) fail(`Queue unavailable: ${short} does not identify that commit. Use the full commit id.`);
+    if (heads.has(head)) fail(`Queue unavailable: duplicate commit for ${change}. Check the handoff.`);
     heads.add(head);
     const mergeBase = queueGit(["merge-base", "--all", base, head]).toString().trim();
     if (!commitId(mergeBase)) fail(`Queue unavailable: ${change} has multiple merge bases. Check the integration before comparing paths.`);
-    if (mergeBase === head) fail(`Queue unavailable: ${change} is already in the base. Check the handoff.`);
+    if (mergeBase === head) {
+      if (declaredGroups) return { change, head, mergeBase, unavailable: "Commit already in the base." };
+      fail(`Queue unavailable: ${change} is already in the base. Check the handoff.`);
+    }
     return { change, head, mergeBase };
   }));
 
@@ -196,7 +237,8 @@ function queueReport(input, baseRef) {
   }
   const bySuite = Object.create(null);
   const owners = [suitesAt(base)];
-  for (const [index, group] of declaredOrder.entries()) {
+  for (const [index, entries] of declaredOrder.entries()) {
+    const group = entries.filter(entry => !entry.unavailable);
     // Earlier groups may introduce suites that measure this group. Don't project later declarations backwards.
     owners.push(...group.map(({ head }) => suitesAt(head)));
     const ids = owners.flatMap(suites => [...suites.keys()]);
@@ -209,11 +251,18 @@ function queueReport(input, baseRef) {
         const next = after.get(id);
         const touched = paths.filter(file => owners.some(suites => suites.get(id)?.sources.has(file)));
         if (old?.contract !== next?.contract) touched.push((next ?? old).file);
-        if (touched.length) (bySuite[id] ??= []).push({ group: index + 1, change, paths: touched });
+        if (touched.length) (bySuite[id] ??= []).push({ group: declaredGroups?.[index].group ?? index + 1, change, paths: touched });
       }
     }
   }
-  return { source, base, declaredOrder, bySuite, scope: "The comment declares readiness and order. Changed paths show possible overlap. Measure the exact integration once. Never retry a failure for a pass." };
+  const entries = declaredOrder.flat();
+  const missing = entries.filter(entry => entry.unavailable).length;
+  const commitEvidence = !missing ? "named heads only" : missing === entries.length ? "unavailable" : "partial";
+  return {
+    source, base, declaredGroups, declaredOrder, commitEvidence,
+    bySuite: missing && !Object.keys(bySuite).length ? null : bySuite,
+    scope: "The comment declares intent, not authorization or results. Paths run from the merge base to each head and can include earlier changes. They do not identify which commit, issue or selected line caused the overlap. Measure the exact integration once. Never retry a failure for a pass.",
+  };
 }
 
 const revisionKinds = { request: "relevant_revision_request", controls: "trusted_evaluation_controls", status: "relevant_revision_status" };
@@ -510,7 +559,7 @@ function loadSuites(repoRoot) {
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
-const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin", "command-order.json"];
+const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin", "command-order.json", "live-page.json"];
 const peerBranch = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/u;
 const originUrl = /^(?:https?:\/\/|git@|ssh:\/\/)\S+$/u;
 const branchName = /^[a-z0-9][a-z0-9-]*$/u;
@@ -562,12 +611,77 @@ function validateWorld(suite, testCase, repoRoot, label) {
   }
   // command-order.json is runner config, not scenario content: it only labels the subject's shell calls for the hosted log, seedWorld
   // never copies it into the workspace, so the subject never meets it. It stays out of sources on purpose, so it changes no fingerprint
-  // and needs no receipt, and so is excepted from the rule that every world file is a listed, reviewed source.
-  const files = worldFiles(directory).filter((file) => file !== "command-order.json");
+  // and needs no receipt, and so is excepted from the rule that every world file is a listed, reviewed source. live-page.json is the same:
+  // it tells the runner which page to ask the preview port for (skill-evals-live-page.cjs).
+  const files = worldFiles(directory).filter((file) => file !== "command-order.json" && file !== "live-page.json");
   if (!suite.sources.some((source) => source.startsWith(`${world}/`))) fail(`${label}: world ${world} is not covered by the suite's sources`);
   const sourced = new Set(suite.sources);
   const unlisted = files.map((file) => `${world}/${file}`).find((file) => !sourced.has(file));
   if (unlisted !== undefined) fail(`${label}: world file ${unlisted} is not in sources; list every world file, as for a fixture`);
+}
+
+// Include the inputs the runner copies, even when the suite lists only part of the fixture.
+function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
+  const root = fs.realpathSync(repoRoot);
+  const files = [];
+  function collect(relative, fixture) {
+    const directory = path.resolve(root, relative);
+    if (escapes(root, directory) || escapes(root, fs.realpathSync(directory))) fail(`case input outside repository: ${relative}`);
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (fixture && entry.name === "node_modules") continue;
+      const name = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) collect(name, fixture);
+      else {
+        if (!entry.isFile()) fail(`case input must be a regular file: ${name}`);
+        const file = path.join(directory, entry.name);
+        const hash = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+        files.push([name, hash, fs.statSync(file).mode & 0o111]);
+      }
+    }
+  }
+  if (testCase.world !== undefined) collect(testCase.world, false);
+  const fixture = suite.sources.find((source) => /^evals\/fixtures\/[^/]+\//u.test(source));
+  if (fixture) collect(fixture.split("/").slice(0, 3).join("/"), true);
+  return controlsFingerprint({ suite: suite.id, testCase, files: files.sort() });
+}
+
+// As with a receipt, validate the declaration offline. The links are for review, not independent proof of the runs.
+function validateFailureCounts(counts, fingerprint, label) {
+  if (!exactly(counts, ["caseFingerprint", "subjectModel", "judgeModel", "reasoningEffort", "isolated", "main", "change"]) ||
+      !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
+    fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);
+  }
+  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture`);
+  validateReasoningEffort(counts.reasoningEffort, `${label}: counts.reasoningEffort`);
+  const runs = new Set();
+  for (const side of ["main", "change"]) {
+    const arm = counts[side];
+    if (side === "change" && arm === null) continue;
+    const where = `${label}: counts.${side}`;
+    if (!exactly(arm, ["commit", "runs"]) || !commitId(arm.commit) || !Array.isArray(arm.runs) || arm.runs.length === 0) {
+      fail(`${where} needs a full commit SHA and linked runs`);
+    }
+    if (side === "change" && arm.commit === counts.main.commit) fail(`${label}: main and change must measure different commits`);
+    let judged = 0;
+    let misses = 0;
+    for (const run of arm.runs) {
+      if (!exactly(run, ["url", "passed", "failed", "unjudged"]) || typeof run.url !== "string" ||
+          !/^https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/[1-9]\d*$/u.test(run.url)) {
+        fail(`${where} needs an ourostack/desk Actions run URL and passed, failed and unjudged counts per run`);
+      }
+      const id = run.url.split("/").at(-1);
+      if (runs.has(id)) fail(`${where}: duplicate run ${id}`);
+      runs.add(id);
+      if (![run.passed, run.failed, run.unjudged].every((value) => Number.isSafeInteger(value) && value >= 0) ||
+          !Number.isSafeInteger(judged + run.passed + run.failed)) {
+        fail(`${where}: use nonnegative safe integer counts`);
+      }
+      judged += run.passed + run.failed;
+      misses += run.failed;
+    }
+    if (judged < 12) fail(`${where} needs at least 12 judged rounds; report unfinished rounds separately as unjudged`);
+    if (side === "main" && misses === 0) fail(`${where} must show at least one miss`);
+  }
 }
 
 function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStaleSources = false, pluginsRoot = null } = {}) {
@@ -625,7 +739,8 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
   if (suite.knownFailure !== undefined) {
     const seen = new Set();
     for (const known of knownFailures(suite)) {
-      if (!isObject(known) || !exactly(known, ["issue", "case", "observed"]) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
+      const keys = ["issue", "case", "observed"];
+      if ((!exactly(known, keys) && !exactly(known, [...keys, "counts"])) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
         fail(`${label}: knownFailure needs an issue URL, a case id and an observed date`);
       }
       if (!caseIds.has(known.case)) fail(`${label}: knownFailure names unknown case: ${known.case}`);
@@ -638,9 +753,15 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
   }
 
   const fingerprint = sourceFingerprint(suite.sources, repoRoot, fallbackRoot, pluginsRoot);
-  if (!allowStaleSources && fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt.`);
+  if (!allowStaleSources && fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt. ${joinTheOrder}`);
   for (const testCase of suite.cases) {
     if (testCase.world !== undefined) validateWorld(suite, testCase, repoRoot, label);
+  }
+  for (const known of knownFailures(suite)) {
+    if (!Object.hasOwn(known, "counts")) continue;
+    const testCase = suite.cases.find(({ id }) => id === known.case);
+    const where = `${label}: knownFailure ${known.case}`;
+    validateFailureCounts(known.counts, caseFingerprint(suite, testCase, repoRoot), where);
   }
   return {
     requirements: requirements.size,
@@ -693,14 +814,17 @@ function verifyReceipt(resultFile, repoRoot = process.cwd()) {
   }
   const entry = corpus.entries.find(({ suite }) => suite.id === receipt.suiteId);
   if (!entry) fail(`result receipt names unknown suite: ${receipt.suiteId}`);
-  return checkReceipt(receipt, entry);
+  const summary = checkReceipt(receipt, entry);
+  if (summary.judge === undefined) return summary;
+  return { ...summary, subjectModel: receipt.run.subjectModel, judgeModel: receipt.run.judgeModel };
 }
 
 function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   if (receipt.sourceFingerprint !== entry.fingerprint) fail("result receipt sourceFingerprint does not match current sources");
   if (receipt.contractFingerprint !== contractFingerprint(entry.suite)) fail("result receipt contractFingerprint does not match the current contract");
   // A knownFailure excuses failed checks in the case it names and nothing else.
-  const knownCases = new Set(knownFailures(entry.suite).map((known) => known.case));
+  const known = knownFailures(entry.suite);
+  const knownCases = new Set(known.map((item) => item.case));
   let excused = 0;
   if (!isObject(receipt.run)) fail("result receipt needs a run object");
   for (const field of ["actor", "model", "runtimeRevision"]) {
@@ -747,7 +871,11 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   for (const caseId of expectedCases.keys()) {
     if (!resultCases.has(caseId)) fail(`missing result case: ${caseId}`);
   }
-  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) {
+    const legacy = known.filter((item) => !item.counts);
+    if (legacy.length === known.length) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+    if (legacy.length > 0) fail(`suite ${entry.suite.id} passed. Review only the knownFailure entries without counts: ${legacy.map((item) => item.case).join(", ")}.`);
+  }
   return { suiteId: entry.suite.id, excused, cases: expectedCases.size, checks: entry.suite.cases.reduce((total, testCase) => total + testCase.checks.length, 0), judge: receipt.run.judge };
 }
 
@@ -761,8 +889,11 @@ function receiptPath(root, suiteId) {
   return path.join(root, receiptsDirectory, `${suiteId}.json`);
 }
 
+// Said where a change that needs a run first goes red. Workers read this, not the README, and asked the evaluation owner to place them (#3761).
+const joinTheOrder = "Before you run it alone, see whether other finished changes need the same suite: \"How groups land\" in evals/README.md links the table. Once your branch is public and somebody else has read it, add it there yourself. Nobody has to confirm your place.";
+
 function evidenceError(label, contract, reason) {
-  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, and if a case fails for an unrelated reason, name it in "knownFailure" with an issue URL and run again. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}).`;
+  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, and if a case fails for an unrelated reason, name it in "knownFailure" with an issue URL and run again. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}). ${joinTheOrder}`;
 }
 
 // A suite whose contract fingerprint is not the grandfathered one needs a current receipt in which every check passes,
@@ -869,7 +1000,8 @@ async function main(args) {
   }
   if (command === "verify" && first && !extra) {
     const result = verifyReceipt(first, second);
-    console.log(`Verified ${result.suiteId}: ${result.cases} case(s), ${result.checks} check(s); receipt is complete/current and evidence was not judged.${result.judge === "self-judged" ? " The run was SELF-JUDGED: its subject and judge were the same model." : ""}`);
+    const roles = result.judge === undefined ? "" : ` Recorded subject ${result.subjectModel}, judge ${result.judgeModel}.`.replace(/\s+/gu, " ");
+    console.log(`Verified ${result.suiteId}: ${result.cases} case(s), ${result.checks} check(s); receipt is complete/current and evidence was not judged.${roles}${result.judge === "self-judged" ? " The run was SELF-JUDGED: its subject and judge were the same model." : ""}`);
     return;
   }
   fail(usage());
@@ -895,4 +1027,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
+module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };

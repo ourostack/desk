@@ -2,7 +2,7 @@
 // These tests run the real hook through real `git commit` calls in throwaway repositories.
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
@@ -25,6 +25,7 @@ import {
 import { installSessionTrailerHooks } from "../../../../../plugins/desk/mcp/src/runtime/session-trailer.js"
 import { commitPaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { removeWithRetry } from "../../../../../plugins/desk/mcp/src/util/remove-retry.js"
+import { writeHookAtomic } from "../../../../../plugins/desk/mcp/src/util/write-hook.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const CARD = "---\ntitle: x\nstatus: processing\n---\n\nbody\n"
@@ -132,6 +133,60 @@ test("an older Desk hook is rewritten in place", () => {
     assert.equal(existsSync(path.join(root, ".git", "hooks", CHAINED_NAME)), false)
   } finally {
     removeWithRetry(root, { recursive: true, force: true })
+  }
+})
+
+test("a hook already running when another session reinstalls it finishes its own text (#3708)", { skip: process.platform === "win32" }, async () => {
+  const root = makeDesk()
+  try {
+    const hooks = path.join(root, ".git", "hooks")
+    mkdirSync(hooks, { recursive: true })
+    const started = path.join(root, "started")
+    // An older Desk pre-commit hook and pre-push hook that pause partway; the shell has read only up to the pause.
+    // bash (macOS sh) reads a script one command at a time; dash (Linux sh) buffers small scripts whole and would hide the bug.
+    const old = (name) => `#!/bin/sh\n${HOOK_MARKER} v0\n: > "${started}.${name}"\nsleep 1\necho "${name} finished"\nexit 0\n`
+    for (const name of ["pre-commit", "pre-push"]) {
+      writeFileSync(path.join(hooks, name), old(name))
+      chmodSync(path.join(hooks, name), 0o755)
+    }
+    const run = (name) =>
+      new Promise((resolve) => {
+        const child = spawn("bash", [path.join(hooks, name)], { cwd: root, stdio: ["ignore", "pipe", "pipe"], timeout: 10000 })
+        let out = ""
+        let err = ""
+        child.stdout.on("data", (chunk) => (out += chunk))
+        child.stderr.on("data", (chunk) => (err += chunk))
+        child.on("close", (status) => resolve({ status, out, err }))
+      })
+    const runs = [run("pre-commit"), run("pre-push")]
+    const deadline = Date.now() + 5000
+    while (!(existsSync(`${started}.pre-commit`) && existsSync(`${started}.pre-push`)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(installCardGuard(root).state, "updated")
+    for (const [name, result] of [["pre-commit", await runs[0]], ["pre-push", await runs[1]]]) {
+      assert.deepEqual(result, { status: 0, out: `${name} finished\n`, err: "" }, `${name} read its own text to the end`)
+    }
+    assert.equal(readFileSync(path.join(hooks, "pre-commit"), "utf8"), hookScript())
+    assert.equal(readFileSync(path.join(hooks, "pre-push"), "utf8"), prePushHookScript())
+    assert.deepEqual(readdirSync(hooks).filter((name) => name.endsWith(".tmp")), [], "no temporary copies are left behind")
+  } finally {
+    removeWithRetry(root, { recursive: true, force: true })
+  }
+})
+
+test("a hook whose rename is refused is still written in place, executable, with no temporary copy left", () => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "hook-write-")))
+  try {
+    const file = path.join(dir, "pre-commit")
+    writeFileSync(file, "#!/bin/sh\nexit 1\n")
+    const refuse = () => {
+      throw Object.assign(new Error("refused"), { code: "EXDEV" })
+    }
+    writeHookAtomic(file, "#!/bin/sh\nexit 0\n", { rename: refuse })
+    assert.equal(readFileSync(file, "utf8"), "#!/bin/sh\nexit 0\n")
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o111, 0o111)
+    assert.deepEqual(readdirSync(dir), ["pre-commit"])
+  } finally {
+    removeWithRetry(dir, { recursive: true, force: true })
   }
 })
 
@@ -733,8 +788,8 @@ test("pre-commit shows a note for moving a task card to status: done without evi
     writeFileSync(path.join(root, "greenhouse", "_archive", "fake-archived", "task.md"), CARD_DONE_NO_EVIDENCE)
     const archived = commitAll(root, "fake archive", { [TOOL_COMMIT_ENV]: "1" })
     assert.equal(archived.status, 0)
-    assert.match(archived.stderr, /archived card by hand/)
-    assert.doesNotMatch(archived.stderr, /task_update/, "task_update can't add evidence to an archived card")
+    assert.match(archived.stderr, /Add the evidence with task_update/)
+    assert.doesNotMatch(archived.stderr, /by hand/)
 
     // A commit that also edits another card by hand names both, each once.
     mkdirSync(path.join(root, "greenhouse", "other"), { recursive: true })

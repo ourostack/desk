@@ -6,6 +6,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { bootOnce } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
+import { updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 const jq = async () => ({ code: 0, stdout: "jq-1.7\n", stderr: "" })
 const gh = async (args) => (args[0] === "--version" ? { code: 0, stdout: "gh version 2.54.0 (2024-07-31)\n", stderr: "" } : args[0] === "auth" && args[1] === "status" ? { code: 0, stdout: "github.com\n  ✓ Logged in to github.com account ari (keyring)\n  - Active account: ari\n", stderr: "" } : { code: 1, stdout: "", stderr: "x" })
@@ -24,6 +25,19 @@ async function desk(slugs) {
   return root
 }
 const boot = (root, taskQuery, extra = {}) => bootOnce({ env: { DESK: root }, cwd: root, homeDir: root, gh, jq, taskQuery, syncFn: async () => ({ state: "synced" }), factoryStatusFn: () => ({ store: null, source: "no_remote", consent: "held", stores: [], warnings: [] }), repoFn: () => ({ states: [], pending: [] }), ...extra })
+
+test("#3731: boot still names the stale checkout and its blockers when the new sync misses its budget", async () => {
+  const root = await desk([])
+  const env = { DESK: root, XDG_STATE_HOME: path.join(root, "state") }
+  const since = new Date(Date.now() - 3_601_000).toISOString()
+  updateSyncStatus(root, env, { checkout: { state: "behind", reason: "local_changes", paths: ["first.md", "second.md"], since } })
+  const result = await boot(root, null, { env, syncFn: async () => ({ timedOut: true }), staleDeskFn: () => null, releaseAlertFn: () => null, otherSessionsFn: () => null })
+  assert.equal(result.status, "degraded")
+  const text = formatBootText(result)
+  assert.match(text, /files .*checkout.*out of date/iu)
+  for (const detail of [since, "first.md", "second.md"]) assert.ok(text.includes(detail), text)
+  assert.doesNotMatch(text, /Desk synced with origin/u)
+})
 
 test("with one task named, the text shows that task's block in full and one line for the rest; --json keeps every task", async () => {
   const root = await desk(["flash-valves", "relay-check", "soil-dashboard", "water-api"])

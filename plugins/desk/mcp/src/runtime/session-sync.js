@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { adoptMarkedEntries, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -19,7 +19,7 @@ import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } fr
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode, publicationDeferred, withPublicationMode } from "./publication-mode.js"
-import { commitWaitingLogs } from "./append-lane.js"
+import { commitWaitingLogs, waitingLogs } from "./append-lane.js"
 import { axCli } from "./ax-cli.js"
 import { isHosted } from "./hosted.js"
 
@@ -134,6 +134,12 @@ function syncFailure({ cause, root, remote, reason, paths, checkout }) {
       keepWorking: `nothing of yours was touched, and the next sync catches the checkout up once those files are committed or moved; ${bug}; ${delivery}`,
       fix: null,
     },
+    index_unverified: {
+      probably: checkout.detail,
+      look: `run ${git("status")} to inspect the checkout`,
+      keepWorking: "preserve local changes and do not remove a lock another writer may own",
+      fix: checkout.fix,
+    },
     publication_unverified: crewSyncAdvice(checkout.detail, checkout.recovery?.token),
     moved: {
       probably: "the checkout or its fetched branch changed during sync",
@@ -193,11 +199,13 @@ async function syncCheckout(options) {
   if (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env })) {
     logsChecked.add(options.root)
     adoptMarkedEntries({ root: options.root, env: options.env })
-    if (["committed", "empty"].includes(commitWaitingLogs(options.root))) clearLogsPending({ root: options.root, env: options.env })
+    if (["committed", "empty"].includes(commitWaitingLogs(options.root)) && waitingLogs(options.root).length === 0) clearLogsPending({ root: options.root, env: options.env })
   }
-  const result = await runSync(options)
+  const { checkout, ...result } = await runSync(options)
   // `desk_status` reads this back, so its health word carries a failed sync the way boot's does.
-  recordPullOutcome({ root: options.root, env: options.env, result })
+  const recorded = recordPullOutcome({ root: options.root, env: options.env, result, checkout })
+  const warning = !result.nothingToSync && staleCheckoutWarning({ root: options.root, env: options.env, recorded })
+  if (warning) result.checkout_warning = warning
   return withDelivery(options, result)
 }
 
@@ -219,15 +227,17 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
   const scheduled = canDeliver && (left === null || left.length > 0 || waiting())
     ? scheduleDelivery({ root, env, debounceMs: 0 }) : "skipped"
   if (left === null || left.length === 0) return result
-  const reason = recorded?.blocked === true ? recorded.reason ?? null : offline ? result.cause : null
-  const paths = recorded?.blocked === true && Array.isArray(recorded.paths) ? recorded.paths : []
-  const blocking = recorded?.blocked === true ? blockingEntriesFor(recorded) : []
-  const partial = recorded?.blocked === true && recorded.partial_delivery === true
+  const blocked = recorded?.blocked === true && !blockDelivered({ root, spawnGit, recorded, pending: left })
+  const reason = blocked ? recorded.reason ?? null : offline ? result.cause : null
+  const paths = blocked && Array.isArray(recorded.paths) ? [...new Set(recorded.paths)] : []
+  const blocking = blocked ? blockingEntriesFor(recorded) : []
+  const partial = blocked && recorded.partial_delivery === true
   return {
     ...result,
     unpushed: {
       count: left.length, delivering: !["skipped", "blocked", "deferred"].includes(scheduled), reason, paths,
       ...(blocking.length > 0 ? { blocking } : {}),
+      ...(blocked && typeof recorded.at === "string" ? { failed_at: recorded.at } : {}),
       ...(partial ? { partial_delivery: true } : {}),
     },
   }
@@ -312,7 +322,6 @@ async function runSync({
   if (remaining() <= 0) return deadline()
 
   const refs = read === null ? null : readUpstreamRefs(root)
-  if (refs !== null && refs.head === refs.target) return { state: "synced" }
   // Older fetch workers could have proved ancestry through a replacement commit.
   const recorded = readSyncStatus({ root, env })
   const ready = refs === null ? undefined : recorded?.ffReady
@@ -323,11 +332,15 @@ async function runSync({
   if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved, recorded))
   const problem = {
     moved: { reason: "checkout_changed", cause: "moved" },
+    index_unverified: { reason: "checkout_index_unverified", cause: "index_unverified" },
     publication_unverified: { reason: "publication_unverified", cause: "publication_unverified" },
     local_changes: { reason: "local_changes_in_the_way", cause: "local_changes" },
   }[moved.reason]
-  if (problem) return unresolved({ root, ...problem, paths: moved.paths, checkout: moved, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
-  return { state: "synced" }
+  if (problem) {
+    const failed = unresolved({ root, ...problem, paths: moved.paths, checkout: moved, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
+    return { ...failed, checkout: moved }
+  }
+  return { state: "synced", checkout: moved }
 }
 
 // ---------------------------------------------------------------------------

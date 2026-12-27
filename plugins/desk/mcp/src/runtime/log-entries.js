@@ -8,6 +8,9 @@
 import { randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { detailsAndPath } from "../util/cas-commit.js"
+import { defaultBranchForPublication } from "../util/main-publish.js"
+import { textMadeFrom } from "../util/newer-text.js"
 
 const FOLDER = "desk-log-entries"
 const GIT_TIMEOUT_MS = 10_000
@@ -63,6 +66,22 @@ function stillInPlace({ top }, file) {
     at = path.join(at, name)
     return lstatSync(at, { throwIfNoEntry: false })?.isDirectory() === true && !existsSync(path.join(at, ".git"))
   })
+}
+
+/** The default branch as last fetched, when this checkout is on another branch and publishes there. Null when it commits to its own branch. */
+function publishesTo(top, spawnGit) {
+  const target = defaultBranchForPublication(top, spawnGit)
+  return target === null ? null : `refs/remotes/origin/${target}`
+}
+
+/**
+ * The versions of a log its text here can have come from, as a checkout would write them, or "" for one that isn't there: HEAD's, and on a
+ * branch that publishes to the default branch also the version of that branch it was made from and the newest one.
+ */
+function knownVersions(top, file, spawnGit) {
+  const onto = publishesTo(top, spawnGit)
+  const commits = onto === null ? ["HEAD"] : ["HEAD", textMadeFrom({ top, file, onto, spawnGit }), onto]
+  return commits.map((commit) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]))
 }
 
 const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
@@ -122,20 +141,21 @@ function spelledRecords(checkout, spawnGit) {
 /** The first lines of a new task log. */
 export const logHeader = (track, slug) => `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
 
-/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own. False when it could not be recorded. A log in another repository needs no record. */
+/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that takes the record back. Null when it could not be recorded. A log in another repository needs no record. */
 export function recordLogEntry(root, rel, texts) {
   try {
     const checkout = checkoutOf(root)
     const log = placeInCheckout(checkout, root, rel)
-    if (log === null) return true
     const folder = path.join(checkout.dir, FOLDER)
-    mkdirSync(folder, { recursive: true })
     const name = path.join(folder, `${Date.now()}-${randomBytes(8).toString("hex")}`)
+    const takeBack = () => rmSync(`${name}.json`, { force: true })
+    if (log === null) return takeBack
+    mkdirSync(folder, { recursive: true })
     writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), texts }))
     renameSync(`${name}.new`, `${name}.json`)
-    return true
+    return takeBack
   } catch {
-    return false
+    return null
   }
 }
 
@@ -176,8 +196,8 @@ function placesOf(text, part) {
 }
 
 /**
- * Compares the recorded `texts` with a log `base` (a committed or staged version) and the file on `disk`:
- * - `missing`: the texts the file holds and `base` lacks, in the file's order. A text that is no longer in the file is not among them;
+ * Compares the recorded `texts` with a log `base` (a committed or staged version, or several that each count) and the file on `disk`:
+ * - `missing`: the texts the file holds and every `base` lacks, in the file's order. A text that is no longer in the file is not among them;
  * - `rest`: the file with those texts taken out, which is `base` itself unless somebody else changed the log;
  * - `settled(text)`: `base` holds the text, and the file has no further copy of it;
  * - `whole(text)`: every record of the text is among the missing ones.
@@ -185,18 +205,19 @@ function placesOf(text, part) {
  */
 export function compareLog(base, disk, texts) {
   const all = texts.map((text) => ({ text, key: lf(text) })).sort((a, b) => b.key.length - a.key.length)
-  let [inBase, onDisk] = [lf(base), lf(disk)]
+  let [inBases, onDisk] = [[base].flat().map(lf), lf(disk)]
   const found = []
   const held = new Map()
   for (const key of new Set(all.map((entry) => entry.key))) {
     const same = all.filter((entry) => entry.key === key)
-    const [before, now] = [placesOf(inBase, key), placesOf(onDisk, key)]
-    const missing = now.slice(Math.max(before.length, now.length - same.length))
+    const before = Math.max(...inBases.map((text) => placesOf(text, key).length))
+    const now = placesOf(onDisk, key)
+    const missing = now.slice(Math.max(before, now.length - same.length))
     found.push(...missing.map((at) => ({ at, key, text: same[0].text })))
-    held.set(key, { settled: before.length > 0 && missing.length === 0, whole: missing.length === same.length })
+    held.set(key, { settled: before > 0 && missing.length === 0, whole: missing.length === same.length })
     // Blanked rather than cut, so every other place stays where it was.
     const blank = "\0".repeat(key.length)
-    inBase = inBase.replaceAll(key, () => blank)
+    inBases = inBases.map((text) => text.replaceAll(key, () => blank))
     onDisk = onDisk.replaceAll(key, () => blank)
   }
   found.sort((a, b) => a.at - b.at)
@@ -235,51 +256,70 @@ function otherTextIn(checkout, place, spawnGit) {
   const file = spell(place)
   const disk = logOnDisk(checkout.top, file)
   if (disk === null) return false
-  const head = logGit(checkout.top, spawnGit)(["cat-file", "--filters", `HEAD:${file}`])
-  if (head === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
+  const versions = knownVersions(checkout.top, file, spawnGit)
+  if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
   const texts = records.filter((record) => spell(record.path) === file).flatMap((record) => record.texts)
-  return compareLog(head ?? "", disk, texts).rest !== lf(head ?? "")
+  const { rest } = compareLog("", disk, versions.length === 1 ? [] : texts)
+  if (versions.length === 1) return compareLog(versions[0] ?? "", disk, texts).rest !== lf(versions[0] ?? "")
+  // The file on a branch may hold what it committed there and what the default branch has, in no single version.
+  const known = new Set(versions.flatMap((text) => lf(text ?? "").split("\n")))
+  return rest.split("\n").some((line) => !known.has(line))
 }
 
 /**
  * The recorded entries and what the commit `head` (`""` for an unborn branch) holds of them, one item per log:
- * `[{ path, disk, entry, base, records, missing, whole }]`. `entry` is HEAD's `{ mode, sha }` for the log or null, `base` its text as a
- * checkout would write it. Null when Git could not read HEAD. Drops the records that are finished with: HEAD holds the entry, or
+ * `[{ path, disk, entry, inHead, base, records, missing, whole }]`. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
+ * (HEAD's, or the default branch's when this checkout publishes there), and `base` its text as a
+ * checkout would write it. Null when Git could not read them. Drops the records that are finished with: that version holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
- * another repository, has nothing missing: Desk never publishes it. `landed` names records this process has just committed, which need no settling time.
+ * another repository, has nothing missing: Desk never publishes it. Neither has one whose entries the default branch has already had: what is gone from there now was taken out. An entry somebody has committed on another branch goes to the default branch with that branch: published on its own too, it could come back there after someone took it out. `landed` names records this process has just committed, which need no settling time.
  */
 export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const git = logGit(checkout.top, spawnGit)
   const records = spelledRecords(checkout, spawnGit)
   if (records === null) return null
   const paths = [...new Set(records.map((record) => record.path))]
-  const entries = headEntries(git, head, paths)
+  const entries = entriesAt(git, head, paths)
   const ignored = entries === null ? null : ignoredLogs(checkout.top, paths, spawnGit)
   if (ignored === null) return null
   const logs = []
+  const onto = publishesTo(checkout.top, spawnGit)
+  const published = onto === null ? entries : entriesAt(git, onto, paths)
+  if (published === null) return null
   for (const file of paths) {
-    const entry = entries.get(file) ?? null
-    const base = entry === null ? "" : git(["cat-file", "--filters", `--path=${file}`, entry.sha])
-    if (base === null) return null
+    const inHead = entries.get(file) ?? null
+    const entry = published.get(file) ?? null
+    const base = logText(git, file, entry)
+    const committed = onto === null ? "" : logText(git, file, inHead)
+    if ([base, committed].includes(null)) return null
     const own = records.filter((record) => record.path === file)
     const disk = ignored.has(file) || !stillInPlace(checkout, file) ? "" : logOnDisk(checkout.top, file) ?? ""
-    const compared = compareLog(base, disk, own.flatMap((record) => record.texts))
+    // Whoever published an entry, the version this file was made from then holds it, even when a later one doesn't.
+    const from = onto === null ? "HEAD" : textMadeFrom({ top: checkout.top, file, onto, spawnGit })
+    const had = from === "HEAD" ? "" : git(["cat-file", "--filters", `${from}:${file}`]) ?? ""
+    const compared = compareLog([base, had, committed], disk, own.flatMap((record) => record.texts))
     for (const record of own) {
       const age = Date.now() - record.at
       const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS)
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
       if (done || gone) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, disk, entry, base, records: own, missing: compared.missing, whole: compared.whole })
+    logs.push({ path: file, disk, entry, inHead, base, records: own, missing: compared.missing, whole: compared.whole })
   }
   return logs
 }
 
-function headEntries(git, head, paths) {
+/** The text of `entry` (`{ mode, sha }`, or null for no log) as a checkout would write it at `file`, or null when Git could not read it. */
+export function logText(git, file, entry) {
+  return entry === null ? "" : git(["cat-file", "--filters", `--path=${file}`, entry.sha])
+}
+
+/** The logs at `paths` in the commit `head` (`""` for an unborn branch), as a map of path to `{ mode, sha }`. Null when Git could not say. */
+export function entriesAt(git, head, paths) {
   if (head === "" || paths.length === 0) return new Map()
   const listed = git(["ls-tree", "-z", head, "--", ...paths])
   return listed === null ? null : new Map(listed.split("\0").filter(Boolean).map((record) => {
-    const [meta, file] = record.split("\t")
+    const [meta, file] = detailsAndPath(record)
     const [mode, , sha] = meta.split(" ")
     return [Buffer.from(file, "latin1").toString("utf8"), { mode, sha }]
   }))
@@ -319,16 +359,18 @@ export function adoptOlderEntries(root, spawnGit) {
   for (const file of files) {
     const disk = logOnDisk(checkout.top, file)
     if (disk === null || logOnDisk(checkout.top, path.posix.join(path.posix.dirname(file), "task.md")) === null) continue
-    const base = lf(git(["cat-file", "--filters", `HEAD:${file}`]) ?? "")
-    const { rest } = compareLog(base, disk, records.filter((record) => record.path === file).flatMap((record) => record.texts))
-    if (!rest.startsWith(base)) continue
+    const versions = knownVersions(checkout.top, file, spawnGit).map((text) => lf(text ?? ""))
+    const own = records.filter((record) => record.path === file).flatMap((record) => record.texts)
+    // The longest version the file starts with is the one it was made from.
+    const [base, rest] = versions.map((text) => [text, compareLog(text, disk, own).rest]).filter(([text, all]) => all.startsWith(text)).sort((a, b) => b[0].length - a[0].length)[0] ?? []
+    if (base === undefined) continue
     const added = rest.slice(base.length)
     const header = base === "" ? HEADER.exec(added)?.[0] ?? "" : ""
     const entries = `\n${added.slice(header.length)}`.split(ENTRY_START).slice(1)
     if (entries.length === 0) continue
     // `split` dropped the newline that ends each entry but the last.
-    const texts = [header, ...entries.map((text, i) => i === entries.length - 1 ? text : `${text}\n`)].filter(Boolean)
-    recordLogEntry(checkout.top, file, texts.map((text) => Buffer.from(text, "latin1").toString("utf8")))
+    const texts = [header, ...entries.map((text, i) => i === entries.length - 1 ? text : `${text}\n`)].filter((text) => text !== "" && !versions.some((version) => version.includes(text)))
+    if (texts.length > 0) recordLogEntry(checkout.top, file, texts.map((text) => Buffer.from(text, "latin1").toString("utf8")))
   }
   return true
 }

@@ -12,6 +12,7 @@ import { topicList } from "./lessons-shelf.js"
 import { ELSEWHERE_NOTE, saysElsewhere } from "./elsewhere-note.js"
 import { readSyncStatus, WORKTREE_SYNC } from "./sync-worker.js"
 import { sizeClause } from "./unmerged-saves.js"
+import { failedWhen } from "./admission-isolation.js"
 import { blockedWords } from "./deliver.js"
 import { unsignedLines } from "../desk/unsigned-deliveries.js"
 import { memberSourceLabel } from "../desk/crew-member.js"
@@ -48,15 +49,17 @@ const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`
  * nothing to sync, which is not a sync that worked. `sync` is `syncWorkspace`'s answer (null when it did not return
  * one); `timedOut` says boot stopped waiting, not that the operation stopped; `lastSyncAt` is ISO text or null.
  */
-export function syncSummary({ sync, timedOut = false, lastSyncAt = null }) {
+export function syncSummary({ sync, timedOut = false, lastSyncAt = null, checkoutWarning = sync?.checkout_warning }) {
   const asOf = `local desk is as of ${lastSyncAt ?? "unknown"}`
   const failed = (why) => `sync failed: ${why}; effects unverified; ${asOf}`
-  if (timedOut) return `sync pending: it did not finish within the boot's time budget; effects unknown; verify with direct Git`
-  if (sync === null || sync === undefined) return failed("it did not run")
+  const stale = checkoutWarning ? ` ${checkoutWarning}` : ""
+  if (timedOut) return `sync pending: it did not finish within the boot's time budget; effects unknown; verify with direct Git${stale}`
+  if (sync === null || sync === undefined) return failed("it did not run") + stale
   const unpushed = unpushedText(sync.unpushed)
+  if (checkoutWarning && (sync.state !== "unresolved" || sync.cause === "local_changes" || sync.cause === "index_unverified")) return `${checkoutWarning}${unpushed}`
   if (sync.state === "unresolved") {
     const paths = sync.cause === "local_changes" && Array.isArray(sync.conflicted) && sync.conflicted.length > 0 ? ` (in the way: ${sync.conflicted.join(", ")})` : ""
-    return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}`
+    return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}${stale}`
   }
   if (sync.nothingToSync === "headless") return "headless session; nothing synced"
   if (sync.nothingToSync === "worktree") return WORKTREE_SYNC
@@ -72,7 +75,8 @@ export function syncSummary({ sync, timedOut = false, lastSyncAt = null }) {
 function unpushedText(unpushed) {
   if (!(unpushed?.count > 0)) return ""
   const commits = `${plural(unpushed.count, "local commit")} ${unpushed.count === 1 ? "is" : "are"} not on the remote`
-  const verb = unpushed.partial_delivery === true ? "the last push partially delivered, then stopped because" : "the last push failed because"
+  const when = failedWhen(unpushed.failed_at)
+  const verb = unpushed.partial_delivery === true ? `the last push partially delivered, then stopped${when} because` : `the last push failed${when} because`
   const why = unpushed.reason ? ` (${verb} ${blockedWords(unpushed.reason, unpushed.paths ?? [], unpushed.blocking ?? [])})` : ""
   return unpushed.delivering
     ? `; ${commits}${why}; Desk is delivering them from a clean copy in the background`
