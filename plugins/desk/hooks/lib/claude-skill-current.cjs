@@ -86,8 +86,9 @@ async function skillContext(payload) {
       // SessionStart doesn't say which Skill results Claude replayed. A new context may have lost the previous correction.
       const restored = event === "SessionStart" && prior.loaded !== prior.hash;
       if (current.version === prior.version && !restored) continue;
-      // An older installed release can change instructions too. Losing the registry is not evidence of a rollback.
-      if (!desk.installed && isNewer(prior.version, current.version)) continue;
+      // A session copy proves what Claude loaded, not an install change in either direction.
+      if (!desk.installed && current.version !== prior.version) continue;
+      if (current.fromCopy && isNewer(prior.version, current.version)) continue;
       const latest = readSkill(current.dir, name);
       if (!latest) continue;
       if (current.version !== prior.version) record(name, prior.loaded, latest.hash, current.version);

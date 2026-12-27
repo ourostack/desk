@@ -86,17 +86,18 @@ function releasesOf({ name, session, env, home, spec }) {
       const dir = path.join(copies, version);
       if (!fs.existsSync(path.join(dir, ".complete.json"))) continue;
       const there = manifest(dir);
-      if (there !== null && (!spec || (there.name === name && there.version === version))) found.push({ ...there, dir });
+      if (there !== null && (!spec || (there.name === name && there.version === version))) found.push({ ...there, dir, fromCopy: true });
     }
   }
   return found;
 }
 
-/** The newest release of plugin `name` that is newer than `loaded` and passes `usable(dir)`, or null. The first of equal versions wins. */
+/** Only an exact Agency spec can identify a rollback. Other cache entries and release copies must be newer than `loaded`. */
 function newestBeyond({ name, loaded, session, env, home, usable, spec }) {
   let best = null;
   for (const release of releasesOf({ name, session, env, home, spec })) {
-    if (!isNewer(release.version, loaded) || !usable(release.dir)) continue;
+    if ((!spec || release.fromCopy) && !isNewer(release.version, loaded)) continue;
+    if (!usable(release.dir)) continue;
     if (best === null || isNewer(release.version, best.version)) best = release;
   }
   return best;
@@ -110,12 +111,12 @@ function claudeDesk({ pluginRoot, env = process.env, home = os.homedir() }) {
   const config = path.resolve(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || home, ".claude"));
   const session = sessionFolder(pluginRoot);
   if (session !== null) {
-    const newer = newestBeyond({
+    const installed = newestBeyond({
       name: "desk", loaded: loaded.version, session, env, home,
       spec: "claude:github:ourostack/desk:plugins/desk@release",
       usable: dir => fs.lstatSync(dir).isDirectory(),
     });
-    return { loaded, installed: newer, origin: `${path.dirname(session)}\0${config}` };
+    return { loaded, installed, origin: `${path.dirname(session)}\0${config}` };
   }
   const cache = path.join(config, "plugins", "cache", "ourostack", "desk");
   if (pluginRoot !== path.join(cache, loaded.version)) return null;
