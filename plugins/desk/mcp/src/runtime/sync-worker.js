@@ -296,11 +296,11 @@ function deliveryKey(root) {
   }
 }
 
-// Keep the worker's legacy ledger across upgrades. A bound ledger can be used only
-// while the path resolves to its original checkout.
+// Even a legacy ledger needs a resolved checkout. A bound ledger also needs a match.
 function workerStatus(status, key) {
   const previous = status?.delivery_proof?.root
-  return previous && previous !== key ? { ...status, delivered: [] } : status
+  if (Array.isArray(status?.delivered) && (key === null || (previous && previous !== key))) return { ...status, delivered: [] }
+  return status
 }
 
 // A worker predating this binding can replace `delivered` while preserving unknown fields.

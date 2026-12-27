@@ -9,7 +9,7 @@ import { mkTempRoot } from "./_temp_roots.js"
 import { task_update } from "../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase, gitSeam } from "../../../../plugins/desk/mcp/src/desk/content-home.js"
-import { catchUpBehind } from "../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { catchUpBehind, readUndeliveredCommits } from "../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { checkoutDelivery, readSyncStatus, updateSyncStatus } from "../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { readPendingIsolations, recordedPublication } from "../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
@@ -742,7 +742,7 @@ test("an unreadable physical root cannot use a delivery record under the link na
   await assert.rejects(write(), /content_home_unpublished_base/u)
 })
 
-test("a transient lookup failure cannot let catch-up move a retargeted checkout or lose the original delivery", async (t) => {
+async function checkTransientResolution(t, legacy) {
   const { root, prior } = await nestedWithHeldCommit(t)
   const base = await mkTempRoot("desk-content-transient-")
   const alias = path.join(base, "desk")
@@ -751,7 +751,10 @@ test("a transient lookup failure cannot let catch-up move a retargeted checkout 
   await fs.symlink(root, alias, "junction")
   const options = { root: alias, env: process.env }
   const pending = [{ candidate: prior }]
-  updateSyncStatus(alias, process.env, { delivered: [prior], pending_isolations: pending })
+  const status = { delivered: [prior], pending_isolations: pending }
+  if (legacy) await legacyStatus(alias, status)
+  else updateSyncStatus(alias, process.env, status)
+  assert.deepEqual(readSyncStatus(options).delivered, [prior])
   await fs.rename(alias, path.join(base, "previous"))
   await fs.symlink(other, alias, "junction")
   const mock = failResolution(t, alias)
@@ -761,6 +764,7 @@ test("a transient lookup failure cannot let catch-up move a retargeted checkout 
       assert.ok(!args.includes("read-tree") && !args.includes("update-ref"), `unexpected checkout move: ${args.join(" ")}`)
       return spawnSync(command, args, opts)
     }
+    assert.deepEqual(readUndeliveredCommits({ root: alias, delivered, spawnGit }).commits, [prior])
     assert.equal(catchUpBehind({ ...options, delivered, spawnGit }).state, "diverged")
     assert.deepEqual(delivered, [])
     assert.deepEqual(readPendingIsolations(options), pending)
@@ -772,12 +776,24 @@ test("a transient lookup failure cannot let catch-up move a retargeted checkout 
     return { delivered: [...current.delivered, parent], fetchedAt: 42 }
   })
   assert.deepEqual(merged.delivered, [])
-  mock.mock.restore()
   checkHeld()
+  mock.mock.restore()
+  if (legacy) {
+    await fs.rename(alias, path.join(base, "second"))
+    await fs.rename(path.join(base, "previous"), alias)
+    assert.deepEqual(readSyncStatus(options).delivered, [prior])
+    assert.deepEqual(readPendingIsolations(options), pending)
+    assert.deepEqual(checkoutDelivery(root, process.env), [])
+  } else {
+    checkHeld()
+    assert.deepEqual(checkoutDelivery(root, process.env), [prior])
+  }
   assert.equal(readSyncStatus(options).fetchedAt, 42)
-  assert.deepEqual(checkoutDelivery(root, process.env), [prior])
   assert.equal(git(other, ["rev-parse", "HEAD"]), prior)
-})
+}
+
+test("a transient lookup failure cannot let catch-up move a retargeted checkout or lose the original delivery", t => checkTransientResolution(t, false))
+test("a transient lookup failure hides legacy delivery IDs from catch-up without erasing them", t => checkTransientResolution(t, true))
 
 test("an upgrade keeps isolation and checkout recovery records under the original alias", async (t) => {
   const { root, prior } = await nestedWithHeldCommit(t)
