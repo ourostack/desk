@@ -620,18 +620,41 @@ function validateWorld(suite, testCase, repoRoot, label) {
   if (unlisted !== undefined) fail(`${label}: world file ${unlisted} is not in sources; list every world file, as for a fixture`);
 }
 
+// Include the inputs the runner copies, even when the suite lists only part of the fixture.
+function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
+  const root = fs.realpathSync(repoRoot);
+  const files = [];
+  function collect(relative, fixture) {
+    const directory = path.resolve(root, relative);
+    if (escapes(root, directory) || escapes(root, fs.realpathSync(directory))) fail(`case input outside repository: ${relative}`);
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (fixture && entry.name === "node_modules") continue;
+      const name = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) collect(name, fixture);
+      else {
+        if (!entry.isFile()) fail(`case input must be a regular file: ${name}`);
+        const hash = crypto.createHash("sha256").update(fs.readFileSync(path.join(directory, entry.name))).digest("hex");
+        files.push([name, hash]);
+      }
+    }
+  }
+  if (testCase.world !== undefined) collect(testCase.world, false);
+  const fixture = suite.sources.find((source) => /^evals\/fixtures\/[^/]+\//u.test(source));
+  if (fixture) collect(fixture.split("/").slice(0, 3).join("/"), true);
+  return controlsFingerprint({ suite: suite.id, testCase, files: files.sort() });
+}
+
 // One set of controls covers both arms. Only the measured commit and the linked runs vary.
-function validateFailureCounts(counts, testCase, label) {
+function validateFailureCounts(counts, fingerprint, label) {
   if (!exactly(counts, ["caseFingerprint", "subjectModel", "judgeModel", "reasoningEffort", "isolated", "main", "change"]) ||
       !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
-    fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);
+    fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change`);
   }
-  if (counts.caseFingerprint !== contractFingerprint(testCase)) fail(`${label}: counts.caseFingerprint does not match the current case and checks`);
+  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture`);
   validateReasoningEffort(counts.reasoningEffort, `${label}: counts.reasoningEffort`);
   const runs = new Set();
   for (const side of ["main", "change"]) {
     const arm = counts[side];
-    if (side === "change" && arm === null) continue;
     const where = `${label}: counts.${side}`;
     if (!exactly(arm, ["commit", "runs"]) || !commitId(arm.commit) || !Array.isArray(arm.runs) || arm.runs.length === 0) {
       fail(`${where} needs a full commit SHA and linked runs`);
@@ -640,8 +663,8 @@ function validateFailureCounts(counts, testCase, label) {
     let misses = 0;
     for (const run of arm.runs) {
       if (!exactly(run, ["url", "passed", "failed", "unjudged"]) || typeof run.url !== "string" ||
-          !/^https:\/\/github\.com\/[\w-]+\/(?!\.{1,2}\/)[\w.-]+\/actions\/runs\/[1-9]\d*$/u.test(run.url)) {
-        fail(`${where} needs a GitHub Actions run URL and passed, failed and unjudged counts per run`);
+          !/^https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/[1-9]\d*$/u.test(run.url)) {
+        fail(`${where} needs an ourostack/desk Actions run URL and passed, failed and unjudged counts per run`);
       }
       const id = run.url.split("/").at(-1);
       if (runs.has(id)) fail(`${where}: duplicate run ${id}`);
@@ -656,6 +679,7 @@ function validateFailureCounts(counts, testCase, label) {
     if (judged < 12) fail(`${where} needs at least 12 judged rounds; report unfinished rounds separately as unjudged`);
     if (side === "main" && misses === 0) fail(`${where} must show at least one miss`);
   }
+  if (counts.main.commit === counts.change.commit) fail(`${label}: main and change must measure different commits`);
 }
 
 function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStaleSources = false, pluginsRoot = null } = {}) {
@@ -723,9 +747,6 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
       if (!/^\d{4}-\d{2}-\d{2}$/u.test(known.observed) || new Date(`${known.observed}T00:00:00Z`).toISOString().slice(0, 10) !== known.observed) {
         fail(`${label}: knownFailure observed must be a valid YYYY-MM-DD date`);
       }
-      if (Object.hasOwn(known, "counts")) {
-        validateFailureCounts(known.counts, suite.cases.find(({ id }) => id === known.case), `${label}: knownFailure ${known.case}`);
-      }
     }
   }
 
@@ -733,6 +754,14 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
   if (!allowStaleSources && fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt. ${joinTheOrder}`);
   for (const testCase of suite.cases) {
     if (testCase.world !== undefined) validateWorld(suite, testCase, repoRoot, label);
+  }
+  for (const known of knownFailures(suite)) {
+    if (!Object.hasOwn(known, "counts")) continue;
+    const testCase = suite.cases.find(({ id }) => id === known.case);
+    const where = `${label}: knownFailure ${known.case}`;
+    validateFailureCounts(known.counts, caseFingerprint(suite, testCase, repoRoot), where);
+    // A candidate can supply both a URL and its claimed totals. No independent run evidence is available to this offline gate yet.
+    fail(`${where}: cannot use counts without trusted run evidence linking the measured commits, case inputs and controls to the actual judgments. Keep the comparison outside the suite.`);
   }
   return {
     requirements: requirements.size,
@@ -794,8 +823,7 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   if (receipt.sourceFingerprint !== entry.fingerprint) fail("result receipt sourceFingerprint does not match current sources");
   if (receipt.contractFingerprint !== contractFingerprint(entry.suite)) fail("result receipt contractFingerprint does not match the current contract");
   // A knownFailure excuses failed checks in the case it names and nothing else.
-  const known = knownFailures(entry.suite);
-  const knownCases = new Set(known.map((item) => item.case));
+  const knownCases = new Set(knownFailures(entry.suite).map((known) => known.case));
   let excused = 0;
   if (!isObject(receipt.run)) fail("result receipt needs a run object");
   for (const field of ["actor", "model", "runtimeRevision"]) {
@@ -842,7 +870,7 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   for (const caseId of expectedCases.keys()) {
     if (!resultCases.has(caseId)) fail(`missing result case: ${caseId}`);
   }
-  if (excused === 0 && !ignoreKnownFailure && known.some((item) => !item.counts)) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
   return { suiteId: entry.suite.id, excused, cases: expectedCases.size, checks: entry.suite.cases.reduce((total, testCase) => total + testCase.checks.length, 0), judge: receipt.run.judge };
 }
 
@@ -994,4 +1022,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
+module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };

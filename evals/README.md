@@ -18,9 +18,11 @@ Run `node scripts/skill-evals.cjs validate`, `node scripts/skill-evals.cjs finge
 
 ### Known failures
 
-List a case in `knownFailure` beside `reviewedSourceFingerprint`, or use an array for several cases. Each entry needs `issue`, `case` and `observed`. A listing excuses misses only in that case. It never supplies a missing verdict or changes the suite fingerprint. **Without counts the existing rule still applies:** `verify` rejects a fully passing receipt if any entry lacks counts.
+**Keep measured comparisons outside the suite for now.** The [hosted runner](../scripts/skill-evals-run.cjs) produces observations, not independently verified run evidence. A URL and counts supplied by the same change cannot prove that a run happened, which commit it exercised or how it scored. Until a trusted source binds those facts, the [offline validator](../scripts/skill-evals.cjs) checks the proposed counts for errors but refuses to admit them, on a pass or a miss.
 
-Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues/3735#issuecomment-8126914488), a measured case can stay listed whether it passed or missed this round. Record at least 12 judged rounds on `main`, including at least one miss, and at least 12 on the change when judging a change. Use `"change": null` only for a baseline measurement with no change under review. Here is a fictional comparison:
+Existing entries stay unchanged. A suite whose eval was rerun and still fails may carry `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` beside `reviewedSourceFingerprint`, or an array for several cases. A listing excuses misses only in that case. It never supplies a missing verdict or changes the suite fingerprint. `verify` still rejects a fully passing receipt with a legacy listing.
+
+Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues/3735#issuecomment-8126914488), record at least 12 judged rounds on `main`, including at least one miss, and at least 12 on the change when judging a change. Main-only counts are not a comparison. Here is a fictional comparison for the issue:
 
 ```json
 {
@@ -35,23 +37,23 @@ Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues
     "isolated": true,
     "main": {
       "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "runs": [{ "url": "https://github.com/owner/repo/actions/runs/101", "passed": 10, "failed": 2, "unjudged": 1 }]
+      "runs": [{ "url": "https://github.com/ourostack/desk/actions/runs/101", "passed": 10, "failed": 2, "unjudged": 1 }]
     },
     "change": {
       "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "runs": [{ "url": "https://github.com/owner/repo/actions/runs/102", "passed": 11, "failed": 1, "unjudged": 0 }]
+      "runs": [{ "url": "https://github.com/ourostack/desk/actions/runs/102", "passed": 11, "failed": 1, "unjudged": 0 }]
     }
   }
 }
 ```
 
-Get `caseFingerprint` from the suite used for the measurements. Substitute its file and case ID:
+Get `caseFingerprint` on both measured commits. It covers the suite ID, the case and checks, the files in its world and the shared fixture copied by the runner. Substitute the suite file and case ID:
 
 ```sh
-node -e 'const s = require(process.argv[1]); console.log(require("./scripts/skill-evals.cjs").contractFingerprint(s.cases.find(c => c.id === process.argv[2])))' ./evals/example.json example
+node -e 'const s = require(process.argv[1]); console.log(require("./scripts/skill-evals.cjs").caseFingerprint(s, s.cases.find(c => c.id === process.argv[2])))' ./evals/example.json example
 ```
 
-Use the same case and checks, subject, judge, effort and isolation for both sides. On each side, include only runs on the named full commit SHA. Link each GitHub Actions run once and report its counts separately. Count a round as passed only if every check passed. Record unfinished or unjudged rounds in `unjudged`, never in `passed` or `failed`. Replace those rounds to reach the required judged count. Validation checks the declaration and current case fingerprint offline. Review the linked runs to confirm their commits, settings and counts.
+Use the same case and checks, subject, judge, effort and isolation for both sides. On each side, include only runs on the named full commit SHA. Link each GitHub Actions run once and report its counts separately. Count a round as passed only if every check passed. Record unfinished or unjudged rounds in `unjudged`, never in `passed` or `failed`. Replace those rounds to reach the required judged count.
 
 Keep the issue open through a single passing round. After a fix for the case, remove the entry when 12 of 12 rounds pass on the wording that ships. If a change touches a skill the case reads and the case misses in the group run, compare 12 rounds on each side again. The verifier does not decide whether the change made the case worse.
 
