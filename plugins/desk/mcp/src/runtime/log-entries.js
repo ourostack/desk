@@ -146,13 +146,14 @@ export function recordLogEntry(root, rel, texts) {
   try {
     const checkout = checkoutOf(root)
     const log = placeInCheckout(checkout, root, rel)
-    if (log === null) return () => {}
     const folder = path.join(checkout.dir, FOLDER)
-    mkdirSync(folder, { recursive: true })
     const name = path.join(folder, `${Date.now()}-${randomBytes(8).toString("hex")}`)
+    const takeBack = () => rmSync(`${name}.json`, { force: true })
+    if (log === null) return takeBack
+    mkdirSync(folder, { recursive: true })
     writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), texts }))
     renameSync(`${name}.new`, `${name}.json`)
-    return () => rmSync(`${name}.json`, { force: true })
+    return takeBack
   } catch {
     return null
   }
@@ -271,7 +272,7 @@ function otherTextIn(checkout, place, spawnGit) {
  * (HEAD's, or the default branch's when this checkout publishes there), and `base` its text as a
  * checkout would write it. Null when Git could not read them. Drops the records that are finished with: that version holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
- * another repository, has nothing missing: Desk never publishes it. Neither has one whose entries the default branch has already had: what is gone from there now was taken out. `landed` names records this process has just committed, which need no settling time.
+ * another repository, has nothing missing: Desk never publishes it. Neither has one whose entries the default branch has already had: what is gone from there now was taken out. An entry somebody has committed on another branch goes to the default branch with that branch: published on its own too, it could come back there after someone took it out. `landed` names records this process has just committed, which need no settling time.
  */
 export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const git = logGit(checkout.top, spawnGit)
@@ -289,13 +290,14 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     const inHead = entries.get(file) ?? null
     const entry = published.get(file) ?? null
     const base = logText(git, file, entry)
-    if (base === null) return null
+    const committed = onto === null ? "" : logText(git, file, inHead)
+    if ([base, committed].includes(null)) return null
     const own = records.filter((record) => record.path === file)
     const disk = ignored.has(file) || !stillInPlace(checkout, file) ? "" : logOnDisk(checkout.top, file) ?? ""
     // Whoever published an entry, the version this file was made from then holds it, even when a later one doesn't.
     const from = onto === null ? "HEAD" : textMadeFrom({ top: checkout.top, file, onto, spawnGit })
     const had = from === "HEAD" ? "" : git(["cat-file", "--filters", `${from}:${file}`]) ?? ""
-    const compared = compareLog([base, had], disk, own.flatMap((record) => record.texts))
+    const compared = compareLog([base, had, committed], disk, own.flatMap((record) => record.texts))
     for (const record of own) {
       const age = Date.now() - record.at
       const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS)
