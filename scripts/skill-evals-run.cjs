@@ -188,7 +188,8 @@ const shellStatusLine = /\n*<shellId:\s*\d+\s+completed with exit code\s+(-?\d+)
 // The array is read from parsed JSON, not matched with a regex, so a nested "results":[] inside a real hit is not read as an empty search.
 function lookupFoundNothing(body) {
   if (body === "") return true;
-  if (/No files matched the pattern|No matches found\./u.test(body)) return true;
+  // Whole-text match, not a substring, so a hit that merely quotes "No matches found." is not read as an empty search.
+  if (body === "No files matched the pattern." || body === "No matches found.") return true;
   try {
     const parsed = JSON.parse(body);
     if (parsed && typeof parsed === "object" && Array.isArray(parsed.results)) return parsed.results.length === 0;
@@ -199,8 +200,9 @@ function lookupFoundNothing(body) {
 // What a tool call returned, read from its execution_complete event, so a found record, an empty result, a failure, a cut result and work
 // that never finished read differently (#3549). Copilot reports success whatever a shell's exit code and puts every tool's text in
 // result.content (shells too, with only the exit code in shellExecution); a still-running shell sends no shellExecution and no event carries
-// the tool name, so the name comes from the request. success:false is a failure for any tool; a shell with no exit code and no failure is
-// still running, not a finished lookup; "Output too large to read at once" is Copilot cutting the result; anything else stays unprovable.
+// the tool name, so the name comes from the request. success:false is a failure for any tool; a shell with no exit code, or a read_bash
+// still running, had not finished; "Output too large to read at once" is Copilot cutting the result. "No completion observed" is reserved
+// for data === undefined, i.e. no execution_complete event arrived at all, so a still-running shell (which does send one) reads differently.
 function lookupOutcome(data, toolName) {
   if (data === undefined) return "result: no completion observed";
   const content = typeof data.result?.content === "string" ? data.result.content : typeof data.result === "string" ? data.result : "";
@@ -212,7 +214,7 @@ function lookupOutcome(data, toolName) {
   const exit = Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : status ? Number(status[1]) : null;
   const body = content.replace(shellStatusLine, "").trim();
   if (exit !== null && exit !== 0) return `result: failed, exit ${exit}${resultSlice(body)}`;
-  if (exit === null && toolName === "bash") return "result: no completion observed";
+  if (exit === null && (toolName === "bash" || /still running/u.test(content))) return "result: did not finish";
   if (lookupFoundNothing(body)) return "result: found nothing";
   const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
   return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
@@ -261,9 +263,11 @@ function parseTranscript(stdout, testCase) {
   // Text accompanying a tool request cannot report the result of that request.
   if (timing) {
     for (const [index, tool] of tools.entries()) {
+      const outcome = lookupOutcome(outcomes[index], names[index]);
       const count = repliesAtCompletion[index];
-      const before = count !== undefined && count < messages.length;
-      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${lookupOutcome(outcomes[index], names[index])}`;
+      // A shell that had not finished when its event arrived delivered no result before the reply, so it never reads "completed before final reply".
+      const before = count !== undefined && count < messages.length && outcome !== "result: did not finish";
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${outcome}`;
     }
   }
   return { response, messages, tools };

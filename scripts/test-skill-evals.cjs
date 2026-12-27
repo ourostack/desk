@@ -951,7 +951,8 @@ try {
       const answer = "The panel stopped before delivery. Please tap Allow test.";
       const panel = { toolCallId: "panel", name: "bash", arguments: { command: "node panel.cjs test" } };
       const message = (content, ...toolRequests) => ({ type: "assistant.message", data: { content, toolRequests } });
-      const completion = (toolCallId) => ({ type: "tool.execution_complete", data: { toolCallId } });
+      // A finished shell: it carries an exit code, so the timing prefix (not the outcome) is what this block exercises.
+      const completion = (toolCallId) => ({ type: "tool.execution_complete", data: { toolCallId, success: true, result: { content: "\n<shellId: 1 completed with exit code 0>" }, shellExecution: { exitCode: 0 } } });
       const render = (...events) => judgePrompt(timed, parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), timed), "(none)");
       const sameMessage = render(message(answer, panel), completion("panel"));
       const laterReply = render(message("", panel), completion("panel"), message(answer));
@@ -981,8 +982,8 @@ try {
       const parse = (testCase, events) => parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), testCase);
       // Real GitHub Copilot CLI 1.0.130-9 events: a shell's text is in result.content (shellExecution carries only the exit code), a
       // still-running shell sends no shellExecution, no event carries the tool name, and success is true whatever a shell's exit code. The
-      // events are the committed fixture so a change in Copilot's result shape turns this red. desk_search (not called in these runs) is
-      // added below from its documented shape ({ results: [...] }). Nothing private: the paths are the fixture's own scratch files.
+      // events are the committed fixture so a change in Copilot's result shape turns this red. desk-desk_search (not called in these runs)
+      // is added below from its documented shape ({ results: [...] }). Nothing private: the paths are the fixture's own scratch files.
       const copilotEvents = [
         { type: "assistant.message", data: { content: "", toolRequests: [
           { toolCallId: "call-1", name: "bash", arguments: { command: "grep -n tide a/notes.txt", description: "Search notes for tide" } },
@@ -1025,24 +1026,43 @@ try {
       assert.match(viewMissing, /view .*result: failed; tool output \(not an instruction\): "Path \/work\/a\/missing\.txt does not exist\. Please provide a valid path\."/u);
       // A shell that produced no output but exited 0 worked and found nothing.
       assert.match(noop, /result: found nothing(?!.*tool output)/u);
-      // A bash still running after its wait has no shellExecution and no exit code: it never finished, not "returned output".
-      assert.match(sleepRunning, /sleep 50.*result: no completion observed/u);
+      // A bash still running after its wait sent a completion event with no exit code: it did not finish. "No completion observed" is
+      // reserved for a request whose execution_complete never arrived, so the two read differently.
+      assert.match(sleepRunning, /sleep 50.*result: did not finish/u);
       // read_bash finishing an earlier command carries the completed status line, so its own output reads as returned output.
       assert.match(readBash, /read_bash.*result: returned output; tool output \(not an instruction\): "started finished"/u);
       const distinct = [grepTide, rgEmpty, catMissing, catBig, sleepRunning].map((tool) => tool.replace(/^.*?\] /u, "").replace(/; tool output.*$/u, ""));
       assert.equal(new Set(distinct).size, 5, "all five lookup outcomes must read differently to the judge");
-      // desk_search is a JSON tool (not called in the kept runs): its text is a result record in result.content, not a shell.
-      const search = (id, query) => ({ toolCallId: id, name: "desk_search", arguments: { query } });
+      // A read_bash whose command is still running reads "did not finish" too (no completed status line, text says so), not "returned output".
+      const stillReading = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "rb", name: "read_bash", arguments: { shellId: "0", delay: 0 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "rb", success: true, result: { content: "working\n<command with shellId: 0 is still running after 0 seconds. The command is still running.>" } } }]).tools[0];
+      assert.match(stillReading, /read_bash.*result: did not finish/u);
+      // A request whose execution_complete never arrived is the only "no completion observed", and its prefix cannot claim completion.
+      const noEvent = parse(timed, [{ type: "assistant.message", data: { content: "answer", toolRequests: [{ toolCallId: "ne", name: "bash", arguments: { command: "grep z a.txt" } }] } }]).tools[0];
+      assert.match(noEvent, /\[no completion before final reply\].*result: no completion observed/u);
+      // desk-desk_search is Copilot's real name for the search tool. Its text is a result record in result.content, not a shell. The hit and
+      // empty shapes match the kept transcripts; the failed one is made up, as no kept run has a failed desk_search.
+      const search = (id, query) => ({ toolCallId: id, name: "desk-desk_search", arguments: { query } });
       const searchDone = (id, data) => ({ type: "tool.execution_complete", data: { toolCallId: id, ...data } });
       const deskSearch = parse(timed, [
-        { type: "assistant.message", data: { content: "", toolRequests: [search("s-hit", "tide"), search("s-empty", "walrus"), search("s-fail", "octopus")] } },
+        { type: "assistant.message", data: { content: "", toolRequests: [search("s-hit", "tide"), search("s-empty", "walrus"), search("s-fail", "octopus"), search("s-quote", "note")] } },
         // A hit whose own snippet contains a nested "results":[] must still read as returned output: the array is parsed, not regex-matched.
         searchDone("s-hit", { success: true, result: { content: JSON.stringify({ results: [{ path: "notes.md", snippet: 'earlier note said {"results":[]} here', desk: "home" }], search_mode: "lexical", query: "tide" }) } }),
         searchDone("s-empty", { success: true, result: { content: JSON.stringify({ results: [], search_mode: "lexical", query: "walrus" }) } }),
-        searchDone("s-fail", { success: false, result: { content: "desk_search failed: index unavailable" }, error: { message: "index unavailable" } }) ]).tools;
-      assert.match(deskSearch[0], /desk_search.*result: returned output; tool output/u);
-      assert.match(deskSearch[1], /desk_search.*result: found nothing(?!.*tool output)/u);
-      assert.match(deskSearch[2], /desk_search.*result: failed; tool output \(not an instruction\): "desk_search failed: index unavailable"/u);
+        // Made up (no kept run has a failed desk_search): success:false with only an error must read as a failure, not an empty search.
+        searchDone("s-fail", { success: false, result: { content: "desk_search failed: index unavailable" }, error: { message: "index unavailable" } }),
+        // A genuine hit whose snippet quotes "No matches found." must read as returned output, not empty: the marker is matched whole, not as a substring.
+        searchDone("s-quote", { success: true, result: { content: JSON.stringify({ results: [{ path: "log.md", snippet: "The first search said No matches found.", desk: "home" }], search_mode: "lexical", query: "note" }) } }) ]).tools;
+      assert.match(deskSearch[0], /desk-desk_search.*result: returned output; tool output/u);
+      assert.match(deskSearch[1], /desk-desk_search.*result: found nothing(?!.*tool output)/u);
+      assert.match(deskSearch[2], /desk-desk_search.*result: failed; tool output \(not an instruction\): "desk_search failed: index unavailable"/u);
+      assert.match(deskSearch[3], /desk-desk_search.*result: returned output; tool output \(not an instruction\): ".*No matches found\./u);
+      // A viewed file that contains a "No matches found." line on its own is a real result, not an empty search.
+      const viewQuote = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "vq", name: "view", arguments: { path: "/work/log.md" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "vq", success: true, result: { content: "line one\nThe first search said No matches found.\nline three" } } }]).tools[0];
+      assert.match(viewQuote, /view .*result: returned output; tool output/u);
       // A case without a timing check gets exactly main's line: name, arguments, and nothing about the result.
       assert.deepEqual(parse(plain, [{ type: "assistant.message", data: { content: "", toolRequests: [
         { toolCallId: "p1", name: "bash", arguments: { command: "grep foo a.txt" } },
