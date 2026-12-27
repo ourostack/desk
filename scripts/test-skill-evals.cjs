@@ -2357,9 +2357,7 @@ if (!judging) {
         fs.writeFileSync(path.join(root, "plugins", "alpha", "plugin.json"), "{}");
         fs.writeFileSync(path.join(root, "plugins", "broken", "plugin.json"), "not json");
         fs.writeFileSync(path.join(root, "plugins", "default", "plugin.json"), JSON.stringify({ activation: { copilot: { targets: { "default:helper": { default: false }, "default:main": { default: true } } } } }));
-        for (const name of ["broken", "default"]) fs.writeFileSync(path.join(root, "plugins", name, "SKILL.md"), `${name}\n`);
-        fs.writeFileSync(path.join(root, "plugins", "alpha", "SKILL.md"), "alpha\n");
-        fs.writeFileSync(path.join(root, "plugins", "beta", "SKILL.md"), "beta\n");
+        for (const name of ["alpha", "beta", "broken", "default"]) fs.writeFileSync(path.join(root, "plugins", name, "SKILL.md"), `---\nname: ${name}\ndescription: Use for the ${name} fixture.\n---\n${name}\n`);
         suite.sources = ["plugins/beta/SKILL.md", "plugins/alpha/SKILL.md", "plugins/broken/SKILL.md", "plugins/default/SKILL.md", "source.txt"];
         suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
       });
