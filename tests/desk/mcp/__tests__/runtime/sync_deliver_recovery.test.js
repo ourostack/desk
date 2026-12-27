@@ -1186,10 +1186,10 @@ test("#3745: while another Desk moves the checkout, no file is blamed", async ()
 })
 
 // A Desk died after writing z.txt for one commit, and upstream has changed z.txt again since.
-async function passedByUpstream() {
+async function passedByUpstream(latest = "three\n") {
   const { desk, elsewhere } = await behindBy(reshape)
   dieAt(desk, ["read-tree"], "after")
-  await commit(elsewhere, "z.txt", "three\n", "a newer edit")
+  await commit(elsewhere, "z.txt", latest, "a newer edit")
   git(elsewhere, ["push", "-q"])
   git(desk, ["fetch", "-q"])
   return desk
@@ -1230,8 +1230,8 @@ test("#3745: a draft that stops a dead Desk's move from finishing does not leave
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
-test("#3802: sync finishes an interrupted checkout after a draft held it back and another save was published", async () => {
-  const desk = await passedByUpstream()
+for (const latest of ["three\n", "one\n"]) test(`#3802: a draft, a save and ${latest === "one\n" ? "an upstream revert" : "a newer edit"} after an interrupted checkout`, async () => {
+  const desk = await passedByUpstream(latest)
   await write(desk, "new file.md", "a draft\n")
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["new file.md"] })
   assert.equal(await fs.readFile(path.join(desk, "new file.md"), "utf8"), "a draft\n")
@@ -1241,9 +1241,10 @@ test("#3802: sync finishes an interrupted checkout after a draft held it back an
   const pushed = deliver({ root: desk })
   assert.equal(pushed.state, "delivered")
   assert.equal(git(desk, ["show", "origin/main:saved.md"]), "saved\n")
-  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.deepEqual(pushed.checkout, { state: "caught_up" })
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
   assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
-  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "three\n")
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), latest)
   assert.equal(await fs.readFile(path.join(desk, "saved.md"), "utf8"), "saved\n")
   assert.equal(git(desk, ["status", "--porcelain"]), "")
   assert.deepEqual(await indexFiles(desk), ["index"])
@@ -1265,6 +1266,9 @@ test("#3802: an interrupted checkout cannot overwrite a later draft of the same 
   assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "a real draft\n")
   assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
+  await write(desk, "z.txt", "two\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
 test("#3802: sync drops a move abandoned upstream without adopting the file it left behind", async () => {
@@ -1278,6 +1282,31 @@ test("#3802: sync drops a move abandoned upstream without adopting the file it l
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["z.txt"] })
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
   assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
+test("#3802: a failed ancestry check does not forget the interrupted move", async () => {
+  const desk = await passedByUpstream()
+  const head = git(desk, ["rev-parse", "HEAD"]).trim()
+  const failed = intercept(args => args.includes("--is-ancestor") && args.at(-1) === head,
+    () => ({ status: 128, stderr: "cannot read history" }))
+  assert.equal(catchUpBehind({ root: desk, spawnGit: failed }).state, "behind")
+  assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#3802: a feature branch with its own upstream cannot retire main's interrupted move", async () => {
+  const desk = await passedByUpstream()
+  const main = git(desk, ["rev-parse", "main"]).trim()
+  git(desk, ["update-ref", "refs/remotes/origin/feature", main])
+  git(desk, ["update-ref", "refs/heads/feature", main])
+  git(desk, ["symbolic-ref", "HEAD", "refs/heads/feature"])
+  git(desk, ["branch", "-q", "-u", "origin/feature"])
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
+  git(desk, ["symbolic-ref", "HEAD", "refs/heads/main"])
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
 test("#3731: a file where the target changes a folder's file is named, and kept", async () => {
