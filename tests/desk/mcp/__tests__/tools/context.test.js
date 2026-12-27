@@ -6,10 +6,252 @@ import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
-import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { task_archive, task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { taskFocus } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
+import { desk_recall, desk_search } from "../../../../../plugins/desk/mcp/src/tools/search.js"
+import { createSearchEngine } from "../../../../../plugins/desk/mcp/src/search/engine.js"
+import { TOOL_DESCRIPTIONS } from "../../../../../plugins/desk/mcp/src/tool-names.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { git } from "./_archive_state_helpers.js"
+import { writeFile } from "./_search_helpers.js"
+
+test("before tidying, see the dated go and unfinished steps; a month later find the log by part alone", async t => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan" }
+  const go = 'GO from Sam, 3 March: "yes, build all of it"'
+  const log = `# Log\n\n## 2026-03-03 10:00\n\n${go}\n\n## 2026-03-03 11:00\n\n${"Other progress. ".repeat(700)}\n`
+  await writeFile(deskRoot, "garden/spring-plan/log.md", log)
+  await writeFile(deskRoot, "garden/spring-plan/task.md", `---
+status: processing
+updated: '2026-03-03T11:00:00Z'
+---
+## Outcome
+
+Build all five parts of the garden.
+
+## Steps
+
+| Step | Depends on | Repo | State | Evidence |
+| --- | --- | --- | --- | --- |
+| paths | - | - | delivered | laid |
+| beds | - | - | delivered | planted |
+| lighting | - | - | in progress | - |
+| irrigation | - | - | pending | - |
+| seating | - | - | blocked | rain |
+`)
+  await writeFile(deskRoot, "garden/watering/task.md", "---\nstatus: processing\n---\nIrrigation still needs Sam's go.\n")
+  git(deskRoot, "init", "-q", "-b", "main")
+  git(deskRoot, "config", "user.name", "Tidy fixture")
+  git(deskRoot, "config", "user.email", "tidy@example.invalid")
+  git(deskRoot, "add", "garden")
+  git(deskRoot, "commit", "-qm", "Garden plan")
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-03-24T11:00:00Z") })
+  const search = createSearchEngine({ deskRoot, semantic: "unsupported", watch: () => ({ close() {} }) })
+  t.after(() => search.close())
+  const tools = { deskRoot, search, schedulePush() {} }
+  await search.reindex()
+  assert.match(TOOL_DESCRIPTIONS.task_archive, /before .*desk_context/iu)
+  const before = await desk_context({ deskRoot, input })
+  assert.equal(before.archived, false)
+  assert.equal(before.log_tail.path, "garden/spring-plan/log.md")
+  assert.ok(before.log_tail.truncated)
+  assert.deepEqual(before.log_tail.decision_review.entries, [{ stamp: "2026-03-03 10:00", text: go }])
+  assert.deepEqual(before.task.unfinished_steps, ["lighting", "irrigation", "seating"])
+  assert.equal(git(deskRoot, "status", "--short", "--", "garden"), "")
+  assert.equal((await task_archive({ ...tools, input: { ...input, outcome: "cancelled" } })).status, "archived")
+  t.mock.timers.setTime(Date.parse("2026-04-24T11:00:00Z"))
+  await search.reindex()
+  const { results, note } = await desk_recall({ ...tools, input: { topic: "irrigation" } })
+  assert.ok(results.some(hit => hit.status === "processing" && hit.snippet.includes("still needs")))
+  const plan = results.find(hit => hit.task_log)
+  assert.equal(plan.path, "garden/_archive/spring-plan/task.md")
+  assert.equal(plan.task_log, "garden/_archive/spring-plan/log.md")
+  assert.equal(plan.task_hold, undefined)
+  assert.match(note, /desk_search/u)
+  const source = await desk_search({ ...tools, input: { desks: [plan.desk], path: plan.task_log } })
+  assert.equal(source.content, log)
+  assert.equal(source.content.includes("irrigation"), false)
+  const after = await desk_context({ deskRoot, input })
+  assert.equal(after.task.status, "cancelled")
+  assert.equal(after.log_tail.path, plan.task_log)
+  assert.deepEqual(after.log_tail.decision_review, before.log_tail.decision_review)
+  const active = await desk_search({ ...tools, input: { query: "irrigation" } })
+  assert.deepEqual(active.results.map(hit => hit.path), ["garden/watering/task.md"])
+  assert.equal((await task_archive({ ...tools, input: { ...input, slug: "watering", outcome: "cancelled" } })).status, "archived")
+  assert.equal((await desk_recall({ ...tools, input: { topic: "irrigation" } })).results.find(hit => hit.task_log).task_log, plan.task_log)
+})
+
+for (const direct of [true, false]) {
+  test(`a card-only operator hold stays discoverable beside the earlier go after ${direct ? "direct archive" : "cancellation then archive"}`, async t => {
+    const deskRoot = await mkTempDeskRoot()
+    const card = { track: "garden", slug: "spring-plan" }
+    const log = '## 2026-03-03 10:00\n\nGO from Sam, 3 March: "yes, build all of it"\n'
+    const operator_words = "Don’t start execution yet. Come back in March."
+    await writeFile(deskRoot, "garden/spring-plan/task.md", "---\nstatus: processing\n---\n- [ ] Irrigation\n")
+    await writeFile(deskRoot, "garden/spring-plan/log.md", log)
+    git(deskRoot, "init", "-q", "-b", "main")
+    git(deskRoot, "config", "user.name", "Tidy fixture")
+    git(deskRoot, "config", "user.email", "tidy@example.invalid")
+    git(deskRoot, "add", "garden")
+    git(deskRoot, "commit", "-qm", "Garden plan")
+    const search = direct ? createSearchEngine({ deskRoot, semantic: "unsupported", watch: () => ({ close() {} }) }) : undefined
+    if (search) t.after(() => search.close())
+    const tools = { deskRoot, search, schedulePush() {} }
+    const update = changes => task_update({ ...tools, input: { ...card, ...changes } })
+    await update({ status: "paused", pause_reason: { operator_words } })
+    if (!direct) await update({ status: "cancelled" })
+    const archived = await task_archive({ ...tools, input: direct ? { ...card, outcome: "cancelled" } : card })
+    assert.equal(archived.status, "archived")
+    await search?.reindex()
+    const after = await desk_context({ deskRoot, input: card })
+    assert.equal(after.task.frontmatter.pause_reason, undefined)
+    assert.equal(after.task.frontmatter.pause_at_cancellation.operator_words, operator_words)
+    assert.equal(after.task.frontmatter.pause_at_cancellation.cancelled_at, after.task.updated)
+    for (const topic of ["irrigation", "Sam"]) {
+      const { results, note } = await desk_recall({ ...tools, input: { topic } })
+      const hit = results.find(row => row.task_log)
+      assert.equal(hit.task_hold, archived.path)
+      assert.match(note, /task_hold.*pause_at_cancellation/u)
+      assert.ok(!JSON.stringify(results).includes(operator_words))
+      const read = file => desk_search({ deskRoot, input: { desks: [hit.desk], path: file } })
+      assert.equal((await read(hit.task_log)).content, log)
+      assert.ok((await read(hit.task_hold)).content.includes(operator_words))
+    }
+  })
+}
+
+test("attributed words and a later cancellation survive long progress without a decision label", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan" }
+  const yes = 'Sam: “yes, build all of it”'
+  const stop = 'Sam: “cancel the remaining three”'
+  const log = `## 2026-03-03 09:00\n\n${yes}\n\n## 2026-03-05 09:00\n\n${stop}\n\n## 2026-03-06 09:00\n\n${"Progress. ".repeat(2000)}`
+  await writeFile(deskRoot, "garden/spring-plan/task.md", "- [x] Paths\n- [x] Beds\n- [ ] Lights\n- [ ] Irrigation\n- [ ] Seating\n")
+  await writeFile(deskRoot, "garden/spring-plan/log.md", log)
+  const { log_tail, task } = await desk_context({ deskRoot, input })
+  assert.ok(log_tail.truncated)
+  assert.deepEqual(log_tail.decision_review.entries, [
+    { stamp: "2026-03-03 09:00", text: yes },
+    { stamp: "2026-03-05 09:00", text: stop },
+  ])
+  assert.deepEqual(log_tail.read_full, { desks: "current", path: "garden/spring-plan/log.md" })
+  assert.equal((await desk_search({ deskRoot, input: log_tail.read_full })).content, log)
+  await writeFile(deskRoot, "garden/spring-plan/log.md", "## 2026-03-03\n\nChecked the soil.")
+  const ordinary = await desk_context({ deskRoot, input })
+  assert.equal(ordinary.log_tail.decision_review, undefined)
+  assert.deepEqual(ordinary.task.unfinished_steps, ["Lights", "Irrigation", "Seating"])
+  assert.deepEqual(task.unfinished_steps, ordinary.task.unfinished_steps)
+})
+
+test("a log that disappears or becomes unreadable leaves the card and unfinished work available", async t => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan" }
+  await writeFile(deskRoot, "garden/spring-plan/task.md", "- [ ] Irrigation\n")
+  await writeFile(deskRoot, "garden/spring-plan/log.md", 'GO from Sam: "yes"')
+  const read = fs.readFile
+  for (const code of ["ENOENT", "EACCES"]) {
+    const mock = t.mock.method(fs, "readFile", async (file, ...args) => {
+      if (file === path.join(deskRoot, "garden/spring-plan/log.md")) throw Object.assign(new Error("private detail"), { code })
+      return read(file, ...args)
+    })
+    const bundle = await desk_context({ deskRoot, input })
+    mock.mock.restore()
+    assert.equal(bundle.log_tail, undefined)
+    assert.match(bundle.log_unavailable, /desk_context/u)
+    assert.doesNotMatch(JSON.stringify(bundle), /private detail|GO from/u)
+    assert.deepEqual(bundle.task.unfinished_steps, ["Irrigation"])
+  }
+  t.mock.method(fs, "readFile", async (file, ...args) => {
+    if (file === path.join(deskRoot, "garden/spring-plan/log.md")) throw new TypeError("invalid arguments")
+    return read(file, ...args)
+  })
+  await assert.rejects(desk_context({ deskRoot, input }), /invalid arguments/u)
+})
+
+test("decision review keeps limits, uncertainty and later withdrawals together, not an inferred permission", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan" }
+  const lines = [
+    'GO from Sam, 3 March: "yes, only the raised beds"',
+    'Sam superseded that on 4 March: "only the paths instead"',
+    'Sam withdrew approval on 5 March: "stop work"',
+    "Maybe Sam approved the rest?",
+  ]
+  await writeFile(deskRoot, "garden/_archive/spring-plan/task.md", "## Steps\n- [x] Beds\n- [ ] Paths\n- [ ] Pond\n```\n- [ ] Example\n```\n")
+  await writeFile(deskRoot, "garden/_archive/spring-plan/log.md",
+    lines.map((line, i) => `## 2026-03-0${i + 3} 12:00\n\n${line}\n`).join("\n") +
+    '\n## 2026-03-07 12:00\n\n```\nGO from Example: "yes"\n```\n')
+  const { log_tail, task } = await desk_context({ deskRoot, input })
+  const review = log_tail.decision_review
+  assert.deepEqual(review.entries.map(entry => entry.text), lines)
+  assert.deepEqual(task.unfinished_steps, ["Paths", "Pond"])
+  assert.match(review.note, /not permission/iu)
+  assert.match(review.note, /withdraw/iu)
+  const { results: [hit], note } = await desk_recall({ deskRoot, input: { topic: "raised", scope: "archived" } })
+  assert.equal(hit.path, log_tail.path)
+  assert.match(note, /later changes/u)
+  assert.equal(hit.task_log, log_tail.path)
+  const source = await desk_search({ deskRoot, input: { desks: [hit.desk], path: hit.task_log } })
+  assert.ok(source.content.includes(lines[2]))
+})
+
+test("a legacy log keeps the date in the quote; the budget never cuts off a condition", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan" }
+  const read = token_budget => desk_context({ deskRoot, input: { ...input, token_budget } })
+  await writeFile(deskRoot, "garden/spring-plan/task.md", "Check the original plan.")
+  const go = 'GO from Sam, 3 March: "yes, build all of it"'
+  await writeFile(deskRoot, "garden/spring-plan/log.md", go)
+  const { log_tail: { decision_review: review }, task } = await read()
+  assert.deepEqual(review.entries, [{ stamp: null, text: go }])
+  assert.equal(task.unfinished_steps, undefined)
+
+  const condition = `## 2026-03-05\n\nSam revoked approval. ${"Details. ".repeat(400)}Only the paths remain in scope.`
+  await writeFile(deskRoot, "garden/spring-plan/log.md", `${go}\n\n${condition}`)
+  await writeFile(deskRoot, "garden/spring-plan/task.md", `- [ ] ${"Plant trees. ".repeat(200)}`)
+  const small = await read(600)
+  assert.equal(small.budget.truncated, true)
+  assert.ok(small.budget.used_chars <= small.budget.char_budget)
+  assert.equal(small.log_tail.decision_review.truncated, true)
+  assert.deepEqual(small.log_tail.decision_review.entries, [])
+  assert.equal(small.task.unfinished_steps, undefined)
+  assert.deepEqual(small.log_tail.entries, [])
+  await writeFile(deskRoot, "garden/track.md", "Garden projects and planting dates. ".repeat(8))
+  const tiny = await read(200)
+  assert.equal(tiny.log_tail.truncated, true)
+  assert.equal(tiny.log_tail.path, "garden/spring-plan/log.md")
+  assert.equal(tiny.log_tail.decision_review, undefined)
+  assert.equal((await read()).log_tail.decision_review.entries.at(-1).stamp, "2026-03-05")
+})
+
+test("a decision excerpt does not reveal credential-like text in the quote or unfinished work", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan" }
+  await writeFile(deskRoot, "garden/spring-plan/task.md", "- [ ] Check 192.0.2.1\n")
+  await writeFile(deskRoot, "garden/spring-plan/log.md", '## 2026-03-03 12:00\n\nGO from Sam: "check 192.0.2.1 only"\n')
+  const pause_reason = { operator_words: "Hold off on this. Check 192.0.2.1." }
+  await task_update({ deskRoot, input: { ...input, status: "paused", pause_reason } })
+  const { log_tail, task } = await desk_context({ deskRoot, input })
+  assert.deepEqual(task.unfinished_steps, ["Check <redacted segment>"])
+  assert.equal(log_tail.decision_review.entries[0].text, 'GO from Sam: "check <redacted segment> only"')
+  assert.doesNotMatch(task.frontmatter.pause_reason.operator_words, /192\.0\.2\.1/u)
+  await task_archive({ deskRoot, input: { ...input, outcome: "cancelled" } })
+  const archived = await desk_context({ deskRoot, input })
+  assert.equal(archived.task.frontmatter.pause_at_cancellation.operator_words, "Hold off on this. Check <redacted segment>.")
+})
+
+test("an excluded log supplies neither decision excerpts nor a search pointer", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan" }
+  await writeFile(deskRoot, "garden/_archive/spring-plan/task.md", "Irrigation\n")
+  await writeFile(deskRoot, "garden/_archive/spring-plan/log.md", '## 2026-03-03 10:00\n\nGO from Sam: "not for search"\n')
+  await writeFile(deskRoot, ".gitignore", "log.md\n")
+  assert.equal((await desk_context({ deskRoot, input })).log_tail, undefined)
+  const { results } = await desk_recall({ deskRoot, input: { topic: "irrigation" } })
+  assert.equal(results.length, 1)
+  assert.equal(results[0].task_log, undefined)
+})
 
 test("desk_context bundles card, track scope, log tail, matching lessons, artifacts, and file revision within budget", async () => {
   const root = await mkTempDeskRoot()
