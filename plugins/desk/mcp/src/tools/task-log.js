@@ -10,7 +10,7 @@ import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
 import { archivedAnswer, findCard, noSuchTask } from "./task-card-file.js"
 import { beforeWrite } from "../util/newer-text.js"
-import { stagePaths, commitPaths } from "../util/git-stage.js"
+import { stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
@@ -51,7 +51,8 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   const file = path.join(taskDir, LOG_FILE)
   if (!written.has(file) || !existsSync(file) || written.get(file) !== digest(file)) return
   const rel = deskRelativePath(root, file)
-  if (logAlreadyDirty(root, rel, spawnGit)) commitDeskLogLocally(root, rel, spawnGit, env)
+  // A log that is already staged goes out in one commit with the move that follows.
+  if (hasUnstagedWork(root, [rel], spawnGit)) commitDeskLogLocally(root, rel, spawnGit, env)
 }
 
 /**

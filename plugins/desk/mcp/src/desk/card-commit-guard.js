@@ -47,6 +47,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync
 import * as path from "node:path"
 
 import { DEFERRED_TOOLS_LOAD_HINT } from "../util/deferred-tools.js"
+import { writeHookAtomic } from "../util/write-hook.js"
 
 /** The environment variable Desk's own commit path sets for the git call. */
 export const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT"
@@ -794,8 +795,7 @@ function installPrePushHook(dir) {
         chmodSync(chainedFile, 0o755)
         return "current"
       }
-      writeFileSync(chainedFile, wanted)
-      chmodSync(chainedFile, 0o755)
+      writeHookAtomic(chainedFile, wanted)
       return "updated"
     } else {
       if (present(chainedFile)) renameSync(chainedFile, `${chainedFile}.bak-${stamp()}`)
@@ -804,8 +804,7 @@ function installPrePushHook(dir) {
   } else {
     mkdirSync(dir, { recursive: true })
   }
-  writeFileSync(file, wanted)
-  chmodSync(file, 0o755)
+  writeHookAtomic(file, wanted)
   return state
 }
 
@@ -865,8 +864,7 @@ export function installCardGuard(root, { spawnGit = spawnSync } = {}) {
     } else {
       mkdirSync(dir, { recursive: true })
     }
-    writeFileSync(file, wanted)
-    chmodSync(file, 0o755)
+    writeHookAtomic(file, wanted)
     writeRecoveryPointer(dir)
     installPrePushHook(dir)
     return chained ? { state, path: file, chained } : { state, path: file }

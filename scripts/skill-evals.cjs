@@ -108,15 +108,18 @@ function readJson(file) {
 }
 
 const queueUsage = `gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue [--base <ref>]
-The comment starts with "Ready for evals: #12@<commit> then #34@<commit> + #56@<commit>" or "Ready for evals: none".
-Use at least 7 hex digits per commit. + groups changes. Order comes only from the comment.
+Read the owner's Group table. Only backticked commit IDs in "What lands together" supply Git evidence.
+Also accepts a first line "Ready for evals: #12@<commit> then #34@<commit> + #56@<commit>" or "Ready for evals: none".
+Use 7 to 40 hex digits per table reference. Paths span the merge base to each head, including earlier changes.
+The comment declares order, not authorization or results.
 Reads local Git objects against refs/remotes/origin/main by default. No checkout, model run or receipt.`;
 
-function queueGit(args, input) {
+function queueGit(args, input, allowMissing = false) {
   const result = require("node:child_process").spawnSync("git", ["-c", "core.warnAmbiguousRefs=true", ...args], {
     input, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
   });
+  if (allowMissing && result.status !== 0) return null;
   if (result.status !== 0) fail(`Queue unavailable: git ${args.join(" ")} failed. Check that the base, commits and their history are available locally.`);
   // rev-parse can warn about an ambiguous ref and still exit successfully with one of the possible commits.
   if (args[0] === "rev-parse" && result.stderr.length) fail(`Queue unavailable: ambiguous or unverified revision ${args.at(-1)}. Use a full ref name or commit id.`);
@@ -150,6 +153,46 @@ function queueSuites(commit) {
   return suites;
 }
 
+function queueDeclaration(body) {
+  const { markdownTables } = require("../plugins/desk/mcp/src/desk/crew-roster.js");
+  const tables = markdownTables(body);
+  const lines = body.trim().split(/\r?\n/u);
+  const prefix = "Ready for evals:";
+  if (tables.length) {
+    const [{ header, rows }] = tables;
+    if (tables.length !== 1 || header.join("|") !== "group|what lands together|who puts it together|suites|state" ||
+        !rows.length || lines.some(line => line.trim().startsWith(prefix))) {
+      fail(`Queue unavailable: supply one Group table or one "${prefix}" line. Fix: ${queueUsage}`);
+    }
+    let previous = 0;
+    const declaredGroups = rows.map(row => {
+      const [number, changes, owner, suites, state] = row;
+      const group = Number(number);
+      if (row.length !== 5 || !row.every(hasText) || !Number.isSafeInteger(group) || String(group) !== number || group <= previous) {
+        fail("Queue unavailable: check the five cells and increasing group numbers in the handoff.");
+      }
+      previous = group;
+      return { group, changes, owner, suites, state };
+    });
+    // A reference may cover several issues or only part of a change. Never assign the hash to a nearby issue.
+    const groups = declaredGroups.map(({ changes }) => {
+      const refs = [...changes.matchAll(/`([^`]+)`/gu)].map(match => match[1]).filter(ref => /^[a-f0-9]+$/iu.test(ref));
+      return refs.length ? refs.map(change => ({ change, short: change.toLowerCase() })) : [{ change: null, short: null }];
+    });
+    return { declaredGroups, groups };
+  }
+  if (!lines[0].startsWith(prefix) || lines.slice(1).some(line => line.trim().startsWith(prefix))) {
+    fail(`Queue unavailable: need a Group table or one "${prefix}" line at the start of the handoff. Fix: ${queueUsage}`);
+  }
+  const order = lines[0].slice(prefix.length).trim();
+  const groups = order === "none" ? [] : order.split(" then ").map(group => group.split(" + ").map(item => {
+    const match = /^(#[1-9]\d*)@([a-f0-9]{7,40})$/u.exec(item);
+    if (!match) fail(`Queue unavailable: expected #number@commit. Fix: ${queueUsage}`);
+    return { change: match[1], short: match[2] };
+  }));
+  return { groups };
+}
+
 function queueReport(input, baseRef) {
   let comment;
   try {
@@ -163,29 +206,27 @@ function queueReport(input, baseRef) {
   }
   utcTimestamp(comment.updated_at, "Queue unavailable: comment updated_at");
   const source = { html_url: comment.html_url, updated_at: comment.updated_at };
-  const lines = comment.body.trim().split(/\r?\n/u);
-  const prefix = "Ready for evals:";
-  if (!lines[0].startsWith(prefix) || lines.slice(1).some(line => line.trim().startsWith(prefix))) {
-    fail(`Queue unavailable: need one "${prefix}" line at the start of the handoff. Fix: ${queueUsage}`);
-  }
-
-  const resolve = ref => queueGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).toString().trim();
+  const { declaredGroups, groups } = queueDeclaration(comment.body);
+  const resolve = (ref, allowMissing) => queueGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], undefined, allowMissing)?.toString().trim();
   const base = baseRef === undefined ? queueGit(["show-ref", "--verify", "--hash", "refs/remotes/origin/main"]).toString().trim() : resolve(baseRef);
-  const order = lines[0].slice(prefix.length).trim();
   const changes = new Set();
   const heads = new Set();
-  const declaredOrder = order === "none" ? [] : order.split(" then ").map(group => group.split(" + ").map(item => {
-    const match = /^(#[1-9]\d*)@([a-f0-9]{7,40})$/u.exec(item);
-    if (!match) fail(`Queue unavailable: expected #number@commit. Fix: ${queueUsage}`);
-    const [, change, short] = match;
-    const head = resolve(short);
-    if (!head.startsWith(short)) fail(`Queue unavailable: ${short} does not identify that commit. Use the full commit id.`);
-    if (changes.has(change) || heads.has(head)) fail(`Queue unavailable: duplicate change or commit for ${change}. Check the handoff.`);
+  const declaredOrder = groups.map(group => group.map(({ change, short }) => {
+    if (!short) return { change, head: null, mergeBase: null, unavailable: "No commit named in this group." };
+    if (!/^[a-f0-9]{7,40}$/u.test(short)) return { change, head: null, mergeBase: null, unavailable: "Use 7 to 40 hex digits for a commit ID." };
+    if (changes.has(change)) fail(`Queue unavailable: duplicate change ${change}. Check the handoff.`);
     changes.add(change);
+    const head = resolve(short, Boolean(declaredGroups));
+    if (!head) return { change, head: null, mergeBase: null, unavailable: "Cannot resolve this commit locally." };
+    if (!head.startsWith(short)) fail(`Queue unavailable: ${short} does not identify that commit. Use the full commit id.`);
+    if (heads.has(head)) fail(`Queue unavailable: duplicate commit for ${change}. Check the handoff.`);
     heads.add(head);
     const mergeBase = queueGit(["merge-base", "--all", base, head]).toString().trim();
     if (!commitId(mergeBase)) fail(`Queue unavailable: ${change} has multiple merge bases. Check the integration before comparing paths.`);
-    if (mergeBase === head) fail(`Queue unavailable: ${change} is already in the base. Check the handoff.`);
+    if (mergeBase === head) {
+      if (declaredGroups) return { change, head, mergeBase, unavailable: "Commit already in the base." };
+      fail(`Queue unavailable: ${change} is already in the base. Check the handoff.`);
+    }
     return { change, head, mergeBase };
   }));
 
@@ -196,7 +237,8 @@ function queueReport(input, baseRef) {
   }
   const bySuite = Object.create(null);
   const owners = [suitesAt(base)];
-  for (const [index, group] of declaredOrder.entries()) {
+  for (const [index, entries] of declaredOrder.entries()) {
+    const group = entries.filter(entry => !entry.unavailable);
     // Earlier groups may introduce suites that measure this group. Don't project later declarations backwards.
     owners.push(...group.map(({ head }) => suitesAt(head)));
     const ids = owners.flatMap(suites => [...suites.keys()]);
@@ -209,11 +251,18 @@ function queueReport(input, baseRef) {
         const next = after.get(id);
         const touched = paths.filter(file => owners.some(suites => suites.get(id)?.sources.has(file)));
         if (old?.contract !== next?.contract) touched.push((next ?? old).file);
-        if (touched.length) (bySuite[id] ??= []).push({ group: index + 1, change, paths: touched });
+        if (touched.length) (bySuite[id] ??= []).push({ group: declaredGroups?.[index].group ?? index + 1, change, paths: touched });
       }
     }
   }
-  return { source, base, declaredOrder, bySuite, scope: "The comment declares readiness and order. Changed paths show possible overlap. Measure the exact integration once. Never retry a failure for a pass." };
+  const entries = declaredOrder.flat();
+  const missing = entries.filter(entry => entry.unavailable).length;
+  const commitEvidence = !missing ? "named heads only" : missing === entries.length ? "unavailable" : "partial";
+  return {
+    source, base, declaredGroups, declaredOrder, commitEvidence,
+    bySuite: missing && !Object.keys(bySuite).length ? null : bySuite,
+    scope: "The comment declares intent, not authorization or results. Paths run from the merge base to each head and can include earlier changes. They do not identify which commit, issue or selected line caused the overlap. Measure the exact integration once. Never retry a failure for a pass.",
+  };
 }
 
 const revisionKinds = { request: "relevant_revision_request", controls: "trusted_evaluation_controls", status: "relevant_revision_status" };
@@ -510,7 +559,7 @@ function loadSuites(repoRoot) {
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
-const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin", "command-order.json"];
+const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin", "command-order.json", "live-page.json"];
 const peerBranch = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/u;
 const originUrl = /^(?:https?:\/\/|git@|ssh:\/\/)\S+$/u;
 const branchName = /^[a-z0-9][a-z0-9-]*$/u;
@@ -562,8 +611,9 @@ function validateWorld(suite, testCase, repoRoot, label) {
   }
   // command-order.json is runner config, not scenario content: it only labels the subject's shell calls for the hosted log, seedWorld
   // never copies it into the workspace, so the subject never meets it. It stays out of sources on purpose, so it changes no fingerprint
-  // and needs no receipt, and so is excepted from the rule that every world file is a listed, reviewed source.
-  const files = worldFiles(directory).filter((file) => file !== "command-order.json");
+  // and needs no receipt, and so is excepted from the rule that every world file is a listed, reviewed source. live-page.json is the same:
+  // it tells the runner which page to ask the preview port for (skill-evals-live-page.cjs).
+  const files = worldFiles(directory).filter((file) => file !== "command-order.json" && file !== "live-page.json");
   if (!suite.sources.some((source) => source.startsWith(`${world}/`))) fail(`${label}: world ${world} is not covered by the suite's sources`);
   const sourced = new Set(suite.sources);
   const unlisted = files.map((file) => `${world}/${file}`).find((file) => !sourced.has(file));

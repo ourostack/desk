@@ -1,0 +1,3 @@
+A drain's claim that says `Blocked:` or `Waiting for`, with no valid `Look again by:` time, now comes back to the drain. It comes with the next wake a day after its last edit, then at most once a day. Until now that line kept the claim out of these messages for good, unless somebody else touched the issue. To keep it quiet until a set time, put `Look again by:` and a UTC time on the next line.
+
+The message to the drain now asks it to give the worker's own reason, name who can clear it and say where they were asked. It also says that a role or an approval with no name behind it is nobody, and to save work that exists only with its worker before anything else. The [issue drain guide](./docs/issue-drains.md#carry-on-before-taking-new-work) has the details.
