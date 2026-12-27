@@ -19,6 +19,8 @@ import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains
 import { launch } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 import { causeObservation } from "../../../../../plugins/desk/mcp/src/runtime/drain-causes.js"
 import { sessionSetup } from "../../../../../plugins/desk/mcp/src/runtime/successor-setup.cjs"
+import { cases as carryCases, comparisonCases } from "./fixtures/carry/cases.mjs"
+import { renderCase } from "./fixtures/carry/control.mjs"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const DRAIN = { repo: "acme/widgets", session: "58fbd57e-e371-4169-b013-2f413ab4a046", account: "maintainer" }
@@ -2324,26 +2326,38 @@ test("generic same-login updates cannot replace a named handoff, its age or its 
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [1, 3])
 })
 
-test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
-  const w = await world([{ ...issue(7, T(0)), comments: 1 }], { drain: owner })
-  w.comments = async () => [claim(71, `Ready for review: ${work}`)]
-  w.api.claimChecks = async () => new Map([[7, false]])
-  const [wake] = (await w.poll()).wakes
-  assert.match(wake.message, /Carry on first: #7/u)
-  for (const said of [
-    "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
-    "Confirm ownership. If the only copy of the work is with its worker, save it somewhere else before anything else. Do not start another writer.",
-    "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
-    "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
-    "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
-    "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
-    "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
-    "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
-    "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
-    "If you give the work up, save it where another worker can reach it, then release the claim.",
-  ]) assert.ok(wake.message.includes(said), said)
-  assert.doesNotMatch(wake.message, /if accepted and authorized|name the blocker|another worker has it/u)
+const carrySteps = {
+  plain: ["check the handoff", "Check progress with the original worker"],
+  ready: ["review the handoff", "Verify each ready handoff and get an independent review"],
+  accepted: ["accepted, needs a pull request", "if your brief omitted pushing or opening a pull request"],
+  waiting: ["blocked or waiting, with no time to look again", "Recheck each wait"],
+}
+for (const row of carryCases) test(`carry instructions: ${row[0]}`, async () => {
+  const [id, ...items] = row
+  const { events, message, world } = await renderCase(row, { pollDrain, wakeMessage })
+  const news = events.filter(event => !event.carryOn)
+  if (comparisonCases.has(id)) assert.deepEqual(news, [])
+  const ordinary = wakeMessage(world.repo, news, world.claimAs)
+  if (!items.length) return assert.equal(message, ordinary)
+  const suffix = news.length ? ordinary.slice(`New or changed issues in ${world.repo}:`.length) : ""
+  assert.ok(message.endsWith(suffix))
+  const guidance = message.slice(message.indexOf("If the worker has"), message.length - suffix.length)
+  assert.ok(guidance.split(/\s+/u).length < 377, "shorter than the reviewed full guidance")
+  for (const [i, { kind }] of items.entries()) assert.ok(message.includes(`#${i + 7} (${carrySteps[kind][0]};`))
+  for (const [kind, [, action]] of Object.entries(carrySteps)) {
+    assert.equal(message.split(action).length - 1, items.some(item => item.kind === kind) ? 1 : 0, action)
+  }
+  assert.match(guidance, /^If the worker has the only copy, save and verify it elsewhere first/u)
+  assert.match(message, /Confirm ownership.*Do not start another writer.*link.*new owner.*release/u)
+  assert.match(message, /neither a person nor a rule.*approval.*never override a hold or explicit stop.*never bypass a refusal from a tool, sandbox, host or permission check.*exact words.*next UTC check/iu)
+  assert.match(message, /review accepts the whole current change.*nothing blocks it.*open one protected pull request this turn/iu)
+  assert.match(message, /Pull request: <URL>.*clean copy without private history.*keep auto-merge off.*do not merge/u)
+  if (items.some(item => item.kind === "waiting")) {
+    assert.match(message, /ask.*directly.*not a role.*Blocked:.*worker's reason.*who.*where.*Look again by: YYYY-MM-DDTHH:MMZ/iu)
+  }
+})
 
+test("a wake with only new issues has no carry instructions", () => {
   const fresh = [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }]
   assert.equal(wakeMessage(DRAIN.repo, fresh), "New or changed issues in acme/widgets: #8 New (new issue). Drain them.")
   assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /open the pull request|release owner|your brief/u)
@@ -2377,15 +2391,14 @@ test("a carry wake tells the drain to correct its own narrow brief without overr
   const w = await acceptedWorld({ 7: claim(71, brief) })
   const accepted = await w.wake(NOW)
   assert.match(accepted.message, /#7 \(accepted, needs a pull request;/u)
-  assert.match(accepted.message, /running worker says your brief omits pushing or opening a pull request, check the recorded authority/u)
-  assert.match(accepted.message, /If it covers that step, correct your brief privately with that worker: cite the authority, its source and limits/u)
-  assert.match(accepted.message, /Seek approval only for a step it doesn't cover, and name that step/u)
+  assert.match(accepted.message, /check the recorded authority.*covers.*correct.*privately.*same worker.*source and limits/u)
+  assert.match(accepted.message, /Seek approval only for a named step it excludes/u)
 
   w.edit(7, `${brief}\nBlocked: The host also refused the push.`, 1)
   const blocked = await w.wake(NOW + 24 * HOUR)
   assert.match(blocked.message, /#7 \(blocked or waiting,/u)
   assert.doesNotMatch(blocked.message, /accepted, needs/u)
-  assert.match(blocked.message, /Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check/u)
+  assert.match(blocked.message, /Never override a hold or explicit stop.*refusal from a tool, sandbox, host or permission check/u)
 })
 
 test("an accepted claim with no pull request is offered once, then after an edit or a day; other claims come with every wake", async () => {
@@ -2915,7 +2928,7 @@ test("the CLI puts prior work beyond the oldest page first, even after a day, wi
   assert.ok(wake.message.startsWith(wake.replaces))
   assert.match(wake.message, /#65 .*quiet 29h.*#99 Fresh issue/u)
   assert.ok(wake.message.includes(work))
-  assert.match(wake.message, /review.*open the pull request.*blocked.*who.*release/iu)
+  assert.match(wake.message, /Check progress with the original worker.*review.*open one protected pull request/iu)
   assert.match(wake.message, /do not start another writer/iu)
   t.diagnostic(wake.message)
   const ack = await cli(wake.done.slice(2), { now: () => NOW + 24 * HOUR })

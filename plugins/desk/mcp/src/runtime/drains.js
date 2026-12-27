@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, offersNow, readClaim } from "./issue-claims.js"
+import { aliasFailures, CARRY, checkClaims, claimAtRest, claimKind, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, offersNow, readClaim } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -271,24 +271,19 @@ const oneLine = (text) => {
 /** What every wake for a repository starts with: a runner uses it to take older undelivered wakes back before it sends a newer one. */
 const wakePrefix = (repo) => `New or changed issues in ${repo}:`
 
-const CARRY_ACTION = [
-  "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
-  "Confirm ownership.",
-  "If the only copy of the work is with its worker, save it somewhere else before anything else.",
-  "Do not start another writer.",
-  "Review the work.",
-  "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
-  "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
-  "If a running worker says your brief omits pushing or opening a pull request, check the recorded authority. If it covers that step, correct your brief privately with that worker: cite the authority, its source and limits. Seek approval only for a step it doesn't cover, and name that step.",
-  "Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check.",
-  "If the claim says it belongs in another pull request, take it there.",
-  "Publish only a clean copy without private history.",
-  "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
-  "If the work must wait, write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next. Without that time the claim comes back with other news, at most once a day.",
-  "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody. Find out who holds it and ask them where they will see it; an issue comment alone may reach nobody.",
-  "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. Give its exact words and ask whoever can change it.",
-  "If you give the work up, save it where another worker can reach it, then release the claim.",
-].join(" ")
+function carryAction(claims) {
+  const kinds = new Set(claims.map(event => claimKind(event.carryOn)))
+  return [
+    "If the worker has the only copy, save and verify it elsewhere first. Confirm ownership. Do not start another writer. If ownership changed, link the saved work to the new owner, then release your claim.",
+    "If neither a person nor a rule requires approval, don't wait for it. Never override a hold or explicit stop. Never bypass a refusal from a tool, sandbox, host or permission check. Send its exact words privately to whoever can clear it. Record the reason, contact, channel and next UTC check.",
+    kinds.has("plain") && "Check progress with the original worker. Review the saved work. Before giving up a claim, make the work available to the next owner.",
+    kinds.has("ready") && "Verify each ready handoff and get an independent review now. Send any requested changes back to the same worker.",
+    kinds.has("accepted") && "For accepted work, if your brief omitted pushing or opening a pull request, check the recorded authority. If it covers that step, correct the brief privately with the same worker, citing the authority, its source and limits. Seek approval only for a named step it excludes.",
+    kinds.has("waiting") && "Recheck each wait. If still blocked, ask the person who can clear it directly, not a role. Write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
+    "Use the intended pull request if one exists. Record `Pull request: <URL>` on its own claim line instead of opening another.",
+    "Otherwise, once review accepts the whole current change and nothing blocks it, you or your worker open one protected pull request this turn. Publish only a clean copy without private history. If evaluation is pending, say so, keep auto-merge off and do not merge before the result.",
+  ].filter(Boolean).join(" ")
+}
 
 export function wakeMessage(repo, events, claimAs) {
   const claims = events.filter(event => event.carryOn)
@@ -304,7 +299,7 @@ export function wakeMessage(repo, events, claimAs) {
   for (const event of overflow) if (event.endedHolds) shown.push(describe(event, ""))
   const extra = overflow.filter(event => !hasReview(event)).length
   const more = extra ? `, and ${extra} more` : ""
-  const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. ${CARRY_ACTION}` : ""
+  const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. ${carryAction(claims)}` : ""
   const work = ordinary.some(event => !reviewReason(event.why))
   const action = [work && "Drain them.", ordinary.some(event => event.endedHolds) && HOLD_ACTION,
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_ACTION}`].filter(Boolean).join(" ")

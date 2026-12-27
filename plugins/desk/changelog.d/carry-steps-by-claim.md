@@ -1,0 +1,1 @@
+[Issue drains](./docs/issue-drains.md#carry-on-before-taking-new-work) get the steps for the claims in each wake, once per kind of work. When a reader accepts a handoff, the drain can open the pull request in that same turn. A refusal, hold or explicit stop still stands.

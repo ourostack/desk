@@ -68,12 +68,20 @@ export function readClaim(drain, issue, comments, waits) {
   return { ...assigned, claim }
 }
 
+export const claimKind = ({ waiting, accepted, handoff }) => waiting ? "waiting" : accepted ? "accepted" : handoff ? "ready" : "plain"
+const steps = {
+  waiting: "blocked or waiting, with no time to look again",
+  accepted: "accepted, needs a pull request",
+  ready: "review the handoff",
+  plain: "check the handoff",
+}
+
 export function claimText(repo, event, span) {
-  const { number, carryOn: { id, at, commit, handoff, accepted, waiting } } = event
+  const { number, carryOn: { id, at, commit } } = event
   const source = `https://github.com/${repo}/${commit ? `commit/${commit}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
   const news = event.why === CARRY ? "" : `; ${event.why}`
-  const step = waiting ? "blocked or waiting, with no time to look again" : accepted ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
+  const step = steps[claimKind(event.carryOn)]
   return `#${number} (${step}; quiet ${age}${news}) ${source}`
 }
 
