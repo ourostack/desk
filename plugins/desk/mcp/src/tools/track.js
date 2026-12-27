@@ -227,8 +227,8 @@ export async function track_update({ deskRoot, input, person = null, search, spa
 
   // In a linked worktree, refuses here when the card already holds a change this call didn't make, before it is written over.
   worktreePublication()?.capture(filePath, serializeMarkdown(merged, newBody))
-  const stage = stagingAllowed(filePath, spawnGit)
   beforeWrite(filePath, { spawnGit, rewrite: true })
+  const stage = stagingAllowed(filePath, spawnGit)
   await writeMarkdown(filePath, merged, newBody)
   const { commit, merge_note } = stage ? stageAndCommitTrackCard(filePath, `track_update: ${slug}`, spawnGit, deskRoot) : {}
   if (stage && !commit) schedulePush({ root: deskRoot })

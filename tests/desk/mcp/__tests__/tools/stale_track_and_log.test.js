@@ -599,3 +599,25 @@ test("the answer for a track both sessions created leads to a saved track", asyn
   assert.equal(again.commit, undefined, JSON.stringify(again))
   assert.match(main("garden/track.md"), /title: One garden[\s\S]*# Their[\s\S]*My plan\./u)
 })
+
+test("a track stashed away with its folder and created again doesn't replace the one on main", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  const create = (body) => track_create({ deskRoot: mine, input: { slug: "garden", title: "Garden", scope: "beds; not sheds", body }, schedulePush: push })
+  await create("# First plan\n")
+  await theirs("garden/track.md", (text) => `${text}\nTheir ruling.\n`)
+  git(mine, "stash", "-q", "-u")
+  const answer = await create("# Second plan\n")
+  assert.equal(answer.commit.status, "failed")
+  assert.match(main("garden/track.md"), /First plan[\s\S]*Their ruling\./u)
+})
+
+test("track_update on an older published version put back still publishes", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await updateTrack(mine, { body_append: "Note one." })
+  const older = await fs.readFile(path.join(mine, TRACK), "utf8")
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  await updateTrack(mine, { body_append: "Note two." })
+  await fs.writeFile(path.join(mine, TRACK), older)
+  await updateTrack(mine, { body_append: "Note three." })
+  for (const text of ["Their ruling.", "Note one.", "Note two.", "Note three."]) assert.equal(count(main(TRACK), text), 1, text)
+})

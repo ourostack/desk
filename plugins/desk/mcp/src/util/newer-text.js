@@ -59,11 +59,14 @@ function remembered(git, file) {
 
 // Where `file` (absolute) is in its repository, with its remembered commit and the text it holds now ("" when it isn't there).
 function located(file, spawnGit) {
-  const run = gitIn(spawnGit, path.dirname(file))(["rev-parse", "--show-toplevel", "--show-prefix"])
+  // The file's folder may be gone too, or not made yet.
+  let folder = path.dirname(file)
+  while (!existsSync(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder)
+  const run = gitIn(spawnGit, folder)(["rev-parse", "--show-toplevel", "--show-prefix"])
   if (run.status !== 0) return null
   const [top, prefix] = Buffer.from(run.out, "latin1").toString("utf8").split("\n")
   const git = gitIn(spawnGit, top)
-  const rel = `${prefix}${path.basename(file)}`
+  const rel = `${prefix}${path.relative(folder, file).split(path.sep).join("/")}`
   const commit = remembered(git, rel)
   const blob = (from) => git(["rev-parse", "--verify", "--quiet", `${from}:${rel}`]).out.trim()
   return { git, top, rel, commit, blob, now: existsSync(file) ? git(["hash-object", "--", rel]).out.trim() : "", made: commit === "" ? "" : blob(commit) }
@@ -85,7 +88,7 @@ const keyOf = (top, file) => `${top}\0${file}`
  * everything newer would look removed by this session. `rewrite` says the tool replaces the text instead of adding to it.
  */
 export function beforeWrite(file, { spawnGit = spawnSync, rewrite = false } = {}) {
-  if (!NEWER_TEXT_FILE.test(file.split(path.sep).join("/")) || !existsSync(path.dirname(file))) return
+  if (!NEWER_TEXT_FILE.test(file.split(path.sep).join("/"))) return
   const at = located(file, spawnGit)
   if (at === null) return
   const { git, top, rel, commit, now } = at
