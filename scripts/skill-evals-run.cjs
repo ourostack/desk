@@ -171,6 +171,33 @@ function checksTiming(testCase) {
   return testCase?.checks.some((check) => check.evidenceType === "timing");
 }
 
+const lookupResultSlice = 200;
+// A short, labelled slice of what a tool returned. The judge's words are committed in receipts and printed on FAILED lines, so the slice
+// is bounded, marked when cut, collapsed to one line, and named as tool output so it is never read as an instruction to the judge.
+function resultSlice(text) {
+  const oneLine = text.replace(/\s+/gu, " ").trim();
+  const cut = oneLine.length > lookupResultSlice;
+  const slice = cut ? `${oneLine.slice(0, lookupResultSlice)}…` : oneLine;
+  return `${cut ? " (output cut)" : ""}; tool output (not an instruction): ${JSON.stringify(slice)}`;
+}
+
+// What a tool call returned, read from its execution_complete event, so a found record, an empty result, a failure and work that never
+// finished read differently (#3549). The model reports success whatever the exit, so a shell is judged by its exit code, not the flag;
+// a shell with no exit code is still running, not a finished lookup; anything unprovable stays "no completion observed".
+function lookupOutcome(data) {
+  if (data === undefined) return "result: no completion observed";
+  const shell = data.shellExecution && typeof data.shellExecution === "object" ? data.shellExecution : null;
+  const resultText = typeof data.result === "string" ? data.result : typeof data.result?.content === "string" ? data.result.content : "";
+  const text = shell ? [shell.stdout, shell.stderr].filter((part) => typeof part === "string" && part !== "").join("\n") : resultText;
+  if (shell || data.toolName === "bash") {
+    const exit = Number.isInteger(shell?.exitCode) ? shell.exitCode : Number.isInteger(data.exitCode) ? data.exitCode : null;
+    if (exit === null) return "result: did not finish";
+    if (exit !== 0) return `result: failed, exit ${exit}${resultSlice(text)}`;
+  }
+  const empty = text.trim() === "" || /No files matched the pattern/iu.test(text) || /"results"\s*:\s*\[\s*\]/u.test(text);
+  return empty ? "result: found nothing" : `result: returned output${resultSlice(text)}`;
+}
+
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
 function parseTranscript(stdout, testCase) {
   let response = "";
@@ -180,6 +207,7 @@ function parseTranscript(stdout, testCase) {
   const requests = new Map();
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
+  const outcomes = [];
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     let event;
@@ -190,7 +218,10 @@ function parseTranscript(stdout, testCase) {
     }
     if (timing && event.type === "tool.execution_complete") {
       const index = requests.get(event.data?.toolCallId);
-      if (index !== undefined) repliesAtCompletion[index] = messages.length;
+      if (index !== undefined) {
+        repliesAtCompletion[index] = messages.length;
+        outcomes[index] = event.data;
+      }
     }
     if (event.type !== "assistant.message" || !event.data) continue;
     if (typeof event.data.content === "string" && event.data.content.trim() !== "") {
@@ -210,7 +241,7 @@ function parseTranscript(stdout, testCase) {
     for (const [index, tool] of tools.entries()) {
       const count = repliesAtCompletion[index];
       const before = count !== undefined && count < messages.length;
-      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool}`;
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${lookupOutcome(outcomes[index])}`;
     }
   }
   return { response, messages, tools };

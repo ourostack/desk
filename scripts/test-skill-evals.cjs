@@ -973,6 +973,41 @@ try {
       const during = render(message("", panel), message(claim), completion("panel"), message(claim));
       assert.match(during, /\[replies at request: 0; at completion: 1\] \[completed before final reply\] bash/u);
     }
+    {
+      // A timing check must carry each lookup's outcome to the judge, so a found record, an empty result, a failure, a cut result and
+      // work that never finished read differently and each lands on its own request (#3549). A case without a timing check is unchanged.
+      const timed = { prompt: "Search first.", checks: [{ id: "lookup", evidenceType: "timing", description: "Search before deciding." }] };
+      const plain = { prompt: "Search first.", checks: [{ id: "answer", evidenceType: "response", description: "Decide." }] };
+      const req = (toolCallId, name, args) => ({ toolCallId, name, arguments: args });
+      const msg = (...toolRequests) => ({ type: "assistant.message", data: { content: "", toolRequests } });
+      const done = (toolCallId, data) => ({ type: "tool.execution_complete", data: { toolCallId, ...data } });
+      const parse = (testCase, ...events) => parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), testCase);
+      const found = req("found", "bash", { command: "grep foo a.txt" });
+      const empty = req("empty", "desk_search", { query: "foo" });
+      const failed = req("failed", "bash", { command: "git log" });
+      const partial = req("partial", "bash", { command: "cat big.txt" });
+      const unfinished = req("unfinished", "bash", { command: "sleep 99" });
+      // Completions arrive out of request order to prove each outcome lands on its own request; "unfinished" never completes.
+      const parsed = parse(timed, msg(found, empty, failed, partial, unfinished),
+        done("partial", { shellExecution: { exitCode: 0, stdout: "x".repeat(500) } }),
+        done("failed", { shellExecution: { exitCode: 128, stderr: "fatal: not a git repository" } }),
+        done("empty", { result: { content: '{"results":[]}' } }),
+        done("found", { shellExecution: { exitCode: 0, stdout: "match: foo in a.txt" } }));
+      const [tFound, tEmpty, tFailed, tPartial, tUnfinished] = parsed.tools;
+      assert.match(tFound, /grep foo a\.txt.*result: returned output; tool output \(not an instruction\): "match: foo in a\.txt"/u);
+      assert.match(tEmpty, /desk_search.*result: found nothing(?!.*tool output)/u);
+      assert.match(tFailed, /git log.*result: failed, exit 128; tool output \(not an instruction\): "fatal: not a git repository"/u);
+      assert.match(tPartial, /cat big\.txt.*result: returned output \(output cut\); tool output \(not an instruction\): "x{200}…"/u);
+      assert.doesNotMatch(tPartial, /x{201}/u, "a cut result must not ship the whole output to the judge");
+      assert.match(tUnfinished, /sleep 99.*result: no completion observed/u);
+      const outcomes = [tFound, tEmpty, tFailed, tPartial, tUnfinished].map((tool) => tool.replace(/^.*?\] /u, ""));
+      assert.equal(new Set(outcomes).size, 5, "all five lookup outcomes must read differently to the judge");
+      // bash that reports success with a shell but no exit code is still running, not a finished lookup.
+      const stillRunning = parse(timed, msg(found), done("found", { success: true, shellExecution: { stdout: "" } })).tools[0];
+      assert.match(stillRunning, /result: did not finish/u);
+      // A case without a timing check gets exactly main's line: name, arguments, and nothing about the result.
+      assert.deepEqual(parse(plain, msg(found, failed)).tools, ['bash {"command":"grep foo a.txt"}', 'bash {"command":"git log"}']);
+    }
     const verdictCase = { checks: [{ id: "a" }, { id: "b" }] };
     assert.deepEqual(parseVerdict('Here: {"checks":[{"id":"b","passed":false,"evidence":" x "},{"id":"a","passed":true,"evidence":"y"}]}', verdictCase), [{ id: "a", passed: true, evidence: "y" }, { id: "b", passed: false, evidence: "x" }]);
     assert.throws(() => parseVerdict("no json", verdictCase), /did not return a JSON object/u);
