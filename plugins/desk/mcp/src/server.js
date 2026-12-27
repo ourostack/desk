@@ -42,7 +42,7 @@ import { taskFocus, findCard } from "./tools/task-focus.js"
 import { validateWriteSegment } from "./util/paths.js"
 import { taskSignoff } from "./tools/task-signoff.js"
 import { track_create, track_update } from "./tools/track.js"
-import { taskMoveRequested, moveTaskAlone, trackRenameRequested, renameTrackAlone } from "./tools/move.js"
+import { taskMoveRequested, moveTaskWith, trackRenameRequested, renameTrackWith } from "./tools/move.js"
 import { friction_add } from "./tools/friction.js"
 import { friction_rollup } from "./tools/friction-rollup.js"
 import { improvement_open, improvement_next, improvement_update } from "./tools/improvement.js"
@@ -60,7 +60,7 @@ import { desk_status } from "./tools/status.js"
 export { waitForStatusInspection } from "./tools/status.js"
 export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
-import { SIBLING_DESK_TOOLS, resolveSiblingDesk } from "./tools/sibling-desk.js"
+import { SIBLING_DESK_TOOLS, isBoundDesk, resolveSiblingDesk } from "./tools/sibling-desk.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
 import { publicationDeferred, withPublicationMode } from "./runtime/publication-mode.js"
 import { markOwnCopy } from "./runtime/old-runtimes.js"
@@ -92,12 +92,12 @@ const NON_WRITE_TOOLS = new Set(["desk_status", "desk_doctor", "desk_skill", "de
 // Exported so tests can register a probe impl to assert dispatch threading.
 export const TOOL_IMPLS = {
   task_create,
-  task_update: (args) => (taskMoveRequested(args.input) ? moveTaskAlone(args) : task_update(args)),
+  task_update: (args) => (taskMoveRequested(args.input) ? moveTaskWith(task_update, args) : task_update(args)),
   task_archive,
   task_focus: taskFocus,
   task_signoff: taskSignoff,
   track_create,
-  track_update: (args) => (trackRenameRequested(args.input) ? renameTrackAlone(args) : track_update(args)),
+  track_update: (args) => (trackRenameRequested(args.input) ? renameTrackWith(track_update, args) : track_update(args)),
   friction_add,
   friction_rollup,
   lesson_add,
@@ -332,8 +332,10 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     // The session's search engine (src/search/engine.js), once admission has started it: writes tell it what they changed, and searches use it.
     let target = { deskRoot, input: input ?? {}, statusContext, search: statusContext.search ?? null }
     // `desk` points a card tool at another desk registered on this machine. That desk has its own search index and focus, so the call takes neither of this session's.
-    if (SIBLING_DESK_TOOLS.includes(name) && target.input.desk !== undefined) {
-      const { desk, ...rest } = target.input
+    // Agents often name the session's own desk by its folder, which is the same as leaving `desk` out.
+    const { desk, ...rest } = target.input
+    if (SIBLING_DESK_TOOLS.includes(name) && isBoundDesk(desk, deskRoot)) target.input = rest
+    else if (SIBLING_DESK_TOOLS.includes(name) && desk !== undefined) {
       const sibling = await resolveSiblingDesk({ tool: name, desk, boundRoot: deskRoot, person, env })
       const linked = statusContext.root?.worktree
       if (linked && [linked.primary, deskRoot].includes(sibling.deskRoot)) {

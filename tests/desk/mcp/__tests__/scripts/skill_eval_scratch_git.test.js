@@ -674,7 +674,7 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   // is still logged, after the verify line and before the failure — the strongest form of "even if the judge fails", since none runs here.
   const { context, workspace } = await hookFixture(t)
   context.options.printReplies = true
-  context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"the four things: ...\\"}}"']
+  context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"the four things: ...\\",\\"toolRequests\\":[{\\"name\\":\\"desk-task_update\\",\\"arguments\\":{\\"right\\":\\"on the hall Pi\\"}},{\\"name\\":\\"view\\",\\"arguments\\":{\\"path\\":\\"notes.md\\"}}]}}"']
   context.deadline = Date.now() + 10000
   context.isolated.environment = () => ({})
   context.isolated.confined = () => context.command
@@ -685,6 +685,27 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   const header = lines.findIndex((line) => /^ {2}REPLY reply 1 reply-\d+-[0-9a-f]{8} \(print-replies on; synthetic material only\):$/u.test(line))
   assert.ok(header !== -1, `a REPLY header must be logged:\n${lines.join("\n")}`)
   assert.equal(lines[header + 1], "the four things: ...")
+  // A card edit is shown too, so a line the card reader can't recognize can be read in the log. Other tool requests are not.
+  const edits = lines.filter((line) => line.startsWith("  CARD EDIT reply 1: "))
+  assert.equal(edits.length, 1, lines.join("\n"))
+  assert.match(edits[0], /task_update.*on the hall Pi/u)
+})
+
+test("a card edit nobody could read is a harness error that quotes the edit, and no judge runs", { skip: process.platform === "win32" }, async t => {
+  const { context, workspace } = await hookFixture(t)
+  context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"done\\",\\"toolRequests\\":[{\\"name\\":\\"desk-task_update\\",\\"arguments\\":{\\"right\\":\\"The key hums on the hall Pi.\\"}}]}}"']
+  context.deadline = Date.now() + 10000
+  context.isolated.environment = () => ({})
+  let runs = 0
+  context.isolated.confined = () => { runs += 1; return context.command }
+  context.isolated.evidence = () => 'Task facts:\n{"before":{},"reference":{},"after":null,"quotedLinesUnchanged":true,"unread":true}'
+  context.log = () => {}
+  await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "file" }] }, context, workspace), (error) => {
+    assert.equal(error.harnessError, true, "not a behavior failure")
+    assert.match(error.message, /case reply: the card names the right facts .*The edit: .*task_update.*The key hums on the hall Pi/u)
+    return true
+  })
+  assert.equal(runs, 1, "only the subject ran")
 })
 
 test("only isolated kept attempts use a reader, with a fresh environment outside the finished case", { skip: process.platform === "win32" }, async t => {

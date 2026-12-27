@@ -450,8 +450,7 @@ scenario("08-preflight-and-archived-resource-policy-preserve-records", async () 
   await io.mkdir(path.join(f.root, "desks", "bob"), { recursive: true })
   const original = await io.readFile(f.card)
   const wrong = await attempt(() => archiveOwned(f, { person: "bob", input: { track: "t", slug: SLUG } }))
-  const badEvidence = await attempt(() => archiveOwned(f, { input: { track: "t", slug: SLUG,
-    evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "does-not-exist.md" } } }))
+  const badOutcome = await attempt(() => archiveOwned(f, { input: { track: "t", slug: SLUG, outcome: "unknown" } }))
   const untouched = original.equals(await io.readFile(f.card)) && !exists(f.dst)
   await complete(f)
   await archiveOwned(f, { input: { track: "t", slug: SLUG } })
@@ -466,9 +465,9 @@ scenario("08-preflight-and-archived-resource-policy-preserve-records", async () 
     resource: { identity: RESOURCE, disposition: "retained-with-trigger", details: "owner QA; trigger: qualification review" } } })))
   const after = await io.readFile(f.archived, "utf8")
   const requestsAfter = await requests(f)
-  return { root: f.root, wrong, badEvidence, mixed, sameStatus, disposition, requestsBefore, requestsAfter,
+  return { root: f.root, wrong, badOutcome, mixed, sameStatus, disposition, requestsBefore, requestsAfter,
     checks: {
-      wrongPersonAndBadEvidenceRefuseBeforePayloadWrite: Boolean(wrong.error && badEvidence.error) && untouched,
+      wrongPersonAndBadOutcomeRefuseBeforePayloadWrite: Boolean(wrong.error && badOutcome.error) && untouched,
       archivedMixedNeverReplaysAppend: Boolean(mixed.error) && mixedUntouched && !after.includes("MUST_NOT_APPEND"),
       narrowResourceDispositionWorksWithoutCompletionOrAcceptance: disposition.result?.status === "updated" &&
         after.startsWith(front) && after.includes("retained-with-trigger") &&

@@ -17,6 +17,7 @@ import { hookContext, hookEntries, measureSkillIntake, observeIntakeStatus, runH
 import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
 import { treeRssKiB } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
+import { repeatWaitMs } from "./lib/repeat-wait.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -727,8 +728,9 @@ async function deskTools(ctx, world, session, shared, options) {
     assert(files.includes("planning.md") && !files.includes("unsaved.md"), `desk_save committed ${files}`)
     const again = await call("desk_save", { paths: ["search-quality/rank-recent-cards-higher/planning.md"], message: "again" })
     assert(/nothing_to_commit/u.test(again.text), `a second save of an unchanged file did not answer nothing_to_commit: ${again.text.slice(0, 200)}`)
+    fs.appendFileSync(path.join(desk, "search-quality", "rank-recent-cards-higher", "task.md"), "\nEdited by hand.\n")
     const card = await call("desk_save", { paths: ["search-quality/rank-recent-cards-higher/task.md"], message: "edit card" })
-    assertPlainError(card, "desk_save of a task card")
+    assert(!card.isError && /card_note/u.test(card.text) && lastCommitFiles().includes("task.md"), `desk_save of a task card: ${card.text.slice(0, 300)}`)
     for (const [name, text] of Object.entries(NOTES)) fs.writeFileSync(path.join(desk, "garden-schedule", "water-the-tomatoes", name), text)
     const notes = await call("desk_save", { paths: Object.keys(NOTES).map((name) => `garden-schedule/water-the-tomatoes/${name}`), message: "Add notes" })
     assert(!notes.isError && Object.keys(NOTES).every((name) => lastCommitFiles().includes(name)), `desk_save of several notes: ${notes.text.slice(0, 200)}`)
@@ -766,7 +768,7 @@ async function deskTools(ctx, world, session, shared, options) {
       const { results: _results, ...rest } = recall.json ?? {}
       const semantic = recall.json?.semantic_unavailable !== true && !/exact words|getting ready|preparing/iu.test(JSON.stringify(rest))
       return { done: semantic && paths.slice(0, 3).some((p) => p.includes("gardening")), detail: { paths: paths.slice(0, 3), rest } }
-    }, { timeoutMs: options.semanticTimeoutMs, intervalMs: 1000, label: "meaning-based recall finds the garden note" })
+    }, { timeoutMs: repeatWaitMs(results, ctx, "desk_recall.by_meaning", options.semanticTimeoutMs), intervalMs: 1000, label: "meaning-based recall finds the garden note" })
     metric(ctx, "first_meaning_recall_ms", performance.now() - session.started, "ms")
     metric(ctx, "meaning_recall_wait_ms", result.ms, "ms")
   })
@@ -780,8 +782,14 @@ async function deskTools(ctx, world, session, shared, options) {
     assertPlainError(await call("task_create", { track: "search-quality", slug: "Bad Slug!!", title: "x" }), "bad slug")
     assertPlainError(await call("task_create", { track: "search-quality" }), "missing fields")
     assertPlainError(await call("task_update", { track: "search-quality", slug: "no-such-task-here", note: "x" }), "unknown task")
-    assertPlainError(await call("track_create", { slug: "misc", title: "Misc", scope: "everything" }), "catch-all track")
     assertPlainError(await call("no_such_tool", {}), "unknown tool")
+  })
+
+  // A name that is hard to find work under is taken, and the answer says what would help.
+  await check(ctx, "track_create.shows_a_vague_name", "tools", async () => {
+    const vague = await call("track_create", { slug: "misc", title: "Misc", scope: "everything" })
+    assert(!vague.isError && exists("misc/track.md"), `track_create did not take the name: ${vague.text.slice(0, 200)}`)
+    assert(vague.text.includes("name_note"), `track_create said nothing about a vague name: ${vague.text.slice(0, 200)}`)
   })
 
   await postToolHooks(ctx, world, call)

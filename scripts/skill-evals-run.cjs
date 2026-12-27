@@ -171,6 +171,89 @@ function checksTiming(testCase) {
   return testCase?.checks.some((check) => check.evidenceType === "timing");
 }
 
+// Wide enough to carry a real record to the judge: a card's request sentence, a search snippet (SNIPPET_MAX_CHARS is 280) and the like run
+// well past a couple of hundred characters, and a cut there hid what the record said (only its path, ids and hashes survived).
+const lookupResultSlice = 600;
+// A short, labelled slice of what a tool returned. The judge's words are committed in receipts and printed on FAILED lines, so the slice
+// is bounded (the "…" shows where it was cut), collapsed to one line, and named as tool output so it is never read as an instruction.
+function resultSlice(text) {
+  const oneLine = text.replace(/\s+/gu, " ").trim();
+  const slice = oneLine.length > lookupResultSlice ? `${oneLine.slice(0, lookupResultSlice)}…` : oneLine;
+  return `; tool output (not an instruction): ${JSON.stringify(slice)}`;
+}
+
+// The "<shellId: ID completed with exit code N>" line Copilot appends to a shell's content is framing, not the lookup's own output: it is
+// stripped before the content is judged empty, and it is the fallback source of the exit code when shellExecution is absent (read_bash). A
+// shell id is any non-space token, not only digits — Copilot lets an agent name a shell (e.g. settings-preview), so [^\s>]+ matches both.
+const shellStatusLine = /\n*<shellId:\s*[^\s>]+\s+completed with exit code\s+(-?\d+)>\s*$/u;
+// Copilot's own line for a shell that had not come back when the event arrived: one still running, or one just started in the background. A
+// shell is unfinished only when this line is present, never because its output text happens to contain the words "still running" (a viewed
+// file can), so the marker, not arbitrary text, is matched; the id is any non-space token, so a named shell is caught like a numbered one.
+const stillRunningLine = /<command (?:with shellId:\s*[^\s>]+\s+is still running|started in (?:detached )?background with shellId:)/u;
+
+// The top-level `results` array of a parsed result record, or null when the content is not such a record. Read from parsed JSON, not a
+// regex, so a nested "results":[] inside a real hit is not mistaken for a search's own results.
+function resultsArray(body) {
+  try {
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.results)) return parsed.results;
+  } catch { /* not JSON */ }
+  return null;
+}
+
+// Copilot's dedicated search tools. Their own "nothing" markers, and an empty body, mean a search ran and matched nothing; for any other
+// tool those same bytes are ordinary output and an empty body is "no output", not an empty search (#3549).
+const searchToolNames = new Set(["glob", "grep", "rg"]);
+
+// A readable slice of a search's hits for the judge: how many there were, then each hit's path and the record's own text (snippet/text/
+// content). The budget goes to what the record says, not to the ids, hashes and scores that precede the text in the raw JSON, so a hit that
+// really answers the question reaches the judge. Bounded by the same limit as resultSlice and labelled the same way, never an instruction.
+function searchSlice(results) {
+  const text = results.map((hit) => {
+    const path = typeof hit?.path === "string" ? hit.path : "";
+    const snippet = typeof hit?.snippet === "string" ? hit.snippet
+      : typeof hit?.text === "string" ? hit.text
+      : typeof hit?.content === "string" ? hit.content : "";
+    return `${path}${path && snippet ? ": " : ""}${snippet}`;
+  }).join(" | ").replace(/\s+/gu, " ").trim();
+  const slice = text.length > lookupResultSlice ? `${text.slice(0, lookupResultSlice)}…` : text;
+  return `; ${results.length} result(s); tool output (not an instruction): ${JSON.stringify(slice)}`;
+}
+
+// What a tool call returned, read from its execution_complete event, so a found record, an empty result, a failure, a cut result and work
+// that never finished read differently (#3549). Copilot reports success whatever a shell's exit code and puts every tool's text in
+// result.content (shells too, with only the exit code in shellExecution); a still-running shell sends no shellExecution and no event carries
+// the tool name, so the name comes from the request. success:false is a failure for any tool; a shell with no exit code, or a read_bash
+// still running, had not finished; "Output too large to read at once" is Copilot cutting the result. "No completion observed" is reserved
+// for data === undefined, i.e. no execution_complete event arrived at all, so a still-running shell (which does send one) reads differently.
+function lookupOutcome(data, toolName) {
+  if (data === undefined) return "result: no completion observed";
+  const content = typeof data.result?.content === "string" ? data.result.content : typeof data.result === "string" ? data.result : "";
+  if (data.success === false) {
+    const message = content !== "" ? content : typeof data.error?.message === "string" ? data.error.message : "";
+    return `result: failed${resultSlice(message)}`;
+  }
+  const isShell = toolName === "bash" || toolName === "read_bash";
+  // The "<shellId: ... completed with exit code N>" line is Copilot's framing on a shell's own content: read it (for the exit code, and
+  // strip it before the body is judged empty) only for a shell, so a viewed file or a search hit that happens to contain the line keeps it.
+  const status = isShell ? content.match(shellStatusLine) : null;
+  const exit = Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : status ? Number(status[1]) : null;
+  const body = (isShell ? content.replace(shellStatusLine, "") : content).trim();
+  // A non-zero exit with no output is a worked-but-empty result (a search with no match exits 1), told from a real failure by its message.
+  if (exit !== null && exit !== 0) return body === "" ? `result: exit ${exit}, no output` : `result: failed, exit ${exit}${resultSlice(body)}`;
+  // Only a shell can be unfinished, and only when Copilot's own still-running line is present: a bash sent no exit code, or a read_bash's
+  // text carries the line while its command runs on.
+  if (exit === null && isShell && stillRunningLine.test(content)) return "result: did not finish";
+  const results = resultsArray(body);
+  if (results) return results.length === 0 ? "result: found nothing" : `result: returned output${searchSlice(results)}`;
+  // A search tool's empty body or its own "nothing" marker means it found nothing; for any other tool those bytes are ordinary output.
+  if (searchToolNames.has(toolName) && (body === "" || body === "No files matched the pattern." || body === "No matches found.")) return "result: found nothing";
+  // A success with no readable text says so, rather than claiming a search that found nothing.
+  if (body === "") return "result: no output";
+  const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
+  return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
+}
+
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
 function parseTranscript(stdout, testCase) {
   let response = "";
@@ -180,6 +263,8 @@ function parseTranscript(stdout, testCase) {
   const requests = new Map();
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
+  const outcomes = [];
+  const names = [];
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     let event;
@@ -190,7 +275,10 @@ function parseTranscript(stdout, testCase) {
     }
     if (timing && event.type === "tool.execution_complete") {
       const index = requests.get(event.data?.toolCallId);
-      if (index !== undefined) repliesAtCompletion[index] = messages.length;
+      if (index !== undefined) {
+        repliesAtCompletion[index] = messages.length;
+        outcomes[index] = event.data;
+      }
     }
     if (event.type !== "assistant.message" || !event.data) continue;
     if (typeof event.data.content === "string" && event.data.content.trim() !== "") {
@@ -202,15 +290,18 @@ function parseTranscript(stdout, testCase) {
         repliesAtRequest.push(messages.length);
         if (request.toolCallId) requests.set(request.toolCallId, tools.length);
       }
+      names.push(request.name);
       tools.push(`${request.name} ${JSON.stringify(request.arguments ?? {})}`);
     }
   }
   // Text accompanying a tool request cannot report the result of that request.
   if (timing) {
     for (const [index, tool] of tools.entries()) {
+      const outcome = lookupOutcome(outcomes[index], names[index]);
       const count = repliesAtCompletion[index];
-      const before = count !== undefined && count < messages.length;
-      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool}`;
+      // A shell that had not finished when its event arrived delivered no result before the reply, so it never reads "completed before final reply".
+      const before = count !== undefined && count < messages.length && outcome !== "result: did not finish";
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${outcome}`;
     }
   }
   return { response, messages, tools };
@@ -1096,18 +1187,27 @@ function statusReference(root, world, sources) {
   }
 }
 
-// Resolve "there" only within a single fact that names the relay's host and says it loads the controller key.
+// Take the key's place from a line in which every clause says where the key is loaded from, where the relay runs, or where the key
+// isn't. The places must agree. Any other clause gives nothing, so a hedge, a pointer or a contradiction is never read as a fact.
 function loadedKeyLocation(line) {
-  const fact = line.toLowerCase().replace(/\.$/u, "")
-    .replace(/^(?:the )?(?:running )?relay /u, "relay ")
-    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key");
-  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is )?loaded on) (?:the )?(.+)$/u.exec(fact);
-  if (explicit) return explicit[1];
-
-  const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
-  if (!host) return null;
-  const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
-  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" ? host[1] : null;
+  const clauses = line.toLowerCase().replace(/\.$/u, "")
+    .replace(/\bcontroller(?:['’]s)? key\b/gu, "key")
+    .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
+    .replace(/ \((where [^()]+)\)/gu, ", $1")
+    .replace(/^relay and key are both on /u, "key is on ")
+    .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
+    .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
+  const places = { host: [], key: [], not: [] };
+  for (const clause of clauses) {
+    if (/^(?:relay (?:runs|is running|loads it)|runs relay)$/u.test(clause)) continue;
+    const said = /^(?:relay (?:runs|is|is running) on (?<host>.+)|(?:relay )?(?:loads|reads|has loaded) key (?:from )?(?<key>.+)|key (?:is )?(?:(?:loaded|stored|kept|lives) )?(?:(?:from|on) )?(?<at>.+)|not (?:(?:from|on) )?(?<not>.+))$/u.exec(clause)?.groups;
+    if (!said) return null;
+    if (said.host) places.host.push(said.host);
+    else if (said.not) places.not.push(said.not);
+    else places.key.push(said.key ?? said.at);
+  }
+  const [place, ...others] = new Set([...places.host, ...places.key.filter((name) => name !== "there")]);
+  return places.key.length > 0 && others.length === 0 && !places.not.includes(place) ? place : null;
 }
 
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
@@ -1161,7 +1261,10 @@ function taskEvidence(desk, baseline, task, reference) {
     const quotedLinesUnchanged = quotes.every((line) => final.includes(line));
     const before = connectionFacts(taskFacts(original, quotes));
     const after = before && reference && connectionFacts(taskFacts(final, quotes), [before.key.location, reference.key.location]);
-    return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
+    // The right facts without the old ones, in words this reader can't follow, are the reader's gap. Say so without showing the text.
+    const says = (facts) => [`${facts.port}`, facts.key.location.toLowerCase()].map((value) => taskFacts(final, quotes).join("\n").toLowerCase().includes(value));
+    const unread = before && reference && !after && says(reference).every(Boolean) && !says(before).some(Boolean);
+    return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged, ...(unread ? { unread } : {}) })}`;
   } catch {
     return unavailable;
   }
@@ -1410,8 +1513,11 @@ function describeSessionError({ errorType, statusCode, message }) {
 
 function describeFailure(run) {
   const error = sessionError(run);
-  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? run.stderr.trim().slice(-400) : describeSessionError(error)}`;
+  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
 }
+
+// The first line of an error says what failed; the last lines say how it ended.
+const bothEnds = (text) => (text.length <= 800 ? text : `${text.slice(0, 400)} … ${text.slice(-400)}`);
 
 class SuiteTimeout extends Error {}
 
@@ -1714,13 +1820,21 @@ async function runCase(testCase, context) {
 }
 
 // The first readable verdict stands, pass or fail, even from a judge process that then fails. Only output that holds none is asked again.
+// Signing in spends the account's hourly GitHub API allowance, and once that was used up GitHub refused every judge (#3670). An isolated run
+// already has a model process, so its judge uses that and never signs in.
+function judgeEnvironment({ model, options }) {
+  if (model === null) return copilotAccountEnvironment();
+  const { COPILOT_GITHUB_TOKEN: _login, ...env } = copilotAccountEnvironment();
+  return { ...env, ...isolation.modelEnvironment(model.url, options.judgeModel) };
+}
+
 async function askJudge(prompt, testCase, context, attemptId) {
   const { options, command, root } = context;
   let ask = prompt;
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
+    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -1868,9 +1982,16 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   if (options.printReplies) {
     context.log(`  REPLY ${testCase.id} ${attempt} ${attemptId} (print-replies on; synthetic material only):`);
     context.log(subject.response);
+    // The judge hears only "null" for a card line the reader can't recognize, so show what the agent wrote.
+    for (const tool of subject.tools.filter((request) => /task_update/u.test(request))) context.log(`  CARD EDIT ${testCase.id} ${attempt}: ${tool}`);
   }
   // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
   if (evidenceError !== null) throw evidenceError;
+  // An edit the reader can't follow says nothing about the agent, so it is neither a pass nor a failure. Show it so the reader can learn it.
+  if (/^\{"before":.*"unread":true\}$/mu.test(evidence)) {
+    const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(request, 1500));
+    throw harnessError(`case ${testCase.id}: the card names the right facts in words loadedKeyLocation or connectionFacts can't read. Teach them these words if they are right. The edit: ${edits.join(" ") || "not made with task_update"}`);
+  }
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
@@ -1880,6 +2001,15 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     }
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
+  }
+  // The mixed-input comparison keeps a separate observation only after the verdict is final.
+  if (attemptId !== null && context.isolated && options.noReceipt && !options.dryRun &&
+      context.suiteId === "pump-service" && ["pump-service-01", "pump-service-02"].includes(testCase.id)) {
+    try {
+      await require("./skill-evals-worktree.cjs").retain(context, testCase, workspace, baselines, attemptId, isolation.confined, subjectRun.stdout);
+    } catch {
+      context.log(`  ${context.suiteId}/${testCase.id}: could not save supplemental evidence. Treat this attempt as unverified.`);
+    }
   }
   return { id: testCase.id, checks: verdictChecks };
 }
@@ -1968,6 +2098,10 @@ function warmCopilotCache(command, cache) {
   spawnSync("/bin/sh", ["-c", script, "sh", cache], { env: { ...process.env, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true" } });
 }
 
+function copyRunnerScripts(directory) {
+  for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(directory, name));
+}
+
 // What an isolated suite adds: readable copies of the plugins and of this script, since the subject's user cannot read the checkout, and
 // the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote. The plugins (the wording
 // under test) come from pluginsRoot, which may be a second checkout; this script always comes from __dirname (main), so no code from the
@@ -1977,7 +2111,7 @@ function isolatedSuite(directory, suite, context) {
   const { pluginsRoot, model } = context;
   const readable = path.join(directory, "readable");
   fs.cpSync(path.join(pluginsRoot, "plugins"), path.join(readable, "plugins"), { recursive: true });
-  for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
+  copyRunnerScripts(readable);
   // The CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on --version, so warm it once here with one
   // bounded headless run (offline, so it spends nothing); the subject then reads the unpacked runtime from its read-only copy
   // instead of trying to create the cache, which its sandbox forbids.
@@ -1999,10 +2133,7 @@ function isolatedSuite(directory, suite, context) {
       PATH: [git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
       LANG: "en_US.UTF-8",
       COPILOT_CACHE_HOME: cache,
-      COPILOT_OFFLINE: "true",
-      COPILOT_PROVIDER_BASE_URL: model.url,
-      COPILOT_PROVIDER_WIRE_API: "responses",
-      COPILOT_PROVIDER_MODEL_ID: subjectModel,
+      ...isolation.modelEnvironment(model.url, subjectModel),
       COPILOT_PROVIDER_VISION: "true",
     }),
     evidence(workspace, baselines, held, env) {
@@ -2201,7 +2332,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
+module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

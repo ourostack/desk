@@ -460,14 +460,23 @@ test("team lesson failure after the pull request opened says the pull request is
   assert.deepEqual([noCommit.stage, noCommit.reason], ["commit", "the commit was refused (this repository's commit hooks or signing): commit failed"])
 })
 
-test("team lesson refuses a change that would pass the AGENTS.md size session start prints", async () => {
+test("team lesson past the AGENTS.md size session start prints is written, and the answer says it is not printed", async () => {
   const big = "x".repeat(AGENTS_MD_CAP_BYTES)
   const repo = await team({ "AGENTS.md": big })
   const result = await addTeamLesson(lesson({ deskRoot: repo.base, repo: repo, gh: fakeGh(repo.bare).gh }))
-  assert.deepEqual([result.status, result.stage, result.in_effect], ["failed", "size", false])
-  assert.match(result.reason, /after the first 16 KB/u)
+  // Copilot CLI and Codex read the whole file themselves, so in a code repository it is in effect.
+  assert.deepEqual([result.status, result.in_effect], ["merged", true])
+  assert.match(result.size_note, /^Shorten AGENTS\.md.*after the first 16 KB/u)
   assert.equal(git(repo.clone, ["worktree", "list"]).split("\n").length, 1)
-  // When the default branch grows past the size while the pull request is open, the reply names the open pull request.
+  // In a shared workspace only session start prints it, so it is not in effect, the second time as well.
+  const crew = await team({ "AGENTS.md": big, "_meta/desks.md": "| alias | identity |\n| --- | --- |\n| ari | ari@example.com |\n", "desks/ari/AGENTS.md": "# Ari\n" })
+  for (const status of ["merged", "unchanged"]) {
+    const unseen = await addTeamLesson(lesson({ deskRoot: crew.clone, spawnGit: crew.spawnGit, person: "ari", gh: fakeGh(crew.bare).gh }))
+    assert.deepEqual([unseen.status, unseen.in_effect], [status, false])
+    assert.match(unseen.message, /not in effect.*no session start prints it yet/iu)
+    assert.match(unseen.size_note, /^Shorten AGENTS\.md/u)
+  }
+  // The default branch can grow past the size while the pull request is open.
   const late = await team()
   const fake = fakeGh(late.bare)
   const gh = async (args, options) => {
@@ -479,23 +488,24 @@ test("team lesson refuses a change that would pass the AGENTS.md size session st
     return fake.gh(args, options)
   }
   const grown = await addTeamLesson(lesson({ deskRoot: late.base, repo: late, gh }))
-  assert.deepEqual([grown.stage, grown.pr], ["size", PR])
-  assert.match(grown.message, new RegExp(`The pull request ${PR} is open, on branch lesson/`, "u"))
+  assert.deepEqual([grown.status, grown.pr], ["merged", PR])
+  assert.match(grown.size_note, /after the first 16 KB/u)
 })
 
-test("team lesson in a repository with decision records cites one", async () => {
+test("team lesson in a repository with decision records says when it cites none", async () => {
   const repo = await team({ "AGENTS.md": "# Team\n", "_shared/decisions/2026-10-20-lists.md": "# Lists\n" })
   const run = (source) => addTeamLesson(lesson({ deskRoot: repo.base, repo: repo, gh: fakeGh(repo.bare).gh, source }))
   // A decision recorded only in this clone, not yet merged, is not the team's decision.
   await fs.writeFile(path.join(repo.clone, "_shared", "decisions", "2026-10-26-local.md"), "# Local\n", "utf8")
   for (const source of ["Ari, 2026-10-26", "_shared/decisions/missing.md", "_shared/decisions/../../AGENTS.md", "_shared/decisions", "_shared/decisions/2026-10-26-local.md"]) {
-    const refused = await run(source)
-    assert.deepEqual([refused.status, refused.stage], ["failed", "source"], source)
-    assert.match(refused.reason, /_shared\/decisions\/ on its default branch/u)
+    const loose = await run(source)
+    assert.equal(loose.status, "merged", source)
+    assert.ok(loose.line.endsWith(`; ${source})`), loose.line)
+    assert.match(loose.source_note, /^Record the decision in _shared\/decisions\//u)
   }
   const result = await run("_shared/decisions/2026-10-20-lists.md")
   assert.match(result.line, /; _shared\/decisions\/2026-10-20-lists\.md\)$/u)
-  assert.equal(result.status, "merged")
+  assert.deepEqual([result.status, result.source_note], ["merged", undefined])
 })
 
 test("team lesson checks its input before any remote work", async () => {
@@ -521,11 +531,11 @@ test("team lesson checks its input before any remote work", async () => {
   assert.match(sub.line, /\(ari, /u)
 })
 
-test("team lesson without decision records needs a source with a date", async () => {
+test("team lesson without decision records says when its source has no date", async () => {
   const repo = await team()
   const result = await addTeamLesson(lesson({ deskRoot: repo.base, repo: repo, gh: fakeGh(repo.bare).gh, source: "Ari said so" }))
-  assert.deepEqual([result.status, result.stage], ["failed", "source"])
-  assert.match(result.reason, /YYYY-MM-DD/u)
+  assert.equal(result.status, "merged")
+  assert.match(result.source_note, /^Say who said this.*YYYY-MM-DD/u)
 })
 
 test("team lesson in a Crew shared workspace defaults to the desk itself and needs a person", async () => {

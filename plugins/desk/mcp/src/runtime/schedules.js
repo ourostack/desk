@@ -8,11 +8,11 @@ import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { constants, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import * as path from "node:path"
-import { legacyCallback, reserveSchedulePoll, withheldSchedulePoll } from "../../scripts/drains-launcher.mjs"
+import { legacyCallback, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { shellQuote } from "../util/shell-quote.js"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
-import { readKeeperDefaults } from "./keepers.js"
+import { alertDestination, goneReason, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { foldPath, samePath } from "./native-path.js"
 import { readStates, updateStates } from "./poll-state.js"
 
@@ -36,13 +36,6 @@ function problem(code, thing, probably, look, fix) {
 }
 
 const isText = (value) => typeof value === "string" && value.trim() !== ""
-
-// Shepherd accepts a full id or an unambiguous prefix of at least eight characters.
-function sameSession(a, b) {
-  const left = a.toLowerCase()
-  const right = b.toLowerCase()
-  return left === right || (Math.min(left.length, right.length) >= 8 && (left.startsWith(right) || right.startsWith(left)))
-}
 
 /** The schedules in a config file's text, validated. A bad entry is an error, never a silent drop: a dropped schedule would stop a safety net. */
 export function parseScheduleConfig(raw, file) {
@@ -273,18 +266,6 @@ function span(ms) {
   return minutes < 1 ? "under 1m" : minutes < 90 ? `${minutes}m` : `${Math.round(minutes / 60)}h`
 }
 
-// Shepherd's "archived or missing" can also mean a live session absent from the sidebar.
-function goneReason(error, session) {
-  // Shepherd reports a short id, sometimes as `"title" (id, project-session alias)` or `id (project-session alias)`.
-  const refusal = error.split("; fallback ", 1)[0].replace(/^the prompt was not delivered: /u, "")
-    .replace(/^Failed to send message: (?:invalid argument: )?/iu, "")
-    .replace(/^no such session:? ([\w-]+)\.?$/iu, "session $1 does not exist")
-    .replace(/^session ".+" \(([^)]+)\) /iu, "session $1 ")
-    .replace(/^session \S+ \(?project-session ([^ )]+)\)? /iu, "session $1 ")
-  const match = /^session ([\w-]+) (?:is |was |has been )?(archived|deleted|does not exist|no longer exists)[.!]?$/iu.exec(refusal)
-  return match && sameSession(match[1], session) ? match[2] : null
-}
-
 function recordGone(state, session) {
   const reason = goneReason(state.lastError, session)
   if (!reason) return
@@ -423,7 +404,7 @@ function withSchedules(paths, name, apply) {
         delete hold.authority
         for (const id of Object.keys(hold.pending)) {
           const entry = hold.outbox?.[id]
-          if (entry && withheldSchedulePoll(drainsHome(), entry.runner)) releaseFinding(hold, id)
+          if (entry && withheldPoll(drainsHome(), entry.runner)) releaseFinding(hold, id)
           else delete hold.outbox?.[id]
         }
         hold.pending = {}
@@ -607,16 +588,6 @@ function alertMessage(name, state, now) {
   return `Schedule ${JSON.stringify(name)} has been blocked for ${span(now - Date.parse(state.owedAt))}. Session ${session}: ${reason}.${uncertainty} ${fix}`
 }
 
-function alertDestination(paths, schedule) {
-  try {
-    const dir = path.dirname(paths.config)
-    const home = isOwnerFile(paths.config) ? path.dirname(dir) : dir
-    return schedule.alertSession ?? readKeeperDefaults(path.join(home, "keepers.json")).session
-  } catch {
-    return null
-  }
-}
-
 function alertStatus({ alertedAt, recipient, needsOwner }, offered, source = DEFAULT_SOURCE) {
   if (alertedAt) return "Owner notified."
   if (offered) return `Owner alert unconfirmed. Check session ${recipient} before retrying.`
@@ -625,7 +596,8 @@ function alertStatus({ alertedAt, recipient, needsOwner }, offered, source = DEF
 }
 
 function reserveOwner(paths, schedule, notice, failedSession) {
-  const recipient = alertDestination(paths, schedule)
+  const dir = path.dirname(paths.config)
+  const recipient = alertDestination(isOwnerFile(paths.config) ? path.dirname(dir) : dir, schedule.alertSession)
   if (!recipient || [schedule.session, failedSession, notice.deadRecipient].some(id => isText(id) && sameSession(recipient, id))) {
     notice.needsOwner = true
     return null
@@ -827,7 +799,7 @@ function publishFollowUps({ hold, wakes, done, recovered, paths, schedule, origi
   const printing = []
   const { notice } = hold
   for (const [id, entry] of Object.entries(hold.outbox ?? {})) {
-    const file = withheldSchedulePoll(drainsHome(), entry.runner)
+    const file = withheldPoll(drainsHome(), entry.runner)
     if (!file) continue
     recovered.add(file)
     delete hold.outbox[id]
@@ -850,7 +822,7 @@ function publishFollowUps({ hold, wakes, done, recovered, paths, schedule, origi
   }
   printing.push(...wakes)
   if (printing.length) {
-    const runner = reserveSchedulePoll(drainsHome())
+    const runner = reservePoll(drainsHome(), process.env.DESK_SCHEDULE_RUNNER)
     if (runner) for (const { done, ...manifest } of printing) {
       hold.outbox ??= {}
       hold.outbox[manifest.id] = { runner, manifest }
@@ -1009,7 +981,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
   })
   if (recovered.size) {
     for (const row of Object.values(states)) {
-      for (const entry of Object.values(row?.hold?.outbox ?? {})) recovered.delete(withheldSchedulePoll(drainsHome(), entry.runner))
+      for (const entry of Object.values(row?.hold?.outbox ?? {})) recovered.delete(withheldPoll(drainsHome(), entry.runner))
     }
     for (const file of recovered) rmSync(file, { force: true })
   }
@@ -1020,13 +992,6 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     if (state.lastError) errors.push({ name, error: state.targetGone && state.lastError !== HELD ? alertMessage(name, state, now) : state.lastError })
   }
   return { at: nowIso, wakes: accepted, errors, status: scheduleStatusLines(visible, states, observationTime() ?? now) }
-}
-
-// An unfamiliar error can be a refused receipt for a successful send, not a refused send.
-function refusedBeforeDelivery(error, session) {
-  if (error.includes("; fallback ")) return false
-  return /^(?:not delivered|busy|session is busy|the app is closed)$/iu.test(error) ||
-    /^[\w.-]+ refused it, nothing was sent: /u.test(error) || goneReason(error, session)
 }
 
 function ackHeld(states, schedule, hold, wake, error, now) {

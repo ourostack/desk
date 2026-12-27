@@ -247,6 +247,12 @@ function failureReport(output) {
 
 export const failures = (output) => failureReport(output).reports
 
+// Files that pass but can take longer than the ordinary limit. Remove an entry when its file is split or faster.
+export const SLOW_FILES_MS = {
+  // Passing runs take 423 to 575 s on GitHub's Windows runners, so a slow runner crosses 600 s. Splitting the file ends this: https://github.com/ourostack/desk/issues/3638
+  "runtime/sync_deliver.test.js": 720_000,
+}
+
 export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, settleGraceMs = Math.min(5000, Math.max(500, timeoutMs)) }) => new Promise((resolve) => {
   const started = Date.now()
   const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", windowsHide: true })
@@ -315,6 +321,7 @@ async function main() {
   const [index, total] = arg("--shard", "1/1").split("/").map(Number)
   const out = arg("--out", "suite-results.json")
   const timeoutMs = Number(arg("--timeout-ms", "600000"))
+  const limitFor = (relative) => (args.includes("--timeout-ms") ? timeoutMs : SLOW_FILES_MS[relative] ?? timeoutMs)
   // --tests-root points the runner at another folder of test files (the gate test uses a synthetic one).
   const testsRoot = path.resolve(arg("--tests-root", path.join(repoRoot, "tests", "desk", "mcp", "__tests__")))
 
@@ -348,13 +355,14 @@ async function main() {
     }
   }
 
+  const relativeTo = (file) => path.relative(testsRoot, file).split(path.sep).join("/")
   const runFile = (file) => runChild({
     command: process.execPath,
     args: ["--import", pathToFileURL(isolatedEnv).href, "--test", "--test-reporter=tap", file],
     cwd: mcpRoot,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
-    timeoutMs,
-    relativeFile: path.relative(testsRoot, file).split(path.sep).join("/"),
+    timeoutMs: limitFor(relativeTo(file)),
+    relativeFile: relativeTo(file),
   })
 
   // How long Windows PowerShell and Desk's own ACL provider take here, because every protected write starts one.
