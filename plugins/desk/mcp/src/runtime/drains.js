@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, readClaim } from "./issue-claims.js"
+import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, offersNow, readClaim } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -284,7 +284,7 @@ const CARRY_ACTION = [
   "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
   "If the work must wait, write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next. Without that time the claim comes back every day.",
   "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody. Find out who holds it and ask them where they will see it; an issue comment alone may reach nobody.",
-  "If no person or written rule asks for the approval, it is not a reason to wait.",
+  "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. Give its exact words and ask whoever can change it.",
   "If you give the work up, save it where another worker can reach it, then release the claim.",
 ].join(" ")
 
@@ -1488,7 +1488,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         if (issue.comments > 0) seen[key].lookAgain.count = issue.comments
         if (drain.claimAs) Object.assign(seen[key], readClaim(drain, issue, replies, seen[key].lookAgain))
         if (!item.baseline) why = await changedByOthers(view, drain.repo, issue, before, rules, item.edited, replies)
-        if (why === "new issue" && seen[key].claimed) why = seen[key].claim ? CARRY : null
+        if (why === "new issue" && seen[key].claimed) why = offersNow(seen[key].claim) ? CARRY : null
       }
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
       complete(key)
@@ -1525,12 +1525,12 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
     const marker = state.seen[event.number]
     if (!marker || marker.goneAt !== undefined) continue
     if (event.why === CARRY && !event.firstClaim) continue
-    if (event.firstClaim && !marker.claim) continue
+    if (event.firstClaim && !offersNow(marker.claim)) continue
     if ((drain.claimAs || hasReview(event)) && left.has(event.number)) {
       pending.set(event.number, { ...event, waitForRead: true })
       continue
     }
-    if (event.why === "new issue" && marker.claimed && !marker.claim) {
+    if (event.why === "new issue" && marker.claimed && !offersNow(marker.claim)) {
       if (!hasReview(event)) continue
       event = { ...event, why: REVIEW }
     }

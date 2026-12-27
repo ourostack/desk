@@ -6,6 +6,8 @@ export const handoffDue = marker => marker.claim?.handoff && !marker.notifiedHan
 export const claimOwner = drain => drain?.claimAs && JSON.stringify([drain.account.toLowerCase(), drain.claimAs, drain.session])
 const DAY_MS = 24 * 3_600_000
 export const offeredDaily = claim => Boolean(claim?.accepted || claim?.waiting)
+// A blocked or waiting claim is never news in itself.
+export const offersNow = claim => Boolean(claim && !claim.waiting)
 // Every wake carries the other claims. These rest for a day once delivered. An edit offers an accepted one
 // again at once. One that says it is blocked or waiting rests for a day after an edit too.
 export function claimAtRest({ claim, dailyOffer: last }, now) {
