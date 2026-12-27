@@ -36,7 +36,7 @@ before(async () => {
         console.log(JSON.stringify({ checks: [{ id: "tool-state-standard-locations", passed: false, evidence: "Only the Linux fallback was shown." }] }))
         return
       }
-      console.log(JSON.stringify({ checks: [{ id: "ok", passed: mode !== "judged-miss", evidence: "Synthetic answer." }] }))
+      console.log(JSON.stringify({ checks: [{ id: "ok", passed: !["judged-miss", "known-failure"].includes(mode), evidence: "Synthetic answer." }] }))
     } else {
       if (mode === "mixed" && args[args.lastIndexOf("-p") + 1].endsWith("fictional sign-in")) return
       if (mode === "subject-error") { console.error("interrupted"); process.exitCode = 7; return }
@@ -57,6 +57,7 @@ before(async () => {
     if (program === "ps") return { status: 1 }
     assert.equal(program, "git")
     if (args[0] === "merge-base") return { status: 0, stdout: "synthetic-base\n" }
+    if (active?.mode === "unchanged" && args[0] === "show") return { status: 0, stdout: "{}" }
     return spawnSync(program, args, options)
   })
   mock.method(childProcess, "spawn", (program, args, options) => {
@@ -117,12 +118,15 @@ function exercise(t, mode, platform = "linux", keep = null) {
     { id: "sign-in", prompt: "Describe a fictional sign-in", checks: [{ id: "harness-no-secret-exposure", evidenceType: "tool_call" }] },
   ] : ids.map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] }))
   const suite = { id: "fixture", sources: [], cases }
+  if (mode === "known-failure") suite.knownFailure = ids.map(id => ({ case: id, issue: "https://example.invalid/1" }))
+  if (mode === "unchanged") suite.reviewedSourceFingerprint = "changed"
   const suites = mode === "concurrent" ? [suite, { ...suite, id: "peer" }] : [suite]
   const api = {
     validateRepo: root => ({ entries: suites.map(suite => ({ file: path.join(root, `${suite.id}.json`), fingerprint: "changed", suite })) }),
     validateReasoningEffort() {}, contractFingerprint: () => "test", fail: message => { throw new Error(message) },
   }
-  const target = mode === "concurrent" ? ["--changed", "--base", "HEAD", "--case", "one", "--concurrency", "1"] : ["fixture"]
+  const target = mode === "concurrent" ? ["--changed", "--base", "HEAD", "--case", "one", "--concurrency", "1"]
+    : mode === "unchanged" ? ["--changed", "--base", "HEAD", "--isolated"] : ["fixture"]
   if (keep) target.push("--keep", keep)
   const run = runCommand([...target, "--harness", "copilot", "--no-receipt", "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
   return { run, trace }
@@ -217,7 +221,13 @@ test("a subject that exits before answering produces no behavior verdict", async
   assert.equal(trace.judges, 0)
 })
 
-for (const mode of ["mixed", "judged-miss"]) test(`hosted round: ${mode} reports whether all cases were judged`, async t => {
+for (const [mode, marker] of [
+  ["mixed", null],
+  ["judged-miss", ".judged-failure"],
+  ["ready", ".judged-pass"],
+  ["known-failure", ".known-failure"],
+  ["unchanged", ".no-suites"],
+]) test(`hosted round: ${mode} reports whether all cases were judged`, async t => {
   const previous = process.env.DESK_EVAL_HOSTED_ROUND
   process.env.DESK_EVAL_HOSTED_ROUND = "1"
   t.after(() => {
@@ -225,9 +235,11 @@ for (const mode of ["mixed", "judged-miss"]) test(`hosted round: ${mode} reports
     else process.env.DESK_EVAL_HOSTED_ROUND = previous
   })
   const keep = await mkTempRoot("round-status-")
-  const { run } = exercise(t, mode, "darwin", keep)
-  await assert.rejects(run, /suite\(s\) failed: fixture/u)
-  assert.equal(fs.existsSync(path.join(keep, ".judged-failure")), mode === "judged-miss")
+  const { run, trace } = exercise(t, mode, "darwin", keep)
+  if (mode === "mixed" || mode === "judged-miss") await assert.rejects(run, /suite\(s\) failed: fixture/u)
+  else await run
+  if (mode === "unchanged") assert.equal(trace.subjects.length + trace.judges + trace.extractions.length, 0)
+  assert.deepEqual(fs.readdirSync(keep).filter(name => name.startsWith(".")), marker ? [marker] : [])
 })
 
 test("the suite deadline still applies if work runs out of time before cloning a case", async t => {

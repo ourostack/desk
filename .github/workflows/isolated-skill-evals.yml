@@ -141,20 +141,32 @@ jobs:
           failed=0
           failed_rounds=0
           setup_failed=0
+          if [[ ! "$ROUNDS" =~ [1-9] || ! "$SUITES" =~ [^[:space:]] ]]; then
+            echo "::error::No round started. Give at least one suite and a positive number of rounds."
+            exit 1
+          fi
+          attempted=0
+          skipped=0
           # Suites with a failed or setup-stopped round in this run (one run can cover several), by receipt basename, so the message below
           # disqualifies only the suite it belongs to, never a sibling that passed every round. A receipt is evals/receipts/<suite id>.json
           # and every real suite's id is its file's basename, so basename matches basename. Space-padded for whole-word match in bash 3.2.
           failed_suites=" "
           for round in $(seq 1 "$ROUNDS"); do
             for suite in $SUITES; do
+              attempted=$((attempted + 1))
               keep=$(mktemp -d "$RUNNER_TEMP/keep-r${round}-XXXXXX") || exit 1
               echo "::group::round $round — $suite"
               # The runner itself prints `FAILED <case>.<check>: <judge reason>` for every failed check, so a red reads from here.
               output="$RUNNER_TEMP/round-output"
               DESK_EVAL_HOSTED_ROUND=1 node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | tee "$output"
               status=("${PIPESTATUS[@]}")
-              if [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ]; then
+              if [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.judged-pass" ]; then
                 echo "round $round — $suite: every case's checks passed"
+              elif [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.known-failure" ]; then
+                echo "round $round — $suite: completed with known failures (detail above)"
+              elif [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ "$suite" = --changed ] && [ -f "$keep/.no-suites" ]; then
+                skipped=$((skipped + 1))
+                echo "round $round — $suite: skipped: no suites changed. No cases were judged."
               else
                 case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
                 # An attempt leaves files before judgment. Only a normal failure exit and the runner's own marker establish a scored miss.
@@ -179,6 +191,8 @@ jobs:
               echo "::endgroup::"
             done
           done
+          if [ "$attempted" = 0 ]; then echo "::error::The runner did not start any rounds."; exit 1; fi
+          if [ "$skipped" = "$attempted" ]; then exit 0; fi
           # Print every receipt this run wrote (from this repo or the named checkout) so it can be committed to its branch; the public
           # repo commits receipts anyway, and a receipt holds only fingerprints, counts and model/runtime names — no paths or transcripts.
           # With verify_receipts on, verify each receipt against the checkout it was written for (the runner is main's, the corpus is that

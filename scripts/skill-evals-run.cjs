@@ -2232,6 +2232,13 @@ async function runSuite(entry, context, api) {
   return { suite: suite.id, outcome };
 }
 
+// Each hosted invocation starts with a fresh keep directory. A preview must never write to it.
+function markHostedRound(options, result) {
+  if (process.env.DESK_EVAL_HOSTED_ROUND === "1" && options.keep !== null && !options.dryRun) {
+    fs.writeFileSync(path.join(options.keep, `.${result}`), "", { flag: "wx" });
+  }
+}
+
 async function runCommand(args, api) {
   const options = parseOptions(args, api);
   const root = path.resolve(process.cwd());
@@ -2266,6 +2273,7 @@ async function runCommand(args, api) {
   }
   if (entries.length === 0) {
     log(`No suites changed from ${options.base ?? "main"}; nothing to run.`);
+    markHostedRound(options, "no-suites");
     return;
   }
   entries = selectCases(entries, options.cases);
@@ -2319,9 +2327,11 @@ async function runCommand(args, api) {
     ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill, or add "knownFailure" with an issue URL if it fails for an unrelated reason.`] : []),
     ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; rerun the suite.`] : []),
   ];
-  // The hosted step runs one suite per fresh keep directory. Only the runner can attest that every case was judged.
-  if (process.env.DESK_EVAL_HOSTED_ROUND === "1" && options.keep !== null && outcomes.length === 1 && outcomes[0].judgedFailure) {
-    fs.writeFileSync(path.join(options.keep, ".judged-failure"), "", { flag: "wx" });
+  if (outcomes.length === 1 && outcomes[0].judgedFailure) {
+    markHostedRound(options, "judged-failure");
+  } else if (outcomes.length > 0 && outcomes.every(({ outcome }) => outcome === "passed" || outcome === "known-failure")) {
+    if (outcomes.some(({ outcome }) => outcome === "known-failure")) markHostedRound(options, "known-failure");
+    else markHostedRound(options, "judged-pass");
   }
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
