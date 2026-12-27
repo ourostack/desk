@@ -61,6 +61,7 @@ export { waitForStatusInspection } from "./tools/status.js"
 export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
 import { SIBLING_DESK_TOOLS, isBoundDesk, resolveSiblingDesk } from "./tools/sibling-desk.js"
+import { inspectWriteBranch, runGit, writeBranchProblem } from "./runtime/state-branch.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
 import { publicationDeferred, withPublicationMode } from "./runtime/publication-mode.js"
 import { markOwnCopy } from "./runtime/old-runtimes.js"
@@ -344,6 +345,14 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: {}, search: null }
       if (target.deskRoot !== deskRoot && publicationDeferred(env)) {
         throw Object.assign(new Error(`${name}: Omit \`desk\` to write in the isolated checkout selected at launch. Another desk may sync automatically. Nothing was written.`), { code: "deferred_desk_override" })
+      }
+      // Session admission checked the bound checkout. Its state branch does not apply to a sibling.
+      if (name === "desk_save" && target.deskRoot !== deskRoot) {
+        const branch = await inspectWriteBranch({ root: target.deskRoot, git: runGit })
+        if (!branch.ok) {
+          const { code, fix } = writeBranchProblem(branch)
+          throw Object.assign(new Error(fix), { code })
+        }
       }
     }
     const invoke = () => impl({

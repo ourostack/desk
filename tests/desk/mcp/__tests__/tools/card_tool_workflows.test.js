@@ -6,10 +6,11 @@ import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs, realpathSync } from "node:fs"
 import { spawnSync } from "node:child_process"
-import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
+import { callTool, settleMember, waitForStatusInspection } from "../../../../../plugins/desk/mcp/src/server.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { taskSignoff } from "../../../../../plugins/desk/mcp/src/tools/task-signoff.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
+import { idleSearchEngine, startInProcess } from "../runtime/_in_process_desk.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const git = (cwd, ...args) => {
@@ -116,7 +117,12 @@ test("desk_save checks the selected registry entry, member and every path before
     assert.equal(answer(await save({ desk, files: [report] })).code, "card_tool_desk_not_registered", String(desk))
   }
   assert.match(answer(await save({ desk: "reports", files: [report] }, "pat")).message, /person-scoped/u)
-  assert.match(answer(await save({ desk: "team", files: [mine] }, null, { DESK_IDENTITY: "outsider" })).message, /not a member/u)
+  assert.match(answer(await save({ desk: "team", files: [mine] }, null, { DESK_PERSON: "sam", DESK_IDENTITY: "outsider" })).message, /not a member/u)
+  const same = await callTool({
+    deskRoot: team, person: "pat", name: "desk_save", input: { desk: "team", message: "same desk", files: [mine] },
+    env: { ...env, DESK_PERSON: "pat", DESK_IDENTITY: "sample-member" },
+  })
+  assert.equal(answer(same).code, "card_tool_desk_not_registered")
   assert.equal(answer(await save({ desk: "reports", files: [report] }, null, { DESK_PUBLICATION: "deferred" })).code, "deferred_desk_override")
   assert.equal(answer(await save({ desk: "reports", paths: ["README.md", path.join(bound, "README.md")], files: [report] })).code, "desk_save_paths_includes_a_path_outside")
   assert.equal(answer(await save({ desk: "team", paths: ["desks/pat/report.md"], files: [mine] }, "pat")).code, "desk_save_paths_includes_a_path_outside")
@@ -137,6 +143,95 @@ test("desk_save checks the selected registry entry, member and every path before
   assert.equal(saved.desk_root, team)
   assert.equal(git(team, "show", `HEAD:${mine.path}`), "team report")
   assert.deepEqual(await saveState(bound), before[0])
+})
+
+test("desk_save checks the destination after the session admits the bound checkout", async (t) => {
+  const bound = await gitDesk()
+  const other = await gitDesk()
+  const team = await gitDesk()
+  const nested = path.join(other, "department", "nested")
+  const { home, env } = await registry(["reports", other], ["nested", nested], ["team", team])
+  await fs.mkdir(nested, { recursive: true })
+  await fs.symlink(nested, path.join(other, "alias"), "junction")
+  await fs.writeFile(path.join(nested, "draft.md"), "nested draft\n")
+  await fs.mkdir(path.join(team, "_meta"))
+  await fs.mkdir(path.join(team, "desks", "sam"), { recursive: true })
+  await fs.writeFile(path.join(team, "_meta", "desks.md"), "| alias | identity | path |\n|---|---|---|\n| sam | sample-member | desks/sam |\n| pat | someone-else | desks/pat |\n")
+  const session = await startInProcess({
+    argv: ["--root", bound, "--state-branch", "main"], cwd: home, homeDir: home,
+    env: { HOME: home, DESK_REGISTRY: env.DESK_REGISTRY, DESK_IDENTITY: "sample-member", DESK_PERSON: "pat" },
+    readinessPolicy: { semantic: "unsupported" },
+    runtimeImporter: async () => ({ callTool, settleMember, waitForStatusInspection, createSearchEngine: () => idleSearchEngine() }),
+  })
+  t.after(() => session.close())
+  assert.equal((await session.settled()).state, "ready")
+  const before = await saveState(bound)
+  const report = { path: "README.md", content: "must not land\n" }
+  const save = async (input) => {
+    const args = { desk: "reports", message: "report", ...input }
+    const result = await session.call("desk_save", args)
+    // A busy admission explicitly reports that it did not dispatch the call.
+    if (result.payload.code !== "admitting") return result
+    await session.settled()
+    return session.call("desk_save", args)
+  }
+  const refuse = async (root, input, code) => {
+    const prior = await saveState(root)
+    const { isError, payload } = await save({ files: [report], ...input })
+    assert.deepEqual(await saveState(root), prior)
+    assert.equal(isError, true, JSON.stringify(payload))
+    assert.equal(payload.code, code, JSON.stringify(payload))
+  }
+  await t.test("detached sibling", async () => {
+    git(other, "switch", "--detach", "-q")
+    try {
+      await refuse(other, {}, "write_branch_detached")
+    } finally {
+      git(other, "switch", "-q", "main")
+    }
+  })
+  await t.test("adding files to a directory save respects the same card policy before writing", async () => {
+    await fs.mkdir(path.join(other, "t", "work"), { recursive: true })
+    const file = path.join(other, "t", "work", "task.md")
+    await fs.writeFile(file, "first draft\n")
+    const single = await save({ paths: ["t"] })
+    await fs.writeFile(file, "second draft\n")
+    const mixed = { paths: ["t"], files: [{ ...report, content: "mixed save\n" }] }
+    if (single.isError) {
+      assert.equal(single.payload.code, "desk_save_live_card_under_path")
+      await refuse(other, mixed, single.payload.code)
+    } else {
+      assert.equal(single.payload.status, "committed")
+      const saved = await save(mixed)
+      assert.equal(saved.payload.status, "committed")
+      assert.equal(git(other, "show", "HEAD:t/work/task.md"), "second draft")
+      assert.equal(git(other, "show", "HEAD:README.md"), "mixed save")
+    }
+  })
+  await t.test("a Crew listed as solo", () => refuse(team, { desk: "team" }, "card_tool_desk_not_registered"))
+  await fs.writeFile(env.DESK_REGISTRY, `| desk | local path | repo |\n|---|---|---|\n| reports | ${other} | sample/reports |\n| nested | ${nested} | sample/nested |\n\n| crew | local path | repo |\n|---|---|---|\n| team | ${team} | sample/team |\n`)
+  await t.test("the bound alias belongs to someone else on the selected roster", async () => {
+    await refuse(team, { desk: "team", files: [{ ...report, path: "desks/pat/report.md" }] }, "desk_save_path_outside_prefix")
+    const saved = await save({ desk: "team", files: [{ path: "desks/sam/report.md", content: "mine\n" }] })
+    assert.equal(saved.payload.desk_root, team)
+    assert.equal(git(team, "show", "HEAD:desks/sam/report.md"), "mine")
+  })
+  await t.test("nested desk by file, link, containing folder and pattern", async () => {
+    for (const input of [
+      { files: [report, { ...report, path: "department/nested/draft.md" }] },
+      { files: [report, { ...report, path: "alias/new.md" }] },
+      { paths: ["department/nested/draft.md"] },
+      { paths: ["department"] },
+      { paths: ["department/*"] },
+    ]) await refuse(other, input, "desk_save_nested_desk")
+    assert.equal(await fs.readFile(path.join(nested, "draft.md"), "utf8"), "nested draft\n")
+    await fs.mkdir(path.join(other, "notes"))
+    await fs.writeFile(path.join(other, "notes", "report.md"), "outside the nested desk\n")
+    const separate = await save({ paths: ["notes/*.md"] })
+    assert.equal(separate.payload.status, "committed", JSON.stringify(separate.payload))
+    assert.equal(git(other, "show", "--format=", "--name-only", "HEAD"), "notes/report.md")
+  })
+  assert.deepEqual(await saveState(bound), before)
 })
 
 test("deferred card writes cannot leave the selected checkout through a registered name or path", async () => {

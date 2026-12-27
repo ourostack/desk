@@ -5,6 +5,7 @@ import { realpathSync } from "node:fs"
 import * as path from "node:path"
 import { memberMessage, resolveMember } from "../desk/crew-member.js"
 import { readMachineDesks, resolveMachineDesk } from "../desk/machine-desks.js"
+import { needsMember } from "../desk/read-desks.js"
 
 export const SIBLING_DESK_TOOLS = Object.freeze(["task_create", "task_update", "task_archive", "task_signoff", "desk_save"])
 
@@ -35,10 +36,16 @@ export async function resolveSiblingDesk({ tool, desk, boundRoot, person, env })
   const byPath = path.isAbsolute(wanted) ? machine.filter((candidate) => real(candidate.path) === real(wanted)) : []
   const found = byPath.length === 1 ? (byPath[0].present ? { desk: byPath[0] } : { problem: `The ${byPath[0].name} desk is registered at ${byPath[0].path} but is not on this machine.` }) : resolveMachineDesk(wanted, machine)
   if (found.desk === undefined) throw refusal(tool, `${found.problem}`)
+  if (tool === "desk_save" && needsMember(found.desk.path) !== (found.desk.kind === "crew")) {
+    throw refusal(tool, `Check the registration and roster for ${found.desk.name}: they disagree about whether this is a Crew desk.`)
+  }
   if (found.desk.kind === "crew") {
-    // The write is made as the member this machine's GitHub sign-in is on that desk's roster, the same way a session opened there would resolve it.
-    const member = await resolveMember({ deskRoot: found.desk.path, env })
+    // DESK_PERSON is an alias on the bound desk. Resolve a sibling save by identity on its own roster.
+    const member = await resolveMember({ deskRoot: found.desk.path, env: tool === "desk_save" ? { ...env, DESK_PERSON: "" } : env })
     if (member.person === null) throw refusal(tool, `${found.desk.name} is a Crew desk, and this machine's GitHub sign-in is not a member on its roster (${memberMessage(member)}). Sign in to gh as the account you joined with, or open a session in that desk.`)
+    if (tool === "desk_save" && isBoundDesk(found.desk.path, boundRoot) && member.person !== person) {
+      throw refusal(tool, "Naming this desk cannot change the member this session writes as.")
+    }
     return { deskRoot: real(found.desk.path), person: member.person }
   }
   if (person) throw refusal(tool, "this session writes as a person-scoped member, and a solo desk's card is written by a session opened in that desk.")

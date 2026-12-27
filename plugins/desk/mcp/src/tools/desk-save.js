@@ -20,8 +20,9 @@
 import * as path from "node:path"
 import { existsSync, mkdirSync, writeFileSync, statSync, lstatSync, realpathSync, readFileSync, readlinkSync, constants as fsConstants, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
-import { personPrefix, isPathContained, resolveWriteTarget } from "../util/paths.js"
+import { canonicalPath, personPrefix, isPathContained, resolveWriteTarget } from "../util/paths.js"
 import { otherDeskOwning, otherDeskContaining } from "../util/desk-owner.js"
+import { readMachineDesks } from "../desk/machine-desks.js"
 import { isLiveCardPath } from "../desk/card-commit-guard.js"
 import { commitHashAnswer, headSha } from "./task.js"
 import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, indexEntries, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
@@ -168,7 +169,7 @@ async function checkShared({ deskRoot, person, absolute, resolved, existing, con
 const unreadShared = (relativePath) => Object.assign(new Error(`desk_save: Read the file with desk_search {"path":${JSON.stringify(relativePath)}}, keep what others wrote, and pass its \`hash\` as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })
 
 // O_NOFOLLOW: a symbolic link put at the target after the check fails the open instead of being written through.
-async function writeFiles(checked) {
+async function writeFiles(checked, deskRoot, search) {
   // Another person's save may have landed since the check. This look and the writes below are one step for this process, with nothing awaited between.
   for (const { absolute, before, relativePath } of checked) {
     if (before === undefined) continue
@@ -188,6 +189,7 @@ async function writeFiles(checked) {
       await handle.close()
     }
   }
+  for (const { absolute } of checked) search?.noteChange(path.relative(deskRoot, absolute))
 }
 
 /**
@@ -280,12 +282,32 @@ function misdirectedPath(deskRoot, relativePath) {
   })), { code, owner_desk: owner.root })
 }
 
+// A registered desk can itself contain another desk. A directory save must not sweep it into the parent's commit.
+function checkNestedDesks(deskRoot, env, paths) {
+  const root = canonicalPath(deskRoot)
+  const nested = readMachineDesks({ homeDir: env.HOME, env, machineOnly: true })
+    .map(desk => canonicalPath(desk.path))
+    .filter(folder => path.relative(root, folder) !== "" && isPathContained(root, folder))
+  if (!nested.length) return
+  const overlaps = target => nested.some(folder => isPathContained(folder, target) || isPathContained(target, folder))
+  for (const relativePath of paths) {
+    // Git patterns can reach any descendant of their fixed directory prefix.
+    const pattern = relativePath.search(PATHSPEC_SPECIAL)
+    const prefix = pattern < 0 ? relativePath : relativePath.slice(0, relativePath.lastIndexOf("/", pattern) + 1)
+    const absolute = path.resolve(root, prefix)
+    const resolved = existsSync(absolute) ? realpathSync.native(absolute) : inspectTarget(absolute).resolved
+    if (overlaps(absolute) || overlaps(resolved)) {
+      throw Object.assign(new Error(`desk_save: Give exact paths outside nested desks or select the nested desk with \`desk\`: ${relativePath} could include another registered desk. Nothing was saved.`), { code: "desk_save_nested_desk" })
+    }
+  }
+}
+
 async function saveDesk({ deskRoot, input, person = null, search = null, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   if (values.paths === undefined && values.files === undefined) {
     throw Object.assign(new Error("desk_save: pass `paths` (a non-empty array of path strings), `files`, or both"), { code: "desk_save_pass_paths_a_non_empty" })
   }
-  const paths = values.paths === undefined ? [] : pathsInput(values.paths)
+  const paths = values.paths === undefined ? [] : [...pathsInput(values.paths)]
   const files = values.files === undefined ? [] : filesInput(values.files)
   const { message } = values
   if (!message || typeof message !== "string") {
@@ -297,7 +319,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     throw Object.assign(new Error("desk_save: Pass only `paths` with tidy: true: `files` cannot be combined with tidy: true; a tidy commits moves already staged, so pass only `paths`"), { code: "desk_save_true_files_cannot_be_combined" })
   }
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
-  for (const relativePath of [...paths, ...files.map((file) => file.path)]) misdirectedPath(deskRoot, relativePath)
+  const targets = [...new Set([...paths, ...files.map((file) => file.path)])]
+  for (const relativePath of targets) misdirectedPath(deskRoot, relativePath)
   for (const relativePath of paths) {
     const absolute = path.resolve(deskRoot, relativePath)
     if (!isPathContained(effectiveRoot, absolute)) {
@@ -310,8 +333,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   }
   const checked = files.length > 0 ? await checkFiles(deskRoot, person, effectiveRoot, files, values) : []
   const expectedRevision = parseExpectedRevision({ tool: "desk_save", expectedHash: values.expected_hash, expectedMtime: values.expected_mtime })
+  checkNestedDesks(deskRoot, env, targets)
   if (expectedRevision.hash !== undefined || expectedRevision.mtime_ms !== undefined) {
-    const targets = [...new Set([...paths, ...files.map((file) => file.path)])]
     if (targets.length !== 1) {
       throw Object.assign(new Error("desk_save: Pass top-level `expected_hash` or `expected_mtime` with a single target path, or set them per entry in `files`: multiple paths cannot share one expected revision, so nothing was written or committed."), { code: "desk_save_expected_revision_single_path" })
     }
@@ -363,17 +386,12 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     },
   })
   for (const { absolute } of checked) assertCleanContentTarget(deskRoot, path.relative(deskRoot, absolute), contentAdmission, "desk_save")
-  if (files.length > 0) {
-    await writeFiles(checked)
-    for (const { absolute } of checked) search?.noteChange(path.relative(deskRoot, absolute))
-    paths.push(...files.map((file) => file.path).filter((p) => !paths.includes(p)))
-  }
+  paths.push(...files.map((file) => file.path).filter((p) => !paths.includes(p)))
 
   if (!isGitRepository(deskRoot, spawnGit)) {
+    if (checked.length) await writeFiles(checked, deskRoot, search)
     return { status: "nothing_to_commit" }
   }
-  // Hosted Desk's clone leaves evidence files out, and Git there passes over one that comes back (hosted/src/clone.js) until told. Git refuses a file it does not hold yet, which needs no telling.
-  if (isHosted(env)) for (const file of checked.filter((each) => each.created)) spawnGit("git", ["-C", deskRoot, "update-index", "--no-skip-worktree", "--", file.relativePath], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
 
   if (tidy) {
     const result = commitTidy({ deskRoot, paths, message, spawnGit })
@@ -387,6 +405,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (coveredCard !== null) {
     throw Object.assign(new Error(`desk_save: Pass only non-card file paths in \`paths\` (remove ${coveredCard} from this save) and write the task card with task_update, task_create or task_archive, which commit it; to commit a tidy that moved cards, pass tidy: true`), { code: "desk_save_live_card_under_path" })
   }
+
+  if (checked.length) await writeFiles(checked, deskRoot, search)
+  // Hosted Desk's clone leaves evidence files out, and Git there passes over one that comes back (hosted/src/clone.js) until told. Git refuses a file it does not hold yet, which needs no telling.
+  if (isHosted(env)) for (const file of checked.filter((each) => each.created)) spawnGit("git", ["-C", deskRoot, "update-index", "--no-skip-worktree", "--", file.relativePath], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
 
   // No unstaged change, no untracked file and no staged change at any of these paths means there is nothing here to commit:
   // most often a path that was never actually written. Checking this before staging means a caller's typo never becomes an
