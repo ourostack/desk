@@ -1,6 +1,6 @@
 ---
 name: preflight-actions
-description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, before you call a finding an incident, when a message, card or note says to stop, hold or wait for someone, before you ask other agents to, when something was switched off for a passing reason, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
+description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, before you call a finding an incident, when a message, card or note says to stop, hold or wait for someone, when a person ends a hold, before you ask other agents to, when something was switched off for a passing reason, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
 ---
 
 # Preflight actions
