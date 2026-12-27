@@ -1981,6 +1981,38 @@ test("commitFileContent leaves a new log staged with the committed content archi
   assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the index already holds our blob, so the folder is clean and archivable")
 })
 
+// R6.2 (#3460): `content` already holds HEAD's stored blob bytes for the earlier entries. Hashing it with `--path` re-applies the path's
+// clean filter (working-tree-encoding), converting those bytes a second time (café's `c3 a9` → `c3 83 c2 a9`) and rewriting earlier history
+// in the new commit. commitFileContent declines before advancing the branch — leaving the entry queued — rather than commit corruption.
+test("commitFileContent declines a deferred log whose path filter would rewrite the earlier bytes", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, ".gitattributes"), "log.md working-tree-encoding=ISO-8859-1\n")
+  writeFileSync(path.join(root, "log.md"), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a])) // "caf\xE9\n" on disk in ISO-8859-1
+  git(root, ["add", "."]); git(root, ["commit", "-qm", "c0"])
+  const head = git(root, ["rev-parse", "HEAD"]).trim()
+  const storedBlob = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout // the UTF-8 blob: 63 61 66 c3 a9 0a
+  const content = Buffer.concat([storedBlob, Buffer.from("\n## entry\n\nhi\n")])
+  const answer = commitFileContent(root, "log.md", content, "task_update: log", spawnSync, undefined, { head })
+  assert.equal(answer.ok, false, JSON.stringify(answer))
+  assert.equal(answer.readback, "absent")
+  assert.equal(git(root, ["rev-parse", "HEAD"]).trim(), head, "the branch did not move, so the earlier café bytes are never rewritten")
+})
+
+// R6.2 (#3460): a log with no transforming filter hashes the same with and without `--path`, so the guard does not false-decline it — it
+// commits, and the earlier bytes are kept byte-for-byte. Multibyte content with no attribute proves the guard keys on an actual transform.
+test("commitFileContent still commits a deferred log when the path filter leaves the bytes unchanged", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), Buffer.from("# Log\n\n## a\n\ncafé\n", "utf8"))
+  git(root, ["add", "log.md"]); git(root, ["commit", "-qm", "c0"])
+  const head = git(root, ["rev-parse", "HEAD"]).trim()
+  const storedBlob = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout
+  const content = Buffer.concat([storedBlob, Buffer.from("\n## b\n\nbye\n")])
+  const answer = commitFileContent(root, "log.md", content, "task_update: log", spawnSync, undefined, { head })
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  const after = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout
+  assert.ok(after.subarray(0, storedBlob.length).equals(storedBlob), "the earlier bytes are committed byte-for-byte")
+})
+
 // R4.2 (#3460): commitFileContent refreshes the index for a TRACKED log (the parent already held it) only when the index still matches the
 // parent — exercising parentEntryOf's branch that parses a `<mode> <sha>` the parent does have, and the refresh-runs path for a tracked log.
 test("commitFileContent refreshes a tracked log whose index still matches the parent", async () => {

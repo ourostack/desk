@@ -307,6 +307,17 @@ export function deferredEntryIntact(root, rel, marker, read = readFileSync) {
 // committed, so our entry may now be in HEAD) or either read fails. Reads the tracked blob id only, never disk bytes, so CRLF normalization
 // and an entry-only commit that keeps a different whole-file prefix on disk need no byte matching.
 export function logEntryUnchangedInHead(root, env, rel, headBefore, headAfter, spawnGit = spawnSync) {
+  // "unchanged" (both commits hold the same blob, or both lack the path) is the only clear reading; a difference or a read failure both
+  // leave it unknown, as before.
+  return logBlobChangedInHead(root, env, rel, headBefore, headAfter, spawnGit) === "unchanged" ? "clear" : "unknown"
+}
+
+// R6.1 (#3460): positive proof of whether HEAD's own copy of this log changed across the session, three-way so a real change is not confused
+// with a read failure. Compares the tracked entry (mode and blob id) at headBefore and headAfter with ls-tree: "changed" when both reads
+// succeed and they differ (a new entry landed, or the log appeared); "unchanged" when both hold the same blob or both lack the path (an older
+// log still matching, e.g. only the card committed); "unknown" when either read fails. Only "changed" proves the requested log landed — an
+// unchanged or unreadable log must never read as observed just because disk matches HEAD's old blob. Reads the tracked blob id only.
+export function logBlobChangedInHead(root, env, rel, headBefore, headAfter, spawnGit = spawnSync) {
   const at = (head) => {
     if (typeof head !== "string" || head === "") return null
     const r = spawnGit("git", ["--literal-pathspecs", "ls-tree", head, "--", rel], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
@@ -319,7 +330,7 @@ export function logEntryUnchangedInHead(root, env, rel, headBefore, headAfter, s
   const before = at(headBefore)
   const after = at(headAfter)
   if (before === null || after === null) return "unknown"
-  return before === after ? "clear" : "unknown"
+  return before === after ? "unchanged" : "changed"
 }
 
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
@@ -517,12 +528,19 @@ export async function runRecovery({
     const headChanged = report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter
     const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
       result.desk_pr?.head === report.git.headAfter && /^https:\/\/.+\/pull\/\d+$/u.test(result.desk_pr.url)
-    const publishedLog = published && result.status === "logged" && logCommitState(root, env, result.path, report.git.headAfter) === "committed"
+    // R6.1 (#3460): a confirmed publish reads the log observed only with positive proof it landed this session: HEAD's own log blob changed
+    // (logBlobChangedInHead "changed") AND the working file equals HEAD's blob (logCommitState "committed"). Disk matching HEAD alone is not
+    // enough — when only the card committed and an older log was already tracked, disk still equals HEAD's unchanged log, which must not read
+    // as the requested entry landing. An unchanged or unreadable log falls through to the askedForLog check below: unknown, partial, exit 2.
+    const publishedLog = published && result.status === "logged" &&
+      logCommitState(root, env, result.path, report.git.headAfter) === "committed" &&
+      logBlobChangedInHead(root, env, result.path, report.git.headBefore, report.git.headAfter) === "changed"
     // R5.1 (#3460): a linked worktree also publishes a card+log update synchronously, returning status "updated" with only the log's path
     // (no commit marker, so queuedLog stays null above). When the publish is verified, confirm that log the same way as a log-only
     // publication, so a good synchronous update reads observed instead of turning partial.
     const publishedUpdateLog = published && result.status !== "logged" && typeof result.log?.path === "string" &&
-      logCommitState(root, env, result.log.path, report.git.headAfter) === "committed"
+      logCommitState(root, env, result.log.path, report.git.headAfter) === "committed" &&
+      logBlobChangedInHead(root, env, result.log.path, report.git.headBefore, report.git.headAfter) === "changed"
     const logState = queuedPath === null ? null : logCommitState(root, env, queuedPath, report.git.headAfter)
     if (response.isError || result.status === "error") throw failure("tool_error")
     if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {
@@ -611,7 +629,10 @@ export async function runRecovery({
     const commitExpected = ["updated", "created", "archived", "committed"].includes(result.status) || (logOnly && logState === "committed")
     const logPending = report.effects.log === "queued"
     if (report.effects.log === "unknown") {
-      report.readback = `The entry at ${report.log.path ?? queuedPath} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
+      const where = report.log.path ?? queuedPath
+      report.readback = `${where === null
+        ? "A log entry was reported written, but no path came back and Git does not show it committed or pending. Do not resend it: that may duplicate the entry."
+        : `The entry at ${where} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first.`} ${report.readback}`
     }
     if (logPending) {
       // --publication deferred schedules no background worker, so nothing in this run will commit the entry.

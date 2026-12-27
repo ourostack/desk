@@ -1515,6 +1515,57 @@ test("a verified worktree card+log update whose log never reached HEAD is unknow
   assert.equal(result.exitCode, 2)
 })
 
+// R6.1 (#3460): an older log was already committed before this session and still equals disk, so logCommitState reads "committed" even though
+// only the card landed this run and the requested new entry was lost. Disk matching HEAD is not proof the entry landed — logBlobChangedInHead is
+// "unchanged" across the session — so the log reads unknown (partial, exit 2), never observed. (On 318640c85 publishedUpdateLog trusted
+// logCommitState alone and read this observed, exit 0.)
+test("a verified worktree card+log update reads unknown when only an older log already in HEAD still matches disk", async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("old entry"))
+  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "old log") // an earlier entry is committed before the session, and stays on disk
+  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "second entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
+        git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card") // only the card lands; the new entry is lost, the old log is untouched
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.equal(result.report.queued, undefined, "a lost entry names no future committer")
+  assert.equal(result.exitCode, 2)
+})
+
+// R6.1 (#3460): when the lost entry has no path at all (the tool returned none), the unknown readback must not say "The entry at null" — it
+// names no path instead.
+test("a lost log entry the tool returned no path for reads unknown without an 'at null' readback", async () => {
+  const root = fixture()
+  const answer = { status: "updated", desk_pushed: true } // a log was asked for, but the result carries no log path
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
+        git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card")
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.doesNotMatch(result.report.readback, /at null/u, "no 'The entry at null' when no path came back")
+  assert.match(result.report.readback, /no path came back/u)
+  assert.equal(result.exitCode, 2)
+})
+
 // A verified card-only publish (no log, no correction) asks for no log, so it stays completed with no log evidence — the publishedUpdateLog
 // path must not confuse a missing log with a lost one.
 test("a verified worktree card-only update stays completed, with no log evidence", async () => {
