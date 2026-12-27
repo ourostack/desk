@@ -2406,9 +2406,13 @@ async function runSuite(entry, context, api) {
   // Record against the tree the suite and plugins came from (this repo by default, or the one named checkout for a same-commit run),
   // so the receipt lands beside that commit's suite and its fingerprint is computed from the sources that actually ran.
   const result = api.recordResult(label, { run, cases }, inputRoot, { ignoreKnownFailure: known.length > 0 });
-  const next = known.length > 0 && reproduced.length === 0
-    ? `. The listed cases passed this round. One round does not establish improvement. Before verification, the evaluator must decide whether to delete its knownFailure from ${label}.`
-    : "; commit it with the fingerprint change.";
+  const legacy = known.filter((item) => !item.counts);
+  let next = "; commit it with the fingerprint change.";
+  if (legacy.length > 0 && reproduced.length === 0) {
+    next = legacy.length === known.length
+      ? `. The listed cases passed this round. One round does not establish improvement. Before verification, the evaluator must decide whether to delete its knownFailure from ${label}.`
+      : `. Before verification, review only the knownFailure entries without counts: ${legacy.map((item) => item.case).join(", ")}.`;
+  }
   log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}${next}`);
   return { suite: suite.id, outcome };
 }

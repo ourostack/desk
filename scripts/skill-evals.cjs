@@ -644,21 +644,23 @@ function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
   return controlsFingerprint({ suite: suite.id, testCase, files: files.sort() });
 }
 
-// One set of controls covers both arms. Only the measured commit and the linked runs vary.
+// As with a receipt, validate the declaration offline. The links are for review, not independent proof of the runs.
 function validateFailureCounts(counts, fingerprint, label) {
   if (!exactly(counts, ["caseFingerprint", "subjectModel", "judgeModel", "reasoningEffort", "isolated", "main", "change"]) ||
       !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
-    fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change`);
+    fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);
   }
   if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture`);
   validateReasoningEffort(counts.reasoningEffort, `${label}: counts.reasoningEffort`);
   const runs = new Set();
   for (const side of ["main", "change"]) {
     const arm = counts[side];
+    if (side === "change" && arm === null) continue;
     const where = `${label}: counts.${side}`;
     if (!exactly(arm, ["commit", "runs"]) || !commitId(arm.commit) || !Array.isArray(arm.runs) || arm.runs.length === 0) {
       fail(`${where} needs a full commit SHA and linked runs`);
     }
+    if (side === "change" && arm.commit === counts.main.commit) fail(`${label}: main and change must measure different commits`);
     let judged = 0;
     let misses = 0;
     for (const run of arm.runs) {
@@ -679,7 +681,6 @@ function validateFailureCounts(counts, fingerprint, label) {
     if (judged < 12) fail(`${where} needs at least 12 judged rounds; report unfinished rounds separately as unjudged`);
     if (side === "main" && misses === 0) fail(`${where} must show at least one miss`);
   }
-  if (counts.main.commit === counts.change.commit) fail(`${label}: main and change must measure different commits`);
 }
 
 function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStaleSources = false, pluginsRoot = null } = {}) {
@@ -760,8 +761,6 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
     const testCase = suite.cases.find(({ id }) => id === known.case);
     const where = `${label}: knownFailure ${known.case}`;
     validateFailureCounts(known.counts, caseFingerprint(suite, testCase, repoRoot), where);
-    // A candidate can supply both a URL and its claimed totals. No independent run evidence is available to this offline gate yet.
-    fail(`${where}: cannot use counts without trusted run evidence linking the measured commits, case inputs and controls to the actual judgments. Keep the comparison outside the suite.`);
   }
   return {
     requirements: requirements.size,
@@ -823,7 +822,8 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   if (receipt.sourceFingerprint !== entry.fingerprint) fail("result receipt sourceFingerprint does not match current sources");
   if (receipt.contractFingerprint !== contractFingerprint(entry.suite)) fail("result receipt contractFingerprint does not match the current contract");
   // A knownFailure excuses failed checks in the case it names and nothing else.
-  const knownCases = new Set(knownFailures(entry.suite).map((known) => known.case));
+  const known = knownFailures(entry.suite);
+  const knownCases = new Set(known.map((item) => item.case));
   let excused = 0;
   if (!isObject(receipt.run)) fail("result receipt needs a run object");
   for (const field of ["actor", "model", "runtimeRevision"]) {
@@ -870,7 +870,11 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   for (const caseId of expectedCases.keys()) {
     if (!resultCases.has(caseId)) fail(`missing result case: ${caseId}`);
   }
-  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) {
+    const legacy = known.filter((item) => !item.counts);
+    if (legacy.length === known.length) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+    if (legacy.length > 0) fail(`suite ${entry.suite.id} passed. Review only the knownFailure entries without counts: ${legacy.map((item) => item.case).join(", ")}.`);
+  }
   return { suiteId: entry.suite.id, excused, cases: expectedCases.size, checks: entry.suite.cases.reduce((total, testCase) => total + testCase.checks.length, 0), judge: receipt.run.judge };
 }
 

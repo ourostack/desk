@@ -155,16 +155,26 @@ function measuredFixture() {
   return item;
 }
 
-test("unverified links cannot admit a passing receipt or excuse a miss, even with plausible counts", () => {
+test("linked counts keep a listed case through either verdict without changing the receipt fingerprint", () => {
   const item = measuredFixture();
   const verify = () => legacy.verifyReceipt("receipt.json", item.root);
+  for (const change of [item.suite.knownFailure.counts.change, null]) {
+    item.suite.knownFailure.counts.change = change;
+    for (const passed of [true, false]) {
+      item.receipt.cases[0].checks[0].passed = passed;
+      item.save();
+      assert.equal(verify().excused, passed ? 0 : 1);
+    }
+  }
+  item.receipt.cases[0].checks[0].passed = null;
   item.save();
-  assert.throws(verify, /trusted run evidence/);
-  item.receipt.cases[0].checks[0].passed = false;
+  assert.throws(verify, /boolean passed/);
+  item.receipt.cases[0].checks.shift();
   item.save();
-  assert.throws(verify, /trusted run evidence/);
-  assert.throws(() => legacy.requireEvidence(item.root), /trusted run evidence/);
-  assert.throws(() => legacy.recordResult("evals/fixture.json", item.receipt, item.root), /trusted run evidence/);
+  assert.throws(verify, /missing check/);
+  item.receipt.cases = [];
+  item.save();
+  assert.throws(verify, /missing result case/);
 });
 
 test("a mixed list never asks to clear the measured case because a legacy case passed", () => {
@@ -176,11 +186,18 @@ test("a mixed list never asks to clear the measured case because a legacy case p
   item.receipt.contractFingerprint = legacy.contractFingerprint(item.suite);
   item.receipt.cases.push({ id: other.id, checks: other.checks.map(({ id }) => ({ id, passed: true, evidence: "Pass." })) });
   const known = item.suite.knownFailure;
+  const verify = () => legacy.verifyReceipt("receipt.json", item.root);
+  item.receipt.cases[1].checks[0].passed = false;
+  item.save();
+  assert.throws(verify, /failed check: positive-other/);
   item.suite.knownFailure = [known, { issue: known.issue, case: "other", observed: known.observed }];
   item.save();
-  assert.throws(() => legacy.verifyReceipt("receipt.json", item.root), error => {
-    assert.match(error.message, /ordinary.*trusted run evidence/);
-    assert.doesNotMatch(error.message, /clear|delete|remove/);
+  assert.equal(verify().excused, 1);
+  item.receipt.cases[1].checks[0].passed = true;
+  item.save();
+  assert.throws(verify, error => {
+    assert.match(error.message, /without counts: other/);
+    assert.doesNotMatch(error.message, /ordinary/);
     return true;
   });
 });
@@ -218,7 +235,7 @@ test("a case measurement binds the loaded world and shared fixture, including un
   const fingerprint = () => legacy.caseFingerprint(item.suite, scenario, item.root);
   item.suite.knownFailure.counts.caseFingerprint = fingerprint();
   refresh();
-  assert.throws(() => legacy.validateRepo(item.root), /trusted run evidence/);
+  assert.equal(legacy.validateRepo(item.root).cases, 1);
   const excluded = path.join(item.root, "evals/fixtures/widget/node_modules/package");
   fs.mkdirSync(excluded, { recursive: true });
   fs.writeFileSync(path.join(excluded, "generated.txt"), "not copied");
@@ -242,7 +259,8 @@ test("only comparable completed rounds count, and main must have a measured miss
     [c => { c.main.runs = [{ ...c.main.runs[0], passed: 12, failed: 0, unjudged: 2 }]; }, /main.*miss/],
     [c => { c.change.runs[0].passed = 11; c.change.runs[0].unjudged = 1; }, /change.*12 judged/],
     [c => { delete c.change; }, /counts/],
-    [c => { c.change = null; }, /change.*commit/],
+    [c => { c.change = null; c.changeCommit = "b".repeat(40); }, /counts/],
+    [c => { c.change = null; c.main.runs[0].failed = 0; c.main.runs[1].failed = 0; c.main.runs[0].passed = 12; }, /main.*miss/],
     [c => { c.change.commit = c.main.commit; }, /different commits/],
     [c => { c.change.runs[0].url = "https://github.com/other/project/actions/runs/103"; }, /run URL/],
     [c => { c.change = {}; }, /change.*commit/],

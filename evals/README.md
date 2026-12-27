@@ -18,11 +18,11 @@ Run `node scripts/skill-evals.cjs validate`, `node scripts/skill-evals.cjs finge
 
 ### Known failures
 
-**Keep measured comparisons outside the suite for now.** The [hosted runner](../scripts/skill-evals-run.cjs) produces observations, not independently verified run evidence. A URL and counts supplied by the same change cannot prove that a run happened, which commit it exercised or how it scored. Until a trusted source binds those facts, the [offline validator](../scripts/skill-evals.cjs) checks the proposed counts for errors but refuses to admit them, on a pass or a miss.
+**A case with valid counts can stay listed whether it passes or misses this round.** Put `knownFailure` beside `reviewedSourceFingerprint` as one object or an array with one entry per case. `validate` and `verify` excuse failed checks only in the named cases. The listing never supplies missing verdicts, changes `contractFingerprint` or replaces a complete, current receipt.
 
-Existing entries stay unchanged. A suite whose eval was rerun and still fails may carry `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` beside `reviewedSourceFingerprint`, or an array for several cases. A listing excuses misses only in that case. It never supplies a missing verdict or changes the suite fingerprint. `verify` still rejects a fully passing receipt with a legacy listing.
+Existing entries without counts keep their rule. For example, `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` still prevents `verify` from accepting a fully passing receipt. In a mixed list review only the entries without counts.
 
-Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues/3735#issuecomment-8126914488), record at least 12 judged rounds on `main`, including at least one miss, and at least 12 on the change when judging a change. Main-only counts are not a comparison. Here is a fictional comparison for the issue:
+Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues/3735#issuecomment-8126914488), record at least 12 judged rounds on `main`, including at least one miss, and at least 12 on the change when judging a change. Use `"change": null` only to declare a main-only measurement. A comparison needs two different full commit SHAs and distinct run IDs. Here is a fictional entry:
 
 ```json
 {
@@ -47,13 +47,15 @@ Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues
 }
 ```
 
-Get `caseFingerprint` on both measured commits. It covers the suite ID, the case and checks, the files in its world and the shared fixture copied by the runner. Substitute the suite file and case ID:
+**Record the commit that supplied the plugins.** In a [hosted run](https://github.com/ourostack/desk/issues/3735#issuecomment-8128860807), read `PLUGINS_FROM` and the checkout hashes. If the dispatch names a candidate but `PLUGINS_FROM=main`, record the `main` checkout SHA. Use `SUITES_FROM` to find the case inputs. Get `caseFingerprint` on the suite checkout used for each measurement. It covers the suite ID, the case and checks, the files in its world and the shared fixture copied by the runner. Substitute the suite file and case ID:
 
 ```sh
 node -e 'const s = require(process.argv[1]); console.log(require("./scripts/skill-evals.cjs").caseFingerprint(s, s.cases.find(c => c.id === process.argv[2])))' ./evals/example.json example
 ```
 
 Use the same case and checks, subject, judge, effort and isolation for both sides. On each side, include only runs on the named full commit SHA. Link each GitHub Actions run once and report its counts separately. Count a round as passed only if every check passed. Record unfinished or unjudged rounds in `unjudged`, never in `passed` or `failed`. Replace those rounds to reach the required judged count.
+
+The [offline verifier](../scripts/skill-evals.cjs) checks the entry's shape, run URLs, counts and current case fingerprint. It does not contact GitHub or independently authenticate the commits, the declared main-only scope or the outcomes. Check those against the linked runs. A missing round cannot be reconstructed from the rounds that remain.
 
 Keep the issue open through a single passing round. After a fix for the case, remove the entry when 12 of 12 rounds pass on the wording that ships. If a change touches a skill the case reads and the case misses in the group run, compare 12 rounds on each side again. The verifier does not decide whether the change made the case worse.
 
