@@ -1,1 +1,1 @@
-Desk releases can now name the latest public security advisory they fix, so Housesitter can tell the agent sooner when an update is waiting for a restart.
+Desk releases can now name the latest public security advisory they fix, so Housesitter can tell the agent sooner when an update is waiting for a restart. A new advisory ID alone does not call for a restart.
