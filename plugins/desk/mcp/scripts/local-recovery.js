@@ -283,7 +283,10 @@ export function logCommitLanded(root, env, rel, commitId, headState, headAfter, 
   const atCommit = read(commitId)
   const atHead = read(String(headAfter))
   if (atCommit.status !== 0 || atHead.status !== 0) return false
-  return String(atHead.stdout).replace(/\r\n/gu, "\n").startsWith(String(atCommit.stdout).replace(/\r\n/gu, "\n"))
+  // Decode both as latin1 (1:1 byte↔codepoint), never UTF-8: two different invalid byte sequences both become U+FFFD under UTF-8 and would
+  // compare equal, so an entry whose earlier bytes changed in history could read as landed (#3460 R5.5). CRLF is still normalized.
+  const norm = (out) => (Buffer.isBuffer(out) ? out.toString("latin1") : String(out)).replace(/\r\n/gu, "\n")
+  return norm(atHead.stdout).startsWith(norm(atCommit.stdout))
 }
 
 // R4.1 point 2 (#3460): a deferred log that stayed `queued` (the file was already dirty, so Desk made no commit and has no id) is still
@@ -298,21 +301,25 @@ export function deferredEntryIntact(root, rel, marker, read = readFileSync) {
   return createHash("sha256").update(buf.subarray(0, marker.deferred_bytes)).digest("hex") === marker.deferred_sha256
 }
 
-// R4.1 point 2 (#3460): whether HEAD's own log already begins with this deferred entry's bytes — our entry committed by someone else. A
-// deferred queued claim rests on the entry being on disk and not yet committed, but someone can commit our entry and then append a later line,
-// so disk differs from HEAD again though the entry has in fact landed; deferredEntryIntact alone would still read it as present. Returns
-// "committed" when HEAD's log starts with the same deferred_bytes hashing to deferred_sha256, "clear" when HEAD has no such log or its log does
-// not begin with our bytes, and "unknown" when Git cannot say. Reads blob bytes only, never the entry text.
-export function deferredEntryInHead(root, env, rel, headAfter, marker, spawnGit = spawnSync) {
-  if (typeof marker.deferred_bytes !== "number" || typeof marker.deferred_sha256 !== "string" || !headAfter) return "unknown"
-  const listed = spawnGit("git", ["--literal-pathspecs", "ls-tree", String(headAfter), "--", rel], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
-  if (listed.status !== 0) return "unknown"
-  if (String(listed.stdout).trim() === "") return "clear" // HEAD holds no such log, so it cannot already begin with our entry
-  const show = spawnGit("git", ["--literal-pathspecs", "show", `${headAfter}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
-  if (show.status !== 0) return "unknown"
-  const buf = Buffer.isBuffer(show.stdout) ? show.stdout : Buffer.from(String(show.stdout))
-  if (buf.length < marker.deferred_bytes) return "clear" // HEAD's log is shorter than our entry, so it cannot begin with it
-  return createHash("sha256").update(buf.subarray(0, marker.deferred_bytes)).digest("hex") === marker.deferred_sha256 ? "committed" : "clear"
+// R5.2 (#3460): did HEAD's own copy of this log change across the session? A deferred queued claim means Desk appended our entry to disk but
+// did not commit it, so HEAD's log is unchanged from headBefore to headAfter. Compares the tracked entry (mode and blob id) at the two commits
+// with ls-tree: "clear" when both hold the same blob or both lack the path (HEAD did not gain our entry); "unknown" when they differ (someone
+// committed, so our entry may now be in HEAD) or either read fails. Reads the tracked blob id only, never disk bytes, so CRLF normalization
+// and an entry-only commit that keeps a different whole-file prefix on disk need no byte matching.
+export function logEntryUnchangedInHead(root, env, rel, headBefore, headAfter, spawnGit = spawnSync) {
+  const at = (head) => {
+    if (typeof head !== "string" || head === "") return null
+    const r = spawnGit("git", ["--literal-pathspecs", "ls-tree", head, "--", rel], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
+    if (r.status !== 0) return null
+    const line = String(r.stdout).split("\n").filter(Boolean)[0]
+    if (line === undefined) return "absent"
+    const [mode, , sha] = line.split("\t")[0].split(" ")
+    return `${mode} ${sha}`
+  }
+  const before = at(headBefore)
+  const after = at(headAfter)
+  if (before === null || after === null) return "unknown"
+  return before === after ? "clear" : "unknown"
 }
 
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
@@ -503,6 +510,9 @@ export async function runRecovery({
     const queuedLog = result.status === "logged" && ["queued", "committed", "unknown"].includes(result.commit) ? result
       : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && ["queued", "committed", "unknown"].includes(result.log?.commit) ? result.log : null
     const queuedPath = queuedLog?.path ?? null
+    // The log's path from the result whatever its commit fate (a combined update reduces a log with no commit marker to just its path), so
+    // a log the tool neither committed nor queued is still named for the R5.1 lost-entry check below.
+    const loggedPath = result.status === "logged" ? result.path ?? null : result.log?.path ?? null
     // Deferred publication commits Desk's own clean log entry locally (the card already commits this way); a log that was
     // already dirty still queues for a later session. "committed" is proven from HEAD below, never trusted from the marker.
     const committedLog = queuedLog?.commit === "committed"
@@ -534,19 +544,19 @@ export async function runRecovery({
       // `child_session` entry are none of them special: the id either landed and holds or it did not. A cut-off ref update that in fact landed
       // still reads observed; one that did not (the id is not an ancestor) stays unknown.
       //   A log with no id of its own takes one of two rules (point 1,2). A deferred log stays `queued` only when all three hold: our entry is
-      // still on disk (deferredEntryIntact), the tool left it pending (logState "pending", so it is not already committed), and HEAD does not
-      // already begin with it (deferredEntryInHead "clear" — someone may have committed our entry and then appended a later line, so disk differs
-      // from HEAD again though it landed); any other deferred outcome is `unknown`, exit 2, with no future committer. An ordinary log keeps main's
+      // still on disk (deferredEntryIntact), the tool left it pending (logState "pending", so it is not already committed), and HEAD's own copy
+      // of the log did not change this session (logEntryUnchangedInHead "clear" — if someone committed our entry, HEAD's log blob differs between
+      // headBefore and headAfter); any other deferred outcome is `unknown`, exit 2, with no future committer. An ordinary log keeps main's
       // weak rule: a still-pending entry is `queued` for the background worker, one the worker committed this run (disk == HEAD and HEAD moved) is
       // `observed`, and anything else (including a log already committed before this run, so HEAD did not move) is `unknown`.
       const landed = logCommitLanded(root, env, queuedPath, queuedLog.commit_id, logState, report.git.headAfter)
       const deferred = queuedLog.desk_push === "deferred"
       const haveId = typeof queuedLog.commit_id === "string"
       const deferredQueued = deferred && queuedLog.commit === "queued"
-      const inHead = deferredQueued ? deferredEntryInHead(root, env, queuedPath, report.git.headAfter, queuedLog) : "clear"
+      const entryUnchanged = deferredQueued ? logEntryUnchangedInHead(root, env, queuedPath, report.git.headBefore, report.git.headAfter) : "clear"
       report.effects.log =
         haveId ? (landed ? "observed" : "unknown")
-        : deferred ? (deferredQueued && logState === "pending" && deferredEntryIntact(root, queuedPath, queuedLog) && inHead === "clear" ? "queued" : "unknown")
+        : deferred ? (deferredQueued && logState === "pending" && deferredEntryIntact(root, queuedPath, queuedLog) && entryUnchanged === "clear" ? "queued" : "unknown")
         : !uncertain && logState === "pending" ? "queued"
         : logState === "committed" && headChanged ? "observed"
         : "unknown"
@@ -567,6 +577,15 @@ export async function runRecovery({
         report.queued = { path: queuedPath, state: logState, committer: waiting ? "next_session_start" : "background_worker" }
       }
     }
+    // R5.1 (#3460): the call asked for a log entry, but nothing above settled its fate — the tool returned only a path, with no commit marker
+    // and no queue (e.g. the log's own `rev-parse --is-inside-work-tree` failed, so it was neither committed nor queued). A lost entry must
+    // never read as a clean success: report it unknown (partial, exit 2, no resend). A confirmed worktree publish already set observed above,
+    // so a good synchronous publish is untouched.
+    const askedForLog = typeof payload?.log === "string" && payload.log.trim() !== ""
+    if (askedForLog && report.effects.log === undefined) {
+      report.effects.log = "unknown"
+      report.log = { path: loggedPath, state: loggedPath === null ? null : logCommitState(root, env, loggedPath, report.git.headAfter) }
+    }
     report.effects.commit = logOnly ? report.effects.log
       : result.commit?.status === "failed" ? "failed"
       : result.commit?.status === "unknown" ? "unknown"
@@ -585,7 +604,7 @@ export async function runRecovery({
     const commitExpected = ["updated", "created", "archived", "committed"].includes(result.status) || (logOnly && logState === "committed")
     const logPending = report.effects.log === "queued"
     if (report.effects.log === "unknown") {
-      report.readback = `The entry at ${queuedPath} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
+      report.readback = `The entry at ${report.log?.path ?? queuedPath} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
     }
     if (logPending) {
       // --publication deferred schedules no background worker, so nothing in this run will commit the entry.

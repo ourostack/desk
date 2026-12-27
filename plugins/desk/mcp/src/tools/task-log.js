@@ -59,9 +59,12 @@ export function headLogAt(root, head, rel, spawnGit) {
   const line = String(tree.stdout).split("\0").filter(Boolean)[0]
   if (line === undefined) return { absent: true }
   const mode = line.split("\t")[0].split(" ")[0]
-  const show = spawnGit("git", ["-C", root, "show", `${head}:${relFwd}`], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  // Read history as raw bytes (no `encoding`, so stdout is a Buffer) and keep it a Buffer: a tracked log with invalid UTF-8 (`93 41 94`)
+  // decoded as a string comes back as U+FFFD and re-encodes to different bytes, rewriting earlier history under the new commit (#3460 R5.5).
+  const show = spawnGit("git", ["-C", root, "show", `${head}:${relFwd}`], { windowsHide: true, timeout: GIT_TIMEOUT_MS })
   if (show.status !== 0) return { error: true }
-  return { content: show.stdout, mode }
+  const content = Buffer.isBuffer(show.stdout) ? show.stdout : Buffer.from(String(show.stdout))
+  return { content, mode }
 }
 
 // True unless Git confirms the log is not ignored, so the local commit does not force a blob in through `hash-object` where
@@ -126,7 +129,8 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with no
     // `commit` to just its path), so task.js needs no change.
     if (commitNow && head !== null && !prior.error) {
-      const content = `${prior.absent ? header : prior.content}${entry}`
+      // Buffer.concat so any invalid earlier bytes pass through unchanged, never decoded to and from a string (#3460 R5.5).
+      const content = prior.absent ? Buffer.from(`${header}${entry}`) : Buffer.concat([prior.content, Buffer.from(entry)])
       const answer = commitDeskLogLocally(deskRoot, rel, content, spawnGit, { mode: prior.absent ? "100644" : prior.mode, head })
       // `commit_id` (#3460) is the id of the local log commit, so recovery can prove this entry landed from the id, not the text.
       if (answer.ok) return { ...base, commit: "committed", commit_id: answer.commit_id, committer: "this_session", desk_push: "deferred" }

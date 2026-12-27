@@ -80,6 +80,23 @@ test("a deferred entry on an already-tracked log is committed and lets the sessi
   assert.equal(git(shared.origin, ["rev-parse", "HEAD"]), shared.originHead, "nothing was pushed")
 })
 
+// R5.5 (#3460): a tracked log with invalid UTF-8 (`93 41 94`) in its history. Desk's deferred commit must carry those bytes through
+// unchanged; decoding history to a string first turned them into U+FFFD and re-encoded to `ef bf bd 41 ef bf bd`, rewriting earlier history.
+test("a deferred entry on a log with invalid bytes preserves the earlier bytes, never rewriting history", async () => {
+  const shared = await fixture()
+  const log = path.join(shared.root, "track/existing/log.md")
+  const invalid = Buffer.from([0x93, 0x41, 0x94])
+  writeFileSync(log, Buffer.concat([Buffer.from("# Log: track/existing\n\nseed "), invalid, Buffer.from("\n")]))
+  git(shared.root, ["add", "track/existing/log.md"])
+  git(shared.root, ["commit", "-q", "-m", "seed log with invalid bytes"])
+  const logged = await update(shared.root, { log: "Note after invalid bytes." })
+  assert.equal(logged.committer, "this_session", "the deferred entry was committed locally")
+  const committed = spawnSync("git", ["-C", shared.root, "show", "HEAD:track/existing/log.md"], { maxBuffer: 1 << 20 }).stdout
+  assert.ok(committed.includes(invalid), "the committed log still holds the exact invalid bytes, not U+FFFD")
+  assert.ok(committed.includes(Buffer.from("Note after invalid bytes.")), "the new entry is appended")
+  assert.ok(ARCHIVED.has((await archive(shared.root)).status))
+})
+
 test("a log changed before Desk's entry is not committed, so archive still refuses and nothing is lost", async () => {
   const shared = await fixture()
   const log = path.join(shared.root, "track/existing/log.md")
@@ -345,8 +362,13 @@ test("headLogAt distinguishes absent, a read error, and the log's content with i
     args.includes("ls-tree") ? { status: 0, stdout: "100644 blob deadbeef\ttrack/x/log.md\0" } : { status: 128, stdout: "" }
   assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", showFails), { error: true }, "a failed show is a read error, not a new log")
   const ok = (_cmd, args) =>
-    args.includes("ls-tree") ? { status: 0, stdout: "100755 blob deadbeef\ttrack/x/log.md\0" } : { status: 0, stdout: "the log bytes" }
-  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", ok), { content: "the log bytes", mode: "100755" }, "the content keeps the file's own mode")
+    args.includes("ls-tree") ? { status: 0, stdout: "100755 blob deadbeef\ttrack/x/log.md\0" } : { status: 0, stdout: Buffer.from("the log bytes") }
+  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", ok), { content: Buffer.from("the log bytes"), mode: "100755" }, "the content keeps the file's own mode as raw bytes")
+  // R5.5 (#3460): history is kept as a Buffer, never decoded — invalid UTF-8 (`93 41 94`) comes back byte-for-byte, not as U+FFFD.
+  const invalid = Buffer.from([0x93, 0x41, 0x94])
+  const rawBytes = (_cmd, args) =>
+    args.includes("ls-tree") ? { status: 0, stdout: "100644 blob deadbeef\ttrack/x/log.md\0" } : { status: 0, stdout: invalid }
+  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", rawBytes).content, invalid, "invalid bytes are preserved, not replaced")
 })
 
 test("logIgnored blocks unless Git confirms the log is not ignored", () => {

@@ -190,7 +190,9 @@ async function syncCheckout(options) {
   // Task log entries a server wrote and never committed (one that ended before its push worker committed them, or an older
   // Desk that committed them in-process) are committed first, so the pull carries them and the delivery below pushes them.
   // Only when a log was written here since, or this is the process's first pull: a whole-tree Git call is not paid on every pull.
-  if (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env })) {
+  // Not under deferral (#3460 R5.3): a deferred startup must not adopt another writer's waiting draft, so it leaves the pending
+  // marker and logsChecked alone and a later ordinary (non-deferred) session start commits the waiting log.
+  if (!publicationDeferred(options.env) && (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env }))) {
     logsChecked.add(options.root)
     if (["committed", "empty"].includes(commitWaitingLogs(options.root))) clearLogsPending({ root: options.root, env: options.env })
   }
