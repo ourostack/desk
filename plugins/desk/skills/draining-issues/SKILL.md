@@ -11,6 +11,8 @@ Use the existing engineering lifecycle, task state and repository contribution/r
 
 ## Work the queue
 
+Start each drain turn or backlog review by revisiting [pending corrections](#when-you-withdraw-a-reason-for-stopping) in your private task records, including after a restart. The affected issue need not have changed.
+
 1. **Understand the promise.** Read the issue, comments, assignees, claims, linked fixes, acceptance, product context and prior decisions. State the observable outcome without shrinking it. Find existing tasks and owners before starting another writer; acknowledge intake on the issue as below.
 2. **Choose eligible work.** Respect dependencies, then severity and user impact. Recheck ownership before claiming; coordinate with existing owners. Keep blocked requests visible while taking the highest-priority ready request, not the easiest closure.
 3. **Build and deliver.** Make the smallest complete change with regression/acceptance evidence. Before its pull request exists, have it read by someone who didn't write it, such as a fresh agent given the issue and the diff without your conclusions, and fix what they find. Put `Read by: <who, and what they found>` in the pull request's body. Never skip a reader you can get; if none can run, publish it with `Read by: nobody but its writer, <why>`. Then normal protected merge, required release/install and consumer verification. Follow pending checks and releases; routine engineering is not a human blocker.
@@ -42,11 +44,13 @@ If a helper fails, use an available permitted API/CLI path for the same authoriz
 
 When you stop work, reuse searchable wording for the same reason where it's safe to do so. Keep restricted details, the source and links to the affected notes together in your existing private task records.
 
-**Correct every issue you stopped for that reason in the same turn.** Don't wait for a poll or a review time.
+**Correct every issue you stopped for that reason in the same turn.** Record the withdrawal and the queues to check in the same private task record before editing, so a restart can resume the sweep. Don't wait for a poll or a review time.
 
 1. Check all open issues across the queues you drain, including blocked and waiting issues outside this wake. Match your notes to your records, including older vague notes. The same wording or GitHub login alone doesn't establish the same reason or owner.
 2. Reread each match for current claims, instructions and independent blockers. Edit your own note in place, replacing the mistaken stop with what changed and what's next. Remove only reminders and labels that served that reason alone. Keep every other wait and genuine hold in force. Never offer held work for pickup.
-3. **A correction grants no permission.** Continue authorized work with the current writer. If nobody is continuing, save the work for a successor and explicitly release only your own claim. Read back each change. Report gaps, uncertain matches and failed updates as pending and finish the other corrections.
+3. **A correction grants no permission.** Continue authorized work with the current writer. If nobody is continuing, save the work for a successor and explicitly release only your own claim. Read back each change.
+4. **Keep unresolved corrections in that record.** For each gap, uncertain match, failed edit or unconfirmed write, save the affected queue or issue and comment, what remains, who will retry and the next UTC review time. Report it as pending and finish the other corrections.
+5. On the next turn or backlog review, check current permissions, retry permitted reads and recheck ownership and instructions. Retry an edit only if a fresh read confirms your own note still needs it and the edit is allowed. Clear the pending item only when a read confirms the correction or shows why it no longer applies.
 
 ## Who is doing the work you need?
 
