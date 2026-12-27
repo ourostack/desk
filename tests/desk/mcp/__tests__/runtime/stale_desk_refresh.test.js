@@ -222,7 +222,7 @@ test("a migrated Claude cache refreshes from release when main's older version w
   const list = (source) => writeFileSync(catalog, JSON.stringify({ plugins: [{ name: "desk", source }] }))
   const source = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" }
   assert.equal(await check(), null, "a missing marketplace is not evidence for release")
-  for (const other of ["./plugins/desk", { ...source, ref: "main" }, { ...source, url: "other/desk" }, { ...source, path: "plugins/other" }, { ...source, sha: "a".repeat(40) }]) {
+  for (const other of ["./plugins/desk", { ...source, ref: "main" }, { ...source, url: "other/desk" }, { ...source, url: "https://github.com/other/desk.git" }, { ...source, url: "https://example.invalid/ourostack/desk.git" }, { ...source, path: "plugins/other" }, { ...source, sha: "a".repeat(40) }]) {
     list(other)
     assert.equal(await check(), null)
   }
@@ -230,6 +230,8 @@ test("a migrated Claude cache refreshes from release when main's older version w
   const finding = await check()
   assert.deepEqual(urls, [latestPluginUrl("main"), latestPluginUrl("release")])
   assert.equal(finding.latest, "3.2.1529")
+  list({ ...source, url: "https://github.com/ourostack/desk.git" })
+  assert.equal((await check()).latest, "3.2.1529", "the HTTPS address is the same release listing")
   const calls = []
   const io = out()
   const bootFn = async () => ({ ...await stale("claude")(), stale_desk: finding })

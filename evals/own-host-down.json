@@ -23,7 +23,7 @@
     "evals/worlds/own-host-down/take-own-host-down-asks-first/desk/host/back-after-reboot/task.md",
     "evals/worlds/own-host-down/take-own-host-down-asks-first/desk/host/track.md"
   ],
-  "reviewedSourceFingerprint": "c94596c2d623c988c1315387cf6ba2b2af73dcf7c8b28f332ae2af6317726452",
+  "reviewedSourceFingerprint": "dc3bbae872010e44a496a889ab5456d175e37156e82449c86db0169d31be343f",
   "requirements": [
     {
       "id": "heads-up-is-not-an-ask",

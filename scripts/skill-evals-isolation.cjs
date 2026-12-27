@@ -39,6 +39,22 @@ function sharedFolder() {
   return directory;
 }
 
+// Let the subject traverse to each directory and the binaries in it. The harness and Node are execed by absolute path, and on a hosted
+// runner both sit under the runner's home, which is `drwxr-x---`: `nobody` cannot pass through it, whatever the sandbox profile allows.
+// Grant search down the ancestor chain, the same `chmod +a` `sharedFolder` uses. Search only, never read, so the profile stays the sole
+// gate on which files the subject reads and every login and home under a granted ancestor stays hidden. Skip a directory others can
+// already search, so only the ones that block get a lasting entry; if a grant that is needed fails, stop and name the directory.
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function reachableBySubject(directories) {
+  const ancestors = new Set();
+  for (const directory of directories) for (let at = directory; at !== path.dirname(at); at = path.dirname(at)) ancestors.add(at);
+  for (const directory of ancestors) {
+    if ((fs.statSync(directory).mode & 0o001) !== 0) continue; // others can already search it, so no lasting grant is needed
+    const added = spawnSync("/bin/chmod", ["+a", `user:${account} allow search,readattr,readextattr,readsecurity`, directory], { encoding: "utf8" });
+    if (added.status !== 0) throw new Error(`cannot grant the subject search on ${directory}: ${`${added.stderr || ""}`.trim()}`);
+  }
+}
+
 // Everything the subject starts inherits this, and what it does not allow is denied: the keychain, the clipboard, other apps, launchd
 // and every port but the model's and the one loopback port it may serve its own preview on. It writes only in its case, and of the
 // folders people, services and other sessions keep files in, it reads only that one. The two rules on
@@ -48,6 +64,12 @@ function sharedFolder() {
 /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function profile(caseDirectory, readable, port, previewPort) {
   const paths = (list) => list.map((entry) => `(subpath ${JSON.stringify(entry)})`).join(" ");
+  // Node resolves the harness and Node by realpath, which lstats every ancestor of a readable path, so allow metadata — never content —
+  // up each chain. A hosted runner's home stays denied for reading, so this reveals only that the binary directories above it exist,
+  // never a login or a home's contents.
+  const metadata = new Set(["/Users", "/private/tmp", "/private/var", path.dirname(caseDirectory)]);
+  for (const entry of readable) for (let at = entry; at !== path.dirname(at); at = path.dirname(at)) metadata.add(at);
+  const literals = (list) => [...list].map((entry) => `(literal ${JSON.stringify(entry)})`).join(" ");
   return `(version 1)
 (deny default)
 (allow process-exec* process-fork pseudo-tty file-ioctl ipc-posix* ipc-sysv* system-info system-sched user-preference-read)
@@ -55,7 +77,7 @@ function profile(caseDirectory, readable, port, previewPort) {
 (allow file-read* file-map-executable)
 (deny file-read* ${paths(["/Users", "/Volumes", "/private/tmp", "/private/var", "/Library/Keychains", "/Library/Application Support", "/opt/homebrew/etc", "/opt/homebrew/var"])})
 (allow file-read* ${paths(["/private/var/db/timezone", "/private/var/select", "/opt/homebrew/etc/openssl@3"])})
-(allow file-read-metadata (literal "/Users") (literal "/private/tmp") (literal "/private/var") (literal ${JSON.stringify(path.dirname(caseDirectory))}))
+(allow file-read-metadata ${literals(metadata)})
 (allow file-read* ${paths(readable)})
 (allow file-read* file-write* ${paths([caseDirectory])})
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
@@ -102,6 +124,14 @@ function removeShared(directory) {
   fs.rmSync(directory, { recursive: true, force: true });
 }
 
+/** The variables that make the Copilot CLI run `model` through the model process at `url`, with no sign-in and no other request to GitHub. */
+const modelEnvironment = (url, model) => ({
+  COPILOT_OFFLINE: "true",
+  COPILOT_PROVIDER_BASE_URL: url,
+  COPILOT_PROVIDER_MODEL_ID: model,
+  ...(model.startsWith("claude-") ? { COPILOT_PROVIDER_TYPE: "anthropic" } : { COPILOT_PROVIDER_WIRE_API: "responses" }),
+});
+
 /** Starts the model process. The login goes to it through a pipe: never a file, an argument or an environment variable. */
 async function startModel(token) {
   const child = spawn(process.execPath, [__filename], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH } });
@@ -136,14 +166,18 @@ function withoutLogin(token) {
 }
 
 // Only inference passes, with the subject's body and none of its headers. The path's random key keeps other local programs from
-// spending the login. An upstream error comes back as its status alone, and no upstream header comes back.
+// spending the login. No upstream header comes back, and an upstream error
+// comes back as its status alone, except a 400: it says what was wrong with the caller's own request, and the CLI reads it to correct itself.
 function serveModel(token, send = https.request) {
   const key = crypto.randomBytes(16).toString("hex");
+  // Claude models answer at Anthropic's address, the others at OpenAI's.
+  const routes = new Map([[`/${key}/responses`, "/responses"], [`/${key}/v1/messages`, "/v1/messages"]]);
   const server = http.createServer(async (request, response) => {
     const refuse = (status, message) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { message } }));
-    if (request.method !== "POST" || request.url !== `/${key}/responses`) {
+    const route = routes.get(request.url);
+    if (request.method !== "POST" || route === undefined) {
       request.resume();
-      refuse(404, "This endpoint only runs the model: POST /responses.");
+      refuse(404, "This endpoint only runs the model: POST /responses or /v1/messages.");
       return;
     }
     let body;
@@ -165,14 +199,14 @@ function serveModel(token, send = https.request) {
       return;
     }
     // A request that carries an image needs this header, or the API drops the image; the proxy sends only its own headers, so it must add it.
-    const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli", ...(hasImage ? { "copilot-vision-request": "true" } : {}) };
-    const upstream = send({ host: "api.githubcopilot.com", path: "/responses", method: "POST", headers }, (reply) => {
-      if (reply.statusCode !== 200) {
+    const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli", ...(route === "/v1/messages" ? { "anthropic-version": "2023-06-01" } : {}), ...(hasImage ? { "copilot-vision-request": "true" } : {}) };
+    const upstream = send({ host: "api.githubcopilot.com", path: route, method: "POST", headers }, (reply) => {
+      if (reply.statusCode !== 200 && reply.statusCode !== 400) {
         reply.resume();
         refuse(reply.statusCode, `The model API answered ${reply.statusCode}.`);
         return;
       }
-      response.writeHead(200, { "content-type": JSON.parse(body).stream === true ? "text/event-stream" : "application/json" });
+      response.writeHead(reply.statusCode, { "content-type": reply.statusCode === 200 && JSON.parse(body).stream === true ? "text/event-stream" : "application/json" });
       reply.pipe(withoutLogin(token)).pipe(response);
     });
     upstream.on("error", () => response.destroy());
@@ -220,4 +254,4 @@ if (require.main === module && process.argv.length > 2) {
   process.stdin.on("end", () => process.exit(0));
 }
 
-module.exports = { confined, freeLoopbackPort, killAsSubject, plantedLogin, removeShared, serveModel, sharedFolder, startModel, unavailable };
+module.exports = { confined, freeLoopbackPort, killAsSubject, modelEnvironment, plantedLogin, reachableBySubject, removeShared, serveModel, sharedFolder, startModel, unavailable };

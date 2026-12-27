@@ -69,10 +69,37 @@ function cardScope(paths) {
   return scope
 }
 
+const pullFields = "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit"
+const objectId = value => typeof value === "string" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(value)
+
+function sameBranch(pr, { repo, branch, base }) {
+  return pr.isCrossRepository === false && pr.headRefName === branch && pr.baseRefName === base &&
+    Number.isSafeInteger(pr.number) && pr.number > 0 && pr.url === `https://${repo}/pull/${pr.number}`
+}
+
+function firstPull(git, gh, save, expected, remote) {
+  const { repo, branch, head, baseHead } = save
+  // A full list could hide a conflict. Leave room for the new PR on readback.
+  const limit = 100 + expected
+  const prs = gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", String(limit), "--json", pullFields])
+  requireSafe(save.url === null && Array.isArray(prs), remote)
+  if (expected === 0 && prs.some(pr => pr?.headRefOid === head)) alreadyRemote()
+  requireSafe(prs.length < limit && new Set(prs.map(pr => pr?.number)).size === prs.length, remote)
+  const candidates = prs.filter(pr => {
+    // A different head alone could still contain the save. Only ignore a merge already in its parent.
+    if (pr?.state !== "MERGED" || pr.headRefOid === head) return true
+    const merge = pr.mergeCommit?.oid
+    return !(sameBranch(pr, save) && objectId(pr.headRefOid) && objectId(merge) &&
+      git(["merge-base", "--is-ancestor", merge, baseHead]).status === 0)
+  })
+  requireSafe(candidates.length === expected, remote)
+  return candidates[0]
+}
+
 // Keep the original parent for checkout recovery. Only the PR base may advance, and none of
 // the paths in this PR (including earlier writes on the same branch) may have changed there.
 function checkBeforePush({ read, git, gh, save, resuming }) {
-  const { branch, base, baseHead, parent, head, repo, branchExists } = save
+  const { branch, base, baseHead, parent, head, branchExists } = save
   const remote = remoteFailure(branch)
   const snapshot = remoteSnapshot(read, save)
   requireSafe(snapshot.branchExists === branchExists, remote)
@@ -89,12 +116,9 @@ function checkBeforePush({ read, git, gh, save, resuming }) {
   if (tip === baseHead && !resuming) return
   publicationPolicy(git, tip)
   if (parent === baseHead) {
-    const prs = gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "url,state,headRefOid"])
-    if (Array.isArray(prs) && prs.some(pr => pr?.headRefOid === head)) alreadyRemote()
-    requireSafe(save.url === null && Array.isArray(prs) && prs.length === 0,
-      `Check gh pr list --state all --head ${branch}. Desk could not verify that this is a new pull request.`)
+    firstPull(git, gh, save, 0, `Check gh pr list --state all --head ${branch}. Desk could not verify that this is a new pull request.`)
   } else {
-    const prior = recordedPull(gh, { ...save, head: parent }, remote)
+    const prior = recordedPull(git, gh, { ...save, head: parent }, remote)
     requireSafe(prior.state === "OPEN", remote)
   }
   const latest = remoteSnapshot(read, save)
@@ -246,24 +270,20 @@ function captureFiles({ root, git, read, paths, expected }) {
   return disk
 }
 
-function recordedPull(gh, { branch, base, head, parent, baseHead, url, repo }, remote) {
-  const fields = ["--repo", repo, "--json", "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit"]
-  const prefix = `https://${repo}/pull/`
+function recordedPull(git, gh, save, remote) {
+  const { head, parent, baseHead, url, repo } = save
   let pr
   if (parent === baseHead) {
     // A lost create response has no PR number. Do not choose between multiple possible receipts.
-    const prs = gh(["pr", "list", "--head", branch, "--base", base, "--state", "all", ...fields])
-    requireSafe(url === null && Array.isArray(prs) && prs.length === 1, remote)
-    pr = prs[0]
+    pr = firstPull(git, gh, save, 1, remote)
   } else {
+    const prefix = `https://${repo}/pull/`
     const number = String(url).slice(prefix.length)
     requireSafe(/^[1-9]\d*$/u.test(number) && url === prefix + number, remote)
-    pr = gh(["pr", "view", number, ...fields])
+    pr = gh(["pr", "view", number, "--repo", repo, "--json", pullFields])
     requireSafe(pr?.url === url, remote)
   }
-  requireSafe(["OPEN", "MERGED"].includes(pr?.state) && pr.isCrossRepository === false &&
-    pr.headRefName === branch && pr.baseRefName === base && pr.headRefOid === head &&
-    Number.isSafeInteger(pr.number) && pr.url === prefix + pr.number, remote)
+  requireSafe(["OPEN", "MERGED"].includes(pr?.state) && sameBranch(pr, save) && pr.headRefOid === head, remote)
   return pr
 }
 
@@ -317,7 +337,7 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
     onDispatch()
     pushBranch(git, gh, save)
   }
-  const pr = recordedPull(gh, save, remote)
+  const pr = recordedPull(git, gh, save, remote)
   const merged = pr.state === "MERGED"
   if (merged) requireSafe(fetchBase(git, base), remote)
   const [symref, target, ...heads] = read(["ls-remote", "--symref", "origin", "HEAD", ref]).split("\n")
@@ -328,7 +348,7 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
     // A squash does not contain the PR head. Require GitHub's exact merge on this default
     // branch, then compare the PR's net paths and this operation's deletions at both commits.
     const merge = pr.mergeCommit?.oid
-    requireSafe(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(merge) &&
+    requireSafe(objectId(merge) &&
       git(["merge-base", "--is-ancestor", baseHead, merge]).status === 0 &&
       git(["merge-base", "--is-ancestor", merge, tip]).status === 0, remote)
     const scope = cardScope([...paths, ...pathsBetween(baseHead, head)])
@@ -365,7 +385,7 @@ export async function withWorktreePublication(root, binding, env, invoke) {
   } catch {
     // The verified receipt still belongs in this reply if status storage is unavailable.
   }
-  return { ...result, desk_root: root, desk_pr: lane.receipt, desk_pushed: true, desk_commit: head,
+  return { ...result, desk_root: root, desk_pr: lane.receipt, desk_push: "pull_request", desk_pushed: true, desk_commit: head,
     desk_note: `Desk pushed ${branch} for review in pull request ${url}. Check the pull request for merge status.`,
     desk_commit_note: "desk_commit is the pull request head." }
 }

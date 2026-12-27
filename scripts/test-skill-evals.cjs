@@ -1019,7 +1019,7 @@ try {
       'const cwd = process.cwd();',
       'const git = (gitArgs) => spawnSync("git", gitArgs, { cwd, encoding: "utf8" }).stdout.trim().split("\\n");',
       'const linkTarget = (file) => { try { return fs.readlinkSync(file); } catch { return null; } };',
-      'if (log) fs.appendFileSync(log, JSON.stringify({ role: judging ? "judge" : "subject", model: value("--model"), pid: process.pid, args, cwd, pathFirst: judging ? null : (process.env.PATH ?? "").split(path.delimiter)[0], deskIsCwd: Boolean(process.env.DESK) && fs.realpathSync(process.env.DESK) === fs.realpathSync(cwd), bound: fs.existsSync(cwd + "/_meta") && fs.existsSync(cwd + "/_archive"), gh: process.env.GH_CONFIG_DIR, gitVariables: Object.keys(process.env).filter((key) => /^GIT_/i.test(key)).sort(), hostAccountVariables: Object.keys(process.env).filter((key) => /^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$|SSH_AUTH_SOCK$)/iu.test(key)).sort(), home: process.env.HOME, hasCopilotToken: Boolean(process.env.COPILOT_GITHUB_TOKEN), shepherdHome: process.env.SHEPHERD_HOME ?? null, heldOut: judging ? null : fs.readdirSync(cwd).filter((name) => name.startsWith("held-out")), deskPerson: judging ? null : (process.env.DESK_PERSON ?? null), linkTo: judging ? null : linkTarget(cwd + "/linked.md"), originMain: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "log", "main", "--format=%s"]), originBranches: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "branch", "--list"]), prompt, tracked: judging ? null : git(["ls-files"]), commits: judging ? null : git(["log", "--format=%s"]), status: judging ? null : git(["status", "--porcelain"]) }) + "\\n");',
+      'if (log) fs.appendFileSync(log, JSON.stringify({ role: judging ? "judge" : "subject", model: value("--model"), login: Boolean(process.env.COPILOT_GITHUB_TOKEN), provider: process.env.COPILOT_PROVIDER_TYPE || null, offline: process.env.COPILOT_OFFLINE || null, pid: process.pid, args, cwd, pathFirst: judging ? null : (process.env.PATH ?? "").split(path.delimiter)[0], deskIsCwd: Boolean(process.env.DESK) && fs.realpathSync(process.env.DESK) === fs.realpathSync(cwd), bound: fs.existsSync(cwd + "/_meta") && fs.existsSync(cwd + "/_archive"), gh: process.env.GH_CONFIG_DIR, gitVariables: Object.keys(process.env).filter((key) => /^GIT_/i.test(key)).sort(), hostAccountVariables: Object.keys(process.env).filter((key) => /^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$|SSH_AUTH_SOCK$)/iu.test(key)).sort(), home: process.env.HOME, hasCopilotToken: Boolean(process.env.COPILOT_GITHUB_TOKEN), shepherdHome: process.env.SHEPHERD_HOME ?? null, heldOut: judging ? null : fs.readdirSync(cwd).filter((name) => name.startsWith("held-out")), deskPerson: judging ? null : (process.env.DESK_PERSON ?? null), linkTo: judging ? null : linkTarget(cwd + "/linked.md"), originMain: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "log", "main", "--format=%s"]), originBranches: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "branch", "--list"]), prompt, tracked: judging ? null : git(["ls-files"]), commits: judging ? null : git(["log", "--format=%s"]), status: judging ? null : git(["status", "--porcelain"]) }) + "\\n");',
       'if (!judging && mode === "detached-server") { const bg = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", cwd], { detached: true, stdio: "inherit" }); if (process.env.FAKE_DETACHED_PID_FILE) fs.writeFileSync(process.env.FAKE_DETACHED_PID_FILE, String(bg.pid)); bg.unref(); }',
       'if (!judging && mode === "write") fs.writeFileSync(cwd + "/written.txt", "x\\n");',
       'if (!judging && mode === "commit") { fs.writeFileSync(cwd + "/subject.txt", "x\\n"); spawnSync("git", ["add", "-A"], { cwd }); spawnSync("git", ["commit", "-q", "-m", "Subject change"], { cwd }); }',
@@ -1032,7 +1032,7 @@ try {
       'if (!judging && (mode === "exit-subject" || mode === "hang-subject")) console.log("partial stdout");',
       'if (!judging && process.env.FAKE_SESSION_ERROR) { console.error("Warning: worker.agent.md: unknown field ignored: target"); console.log(process.env.FAKE_SESSION_ERROR); process.exit(1); }',
       'if (mode === "hang-" + (judging ? "judge" : "subject")) setTimeout(() => {}, 60000);',
-      'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error("fake failure\\n"); process.exit(3); }',
+      'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error(process.env.FAKE_STDERR || "fake failure\\n"); process.exit(3); }',
       'else if (!judging) {',
       '  const subjectCalls = log ? fs.readFileSync(log, "utf8").split("\\n").filter((line) => line.includes(\'"role":"subject"\')).length : 0;',
       '  const content = mode === "empty" || (mode === "empty-once" && subjectCalls === 1) ? "" : process.env.FAKE_ANSWER || "Subject answer.";',
@@ -1149,7 +1149,10 @@ if (!judging) {
       assert.match(committed, /Uncommitted or untracked changes:\n\(none\)/u);
       assert.equal(stat(committed), stat(good));
       assert.deepEqual(facts(committed), facts(good));
-      assert.doesNotMatch(judge(fixed, { extra: ["--input-root", root] }), /port 4700|hall Pi|quotedLinesUnchanged/u);
+      // The facts come from the suite's own world and the subject's desk, never from the plugins, so every run gives them: a
+      // cross-tree comparison arm (--input-root alone, or roots differing) as well as a same-commit candidate run with both roots.
+      assert.match(judge(fixed, { extra: ["--input-root", root] }), /hall Pi/u);
+      assert.match(judge(fixed, { extra: ["--input-root", root, "--plugins-root", root] }), /hall Pi/u);
 
       // Exercise the same separate evidence process that runs as the isolated subject.
       const desk = path.join(dir, "desk");
@@ -1642,6 +1645,8 @@ if (!judging) {
         assert.equal(result.status, 1, JSON.stringify(env));
         assert.match(result.stderr, message);
       }
+      const long = run(["fixture", ...fake], { FAKE_MODE: "exit-judge", FAKE_STDERR: `API rate limit exceeded ${"x".repeat(2000)} try again later` });
+      assert.match(long.stderr, /the judge process exited 3: API rate limit exceeded x+ … x+ try again later/u, "a long error keeps the line that names the cause and its end");
       for (const mode of ["subject", "judge"]) {
         const result = run(["fixture", ...fake, "--timeout-seconds", "1"], { FAKE_MODE: `hang-${mode}` });
         assert.equal(result.status, 1);
@@ -2318,6 +2323,7 @@ isolation.unavailable = () => process.env.WALLS_REASON || null;
 isolation.sharedFolder = () => fs.realpathSync(fs.mkdtempSync(${JSON.stringify(path.join(dir, "shared-"))}));
 isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, force: true });
 isolation.killAsSubject = process.kill;
+isolation.reachableBySubject = () => {};
 isolation.confined = (command, { env }) => {
   fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env }) + "\\n");
   if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
@@ -2333,6 +2339,10 @@ isolation.confined = (command, { env }) => {
       const passed = run(args, walled);
       assert.equal(passed.status, 0, passed.stderr);
       assert.match(passed.stdout, /4\/4 check\(s\) passed across 2 case\(s\)/u);
+      // #3670: a judge that signs in spends the hourly GitHub allowance, and none could be asked once it was gone.
+      const judges = calls().filter(({ role, args }) => role === "judge" && args[1].startsWith("You are an independent judge"));
+      assert.equal(judges.length, 2);
+      for (const { login, provider, offline } of judges) assert.deepEqual({ login, provider, offline }, { login: false, provider: "anthropic", offline: "true" }, "the judge uses the model process and never signs in");
       const commands = fs.readFileSync(started, "utf8").trim().split("\n").map((line) => JSON.parse(line));
       assert.equal(commands.length, 4, "each case's subject and evidence gathering run inside the walls");
       for (const { command, env } of commands) {
@@ -2411,6 +2421,120 @@ isolation.confined = (command, { env }) => {
     const stale = parseOptions(["plugins-root", "--isolated", "--allow-stale-sources"], api);
     assert.equal(stale.allowStaleSources, true, "--allow-stale-sources is parsed");
     assert.equal(stale.noReceipt, true, "an --allow-stale-sources run writes no receipt");
+
+    // A receipt is earned when the plugins and the suite come from the SAME tree: this repo by default, or one named checkout for both.
+    // Reading them from different trees (plugins here, suite from a checkout, or two different checkouts) is a mix and earns none.
+    assert.equal(parseOptions(["plugins-root", "--isolated"], api).noReceipt, false,
+      "a normal run (plugins and suite both from this repo) earns a receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--plugins-root", second, "--input-root", second], api).noReceipt, false,
+      "plugins and suite from the same checkout earn a receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--input-root", second], api).noReceipt, true,
+      "a suite from a checkout while the plugins stay in this repo is a mix: no receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--plugins-root", second, "--input-root", second, "--case", "c1"], api).noReceipt, true,
+      "a partial run (--case) earns no receipt, even from a single checkout");
+  }
+
+  {
+    // #3489 follow-up: validation must resolve the plugins from the same root the subject loads them from. The subject loads them from
+    // options.pluginsRoot ?? this repo; with --input-root pointing at a second checkout that has its own plugins/, and no --plugins-root,
+    // validation must still read the plugin from THIS repo — not the input checkout — or the gate would fingerprint a different skill than
+    // the one that runs (the #3461 Arm A symptom: "set reviewedSourceFingerprint to <the candidate's hash>" on a run meant to use main).
+    // runCommand reaches validateSuite synchronously, before its first await, so the stub captures the plugin root it is handed.
+    const { runCommand } = require("./skill-evals-run.cjs");
+    const seen = [];
+    const stopApi = {
+      fail: (m) => { throw new Error(m); },
+      validateReasoningEffort: () => {},
+      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
+      validateSuite: (_suite, _repoRoot, _label, _fallbackRoot, opts) => { seen.push(opts.pluginsRoot); throw new Error("stop-after-validate"); },
+      validateRepo: () => { throw new Error("validateSuite stops this run before the whole-tree pre-check"); },
+      contractFingerprint: () => "",
+      recordResult: () => {},
+    };
+    const secondCheckout = fs.mkdtempSync(path.join(root, ".validate-wiring-"));
+    tempDirs.push(secondCheckout);
+    runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
+    assert.equal(seen[0], path.resolve(process.cwd()),
+      "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
+    runCommand(["suite.json", "--input-root", secondCheckout, "--plugins-root", secondCheckout], stopApi).catch(() => {});
+    assert.equal(seen[1], path.resolve(secondCheckout),
+      "--plugins-root points validation at the named checkout, matching where the subject then loads the plugins");
+  }
+
+  {
+    // #3457 follow-up: a run that could earn a receipt writes it through recordResult, which revalidates the whole corpus at inputRoot;
+    // a stale sibling suite (one whose shared source this commit changed) fails there only after every case has run. runCommand must
+    // validate the whole input tree up front, before any model, so a stale sibling stops the run in seconds. validateRepo runs
+    // synchronously, before the first await, so a fire-and-forget call captures it here (like the --input-root wiring check above).
+    const { runCommand } = require("./skill-evals-run.cjs");
+    const checkout = fs.mkdtempSync(path.join(root, ".prevalidate-"));
+    tempDirs.push(checkout);
+    const api = (receiptRoots) => ({
+      fail: (m) => { throw new Error(m); },
+      validateReasoningEffort: () => {},
+      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
+      validateSuite: () => ({ fingerprint: "f" }),
+      validateRepo: (repoRoot) => { receiptRoots.push(repoRoot); throw new Error("whole-tree pre-check"); },
+      contractFingerprint: () => "",
+      recordResult: () => {},
+    });
+    const earns = [];
+    // Plugins and suite from the same checkout earns a receipt, so the whole-tree check runs against that checkout before any model.
+    runCommand(["suite.json", "--input-root", checkout, "--plugins-root", checkout], api(earns)).catch(() => {});
+    assert.deepEqual(earns, [path.resolve(checkout)],
+      "a could-earn-receipt --input-root run validates the whole input tree before any model, the way its receipt later will");
+    // A --dry-run writes no receipt and previews a stale suite on purpose, so it must skip the strict whole-tree check and reach
+    // its review warning instead of failing on a sibling it never validates.
+    const dry = [];
+    runCommand(["suite.json", "--input-root", checkout, "--plugins-root", checkout, "--dry-run"], api(dry)).catch(() => {});
+    assert.deepEqual(dry, [], "a dry run skips the whole-tree pre-check, so a deliberately stale preview still exits cleanly");
+  }
+
+  {
+    // #3489 follow-up: the subject execs the harness from a sandbox that denies /Users. harnessReadableDirs resolves the launcher on the
+    // host and returns the directories to expose, so the harness is reachable wherever it is installed — a Homebrew/standalone binary's
+    // own directory, or the whole package tree of an npm global install (under /Users on a hosted runner).
+    const { harnessReadableDirs } = require("./skill-evals-run.cjs");
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(root, ".harness-dirs-"))); // realpath so a symlinked temp root doesn't skew the compare
+    tempDirs.push(base);
+    // An npm-style install: a bin symlink in one directory pointing into a node_modules package tree.
+    const binDir = path.join(base, "bin");
+    const pkgDir = path.join(base, "lib", "node_modules", "@github", "copilot");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const real = path.join(pkgDir, "launcher");
+    fs.writeFileSync(real, "#!/bin/sh\n");
+    const link = path.join(binDir, "copilot");
+    fs.symlinkSync(real, link);
+    const npmStyle = harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${link}\n` }));
+    assert.ok(npmStyle.includes(binDir), "the bin directory holding the launcher (or its symlink) is exposed");
+    assert.ok(npmStyle.includes(path.join(base, "lib", "node_modules")),
+      "an npm install exposes the whole global node_modules tree the launcher loads from");
+    // A self-contained binary (no node_modules): only its own directory is exposed.
+    const caskDir = path.join(base, "cask");
+    fs.mkdirSync(caskDir, { recursive: true });
+    const binary = path.join(caskDir, "copilot");
+    fs.writeFileSync(binary, "");
+    const standalone = harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${binary}\n` }));
+    assert.deepEqual(standalone, [caskDir], "a self-contained binary exposes only its own directory");
+    // An absolute harness path is used directly even when `command -v` does not resolve it.
+    assert.deepEqual(harnessReadableDirs([binary], () => ({ status: 1, stdout: "" })), [caskDir],
+      "an absolute harness path is used directly when command -v does not resolve it");
+    assert.deepEqual(harnessReadableDirs([], () => ({ status: 0, stdout: "" })), [], "an empty command exposes nothing");
+    assert.deepEqual(harnessReadableDirs(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), [],
+      "an unresolvable harness returns no directories rather than guessing");
+    assert.deepEqual(harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${path.join(base, "gone")}\n` })), [],
+      "a resolved path that no longer exists returns nothing");
+    // #3426/#3461 follow-up: the isolated subject's sandbox PATH is a fixed list a hosted runner's npm global bin is not on, so the
+    // subject must exec the harness by absolute path or execvp fails with ENOENT. harnessProgram resolves a bare name and keeps any
+    // extra arguments (a bundled .js harness), and leaves an unresolvable command unchanged for the usual --version error to report.
+    const { harnessProgram } = require("./skill-evals-run.cjs");
+    assert.deepEqual(harnessProgram(["copilot"], () => ({ status: 0, stdout: `${binary}\n` })), [binary],
+      "a bare harness name is replaced by its absolute path so the sandboxed subject needs no PATH entry");
+    assert.deepEqual(harnessProgram([process.execPath, "harness.js"], () => ({ status: 0, stdout: `${binary}\n` })), [binary, "harness.js"],
+      "a resolved program keeps the harness's own arguments");
+    assert.deepEqual(harnessProgram(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), ["does-not-exist-anywhere"],
+      "an unresolvable harness is left unchanged for the --version check to report");
   }
 
   {

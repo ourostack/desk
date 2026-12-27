@@ -1,13 +1,19 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs } from "node:fs"
+import { promises as fs, realpathSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { mkTempRoot } from "./_temp_roots.js"
 import { task_update } from "../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../../../../plugins/desk/mcp/src/desk/content-home.js"
+import { admitContent, assertCleanContentTarget, assertPublishedContentBase, gitSeam } from "../../../../plugins/desk/mcp/src/desk/content-home.js"
+import { catchUpBehind, readUndeliveredCommits } from "../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { checkoutDelivery, readSyncStatus, updateSyncStatus } from "../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { lastStartRootKey, resolveDeskStateDir } from "../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { readPendingIsolations, recordedPublication } from "../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
+import { recordToolCommit } from "../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { removeTree } from "./_remove_tree.js"
 
 const POLICY = {
@@ -559,8 +565,7 @@ test("task_update with only a log defaults content_home to coordination and curr
   await assert.rejects(update(root, { note: "Not just a log.", log: "x" }), /content_home_required/u)
 })
 
-test("a nested desk write sees delivered commits recorded on the repository root sync status (#2332)", async (t) => {
-  const { updateSyncStatus } = await import("../../../../plugins/desk/mcp/src/runtime/sync-worker.js")
+async function nestedWithHeldCommit(t) {
   const root = await fixture(t)
   const nested = path.join(root, "member")
   await fs.mkdir(path.join(nested, "track/existing"), { recursive: true })
@@ -572,10 +577,238 @@ test("a nested desk write sees delivered commits recorded on the repository root
   await fs.writeFile(path.join(root, "other.md"), "already delivered via publish PR\n")
   git(root, ["add", "other.md"])
   git(root, ["commit", "-qm", "Prior delivered commit"])
-  const prior = git(root, ["rev-parse", "HEAD"])
+  return { root, nested, prior: git(root, ["rev-parse", "HEAD"]) }
+}
+
+test("a nested desk write sees delivered commits recorded on the repository root sync status (#2332)", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
   // Before the repo root records it as delivered, the nested desk refuses the unrecorded commit.
   await assert.rejects(update(nested, { note: "Refused before delivered record.", content_home: context() }), /content_home_unpublished_base/u)
   updateSyncStatus(root, process.env, { delivered: [prior] })
   const result = await update(nested, { note: "Follow-up while prior commit awaits catch-up.", content_home: context() })
   assert.equal(result.status, "updated")
+})
+
+test("a symlinked parent exposes delivery only to the same checkout's nested desk (#3657)", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
+  const base = await mkTempRoot("desk-content-alias-")
+  const parent = path.join(base, "repos")
+  const link = path.join(base, "link")
+  await fs.cp(root, path.join(parent, "copy"), { recursive: true })
+  await fs.symlink(parent, link, "junction")
+  const copy = path.join(link, "copy")
+  const member = path.join(copy, "member")
+  const write = (desk) => update(desk, { note: "Follow-up through a link.", content_home: context() })
+  await assert.rejects(write(member), /content_home_unpublished_base/u)
+  updateSyncStatus(copy, process.env, { delivered: [prior] })
+  // The same commit in a different checkout is still unpublished, even when reached through this one.
+  await assert.rejects(write(nested), /content_home_unpublished_base/u)
+  const other = path.join(copy, "other-member")
+  await fs.symlink(nested, other, "junction")
+  await assert.rejects(write(other), /content_home_unpublished_base/u)
+  assert.equal((await write(member)).status, "updated")
+  assert.match(git(copy, ["show", `HEAD:member/${cardPath}`]), /Follow-up through a link\./u)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), prior)
+})
+
+test("a failed Git root lookup cannot supply delivery evidence for a nested write", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
+  updateSyncStatus(root, process.env, { delivered: [prior] })
+  t.mock.method(gitSeam, "spawn", (command, args, options) => args.includes("--show-toplevel")
+    ? { status: 1, stdout: `${root}\n`, stderr: "incomplete read" }
+    : spawnSync(command, args, options))
+  await assert.rejects(update(nested, { note: "No verified root.", content_home: context() }), /content_home_unpublished_base/u)
+})
+
+for (const [source, record] of [
+  ["delivery", (dir, sha) => updateSyncStatus(dir, process.env, { delivered: [sha] })],
+  ["tool provenance", (dir, sha) => recordToolCommit(dir, process.env, sha)],
+]) {
+  test(`retargeting a parent link cannot transfer ${source} to another checkout at the same commit`, async (t) => {
+    const { root, prior } = await nestedWithHeldCommit(t)
+    const base = await mkTempRoot("desk-content-retarget-")
+    const link = path.join(base, "current")
+    const checkout = path.join(link, "desk")
+    for (const name of ["first", "second"]) await fs.cp(root, path.join(base, name, "desk"), { recursive: true })
+    await fs.symlink(path.join(base, "first"), link, "junction")
+    record(checkout, prior)
+    admitContent({ deskRoot: path.join(checkout, "member"), tool: "task_update", declaration: context(), subjects: [] })
+    await fs.rename(link, path.join(base, "previous"))
+    await fs.symlink(path.join(base, "second"), link, "junction")
+    const write = (dir) => update(path.join(dir, "member"), { note: "After retargeting.", content_home: context() })
+    await assert.rejects(write(checkout), /content_home_unpublished_base/u)
+    assert.equal(git(checkout, ["rev-parse", "HEAD"]), prior)
+    assert.equal((await write(path.join(base, "first/desk"))).status, "updated")
+    if (source === "delivery") {
+      assert.deepEqual(readSyncStatus({ root: checkout, env: process.env }).delivered, [])
+      const parent = git(checkout, ["rev-parse", "HEAD^"])
+      const merged = updateSyncStatus(checkout, process.env, current => ({ delivered: [...current.delivered, parent] }))
+      assert.deepEqual(merged.delivered, [parent])
+    }
+  })
+}
+
+test("a literal backslash in a POSIX checkout name cannot borrow a neighbour's delivery", { skip: process.platform === "win32" }, async (t) => {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const base = await mkTempRoot("desk-content-backslash-")
+  const literal = path.join(base, "a\\b")
+  const neighbour = path.join(base, "a", "b")
+  await fs.cp(root, literal, { recursive: true })
+  await fs.cp(root, neighbour, { recursive: true })
+  const other = path.join(neighbour, "other")
+  await fs.symlink(path.join(literal, "member"), other, "dir")
+  updateSyncStatus(neighbour, process.env, { delivered: [prior] })
+  await assert.rejects(update(other, { note: "Wrong checkout.", content_home: context() }), /content_home_unpublished_base/u)
+  assert.equal(git(literal, ["rev-parse", "HEAD"]), prior)
+})
+
+test("malformed delivery lists do not qualify an unpublished base", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
+  for (const delivered of [{}, prior, [null]]) {
+    updateSyncStatus(root, process.env, { delivered })
+    await assert.rejects(update(nested, { note: "No delivery proof.", content_home: context() }), /content_home_unpublished_base/u)
+  }
+})
+
+async function legacyStatus(root, record) {
+  const dir = path.join(resolveDeskStateDir({ env: process.env }), "sync")
+  await fs.mkdir(dir, { recursive: true })
+  const file = path.join(dir, `${lastStartRootKey(root)}.status.json`)
+  await fs.writeFile(file, JSON.stringify(record))
+  return file
+}
+
+test("replacing an old link with a physical checkout cannot revive unbound delivery", async (t) => {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const base = await mkTempRoot("desk-content-upgrade-")
+  const alias = path.join(base, "desk")
+  await fs.symlink(root, alias, "junction")
+  const file = await legacyStatus(alias, { delivered: [prior] })
+  await fs.rename(alias, path.join(base, "previous"))
+  await fs.cp(root, alias, { recursive: true })
+  const write = () => update(path.join(alias, "member"), { note: "After upgrade.", content_home: context() })
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+  updateSyncStatus(alias, process.env, { fetchedAt: 1 })
+  const parent = git(alias, ["rev-parse", "HEAD^"])
+  const earlier = git(alias, ["rev-parse", "HEAD^^"])
+  for (const id of [parent, earlier]) {
+    updateSyncStatus(alias, process.env, current => ({ delivered: [...current.delivered, id] }))
+  }
+  assert.deepEqual(readSyncStatus({ root: alias, env: process.env }).delivered, [prior, parent, earlier])
+  assert.deepEqual(checkoutDelivery(alias, process.env), [parent, earlier])
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+  // An older worker updates just the list and leaves the newer fields in place.
+  const status = JSON.parse(await fs.readFile(file, "utf8"))
+  await fs.writeFile(file, JSON.stringify({ ...status, delivered: [prior] }))
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+  updateSyncStatus(alias, process.env, { delivered: [prior] })
+  assert.equal((await write()).status, "updated")
+})
+
+test("an unreadable delivery pointer cannot revive a physical record cleared through an alias", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
+  const physical = await fs.realpath(root)
+  const alias = path.join(await mkTempRoot("desk-content-clear-"), "alias")
+  await fs.symlink(physical, alias, "junction")
+  updateSyncStatus(physical, process.env, { delivered: [prior] })
+  assert.deepEqual(checkoutDelivery(physical, process.env), [prior])
+  updateSyncStatus(alias, process.env, { delivered: [] })
+  assert.deepEqual(checkoutDelivery(physical, process.env), [])
+  const pointer = path.join(resolveDeskStateDir({ env: process.env }), "sync", `${lastStartRootKey(physical)}.delivery.json`)
+  for (const damaged of ["{", "{}", '{"owner":"not a key"}']) {
+    await fs.writeFile(pointer, damaged)
+    await assert.rejects(update(nested, { note: "Stale confirmation.", content_home: context() }), /content_home_unpublished_base/u)
+  }
+})
+
+function failResolution(t, alias) {
+  const resolve = realpathSync.native
+  return t.mock.method(realpathSync, "native", (dir, ...args) => {
+    if (dir === alias) throw Object.assign(new Error("unreadable root"), { code: "EACCES" })
+    return resolve(dir, ...args)
+  })
+}
+
+test("an unreadable physical root cannot use a delivery record under the link name", async (t) => {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const alias = path.join(await mkTempRoot("desk-content-unresolved-"), "desk")
+  await fs.symlink(root, alias, "junction")
+  await legacyStatus(alias, { delivered: [prior] })
+  const mock = failResolution(t, alias)
+  const write = () => update(alias, { note: "No identity.", content_home: context() })
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+  updateSyncStatus(alias, process.env, { delivered: [prior] })
+  mock.mock.restore()
+  await assert.rejects(write(), /content_home_unpublished_base/u)
+})
+
+async function checkTransientResolution(t, legacy) {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const base = await mkTempRoot("desk-content-transient-")
+  const alias = path.join(base, "desk")
+  const other = path.join(base, "other")
+  await fs.cp(root, other, { recursive: true })
+  await fs.symlink(root, alias, "junction")
+  const options = { root: alias, env: process.env }
+  const pending = [{ candidate: prior }]
+  const status = { delivered: [prior], pending_isolations: pending }
+  if (legacy) await legacyStatus(alias, status)
+  else updateSyncStatus(alias, process.env, status)
+  assert.deepEqual(readSyncStatus(options).delivered, [prior])
+  await fs.rename(alias, path.join(base, "previous"))
+  await fs.symlink(other, alias, "junction")
+  const mock = failResolution(t, alias)
+  const checkHeld = () => {
+    const { delivered } = readSyncStatus(options)
+    const spawnGit = (command, args, opts) => {
+      assert.ok(!args.includes("read-tree") && !args.includes("update-ref"), `unexpected checkout move: ${args.join(" ")}`)
+      return spawnSync(command, args, opts)
+    }
+    assert.deepEqual(readUndeliveredCommits({ root: alias, delivered, spawnGit }).commits, [prior])
+    assert.equal(catchUpBehind({ ...options, delivered, spawnGit }).state, "diverged")
+    assert.deepEqual(delivered, [])
+    assert.deepEqual(readPendingIsolations(options), pending)
+  }
+  checkHeld()
+  const parent = git(other, ["rev-parse", "HEAD^"])
+  const merged = updateSyncStatus(alias, process.env, current => {
+    assert.deepEqual(current.delivered, [])
+    return { delivered: [...current.delivered, parent], fetchedAt: 42 }
+  })
+  assert.deepEqual(merged.delivered, [])
+  checkHeld()
+  mock.mock.restore()
+  if (legacy) {
+    await fs.rename(alias, path.join(base, "second"))
+    await fs.rename(path.join(base, "previous"), alias)
+    assert.deepEqual(readSyncStatus(options).delivered, [prior])
+    assert.deepEqual(readPendingIsolations(options), pending)
+    assert.deepEqual(checkoutDelivery(root, process.env), [])
+  } else {
+    checkHeld()
+    assert.deepEqual(checkoutDelivery(root, process.env), [prior])
+  }
+  assert.equal(readSyncStatus(options).fetchedAt, 42)
+  assert.equal(git(other, ["rev-parse", "HEAD"]), prior)
+}
+
+test("a transient lookup failure cannot let catch-up move a retargeted checkout or lose the original delivery", t => checkTransientResolution(t, false))
+test("a transient lookup failure hides legacy delivery IDs from catch-up without erasing them", t => checkTransientResolution(t, true))
+
+test("an upgrade keeps isolation and checkout recovery records under the original alias", async (t) => {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const alias = path.join(await mkTempRoot("desk-content-recovery-"), "desk")
+  await fs.symlink(root, alias, "junction")
+  const pending = { candidate: prior }
+  const recovery = { head: prior, branch: `desk/publish/${prior}` }
+  const file = await legacyStatus(alias, { pending_isolations: [pending], checkout_recoveries: { [prior]: recovery }, delivered: [prior] })
+  const head = git(root, ["rev-parse", "HEAD^"])
+  const linked = { kind: "linked", head, branch: "work", checkout: { branch: "work" }, parent: head, baseHead: head }
+  for (const suffix of ["ready", "checkout"]) await fs.writeFile(`${file}.${head}.${suffix}`, JSON.stringify(linked))
+  const options = { root: alias, env: process.env }
+  updateSyncStatus(alias, process.env, { delivered: [head] })
+  assert.deepEqual(readPendingIsolations(options), [pending])
+  assert.deepEqual(recordedPublication({ ...options, head: prior }), recovery)
+  for (const pending of [true, false]) assert.deepEqual(recordedPublication({ ...options, head, pending }), linked)
+  await assert.rejects(update(path.join(alias, "member"), { note: "Only the parent was delivered.", content_home: context() }), /content_home_unpublished_base/u)
 })

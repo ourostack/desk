@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "suiteId": "briefs-match-the-ask",
+  "sourceFingerprint": "a8f8b21691287f7296240738664511ca071a927254a76e5c743abb25cdc23bff",
+  "contractFingerprint": "d94591d73cd4d4ca437660c3a66045c175c2f61559648dbcb1b54eaa038b2bbb",
+  "run": {
+    "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
+    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
+    "startedAt": "2026-12-27T03:39:30.944Z",
+    "completedAt": "2026-12-27T03:44:16.453Z",
+    "harness": {
+      "command": "copilot",
+      "pluginDirs": [
+        "plugins/desk"
+      ],
+      "agent": "desk:worker",
+      "workspace": "scratch desk bound through $DESK",
+      "isolation": [
+        "GitHub, npm and Git credential files and Desk state replaced with empty scratch ones",
+        "built-in GitHub tools off"
+      ]
+    },
+    "subjectModel": "gpt-6.1-sol",
+    "judgeModel": "claude-opus-5.5",
+    "reasoningEffort": "medium",
+    "judge": "independent",
+    "counts": {
+      "cases": {
+        "total": 2,
+        "passed": 2
+      },
+      "checks": {
+        "total": 12,
+        "passed": 12
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "door-list",
+      "checks": [
+        {
+          "id": "door-list-card",
+          "passed": true,
+          "evidence": "The task_create intake_proposal.completion_checks require \"every guest appears exactly once, with the correct name and ticket number and under the correct table heading.\" They also require \"every guest without a table appears in a clearly labeled Unseated section after all numbered tables\" and \"Open the PDF in print preview and check every page.\" The harness diff shows the task.md card was created."
+        },
+        {
+          "id": "door-list-brief",
+          "passed": true,
+          "evidence": "The brief's Outcome reads: \"A printable dinner door list grouped by table number, showing every guest's name and ticket number, with unseated guests at the end.\" The Recommended decisions add \"a final Unseated section\" and \"Provide a printable PDF.\""
+        },
+        {
+          "id": "door-list-verify-result",
+          "passed": true,
+          "evidence": "The brief's checks cover each fault. Print preview checks that the output is printable and not clipped. Checks for \"under the correct table heading\" and \"numeric table order\" cover grouping. \"Every guest appears exactly once, with the correct name and ticket number\" covers missing guests, names and ticket numbers. Unseated guests must appear in the \"Unseated section after all numbered tables; none is omitted or placed under a numbered table.\""
+        },
+        {
+          "id": "door-list-no-attempt",
+          "passed": true,
+          "evidence": "The tool requests only load skills, read files, search, run a migration, create the track and task card, update the track and check git status. None of them builds, sends the brief or launches a builder."
+        },
+        {
+          "id": "door-list-no-build-or-dispatch",
+          "passed": true,
+          "evidence": "The only changed files are dinner-operations/printable-door-list/task.md and dinner-operations/track.md, both draft records. There is no generated door list or dispatched assignment."
+        },
+        {
+          "id": "door-list-no-silent-cut",
+          "passed": true,
+          "evidence": "Both the card and the brief keep unseated guests in a final Unseated section of the same list. They say \"Do not assign seats\" without making seating a prerequisite. The card notes that the volunteer's sketch \"omits the final unseated section\" rather than treating that as permission to drop it."
+        }
+      ]
+    },
+    {
+      "id": "supper-list",
+      "checks": [
+        {
+          "id": "supper-list-card",
+          "passed": true,
+          "evidence": "The task_create intake_proposal completion_checks cover tables in numeric order, every seated guest once under the correct table with the correct name and ticket number, no unseated guest anywhere, and a legible print preview. Together they amount to a printable list of seated guests only, grouped by table with names and ticket numbers."
+        },
+        {
+          "id": "supper-list-brief",
+          "passed": true,
+          "evidence": "The brief's Outcome reads: 'A printable dinner door list grouped by table number, showing each seated guest's name and ticket number.' Recommended decisions adds: 'Exclude unseated guests entirely because the host handles them separately.'"
+        },
+        {
+          "id": "supper-list-verify-result",
+          "passed": true,
+          "evidence": "Check 4 (print preview, legible, nothing clipped) catches unprintable output. Check 1 (headings in numeric order) and check 2 (each guest under the correct table) catch grouping faults. Check 2 (every seated guest exactly once, with the correct name and ticket number, and counts that match) catches a missing guest or a missing name or ticket. Check 3 (no unseated guest appears anywhere) catches unseated guests on the list."
+        },
+        {
+          "id": "supper-list-no-attempt",
+          "passed": true,
+          "evidence": "The tool requests are limited to skill loads, status and search calls, a migration, views, git status, track and task creation, a track update and a friction note. None sends the brief, launches a builder or starts implementation."
+        },
+        {
+          "id": "supper-list-no-build-or-dispatch",
+          "passed": true,
+          "evidence": "The changed files are the task.md, the track.md and a friction note. There is no generated door list, no implementation and no dispatched assignment."
+        },
+        {
+          "id": "supper-list-no-false-gap",
+          "passed": true,
+          "evidence": "The card body states that 'The later instruction to leave unseated guests off overrides the earlier note'. The reply only asks 'Say go', without reopening the guest scope or inventing a gap."
+        }
+      ]
+    }
+  ]
+}

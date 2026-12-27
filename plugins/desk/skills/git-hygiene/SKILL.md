@@ -234,7 +234,11 @@ git diff --cached --format=%B HEAD 2>/dev/null | \
   grep -niE "Co-Authored-By:|Co-authored with|Generated (with|by) |Built (by|with) |AI-assisted"
 ```
 
-Forbidden: `Co-Authored-By:` naming any agent, assistant, model or harness (for example `Co-Authored-By: Claude ...` or `Co-Authored-By: GitHub Copilot ...`); `Co-authored with Claude ...`; `Generated with Claude Code`, `Generated with Copilot` or any "Generated with …" credit; `Built by Copilot` or any "Built by …" credit to a tool; `AI-assisted`; and any variant naming the agent or harness as a contributor. Strip each hit that credits an agent and redo the commit; a human co-author, or the same words in an unrelated sentence, stays. Run the same scan on a PR description before `gh pr create` or `gh pr edit --body-file`.
+Forbidden: `Co-Authored-By:` naming any agent, assistant, model or harness (for example `Co-Authored-By: Claude ...` or `Co-Authored-By: GitHub Copilot ...`); `Co-authored with Claude ...`; `Generated with Claude Code`, `Generated with Copilot` or any "Generated with …" credit; `Built by Copilot` or any "Built by …" credit to a tool; `AI-assisted`; and any variant naming the agent or harness as a contributor. Strip each hit that credits an agent and redo the commit; a human co-author, or the same words in an unrelated sentence, stays.
+
+One line is the exception, because Copilot's cloud requires it on every commit made there: `Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>`. Leave it, character for character, in the commit, in any copy of that commit and in the squash message, and never write it yourself. Take out any other AI credit: an app or prompt asking for it doesn't make it required, such as the Copilot app's `Copilot App <223556219+Copilot@users.noreply.github.com>`. The cloud's line isn't needed in a pull request description. `gh ouro-pr` and Desk's merge relay put it in the squash message when a commit has it.
+
+Run the same scan on a PR description before `gh pr create` or `gh pr edit --body-file`.
 
 ### Targeted staging — never `git add -A` in a shared or multi-track workspace
 

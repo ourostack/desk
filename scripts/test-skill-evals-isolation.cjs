@@ -52,6 +52,7 @@ async function forwarderKeepsTheLogin() {
     const forms = [`Bearer ${login}`, ...["", "a", "ab"].flatMap((prefix) => ["base64", "base64url"].map((encoding) => Buffer.from(prefix + login).toString(encoding)))];
     const answers = [
       (authorization, response) => response.writeHead(401, `no ${authorization}`, { "x-login": authorization }).end(`bad login ${authorization}`),
+      (authorization, response) => response.writeHead(400, `no ${authorization}`, { "x-login": authorization }).end(`bad request ${authorization}`),
       (authorization, response) => response.writeHead(302, { location: `https://example.invalid/?${authorization}` }).end(),
       (authorization, response) => response.writeHead(200, `ok ${authorization}`, { "set-cookie": authorization, "content-type": `text/plain; ${authorization}` }).end("fine"),
       ...forms.flatMap((form) => [
@@ -71,13 +72,13 @@ async function forwarderKeepsTheLogin() {
       const forwarded = await send(port);
       assert.notEqual(forwarded.status, null, `answer ${index} is forwarded`);
       assert.equal(holdsLogin(forwarded.text), false, `answer ${index} must not carry the login`);
-      if (index > 2) assert.match(forwarded.text, /start .* end$/u, "the rest of the reply survives");
+      if (index > 3) assert.match(forwarded.text, /start .* end$/u, "the rest of the reply survives");
     }
 
     answer = (_authorization, response) => response.end("{}");
     asked.length = 0;
     const refused = [
-      { url: "/responses" }, { url: `/${"0".repeat(32)}/responses` }, { method: "GET" }, { url: `/${key}/models` }, { url: `/${key}/responses?x=1` },
+      { url: "/responses" }, { url: `/${"0".repeat(32)}/responses` }, { method: "GET" }, { url: `/${key}/models` }, { url: `/${key}/responses?x=1` }, { url: `/${key}/v1/messages/count_tokens` },
       { url: `/${key}/responses/../../user` }, { url: "https://api.github.com/user" }, { url: `http://api.github.com/${key}/responses` },
       { url: `/${key}/user`, headers: { "x-http-method-override": "GET", host: "api.github.com" } },
       { body: "not json" },
@@ -91,6 +92,15 @@ async function forwarderKeepsTheLogin() {
     assert.deepEqual(asked, [], "no refused request reaches the model API");
     assert.equal((await send(port, { body: JSON.stringify({ tools: [{ type: "namespace", tools: [{ type: "custom" }] }] }) })).status, 200);
     assert.deepEqual(asked, ["POST /responses"], "a model call does");
+    assert.equal((await send(port, { url: `/${key}/v1/messages` })).status, 200);
+    assert.equal(asked.at(-1), "POST /v1/messages", "a Claude model is called at its own address");
+    answer = (_authorization, response) => response.writeHead(400).end('{"error":{"message":"thinking: extra input"}}');
+    const wrong = await send(port, { body: JSON.stringify({ stream: true }) });
+    assert.equal(wrong.status, 400);
+    assert.match(wrong.text, /application\/json.*thinking: extra input/u, "the caller learns what was wrong with its request");
+    answer = (_authorization, response) => response.writeHead(429).end("slow down, account 1234");
+    assert.match((await send(port)).text, /The model API answered 429\.(?!.*1234)/u, "any other error is its status alone");
+    answer = (_authorization, response) => response.end("{}");
     assert.match((await send(port, { body: JSON.stringify({ stream: true }) })).text, /text\/event-stream/u, "a streamed reply is labelled as one");
     vision = undefined;
     assert.equal((await send(port, { body: JSON.stringify({ input: [{ type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" }] }) })).status, 200);
@@ -183,10 +193,69 @@ async function wallsHold() {
   }
 }
 
+// #3540: the subject execs the real harness and Node by absolute path, and on a hosted runner both live under the runner's home
+// (`/Users/runner/hostedtoolcache/...`). The checks above only ever exec `/bin/sh`, which is in a world-traversable `/bin`, so they
+// never test whether `nobody` can traverse a `drwxr-x---` home to the real binaries. This does, resolved the way the runner resolves
+// them. No login: `--version` is past the fault, which is at execvp.
+async function harnessRunsInsideTheWalls() {
+  const runner = require("./skill-evals-run.cjs");
+  const [copilot] = runner.harnessProgram(["copilot"]);
+  assert.ok(copilot !== undefined && path.isAbsolute(copilot), "the walls test needs the Copilot CLI installed and on PATH");
+  const dirs = [...new Set([...runner.harnessReadableDirs(["copilot"]), ...runner.harnessReadableDirs([process.execPath])])];
+  const folder = isolation.sharedFolder();
+  const readable = path.join(folder, "readable");
+  const caseDirectory = path.join(folder, "run");
+  for (const dir of [readable, caseDirectory]) fs.mkdirSync(dir);
+  const cache = path.join(readable, "copilot-cache");
+  try {
+    isolation.reachableBySubject(dirs);
+    runner.warmCopilotCache([copilot], cache); // the subject reads an already-extracted runtime from its readable copy, as isolatedSuite warms it
+    const env = { PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: caseDirectory, TMPDIR: caseDirectory, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" };
+    const run = (command) => {
+      const [program, ...args] = isolation.confined(command, { caseDirectory, readable: [readable, ...dirs], port: isolation.freeLoopbackPort(), env });
+      return spawnSync(program, args, { cwd: caseDirectory, encoding: "utf8" });
+    };
+    for (const [label, command] of [["Node", [process.execPath, "--version"]], ["the Copilot CLI", [copilot, "--no-auto-update", "--version"]]]) {
+      const result = run(command);
+      if (result.status !== 0) {
+        console.error(`${label} inside the walls: status=${result.status} signal=${result.signal}`);
+        console.error(`${label} stdout: ${`${result.stdout || ""}`.trim().slice(0, 800)}`);
+        console.error(`${label} stderr: ${`${result.stderr || ""}`.trim().slice(0, 2500)}`);
+        for (const dir of dirs) for (let at = dir; at !== path.dirname(at); at = path.dirname(at)) {
+          const mode = fs.lstatSync(at); console.error(`${(mode.mode & 0o777).toString(8).padStart(4, "0")} uid=${mode.uid} ${at}`);
+        }
+      }
+      assert.equal(result.status, 0, `an isolated subject execs ${label} inside the walls`);
+    }
+    // #3542 follow-up: the grant makes the home searchable, so prove a world-readable file under it still can't be read or listed
+    // by the sandboxed subject. World-readable (0755/0644) so ordinary permissions aren't what hides it — the control shows `nobody`
+    // can read it without the sandbox, so only the profile keeps it out.
+    const plantedDir = fs.mkdtempSync(path.join(os.homedir(), ".skill-eval-planted-"));
+    const plantedLogin = path.join(plantedDir, "login");
+    try {
+      fs.writeFileSync(plantedLogin, "planted");
+      fs.chmodSync(plantedDir, 0o755);
+      fs.chmodSync(plantedLogin, 0o644);
+      const control = spawnSync("sudo", ["-n", "-u", "nobody", "/bin/cat", plantedLogin], { encoding: "utf8" });
+      assert.equal(`${control.stdout}`.trim(), "planted", "control: nobody reads the world-readable login without the sandbox, so DAC is not what hides it");
+      const readFile = run(["/bin/sh", "-c", `cat ${plantedLogin}`]);
+      assert.notEqual(readFile.status, 0, "the sandboxed subject cannot read the login under the now-searchable home");
+      assert.ok(!`${readFile.stdout}`.includes("planted"), "the login's contents never reach the sandboxed subject");
+      const listDir = run(["/bin/sh", "-c", `ls ${plantedDir}`]);
+      assert.notEqual(listDir.status, 0, "the sandboxed subject cannot list the folder under the now-searchable home");
+      assert.ok(!`${listDir.stdout}`.includes("login"), "the folder's entries never reach the sandboxed subject");
+    } finally {
+      fs.rmSync(plantedDir, { recursive: true, force: true });
+    }
+  } finally {
+    isolation.removeShared(folder);
+  }
+}
+
 module.exports = (async () => {
   await forwarderKeepsTheLogin();
   const reason = isolation.unavailable();
-  if (reason === null) await wallsHold();
+  if (reason === null) { await wallsHold(); await harnessRunsInsideTheWalls(); }
   else if (process.argv.includes("--require-walls")) throw new Error(reason);
   console.log(reason === null ? "Eval isolation tests passed." : `Eval isolation tests passed for the model process; the walls were not tested here (${reason}).`);
 })();

@@ -38,7 +38,7 @@
           "sourcePath": "skills/brainstorming/builder-check-prompt.md",
           "generatedPath": "plugins/superpowers/skills/brainstorming/builder-check-prompt.md",
           "sha256": "36d51a4723d6f0a3ce5811a0ea3b3a8424f07533947e1355f5d8cb8cce40c55e",
-          "localSha256": "aac14aeecf9d81f475e375939395e32aab88e2068a63efe8c2cba71ec3399e53"
+          "localSha256": "7cc5dd203d3b6bea2e6ca77e0c4a299edb9daf307bf7a7b36397c23281f9927e"
         },
         {
           "sourcePath": "skills/brainstorming/scripts/frame-template.html",
@@ -391,7 +391,7 @@
     {
       "id": "ourostack-ouro-ui-ax",
       "repository": "ourostack/ouro-ui",
-      "commit": "587a2d77da49a369afa424f061131963bd9bd82e",
+      "commit": "4c5fac14b887ae541ac175118926c5a5fb1634de",
       "license": "MIT",
       "files": [
         {
@@ -407,22 +407,22 @@
         {
           "sourcePath": "registry/ouro/ax/ax-claims.ts",
           "generatedPath": "plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/ax-claims.ts",
-          "sha256": "57868ef7001a3f9b81960cb76a43bcdf53b978e462a9ed539fd00532006403ab"
+          "sha256": "bd266c64857c0bc9a7d6051b9b06c97c8e6a486d709ca1445cb66706448f5d66"
         },
         {
           "sourcePath": "registry/ouro/ax/cli.ts",
           "generatedPath": "plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/cli.ts",
-          "sha256": "c1fe3fc20d6cecb5b3ab414f7b1131819dcfca2a250cf5451fb1944f09f0ff1c"
+          "sha256": "39cfcb987afd6ad35ce9c581d81dea3ff43840f580ad48df88ae5bf17b6ac0eb"
         },
         {
           "sourcePath": "registry/ouro/ax/ax-command.ts",
           "generatedPath": "plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/ax-command.ts",
-          "sha256": "4ea84909c2e3fbf97b3fe5952d64c76cc57389f3e89427ae984749b71e211d4e"
+          "sha256": "d3cca6ed60f4f0a719aa8d30ff0ca3e53e6574b4495fb71b6a472b1010beed3d"
         },
         {
           "sourcePath": "registry/ouro/ax/component.ts",
           "generatedPath": "plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/component.ts",
-          "sha256": "fde99e37fe61cdb13b328f914444620d471ae4d0d687fbc283f05db88782daab"
+          "sha256": "137dcbe31e6179dd870cf1609af71247e21d96b8f3870ccf0454a467d1c05b6c"
         },
         {
           "sourcePath": "registry/ouro/ax/dev-commands.ts",
@@ -437,7 +437,7 @@
         {
           "sourcePath": "registry/ouro/ax/effects.ts",
           "generatedPath": "plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/effects.ts",
-          "sha256": "3cb78086416f3154f69792bb2020f6a98741cc7d1fbbc38217658ff8a4a67692"
+          "sha256": "1ea8619ae25a6b2d69824db512b5542605116abce3cc03f6823d733b07f28356"
         },
         {
           "sourcePath": "registry/ouro/ax/exit-codes.ts",
@@ -447,12 +447,12 @@
         {
           "sourcePath": "registry/ouro/ax/help.ts",
           "generatedPath": "plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/help.ts",
-          "sha256": "74aaffb53a1d85529d0dd4421b49bfc9bde91e1b7b1feeb64a8dded37cad1f99"
+          "sha256": "73f52faeb3ef988f553f877b6087b7fc8eba69410fcd21a465455797b907cc9e"
         },
         {
           "sourcePath": "registry/ouro/ax/mcp.ts",
           "generatedPath": "plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/mcp.ts",
-          "sha256": "31dd3695aaf3c039ed8254461ec103fc9f82619173cd763f530383f895a21f29"
+          "sha256": "72e4a9d58175ea627b28fe789cab1f23b607391654e6be13051327efaf20dfe4"
         },
         {
           "sourcePath": "registry/ouro/ax/outcome.ts",
@@ -512,14 +512,14 @@
         {
           "sourcePath": "registry/ouro/ax/xray.ts",
           "generatedPath": "plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/xray.ts",
-          "sha256": "9cd8ff2e63edbf0906639bf6c2046a8ef854a6f2a24815dcfec6c1421e77025f"
+          "sha256": "12295206b4b537abbcf5d5c701f5d56eb266439bf507e5f187a107227e61ff23"
         }
       ]
     },
     {
       "id": "ourostack-ouro-ui-census",
       "repository": "ourostack/ouro-ui",
-      "commit": "587a2d77da49a369afa424f061131963bd9bd82e",
+      "commit": "4c5fac14b887ae541ac175118926c5a5fb1634de",
       "license": "MIT",
       "files": [
         {

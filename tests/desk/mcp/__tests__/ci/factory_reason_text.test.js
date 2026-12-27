@@ -61,6 +61,71 @@ test("run passes only when every reason has text", async () => {
   assert.match(result.lines[0], /all \d+ Desk reasons have display text/u)
 })
 
+const rawUrl = "https://raw.githubusercontent.com/ourostack/factory/main/site/src/format.js"
+const contentsUrl = "https://api.github.com/repos/ourostack/factory/contents/site/src/format.js?ref=main"
+
+test("a raw GitHub 503 still checks every Desk reason through the public Contents API", async () => {
+  const reads = []
+  const fetchImpl = async (url, options) => {
+    reads.push([url, options.headers, options.credentials])
+    return url === rawUrl ? respond("", 503)() : respond(storeFile(all))()
+  }
+  const result = await check.run({ env: {}, fetchImpl, attempts: 2 })
+  assert.equal(result.code, 0, result.summary)
+  assert.match(result.lines[0], new RegExp(`all ${all.length} Desk reasons have display text`, "u"))
+  assert.deepEqual(reads, [
+    [rawUrl, undefined, "omit"],
+    [contentsUrl, { Accept: "application/vnd.github.raw+json" }, "omit"],
+  ])
+})
+
+test("a request timeout can use the next attempt, but cannot add another attempt", async () => {
+  const reads = []
+  const fetchImpl = async url => {
+    reads.push(url)
+    if (url === rawUrl) throw new DOMException("Timed out", "TimeoutError")
+    return respond("", 504)()
+  }
+  const result = await check.run({ env: {}, fetchImpl })
+  assert.equal(result.code, 1)
+  assert.match(result.summary, /NOT CHECKED.*Timed out/su)
+  assert.deepEqual(reads, [rawUrl, contentsUrl, rawUrl])
+})
+
+test("a refusal or an unreadable or incomplete table ends the check at that source", async () => {
+  for (const [reply, failure] of [
+    [respond("", 403), /NOT CHECKED.*HTTP 403/u],
+    [async () => ({ ok: true, text: async () => { throw new Error("invalid body") } }), /NOT CHECKED.*invalid body/u],
+    [respond("nothing here"), /no `const REASON_TEXT/u],
+    [respond(storeFile(all.filter((code) => code !== "no_turn_records"))), /`no_turn_records`/u],
+  ]) {
+    for (const failAt of [rawUrl, contentsUrl]) {
+      const reads = []
+      const fetchImpl = async (url) => {
+        reads.push(url)
+        return url === failAt ? reply() : respond("", 503)()
+      }
+      const result = await check.run({ env: {}, fetchImpl })
+      assert.equal(result.code, 1)
+      assert.match(result.lines[0], failure)
+      assert.ok(result.lines[0].includes(failAt))
+      assert.deepEqual(reads, failAt === rawUrl ? [rawUrl] : [rawUrl, contentsUrl])
+    }
+  }
+})
+
+test("an outage uses only the original attempt budget and respects a URL override", async () => {
+  const override = "https://example.invalid/format.js"
+  for (const url of [undefined, override, rawUrl]) {
+    const reads = []
+    const fetchImpl = async (target) => { reads.push(target); return respond("", 503)() }
+    const result = await check.run({ env: { FACTORY_REASON_TEXT_URL: url }, fetchImpl, attempts: 2 })
+    assert.equal(result.code, 1)
+    assert.match(result.summary, /NOT CHECKED.*HTTP 503/su)
+    assert.deepEqual(reads, url ? [url, url] : [rawUrl, contentsUrl])
+  }
+})
+
 test("an unreachable store fails the step and is reported as NOT CHECKED, never as a pass", async () => {
   let attempts = 0
   const down = async () => { attempts += 1; throw new Error("getaddrinfo ENOTFOUND") }

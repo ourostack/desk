@@ -24,13 +24,13 @@ const tops = new Map()
 
 // The nearest folder at or above `root` that holds a `.git` entry is the checkout's top, as Git decides it. It is read from the folders, because a Git process on a loaded machine can run past its time and then file the commit under the subfolder. A folder that is no checkout is its own top; one that does not exist throws, which both callers answer with an empty ledger.
 function topOf(root) {
-  if (!tops.has(root)) {
-    const start = realpathSync(root)
+  const start = realpathSync(root)
+  if (!tops.has(start)) {
     let dir = start
     while (!existsSync(path.join(dir, ".git")) && path.dirname(dir) !== dir) dir = path.dirname(dir)
-    tops.set(root, existsSync(path.join(dir, ".git")) ? dir : start)
+    tops.set(start, existsSync(path.join(dir, ".git")) ? dir : start)
   }
-  return tops.get(root)
+  return tops.get(start)
 }
 
 function ledgerPath(root, env) {

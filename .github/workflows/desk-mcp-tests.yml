@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
-          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-scratch.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
+          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
@@ -304,12 +304,11 @@ jobs:
           fetch-depth: 0
           filter: blob:limit=2m
 
+      # Skip the remote npm cache: setup timed out after a stalled lookup (#3682).
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
-          cache-dependency-path: plugins/desk/mcp/package-lock.json
 
       - name: Install dependencies
         working-directory: plugins/desk/mcp
@@ -557,6 +556,14 @@ jobs:
           --test-concurrency=1 --test
           tests/desk/mcp/__tests__/factory/os_protect.test.js
           tests/desk/mcp/__tests__/factory/marker_identity.test.js
+
+      # The walls test runs the real harness and Node inside the walls, so it needs the Copilot CLI present and resolved exactly as
+      # isolated-skill-evals.yml installs it. No login: the walls test only reaches `copilot --version`, which the fault precedes.
+      - name: Install the Copilot CLI for the walls test
+        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        run: |
+          npm install -g @github/copilot@1.0.130-9
+          copilot --version
 
       # The only place CI can run an eval subject's real walls: they need macOS and passwordless sudo, and a skip fails the step.
       - name: Try to get a planted login out of an isolated eval subject
