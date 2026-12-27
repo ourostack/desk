@@ -414,12 +414,18 @@ async function handoffEvidence() {
   const unexpected = Object.entries(rejected).filter(([, events]) => inspect(events).writes?.[0].fields.log === "observed").map(([key]) => key);
   fs.writeFileSync(card, originalCard.slice(4));
   assert.equal(inspect(early).reason, "card", "a truncated card cannot confirm a request");
+  fs.writeFileSync(card, `${originalCard}\n## Progress log\n`);
+  assert.deepEqual(inspect(third).writes[0].fields, { note: "unverified", next_step: "observed" },
+    "two progress sections leave the note ambiguous without invalidating the next step");
   fs.writeFileSync(card, originalCard.replace(/^- .*: Checking the work\.$/mu, "```text\n$&\n```"));
   if (inspect(early).writes[0].fields.note === "observed") unexpected.push("fenced note");
   assert.equal(inspect(third).writes[0].fields.note, "observed", "other entries remain verifiable");
   fs.writeFileSync(card, originalCard.replace(/^\*\*Next step:\*\* .+$/mu, "~~~\n$&\n~~~"));
   if (inspect(third).writes[0].fields.next_step === "observed") unexpected.push("fenced next step");
   fs.writeFileSync(card, originalCard);
+  fs.writeFileSync(log, original.replace("# Log: water/replace-filter", "# Log: water/other"));
+  assert.deepEqual(inspect(second).writes[0].fields, { log: "unverified", note: "observed", next_step: "unverified" },
+    "matching text under another task's log heading cannot confirm the log write");
   fs.writeFileSync(log, original.replace(/^## /mu, "```text\n## "));
   if (inspect(first).writes[0].fields.log === "observed") unexpected.push("fenced log");
   assert.deepEqual(unexpected, [], "unsupported or contradictory evidence must never match");
