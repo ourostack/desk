@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { browser, CLAUDE, client, connect, HERE, person, rpc, startService } fro
 
 let service;
 before(async () => { service = await startService(); });
+beforeEach(() => service.renew());
 after(() => service?.close());
 
 const counts = async (ours = 0) => Object.fromEntries((await service.rows(`SELECT name, sum(count) AS n FROM counts WHERE ours = ${ours} GROUP BY name`)).map(({ name, n }) => [name, n]));

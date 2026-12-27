@@ -4,11 +4,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { browser, connect, person, startService } from "./service.js";
 
 let service;
 before(async () => { service = await startService(); });
+beforeEach(() => service.renew());
 after(() => service?.close());
 
 const git = (at, ...command) => execFileSync("git", ["-C", at, "-c", "user.name=Sam", "-c", "user.email=sam@example.com", ...command], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
@@ -602,20 +603,21 @@ for (const how of ["is damaged", "is put back to an earlier day"]) test(`a worki
 
 // 41 MB from GitHub made 500 MB here, and Cloudflare stopped the desk each time.
 test("a desk held whole that grows past what can be stays whole until it is loaded again, and then only part of it comes, however that is stopped", { timeout: 400_000 }, async (t) => {
-  const { desk, repository } = await big(t, "sam/grown", 60, { size: 1000, files: 1 });
+  const { who, desk, repository } = await big(t, "sam/grown", 60, { size: 1000, files: 1 });
   const { github } = service;
   const { answer } = github;
   t.after(() => Object.assign(github, { answer }) && (github.state.down = false));
   const seen = (word) => { let facts; service.damage(word, (db) => (facts = Object.fromEntries(db.prepare("SELECT name, value FROM facts").all().map(({ name, value }) => [name, value])))); return facts; };
   assert.match((await desk.search({ words: "word7" })).text, /# Task 7/);
   edit(t, repository, (copy) => { const log = "some words more ".repeat(125_000); for (let n = 0; n < 60; n += 1) add("log.txt", `${log}${n}\n`)(copy); });
-  assert.match((await desk.save({ title: "Grown", text: "A gecko." })).text, /^Saved\./);
+  assert.match((await desk.save({ title: "Grown", text: "A narwhal." })).text, /^Saved\./);
+  const { web, page } = await open(who);
   github.state.down = true;
   assert.match((await desk.save({ title: "Waiting", text: "A tapir." })).text, /isn't safely saved yet/);
   await service.stop();
-  assert.equal(seen("gecko").part ?? null, null, "it is still held whole");
+  assert.equal(seen("narwhal").part ?? null, null, "it is still held whole");
   const tree = git(repository.at, "rev-parse", "main:track-7/task-7");
-  const lose = () => service.damage("gecko", (db) => db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`));
+  const lose = () => service.damage("narwhal", (db) => db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`));
   lose();
   github.state.down = false;
   // Stopped once while all of it comes, and once more after it was found to be too much.
@@ -630,26 +632,32 @@ test("a desk held whole that grows past what can be stays whole until it is load
   for (let n = 0; n < 2; n += 1) {
     const stopped = new Promise((done) => (begun = done));
     await service.start();
-    const lost = desk.save({ note: "track-7/task-7/task.md", add: "- a lynx" }).catch(() => {});
-    await stopped;
+    const lost = desk.save({ note: "track-7/task-7/task.md", add: "- a lynx" }).then(({ text }) => assert.fail(`it answered without asking for all of it: ${text}`), () => {});
+    await Promise.race([stopped, lost]);
     await service.stop();
     await lost;
   }
-  assert.equal(seen("gecko").big, "1", "it knows by now");
+  assert.equal(seen("narwhal").big, "1", "it knows by now");
   // The try that was stopped had put it back.
   lose();
   await service.start();
   assert.match((await desk.search({ words: "tapir" })).text, /# Waiting/);
   const { text } = await desk.save({ note: "track-7/task-7/task.md", add: "- a lynx" });
   assert.match(text, /^(Saved|Already saved)/);
-  for (const word of ["tapir", "lynx", "gecko", "word9"]) assert.match((await desk.search({ words: word })).text, new RegExp(word), `${word} is found`);
-  for (const word of ["tapir", "lynx", "gecko"]) assert.equal(git(repository.at, "grep", "-c", word, "main", "--", "*.md").split("\n").length, 1, `${word} is on GitHub once`);
+  for (const word of ["tapir", "lynx", "narwhal", "word9"]) assert.match((await desk.search({ words: word })).text, new RegExp(word), `${word} is found`);
+  for (const word of ["tapir", "lynx", "narwhal"]) assert.equal(git(repository.at, "grep", "-c", word, "main", "--", "*.md").split("\n").length, 1, `${word} is on GitHub once`);
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Waiting/i.test(one)).length, 1);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+  // A page they opened before that still offers it, and another repository can't have it either.
+  assert.match((await web.press(page, "Keep it with us again")).html, /Nothing moved[\s\S]*too big for us to hold all of it[\s\S]*Everything is safe in the repository it's in/);
+  service.github.make("sam/other");
+  assert.match((await web.visit(`${service.url}/github`)).html, /Nothing moved\. Your desk is too big for us to hold all of it/);
+  assert.match((await desk.save({ title: "Stayed", text: "An ibis." })).text, /^Saved\./);
+  assert.match(git(repository.at, "log", "-1", "--format=%s", "main"), /stayed/i);
   await service.stop();
-  const facts = seen("gecko");
+  const facts = seen("narwhal");
   assert.ok(Number(facts.part) > 0 && !facts.big, "only part of it is here now");
-  service.damage("gecko", (db) => assert.ok(db.prepare("SELECT sum(length(data)) AS n FROM files").get().n < 5_000_000, "what was written before goes"));
+  service.damage("narwhal", (db) => assert.ok(db.prepare("SELECT sum(length(data)) AS n FROM files").get().n < 5_000_000, "what was written before goes"));
   await service.start();
 });
 
@@ -673,12 +681,15 @@ test("a desk that is used all the time still gets the rest of its notes in searc
   edit(t, repository, (copy) => { mkdirSync(join(copy, "long")); for (let n = 0; n < 80; n += 1) add(`long/${n}.md`, `# Long ${n}\n\nlong${n}\n${"some words more ".repeat(56_000)}\n`)(copy); });
   const left = async () => Number(/still reading (\d+)/.exec((await desk.search({ words: "everywhere" })).text)?.[1] ?? 0);
   assert.ok((await left()) > 0);
-  // Something of it waits its turn nearly always, for as long as it takes.
-  let saves = 0;
-  for (const until = Date.now() + 60_000; await left(); ) {
-    assert.ok(Date.now() < until, "still not all of it after a minute");
-    assert.match((await desk.save({ title: `Busy ${(saves += 1)}`, text: "A tapir." })).text, /^Saved\./);
-  }
+  // Three people save one note after another, so something nearly always waits its turn, for as long as it takes.
+  let [saves, during] = [0, 0];
+  let going = true;
+  const people = [1, 2, 3].map(async (one) => { for (let n = 1; going; n += 1) { assert.match((await desk.save({ title: `Busy ${one}-${n}`, text: "A tapir." })).text, /^Saved\./); saves += 1; } });
+  for (const until = Date.now() + 60_000; await left() && Date.now() < until; ) during = saves;
+  going = false;
+  await Promise.all(people);
+  assert.equal(await left(), 0, "not all of it after a minute");
+  assert.ok(during > 0, "it was used before the rest was there");
   for (const word of ["long0", "long79", "tapir"]) assert.ok(!/No note has/.test((await desk.search({ words: word })).text), `${word} is found`);
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Busy/i.test(one)).length, saves);
 });
