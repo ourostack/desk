@@ -1023,8 +1023,8 @@ test("a failure on the very first poll leaves the drain unseeded, so the next go
   matches(w.state(), { seeded: true, openCount: 1 })
 })
 
-test("a failure while reading one issue's comments leaves that issue's marker where it was, tells the poll's status and lets the other issues go on", async () => {
-  const w = await world([issue(1, "2026-11-13T01:00:00Z"), issue(2, "2026-11-13T01:00:00Z")])
+for (const useGhToken of [false, true]) test(`a comment failure preserves that marker and wakes the other issue (${useGhToken ? "GH_TOKEN" : "saved login"})`, async () => {
+  const w = await world([issue(1, "2026-11-13T01:00:00Z"), issue(2, "2026-11-13T01:00:00Z")], { drain: { ...DRAIN, useGhToken } })
   await w.poll()
   w.issues.splice(0, 2, issue(1, "2026-11-13T02:00:00Z"), issue(2, "2026-11-13T02:00:00Z"))
   let calls = 0
@@ -4243,8 +4243,9 @@ test("poll with useGhToken checks the account even before repeating a pending wa
   rate(4000)
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const { pathname } = new URL(url)
-    routes.push(pathname)
     assert.equal(init.headers.Authorization, "Bearer synthetic-only")
+    if (pathname === "/rate_limit") return Response.json({ resources: { core: { remaining: 4000, limit: 5000, reset: now + 3600 } } })
+    routes.push(pathname)
     if (pathname === "/user") {
       assert.equal(init.headers["Cache-Control"], "no-cache")
       return user()
@@ -4338,6 +4339,42 @@ test("a GH_TOKEN identity check that reaches the reserve holds this poll and the
   assert.equal(w.state().quota.remaining, 25)
   assert.equal((await w.poll(NOW + 60_000)).calls, 0)
   assert.deepEqual(calls, ["https://api.github.com/user"])
+})
+
+for (const exhausted of ["/user", "/rate_limit"]) test(`unverified GH_TOKEN quota from ${exhausted} cannot hold a sibling using the configured account's saved login`, async () => {
+  const w = await world([])
+  const sibling = { ...DRAIN, repo: "acme/sibling" }
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ ...DRAIN, useGhToken: true }, sibling] }))
+  const now = Math.floor(Date.now() / 1000)
+  const dir = path.dirname(w.paths.config)
+  const env = { GH_TOKEN: "synthetic-only", MS_DESK_QUOTA_DIR: dir }
+  const headers = { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(now + 3600) }
+  const lists = []
+  w.connect = (account, options) => connectGithub(account, { ...options, env,
+    spawn: () => ({ status: 0, stdout: "saved" }),
+    fetchImpl: async (url, { headers: request }) => {
+      const { pathname } = new URL(url)
+      if (pathname === "/rate_limit") {
+        const core = { remaining: 0, limit: 5000, reset: now + 3600 }
+        return Response.json(exhausted === pathname && request.Authorization === "Bearer synthetic-only" ? { resources: { core } } : {})
+      }
+      if (request.Authorization === "Bearer synthetic-only") {
+        assert.equal(pathname, "/user")
+        return Response.json({ login: "different" }, { headers })
+      }
+      if (pathname === "/user") return Response.json({ login: account })
+      lists.push(pathname)
+      return Response.json([])
+    },
+  })
+  const result = await w.poll()
+  assert.deepEqual(result.errors.map(error => error.code), [exhausted === "/user" ? "drains_gh_token_account" : "drains_rate_limited"])
+  assert.deepEqual(lists, ["/repos/acme/sibling/issues"])
+  assert.equal(w.state().quota, undefined)
+  assert.equal(w.state().calls.total, exhausted === "/user" ? 1 : 0)
+  const rows = readFileSync(path.join(dir, "calls.log"), "utf8")
+  if (exhausted === "/user") assert.match(rows, /\tunresolved\tapi user\t/u)
+  assert.doesNotMatch(rows, /synthetic-only/u)
 })
 
 test("useGhToken requires an explicit account and one unambiguous GH_TOKEN, including on Windows", async () => {

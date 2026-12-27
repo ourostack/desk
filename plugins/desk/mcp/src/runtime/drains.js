@@ -1076,7 +1076,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     }
     if (!pickups) state.claimOwner = claimOwner(drain)
     if (!listed.untouched || deferred.length) {
-      if (drain.causeOfferSeconds || pickups) observation = causeObservation(listed, deferred)
+      if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, deferred)
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.
       if (deferred.length > 0) delete state.etag
       else if (listed.newEtag) state.etag = listed.etag
@@ -1087,7 +1087,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
         const specific = deferred.find((item) => item.code)?.code
         if (specific) left.code = specific
       }
-    } else if (drain.causeOfferSeconds || pickups) observation = { cycle: "unchanged" }
+    } else if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = { cycle: "unchanged" }
     if (!state.refresh && (!pickups || state.seeded)) state.lastOkAt = new Date(now).toISOString()
     delete state.lastError
     delete state.lastErrorCode
@@ -1867,6 +1867,9 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         // A late answer can only change this private copy, never a checkpoint or a later repository.
         const poll = (pickups, saveSeed) => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, saveSeed, remaining, progress, verifyLogin: drain.useGhToken || (drain.pickupJournal && pickupReceipts) })
         if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" } }
+        // An active writer or an unreadable journal can stop here, before pollDrain reports its meter.
+        if (drain.useGhToken) finishPoll(state, api, now)
+        else state.calls = { total: 0, notModified: 0 }
         if (resume?.startsWith(`${repo}#`)) delete state.syncedAt
         return pollPickup({ drain, state, stored, paths, now, env, openPickup, pickupReceipts, resume, command: pickupCommand(env), signal, poll,
           configured: () => configured().find(entry => entry.repo === repo) })
@@ -1933,9 +1936,10 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   const named = drains.filter(drain => !drain.pickupJournal && !unvisited.has(drain.repo))
   const namedWake = (drain, state, moved) => {
     if (!state?.pending.length || state.targetGone?.candidate) return
-    // A queued wake can outlive its credential. A held, skipped or failed poll did not verify it for delivery.
+    // A queued wake can outlive its credential. A partial listing can still deliver its verified siblings.
     if (drain.useGhToken) {
-      if (!observations.has(drain.repo) || moved || state.lastError) return
+      const read = observations.get(drain.repo)
+      if (!read || moved || read.cycle === "failed" || read.cycle === "unknown" || state.lastErrorCode === "drains_gh_token_refused") return
       const current = configured().find(entry => entry.repo === drain.repo)
       if (!current?.useGhToken || current.account !== drain.account || current.session !== drain.session) return
     }
@@ -2278,7 +2282,7 @@ function environmentToken(env, platform) {
 export async function connectGithub(account, { spawn = spawnSync, fetchImpl: rawFetch = fetch, env = process.env, platform = process.platform, useGhToken, login: knownLogin, verifyLogin, pauseMs = TOKEN_PAUSE_MS, clock = Date.now, signal, remaining = () => TOKEN_MS } = {}) {
   const token = useGhToken ? environmentToken(env, platform) : await savedToken(account, { spawn, env, pauseMs, signal, remaining })
   // Every answer is also one line in the host's gh spend ledger (when it has one), and a read is held under its quota floor.
-  const fetchImpl = ledgeredFetch(rawFetch, { env: useGhToken ? { ...env, GH_TOKEN: token } : env, login: () => account || knownLogin || activeLogin(env), label: "desk-drain" })
+  const fetchImpl = ledgeredFetch(rawFetch, { env: useGhToken ? { ...env, GH_TOKEN: token } : env, login: () => account || knownLogin || activeLogin(env), verifyUser: useGhToken, label: "desk-drain" })
   // What this connection spent and what GitHub says is left in the account's window; a 304 answer costs nothing against it.
   const meter = { total: 0, notModified: 0, quota: null, graphqlQuota: null, graphqlCost: 1 }
   // Transport diagnostics and JSON parse errors may echo a header or part of a response.
@@ -2439,7 +2443,8 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       login = (await get("/user", { observe: true })).body?.login
       if (!isText(login) || login.toLowerCase() !== account?.toLowerCase()) throw new GhTokenError("account", "GH_TOKEN did not identify the configured account. Set that account’s user token and retry drains poll.")
     } catch (error) {
-      throw Object.assign(error, { usage })
+      // Count the attempt, but never put a different or unidentified user's quota on this account.
+      throw Object.assign(error, { usage: { calls: usage.calls } })
     }
   } else {
     login = verifyLogin ? (await get("/user", { observe: true })).body.login :

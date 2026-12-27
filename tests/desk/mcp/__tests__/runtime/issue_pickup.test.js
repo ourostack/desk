@@ -1503,6 +1503,41 @@ function issueEndpoint() {
   return { issue, edits, fetchImpl }
 }
 
+for (const busy of [false, true]) test(`shared pickup keeps the GH_TOKEN check's spend with ${busy ? "a live writer" : "an unreadable journal"}`, async () => {
+  const w = await localQueue()
+  const writing = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let writer
+  if (busy) {
+    await w.poll(0)
+    w.set(1)
+    w.beforePush = async () => { writing.resolve(); await release.promise }
+    writer = w.poll(1)
+    await writing.promise
+  }
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", useGhToken: true, pickupJournal: w.binding }] }))
+  const headers = { "x-ratelimit-remaining": "40", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(Date.parse(at(59)) / 1000) }
+  const calls = []
+  const poll = minute => pollDrains({ paths: w.paths, now: Date.parse(at(minute)),
+    openPickup: async () => { throw new Error("journal offline") },
+    connect: (account, options) => connectGithub(account, {
+      ...options, env: { GH_TOKEN: "synthetic-only" }, spawn: () => assert.fail("no saved login"),
+      fetchImpl: async url => { calls.push(url); return Response.json({ login: account }, { headers }) },
+    }),
+  })
+  try {
+    const stopped = await poll(1)
+    assert.deepEqual(stopped.errors.map(error => error.code), busy ? [] : ["drains_pickup_journal_invalid"])
+    assert.equal(stopped.calls, 1)
+    assert.equal(JSON.parse(readFileSync(w.paths.state))[repo].quota.remaining, 40)
+    assert.equal((await poll(2)).calls, 0)
+    assert.deepEqual(calls, ["https://api.github.com/user"])
+  } finally {
+    release.resolve()
+    await writer
+  }
+})
+
 test("shared pickup checks GH_TOKEN before offering or resuming work and pushes only to the file journal", async t => {
   const w = await observers()
   const [host] = w.hosts
