@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process"
 import { indexEntries, QUALIFY_AGAIN, readBackCommit } from "./git-stage.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
-import { commitCaptured, git, headOf, held, operationAnswer, readCurrentBranch, same, singlePathAdvance, treeLines } from "./cas-commit.js"
+import { commitCaptured, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { readCaptureRecord, removeCaptureRecord } from "./capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { defineExitCodes, BASE_EXIT_CODES } from "../lib/ouro-ui/registry/ouro/ax/exit-codes.ts"
@@ -90,10 +90,27 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit }, head, now)
   if (!was.every(line => line.includes(`\t${source}/`)) || !same(moved, wanted))
     return held("The captured move differs from the original files. Keep the files and inspect the archive.")
   if (same(now, wanted)) return committed(head)
-  const onlyLog = singlePathAdvance(spawnGit, root, before, head, log)
-  if (onlyLog === null) return { state: "unknown", reason: "Git did not return the parent or changed paths for the log commit. Keep the files and repeat the check." }
-  if (!onlyLog || !same([...was, saved].sort(), now))
-    return held("The branch did not advance by just one commit adding the matching log. Keep the files and inspect the new commits.")
+  const changed = held("Desk could not confirm a single log save for this task. Keep the files and inspect the new commits.")
+  if (!same([...was, saved].sort(), now)) return changed
+  // A net diff would miss another writer changing a task file and changing it back. Count touches, not unrelated commits.
+  const unreadable = { state: "unknown", reason: "Git could not check the archive history. Keep the files and repeat the check." }
+  const ancestor = git(spawnGit, root, ["merge-base", "--is-ancestor", before, head])
+  if (!ancestor.cut && ancestor.status === 1) return changed
+  if (!ancestor.ok || ancestor.cut) return unreadable
+  const range = `${before}..${head}`
+  const merges = git(spawnGit, root, ["rev-list", "--merges", "-1", range])
+  if (!merges.ok || merges.cut) return unreadable
+  if (merges.stdout) return changed
+  const touches = git(spawnGit, root, ["rev-list", "-2", "--full-history", range, "--", ...paths.map(p => `:(literal)${p}`)])
+  if (!touches.ok || touches.cut) return unreadable
+  const commits = touches.stdout.trim().split("\n")
+  if (commits.length !== 1) return changed
+  const savedPaths = git(spawnGit, root, ["diff-tree", "--no-commit-id", "-r", "--no-renames", "--name-only", "-z", commits[0]])
+  if (!savedPaths.ok || savedPaths.cut) return unreadable
+  // The append worker can save several cards' logs together. The exact tree comparison above covers both task folders.
+  const files = savedPaths.stdout.split("\0")
+  if (files.pop() !== "") return unreadable
+  if (!files.includes(log) || files.some(file => !file.endsWith("/log.md"))) return changed
   const staged = git(spawnGit, root, ["diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=none", head, "--", ...paths])
   if (!staged.cut && staged.status === 1) return held("The archive paths have staged changes. Keep them and inspect the index.")
   if (!staged.ok || staged.cut) return { state: "unknown", reason: `Keep the files and repeat the index check. git diff --cached reported: ${staged.stderr}` }

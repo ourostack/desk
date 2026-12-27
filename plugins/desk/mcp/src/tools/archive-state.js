@@ -4,10 +4,12 @@ import { spawnSync } from "node:child_process"
 import { promises as fs } from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { publicationDeferred } from "../runtime/publication-mode.js"
 import { isPathContained } from "../util/paths.js"
 import { GIT_MAX_OUTPUT, operationAnswer, singlePathAdvance } from "../util/cas-commit.js"
-import { COMMIT_RETRY_TIMEOUT_MS, indexEntries, commitIndexPaths } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
@@ -221,21 +223,37 @@ function admittedRoute(git, paths, expected, message, move) {
 }
 // A writer can stage a file between the last two index reads. Hold Git's lock across one final comparison and the replacement.
 // Git updates a copy of the current index, so even unrelated work staged during preflight survives.
-async function stageRetry(git, before, update) {
+async function stageRetry(git, before, update, move, refusal) {
   // Ask Git itself: GIT_INDEX_FILE can select a different index even in a plain checkout.
   const args = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
   const index = gitOutput(args, git.spawnGit("git", ["-C", git.root, ...args],
     { windowsHide: true, encoding: "utf8", timeout: 10000 })).replace(/\r?\n$/u, "")
   if (!path.isAbsolute(index)) return null
   const lock = `${index}.lock`
-  const handle = await fs.open(lock, "wx")
+  let handle
+  for (let wait = 50; ; wait *= 2) {
+    try {
+      handle = await fs.open(lock, "wx")
+      break
+    } catch (error) {
+      if (!refusal || error.code !== "EEXIST") throw error
+      if (wait > 400) return refusal
+      await delay(wait)
+    }
+  }
   let installed = false
   try {
     await handle.close()
+    // A log commit may have won the lock. Keep the original capture for the read-only recovery check.
+    if (move) {
+      if (await present(move.srcDir) || !sameTree(await tree(move.archiveDir), move.snapshot)) return null
+      if (operationAnswer(git.spawnGit, git.root)) return refusal
+      assertGitState(git)
+    }
     if (!indexMatches(indexEntries(git.root, git.scope, git.spawnGit), before)) return null
     await fs.copyFile(index, lock)
     const result = update({ ...process.env, GIT_INDEX_FILE: lock })
-    if (result.status === 0) {
+    if (result.status === 0 && !result.error && !result.signal) {
       await fs.rename(lock, index)
       installed = true
     }
@@ -257,9 +275,13 @@ async function publishExpected(git, files, expected, message, move, before) {
   }).join("")
   const update = env => git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
     { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
-  const updated = before ? await stageRetry(git, before, update).catch(error => ({ status: 1, stderr: error.message })) : update()
-  if (!updated) return withNext({ status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) })
-  if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
+  const guarded = refusal => stageRetry(git, before, update, move, refusal).catch(error => ({ status: 1, stderr: error.message }))
+  let updated = before && !move ? await guarded() : update()
+  // Only a definite lock refusal precedes any index mutation. Never replay a cut-off or otherwise uncertain write.
+  if (move && updated.status === 128 && !updated.error && !updated.signal && /^fatal: Unable to create '.*[/\\]index\.lock': File exists\./mu.test(updated.stderr) &&
+      !publicationDeferred() && !yieldsGitLock()) updated = await guarded(updated)
+  if (!updated) return withNext({ status: "failed", reason: "the archive files or index changed before staging; outside edits were retained", route_around: differsRoute(git, paths, message) })
+  if (updated.status !== 0 || updated.error || updated.signal) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
   git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
   const entries = indexEntries(git.root, paths, git.spawnGit)
@@ -515,7 +537,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     // Rewrites one file outside the moved folder, but only when it still holds the bytes the plan read and, in a Git desk, has no
     // unstaged, staged or untracked work. Returns null once written, else the reason it was left alone.
     async relinkInbound(file, before, after) {
-      let key = null, mode = null
+      let key = null, mode = null, previous = null
       if (git) {
         followHead(git)
         key = gitPath(git, file)
@@ -526,12 +548,13 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
           .some((args) => readGit(git.root, args, spawnGit).trim()))
           return "it has unstaged, staged or untracked changes, so another session may be editing it"
         mode = gitMode({ kind: "file", mode: Number((await fs.lstat(file, { bigint: true })).mode & 0o777n) }, held[0], git)
+        previous = held[0]
       }
       /* istanbul ignore next -- the file changed between the plan's read and this write; a test cannot time that gap, and the reason is reported. */
       if (!(await fs.readFile(file)).equals(Buffer.from(before))) return "it changed after the archive read it"
       if (git) {
         git.scope.push(key)
-        inbound.set(key, { file, after, mode })
+        inbound.set(key, { file, after, mode, previous })
       }
       await fs.writeFile(file, after)
       return null
@@ -561,10 +584,11 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       if (relocated) await assertOtherPathAbsent()
       assertDestinationIndex()
       assertSourceIndex()
-      const before = relocated ? new Map([...sourceIndex, ...destinationIndex]) : null
-      if (before && track) before.set(trackEntry.path, trackEntry)
+      const before = new Map([...sourceIndex, ...destinationIndex])
+      if (track) before.set(trackEntry.path, trackEntry)
+      for (const [key, entry] of inbound) before.set(key, entry.previous)
       return publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message,
-        relocated ? null : { effectiveRoot, srcDir, archiveDir, srcFile, trackFile, slug }, before)
+        relocated ? null : { effectiveRoot, srcDir, archiveDir, srcFile, trackFile, slug, snapshot }, before)
     },
   }
 }

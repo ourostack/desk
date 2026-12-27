@@ -1,0 +1,1 @@
+`task_archive` retries after a brief Git index lock. If another writer saved only the matching archived log, unrelated commits no longer stop Desk from helping you finish the move. The recovery check still stops for changes to either task folder or staged edits there.
