@@ -1,0 +1,1 @@
+[Issue drains](docs/issue-drains.md#seeing-a-gap) for named sessions without `claimAs` now resume large hourly listings and look-again checks across polls. A timeout keeps completed checks and pending news. `status` shows progress and flags a drain that has gone an hour without a successful poll.

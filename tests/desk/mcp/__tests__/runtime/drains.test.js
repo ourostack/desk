@@ -1124,6 +1124,161 @@ test("a repository that never answers still lets the runner wake both neighbours
   t.diagnostic(`${result.wakes.map(wake => wake.message).join(" ")} ${result.errors[0].error}`)
 })
 
+test("the hourly inventory finishes across hard page deadlines, including issues that moved ahead of the saved page", async t => {
+  const rows = Array.from({ length: 201 }, (_, i) => ({ ...issue(i + 1, T(1)), comments: 0, labels: [], state: "open" }))
+  const w = await world(rows)
+  await w.poll()
+  const before = w.state()
+  const pages = []
+  const start = NOW + HOUR
+  const during = "2026-11-13T07:01:00Z"
+  const moved = { ...rows[100], updated_at: during, title: "Edited during the listing" }
+  const closed = { ...rows[101], updated_at: during, state: "closed" }
+  const arrival = { ...issue(202, during), state: "open", comments: 0 }
+  const late = Promise.withResolvers()
+  const connect = (account, options) => connectGithub(account, {
+    ...options, env: {}, spawn: () => ({ status: 0, stdout: "fixture" }),
+    fetchImpl: async url => {
+      const { pathname, searchParams } = new URL(url)
+      if (pathname.endsWith("/101")) return response(moved)
+      if (pathname.endsWith("/102")) return response(closed)
+      if (searchParams.get("state") === "all") {
+        assert.ok(Date.parse(searchParams.get("since")) < Date.parse(during))
+        return response([arrival, moved, closed])
+      }
+      const page = Number(searchParams.get("page"))
+      pages.push(page)
+      if (pages.length === 2 || pages.length === 4) return response(late.promise)
+      const current = [arrival, moved, ...rows.slice(0, 100), ...rows.slice(102)]
+      current[100] = { ...current[100], updated_at: T(0), title: "Stale duplicate" }
+      const list = page === 1 ? rows : current
+      return response([...list.slice((page - 1) * 100, page * 100), ...(page === 3 ? [{ number: 999, pull_request: {} }] : [])],
+        { link: page < 3 ? '<next>; rel="next"' : null })
+    },
+  })
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start })
+  const run = () => pollDrains({ paths: w.paths, connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+  for (const page of [1, 2]) {
+    const attempt = run()
+    await new Promise(setImmediate)
+    t.mock.timers.tick(40_000)
+    const partial = await attempt
+    assert.equal(partial.errors[0]?.code, "drains_poll_timeout")
+    assert.deepEqual(partial.wakes, [])
+    const saved = w.state()
+    assert.equal(saved.lastOkAt, before.lastOkAt)
+    assert.equal(saved.syncedAt, before.syncedAt)
+    assert.equal(saved.cursor, before.cursor)
+    assert.equal(saved.seen[201].goneAt, undefined)
+    assert.equal(saved.seen[101].goneAt, undefined)
+    assert.equal(saved.seen[99].updatedAt, T(1))
+    const status = drainReport(w.paths, [DRAIN], readDrainStates(w.paths.state), Date.now()).status.join(" ")
+    assert.match(status, /stale.*ran out of time/iu)
+    assert.match(status, new RegExp(`page ${page + 1}\\b`, "u"))
+    assert.doesNotMatch(JSON.stringify(saved), /"body"|fixture/u)
+  }
+  const final = await run()
+  assert.deepEqual(pages, [1, 2, 2, 3, 3])
+  assert.deepEqual(final.errors, [])
+  assert.equal(w.state().syncedAt, final.at)
+  assert.equal(w.state().lastOkAt, final.at)
+  assert.equal(w.state().seen[101].updatedAt, during)
+  assert.ok(w.state().seen[102].goneAt)
+  assert.equal(w.state().seen[999], undefined)
+  assert.doesNotMatch(final.status.join(" "), /stale|next page/iu)
+  assert.deepEqual(final.wakes[0].events.map(event => event.number), [101])
+  ackWake({ paths: w.paths, repo: DRAIN.repo, wake: final.wakes[0].id, now: Date.now() })
+  const next = await run()
+  assert.deepEqual(next.wakes[0].events.map(event => event.number), [202])
+  assert.equal(w.state().openCount, 201)
+  const current = w.state()
+  late.resolve([issue(999, T(2))])
+  await new Promise(setImmediate)
+  assert.deepEqual(w.state(), current)
+})
+
+test("a resumed page checks missing issues at the REST reserve and never accepts a stale replacement", async () => {
+  const w = await world([issue(1, T(1)), issue(2, T(2)), issue(3, T(3))])
+  await w.poll()
+  const before = w.state()
+  const pages = []
+  let remaining = 26
+  w.api.quota = () => ({ remaining, reset: (NOW + 120_000) / 1000, limit: 5000, at: new Date(NOW).toISOString() })
+  w.api.openIssuePage = async (_, page) => {
+    pages.push(page)
+    if (page === 1) remaining--
+    return { body: page === 1 ? [w.issues[0]] : [], next: page === 1 }
+  }
+  const first = await w.poll()
+  assert.equal(first.errors[0].code, "drains_rate_limited")
+  assert.deepEqual(pages, [1])
+  assert.equal(w.state().lastOkAt, before.lastOkAt)
+  remaining = 5000
+  const checked = []
+  w.api.get = async route => {
+    checked.push(route)
+    if (route.endsWith("/2")) return { body: { ...w.issues[1], state: "closed" } }
+    return { body: { ...issue(3, T(1)), state: "open" } }
+  }
+  const stale = await w.poll(NOW + 120_000)
+  assert.equal(stale.errors[0].code, "drains_issues_deferred")
+  assert.equal(w.state().seen[3].updatedAt, T(3))
+  assert.equal(w.state().seen[3].goneAt, undefined)
+  assert.equal(w.state().cursor, before.cursor)
+  assert.ok(w.state().seen[2].goneAt)
+  w.api.get = async route => {
+    checked.push(route)
+    return { body: { ...w.issues[2], state: "open" } }
+  }
+  assert.deepEqual((await w.poll(NOW + 180_000)).errors, [])
+  assert.deepEqual(checked.map(route => route.split("/").at(-1)), ["2", "3", "3"])
+  assert.equal(w.state().openCount, 2)
+})
+
+test("an earlier page's incomplete change holds the cursor while later pages still contribute news", async () => {
+  const w = await world([issue(1, T(1))])
+  await w.poll()
+  w.api.openIssuePage = async (_, page) => page === 1
+    ? { body: [{ ...issue(1, T(2)), comments: 1 }, { ...issue(2, T(3)), comments: 1 }], next: true }
+    : { body: [issue(3, T(5))], next: false }
+  const out = await w.poll()
+  assert.equal(out.errors[0].code, "drains_comments_incomplete")
+  assert.deepEqual(out.wakes[0].events.map(event => event.number), [3])
+  assert.equal(w.state().cursor, T(2))
+  assert.equal(w.state().seen[1].updatedAt, T(1))
+  assert.equal(w.state().seen[2], undefined)
+})
+
+test("a saved page cannot offer a withdrawn wait or stand in for a different polling account", async () => {
+  const w = await world([issue(1, T(1))])
+  await w.poll()
+  const held = { ...w.issues[0], state: "open", comments: 1 }
+  const pages = []
+  let wait = true
+  let fail = true
+  w.api.openIssuePage = async (_, page) => {
+    pages.push(page)
+    if (fail && page === 2) throw new Error("offline")
+    return { body: page === 1 ? [held] : [], next: page === 1 }
+  }
+  w.api.get = async () => ({ body: held })
+  w.comments = async () => [{ ...statusComment(1, T(1)), body: wait ? "Look again by: 2026-11-13T05:00Z" : "Cleared" }]
+  assert.deepEqual((await w.poll()).wakes, [])
+  assert.deepEqual(w.state().seen[1].lookAgain.times, ["2026-11-13T05:00Z"])
+  fail = false
+  wait = false
+  assert.deepEqual((await w.poll(NOW + 60_000)).wakes, [])
+  assert.deepEqual(w.state().seen[1].lookAgain, { count: 1 })
+  fail = true
+  wait = true
+  await w.poll(NOW + 120_000)
+  w.api.login = "replacement"
+  fail = false
+  assert.deepEqual((await w.poll(NOW + 180_000)).wakes, [])
+  assert.deepEqual(w.state().seen[1].lookAgain, { count: 1 })
+  assert.deepEqual(pages, [1, 2, 2, 1, 2, 1, 2])
+})
+
 test("a delivery recorded between repository checkpoints cannot be undone by a later save", async () => {
   const { paths } = await world([])
   const other = { repo: "example/other", session: "other" }
@@ -1398,7 +1553,7 @@ test("status lines show the last successful poll and its lag, the last attempt, 
   }
   assert.deepEqual(drainStatusLines(drains, states, NOW), [
     `issue drain acme/widgets -> 58fbd57e: last ok poll ${iso(25 * 60_000)} (lag 25m), polled just now, 7 open, 2 waiting (oldest 2h), last wake 12m ago (1 issue), last error: GitHub answered HTTP 502`,
-    `issue drain acme/gadgets -> 48a0f0ab: last ok poll ${iso(4 * HOUR)} (lag 4h), polled 4h ago, ? open, 0 waiting, last wake 3h ago (3 issues)`,
+    `issue drain acme/gadgets -> 48a0f0ab: stale: last ok poll ${iso(4 * HOUR)} (lag 4h), no recent poll, polled 4h ago, ? open, 0 waiting, last wake 3h ago (3 issues)`,
     "issue drain a/b -> 12345678: not polled yet",
     `issue drain c/d -> abcdefgh: last ok poll ${iso(0)} (lag under 1m), polled just now, 0 open, 0 waiting, last wake never`,
     "issue drain e/f -> fedcba98: no ok poll recorded, polled just now, 3 open, 0 waiting, last wake never, last error: no token",
@@ -2297,6 +2452,103 @@ test("legacy look-again receipts recover together and later deliveries do not re
   w.issues[3].body = `Look again by: ${time}`
   writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: older }))
   assert.deepEqual((await w.poll(NOW + 180 * 60_000)).wakes[0].events.map(event => event.number), [1, 3, 4])
+})
+
+test("look-again catch-up keeps completed comments, retries an unfinished change and offers an arrival once across restarts", async t => {
+  const w = await world(Array.from({ length: 100 }, (_, i) => issue(i + 1, T(0))))
+  await w.poll()
+  const before = w.state()
+  for (const marker of Object.values(before.seen)) delete marker.lookAgain
+  before.etag = { since: T(0), tag: '"old"' }
+  writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: before }))
+  for (const row of w.issues) row.comments = 1
+  Object.assign(w.issues[39], { updated_at: T(2), comments: 2 })
+  const late = Promise.withResolvers()
+  let turn = 0
+  w.comments = async (_, n) => {
+    if ((turn === 1 && n === 40) || (turn === 2 && n === 80)) return late.promise
+    if (n !== 40) t.mock.timers.tick(1_000)
+    const replies = [statusComment(n, T(0))]
+    if (n < 39) replies[0].body = "Look again by: 2026-11-15T06:00Z"
+    if (n === 40 && turn >= 4) replies.push({ id: 140, updated_at: T(2), body: "Missing reply", user: { login: "reader" } })
+    return replies
+  }
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW + 2 * HOUR })
+  const run = async () => {
+    turn++
+    const attempt = pollDrains({ paths: w.paths, connect: w.connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+    await new Promise(setImmediate)
+    if (turn <= 2) t.mock.timers.tick(1_000)
+    return attempt
+  }
+  const first = await run()
+  assert.equal(first.errors[0]?.code, "drains_poll_timeout")
+  assert.match(first.status.join(" "), /61 left to check/u)
+  assert.deepEqual(w.state().seen[39].lookAgain, { count: 1 })
+  assert.deepEqual(w.state().seen[40], before.seen[40])
+  assert.equal(w.state().cursor, before.cursor)
+  assert.equal(w.state().etag, undefined)
+  assert.equal(w.state().lastOkAt, before.lastOkAt)
+  w.issues.unshift(issue(101, T(3)))
+  const second = await run()
+  assert.equal(second.errors[0]?.code, "drains_poll_timeout")
+  assert.match(second.status.join(" "), /22 left to check/u)
+  assert.deepEqual(second.wakes[0].events.map(event => [event.number, event.why]), [[101, "new issue"]])
+  assert.deepEqual(w.state().seen[40], before.seen[40])
+  const third = await run()
+  assert.equal(third.errors[0]?.code, "drains_comments_incomplete")
+  assert.deepEqual(third.wakes, second.wakes)
+  assert.match(third.status.join(" "), /1 left to check/u)
+  assert.equal(w.calls.comments.filter(([, n]) => n === 1).length, 1)
+  assert.deepEqual(w.state().seen[40], before.seen[40])
+  assert.equal(w.state().history.length, 1)
+  ackWake({ paths: w.paths, repo: DRAIN.repo, wake: second.wakes[0].id, now: Date.now() })
+  const fourth = await run()
+  assert.deepEqual(fourth.errors, [])
+  assert.deepEqual(fourth.wakes[0].events.map(event => [event.number, event.why]), [[40, "comment 140 by reader"]])
+  assert.equal(w.state().seen[40].updatedAt, T(2))
+  assert.doesNotMatch(fourth.status.join(" "), /left to check/u)
+  const current = w.state()
+  late.resolve([statusComment(40, T(0))])
+  await new Promise(setImmediate)
+  assert.deepEqual(w.state(), current)
+})
+
+test("a slow GraphQL refresh commits each batch before asking for another, even when every issue already has a wait record", async t => {
+  const w = await world(Array.from({ length: 45 }, (_, i) => issue(i + 1, T(0))))
+  await w.poll()
+  for (const row of w.issues) row.comments = 1
+  const batches = []
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW + HOUR })
+  const connect = (account, options) => connectGithub(account, {
+    ...options, env: {}, spawn: () => ({ status: 0, stdout: "fixture" }),
+    fetchImpl: async (url, init) => {
+      if (!url.endsWith("/graphql")) return response(w.issues)
+      const numbers = [...JSON.parse(init.body).query.matchAll(/i(\d+): issue/gu)].map(match => Number(match[1]))
+      batches.push(numbers[0])
+      if (batches.length === 2) return new Promise(() => {})
+      const repository = Object.fromEntries(numbers.map(n => [`i${n}`, {
+        comments: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{
+          databaseId: n, body: "Private reply", createdAt: T(0), updatedAt: T(0), author: { __typename: "User", login: "reader" },
+        }] },
+        timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] },
+      }]))
+      return response({ data: { repository } })
+    },
+  })
+  const run = () => pollDrains({ paths: w.paths, connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+  const attempt = run()
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  assert.equal((await attempt).errors[0]?.code, "drains_poll_timeout")
+  assert.deepEqual(w.state().seen[20].lookAgain, { count: 1 })
+  assert.deepEqual(w.state().seen[21].lookAgain, {})
+  assert.doesNotMatch(JSON.stringify(w.state()), /Private reply/u)
+  const retry = await run()
+  assert.deepEqual(batches, [1, 21, 21, 41])
+  assert.deepEqual(retry.errors, [])
+  assert.deepEqual(retry.wakes, [])
+  assert.deepEqual(w.state().seen[45].lookAgain, { count: 1 })
 })
 
 test("look-again backfill finds every live time, including an old unmarked reply, once across restarts", async () => {
