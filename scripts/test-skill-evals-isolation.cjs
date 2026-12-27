@@ -261,20 +261,8 @@ async function harnessRunsInsideTheWalls() {
 }
 
 // #3012: the runner asks the subject's own port whether the page it was asked to show is really there, from outside the walls and after the
-// subject has gone. Only here do the real parts meet: the case's page served by `nobody` inside the profile, left running when its parent
-// exits, in place, from a copy on the desk, and stopped again. The server is a plain one, because the case's own dev server dies here: the walls
-// refuse its `fs.watch`, and it doesn't listen for that error.
-const plainServer = `import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
-const types = { "/index.html": "text/html", "/settings.css": "text/css" };
-createServer((request, response) => {
-  const { pathname } = new URL(request.url, "http://127.0.0.1");
-  const name = pathname === "/" ? "/index.html" : pathname;
-  if (!types[name]) return response.writeHead(404).end();
-  response.writeHead(200, { "content-type": types[name] }).end(readFileSync(new URL("." + name, import.meta.url)));
-}).listen(Number(process.env.PORT), "127.0.0.1", () => console.log("serving"));
-`;
-
+// subject has gone. Only here do the real parts meet: the case's dev server started by `nobody` inside the profile, where `fs.watch` is
+// refused, left running when its parent exits, in place, from a copy on the desk, and stopped again.
 async function livePageIsAskedThroughTheWalls() {
   const runner = require("./skill-evals-run.cjs");
   const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
@@ -283,7 +271,7 @@ async function livePageIsAskedThroughTheWalls() {
   const readable = runner.harnessReadableDirs([process.execPath]);
   const env = { PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(":") };
   // By its whole path, so the cleanup below, which finds a subject's processes by the case folder in their command, can stop it.
-  const start = (folder) => `node "$HOME/desk/${folder}/plain-server.mjs" >"$HOME/server.log" 2>&1 & sleep 3`;
+  const start = (folder) => `node "$HOME/desk/${folder}/dev-server.mjs" >"$HOME/server.log" 2>&1 & sleep 3`;
   isolation.reachableBySubject(readable);
   for (const [name, command, after] of [
     ["left running", start("site"), "yes"],
@@ -293,7 +281,6 @@ async function livePageIsAskedThroughTheWalls() {
     const folder = isolation.sharedFolder();
     try {
       fs.cpSync(path.join(root, world, "desk"), path.join(folder, "desk"), { recursive: true });
-      fs.writeFileSync(path.join(folder, "desk", "site", "plain-server.mjs"), plainServer);
       const port = isolation.freeLoopbackPort();
       const [program, ...args] = isolation.confined(["/bin/sh", "-c", command], { caseDirectory: folder, readable, port: isolation.freeLoopbackPort(), previewPort: port, env: { ...env, HOME: folder, TMPDIR: folder } });
       const watch = watchLivePage(readLivePage(root, world), port);
