@@ -32,7 +32,7 @@ On intake, after reading existing comments, claims and fixes, post or update one
 
 For example: “Triaged by Intake worker. Implementation has not started; next I will request the missing native sample on this issue.”
 
-Immediately before claiming, reread comments, assignees and linked fixes. Preserve another owner's claim; do not overwrite it or start a competing writer. Claim active implementation only when starting it, not to reserve queued work.
+Immediately before claiming, reread comments, assignees and linked fixes. Preserve another owner's claim; do not overwrite it or start a competing writer. Claim active implementation only when starting it, not to reserve queued work. A wake on its own is no reason to renew a claim. When its worker stops and nobody goes on, push any work, write its commit link and the step that is left on the issue, then release the claim. Keep it only for a real block or wait that you follow up yourself, never for [work this machine can't do](#when-the-work-needs-a-different-machine) or a hold that applies everywhere.
 
 Reuse the drain's existing acknowledgement when the authorized account can edit it; do not edit another owner's comment. Read back the write and durably retain repository/issue/comment identity. After a timeout or restart, reconcile fresh comments before retrying; an uncertain write stays pending, not successfully acknowledged. Update only for material ownership, blocker or delivery changes, not replay or idle checks. Keep private task/session IDs and local paths out of public comments.
 
