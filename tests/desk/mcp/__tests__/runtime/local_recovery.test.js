@@ -755,6 +755,24 @@ test("deferredEntryIntact: a marker missing its length or hash, and an unreadabl
   assert.equal(deferredEntryIntact("/anywhere", "log.md", { deferred_bytes: 10, deferred_sha256: "abc" }, throwingRead), false, "an unreadable file is not proven intact")
 })
 
+// R4.1 point 2 (#3460): deferredEntryInHead's branches, driven directly. It says "committed" only when HEAD's log begins with the same bytes,
+// "clear" when HEAD has no such log or its log does not begin with them, and "unknown" whenever Git cannot answer.
+test("deferredEntryInHead: its branches, driven directly", async () => {
+  const { deferredEntryInHead } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const marker = { deferred_bytes: 4, deferred_sha256: createHash("sha256").update(Buffer.from("abcd")).digest("hex") }
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", { deferred_sha256: "x" }), "unknown", "no byte length")
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", { deferred_bytes: 4 }), "unknown", "no hash")
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "", marker), "unknown", "no head")
+  const spawn = (listed, shown) => (_cmd, a) => (a.includes("ls-tree") ? listed : shown)
+  const lsOk = { status: 0, stdout: "100644 blob abc\tlog.md\n" }
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn({ status: 1, stdout: "" })), "unknown", "ls-tree could not answer")
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn({ status: 0, stdout: "" })), "clear", "HEAD holds no such log")
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn(lsOk, { status: 1, stdout: Buffer.from("") })), "unknown", "the blob could not be shown")
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn(lsOk, { status: 0, stdout: Buffer.from("ab") })), "clear", "HEAD's log is shorter than our entry")
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn(lsOk, { status: 0, stdout: Buffer.from("zzzz") })), "clear", "HEAD's log does not begin with our bytes")
+  assert.equal(deferredEntryInHead("/r", {}, "log.md", "HEAD", marker, spawn(lsOk, { status: 0, stdout: Buffer.from("abcd and a later line") })), "committed", "HEAD's log begins with our bytes")
+})
+
 // R4.1 point 2 (#3460): a deferred log left `queued` (the file was already dirty, so Desk made no commit and returned no id) carries the
 // appended file's byte length and SHA-256. Recovery reads `queued` only if the leading bytes on disk still hash to that, so our entry is
 // demonstrably there; a stale save that put HEAD's log or an older draft back reads `unknown`, never queued for a later committer. The
@@ -808,6 +826,56 @@ for (const [name, afterCapture] of [
     assert.equal(report.log.path, "work/one/log.md", "the entry is still surfaced, not dropped")
     assert.equal(exitCode, 2)
     assert.match(report.readback, /Do not resend/u)
+  })
+}
+
+// R4.1 point 1 (#3460): main reads an ordinary log as observed only when it is committed AND HEAD moved this run. A log already committed
+// before the run — so HEAD did not move — is not proof this run's entry landed: unknown, exit 2, and not resent.
+test("an ordinary committed log whose HEAD did not move this run is unknown, never observed", async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("first entry")) // already committed before the run, so disk equals HEAD and HEAD will not move
+  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log committed before this run")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, { onDispatch: () => {}, updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "queued", committer: "background_worker" } }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.equal(result.report.queued, undefined, "HEAD did not move, so no future committer is named")
+  assert.equal(result.exitCode, 2)
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
+// R4.1 point 2 (#3460): deferredEntryIntact alone is not enough. Someone can commit our entry (so it is already in HEAD) and even append a
+// later line, leaving disk different from HEAD again though the entry has in fact landed. A deferred queued claim also requires the tool left
+// it pending and HEAD does not already begin with our bytes, so both of these read unknown, with no future committer.
+for (const [name, afterCommit] of [
+  ["with no later line, so disk equals HEAD", () => {}],
+  ["with a later line appended after it, so disk differs from HEAD again", (root) => appendFileSync(path.join(root, "work/one/log.md"), logEntry("a later entry from another writer", 1))],
+]) {
+  test(`a deferred queued log whose entry is already committed by someone else is unknown ${name}`, async () => {
+    const root = fixture()
+    const marker = { status: "logged", path: "work/one/log.md", commit: "queued", desk_push: "deferred" }
+    const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+    const result = await runRecovery({
+      argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
+      launch: fakeServer(root, {
+        onDispatch: () => {
+          const doc = logDoc("first entry")
+          const buf = Buffer.from(doc)
+          marker.deferred_bytes = buf.length
+          marker.deferred_sha256 = createHash("sha256").update(buf).digest("hex")
+          writeFileSync(path.join(root, "work/one/log.md"), doc)
+          git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "another writer committed our entry") // our entry lands in HEAD
+          afterCommit(root)
+        },
+        updateDelayMs: 0, result: marker,
+      }),
+    })
+    assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+    assert.equal(result.report.queued, undefined, "the entry is already in HEAD, so no future committer is named")
+    assert.equal(result.exitCode, 2)
+    assert.match(result.report.readback, /Do not resend/u)
   })
 }
 

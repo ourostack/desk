@@ -298,6 +298,23 @@ export function deferredEntryIntact(root, rel, marker, read = readFileSync) {
   return createHash("sha256").update(buf.subarray(0, marker.deferred_bytes)).digest("hex") === marker.deferred_sha256
 }
 
+// R4.1 point 2 (#3460): whether HEAD's own log already begins with this deferred entry's bytes — our entry committed by someone else. A
+// deferred queued claim rests on the entry being on disk and not yet committed, but someone can commit our entry and then append a later line,
+// so disk differs from HEAD again though the entry has in fact landed; deferredEntryIntact alone would still read it as present. Returns
+// "committed" when HEAD's log starts with the same deferred_bytes hashing to deferred_sha256, "clear" when HEAD has no such log or its log does
+// not begin with our bytes, and "unknown" when Git cannot say. Reads blob bytes only, never the entry text.
+export function deferredEntryInHead(root, env, rel, headAfter, marker, spawnGit = spawnSync) {
+  if (typeof marker.deferred_bytes !== "number" || typeof marker.deferred_sha256 !== "string" || !headAfter) return "unknown"
+  const listed = spawnGit("git", ["--literal-pathspecs", "ls-tree", String(headAfter), "--", rel], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
+  if (listed.status !== 0) return "unknown"
+  if (String(listed.stdout).trim() === "") return "clear" // HEAD holds no such log, so it cannot already begin with our entry
+  const show = spawnGit("git", ["--literal-pathspecs", "show", `${headAfter}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+  if (show.status !== 0) return "unknown"
+  const buf = Buffer.isBuffer(show.stdout) ? show.stdout : Buffer.from(String(show.stdout))
+  if (buf.length < marker.deferred_bytes) return "clear" // HEAD's log is shorter than our entry, so it cannot begin with it
+  return createHash("sha256").update(buf.subarray(0, marker.deferred_bytes)).digest("hex") === marker.deferred_sha256 ? "committed" : "clear"
+}
+
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
 function qualifyLog(root, rel) {
   try {
@@ -516,18 +533,22 @@ export async function runRecovery({
       // own entry, an identical entry already present, a longer or fenced entry that contains the text, a quoted example, a correction, and a
       // `child_session` entry are none of them special: the id either landed and holds or it did not. A cut-off ref update that in fact landed
       // still reads observed; one that did not (the id is not an ancestor) stays unknown.
-      //   A log with no id of its own takes one of two rules (point 1,2). A deferred log stays `queued` only while our entry is still on disk
-      // (deferredEntryIntact); any other deferred outcome is `unknown`, exit 2, with no future committer. An ordinary log keeps main's weak
-      // rule: a still-pending entry is `queued` for the background worker, one the worker already committed (disk == the moved HEAD) is
-      // `observed`, and a bare mismatch is `unknown`.
+      //   A log with no id of its own takes one of two rules (point 1,2). A deferred log stays `queued` only when all three hold: our entry is
+      // still on disk (deferredEntryIntact), the tool left it pending (logState "pending", so it is not already committed), and HEAD does not
+      // already begin with it (deferredEntryInHead "clear" — someone may have committed our entry and then appended a later line, so disk differs
+      // from HEAD again though it landed); any other deferred outcome is `unknown`, exit 2, with no future committer. An ordinary log keeps main's
+      // weak rule: a still-pending entry is `queued` for the background worker, one the worker committed this run (disk == HEAD and HEAD moved) is
+      // `observed`, and anything else (including a log already committed before this run, so HEAD did not move) is `unknown`.
       const landed = logCommitLanded(root, env, queuedPath, queuedLog.commit_id, logState, report.git.headAfter)
       const deferred = queuedLog.desk_push === "deferred"
       const haveId = typeof queuedLog.commit_id === "string"
+      const deferredQueued = deferred && queuedLog.commit === "queued"
+      const inHead = deferredQueued ? deferredEntryInHead(root, env, queuedPath, report.git.headAfter, queuedLog) : "clear"
       report.effects.log =
         haveId ? (landed ? "observed" : "unknown")
-        : deferred ? (queuedLog.commit === "queued" && deferredEntryIntact(root, queuedPath, queuedLog) ? "queued" : "unknown")
+        : deferred ? (deferredQueued && logState === "pending" && deferredEntryIntact(root, queuedPath, queuedLog) && inHead === "clear" ? "queued" : "unknown")
         : !uncertain && logState === "pending" ? "queued"
-        : logState === "committed" ? "observed"
+        : logState === "committed" && headChanged ? "observed"
         : "unknown"
       // The entry's path and state are always recorded, so an uncertain or already-committed entry is tracked, not dropped.
       report.log = { path: queuedPath, state: logState }
