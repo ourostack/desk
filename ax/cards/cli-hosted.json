@@ -52,6 +52,11 @@
           "fix": "Run node hosted/infra/mcp-probe.mjs connect --url https://desk.ouro.bot/mcp --name hosted-check, approve in the signed-in browser, copy the Crew's link from the vault, then deploy again."
         },
         {
+          "code": "not-recorded",
+          "means": "The new version is live and passed its check, but GitHub took no record of it, so the list of released fixes to try can't see this deploy; exit 0.",
+          "fix": "Run the hosted/infra/record-live.sh command the message gives."
+        },
+        {
           "code": "nothing-went-live",
           "means": "Cloudflare refused the first upload or deploy, so both Workers still run what they ran before; exit 1.",
           "fix": "Read wrangler's error above the message, then deploy again."
@@ -70,6 +75,20 @@
           "code": "rolled-back-and-down",
           "means": "The new version was taken back, but the version put back fails its check, so hosted Desk is down; exit 1.",
           "fix": "Read the DOWN line above for the step that failed and the container's log for why; an older version can be put back with wrangler versions deploy."
+        }
+      ]
+    },
+    {
+      "id": "cli:hosted/infra/record-live.sh",
+      "group": "hosted-cli-provision",
+      "when": "Telling GitHub which commit a hosted Desk service runs, after a deploy that left no record, so its fixes reach the list of released fixes to try",
+      "effect": "consequential",
+      "confirm": "This records on ourostack/desk that the named commit is live; go ahead?",
+      "errors": [
+        {
+          "code": "record-refused",
+          "means": "GitHub did not take the record, so nothing says this commit is live; exit 1.",
+          "fix": "Read gh's error above the message: sign gh in with write access to ourostack/desk, or push the commit if GitHub doesn't have it, then run it again."
         }
       ]
     },

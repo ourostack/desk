@@ -23,6 +23,7 @@ import * as path from "node:path"
 
 import { gitEnv, protectedArchivePaths } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { publicationDeferred } from "../runtime/publication-mode.js"
 import { publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
@@ -55,6 +56,8 @@ function runner(spawnGit, cwd, env) {
  * the checkout's own branch is the target, when it is detached, or when the remote names no default branch.
  */
 export function defaultBranchForPublication(root, spawnGit, { includeCurrent = false } = {}) {
+  // A deferred write commits on its own branch. Archive safety still reads the remote's recorded readers.
+  if (!includeCurrent && publicationDeferred()) return null
   const lane = worktreePublication()
   if (lane) return lane.base
   const git = runner(spawnGit, root, gitEnv())

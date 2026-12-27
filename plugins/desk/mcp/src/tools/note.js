@@ -25,7 +25,7 @@ import { crewWorkspace, parseCrewRoster } from "../desk/crew-roster.js"
 import { INBOX, acknowledgeNote, parseNote, renderNote } from "../runtime/inbox.js"
 import { stageAndCommitFiles } from "./_card-commit.js"
 import { commitFailureWords, pullRequestRoute, retryRoute, UNFINISHED, withNext } from "../util/route-around.js"
-import { Failed, githubStore, pause, runGit, sharedWrite } from "./shared-write.js"
+import { Failed, githubStore, pause, requireSharedPublication, runGit, sharedWrite } from "./shared-write.js"
 
 // Every field the note tool reads off `input`; __tests__/tool_schema_parity.test.js checks these against tool-schemas.js.
 export const NOTE_FIELDS = ["to", "subject", "body", "related", "ack"]
@@ -128,7 +128,8 @@ const notesIn = (dir) => {
  * `stage` as the shared write reports them. The note is left only when `status` is "merged". A "failed" or "pr_open" answer
  * carries `route_around`, which finishes it by hand (the pull request is merged, or the same note is left again).
  */
-export async function leaveNote({ deskRoot, input, person = null, spawnGit = spawnSync, gh = withAmbientToken(ghRunner(), process.env), chooseAccount = chooseAccountDefault, tmpRoot = os.tmpdir(), wait = pause, now = () => new Date() }) {
+export async function leaveNote({ deskRoot, input, person = null, env = process.env, spawnGit = spawnSync, gh = withAmbientToken(ghRunner(), process.env), chooseAccount = chooseAccountDefault, tmpRoot = os.tmpdir(), wait = pause, now = () => new Date() }) {
+  requireSharedPublication(env)
   const created = localIso(now())
   const roster = workspaceOf(deskRoot, "note").roster
   const from = personOf(person, "leave")
@@ -171,7 +172,7 @@ export async function leaveNote({ deskRoot, input, person = null, spawnGit = spa
   let outcome
   try {
     outcome = await sharedWrite({
-      top: deskRoot, origin, result, write, spawnGit, gh, chooseAccount, tmpRoot, wait,
+      top: deskRoot, origin, result, write, spawnGit, gh, chooseAccount, tmpRoot, wait, env,
       tmpPrefix: "desk-note-",
       sparse: ["/_meta/desks.md", `/${inbox}/`],
       add: [result.note],

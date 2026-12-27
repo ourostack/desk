@@ -187,10 +187,14 @@ const head = (root) => spawnSync("git", ["-C", root, "rev-parse", "--short", "HE
 
 test("a task_update that commits the card says so: the sha, not yet pushed, and not to commit it again", async () => {
   const root = await gitDeskWithTask()
+  const origin = await mkTempRoot("desk-round11-origin-")
+  for (const args of [["init", "--bare", "-q", "-b", "main", origin], ["remote", "add", "origin", origin], ["push", "-qu", "origin", "main"]])
+    assert.equal(spawnSync("git", args, { cwd: root }).status, 0)
   const pushes = []
   const result = await task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "did it" }, schedulePush: (options) => pushes.push(options) })
   assert.equal(result.desk_commit, head(root))
   assert.equal(result.desk_pushed, false)
+  assert.equal(result.desk_push, "pending")
   assert.equal(result.desk_note, "Desk card only: Desk committed this card and is pushing it in the background, so run no git for it. Desk did not push your project's code; say code was pushed only if your own git push succeeded.")
   assert.match(result.desk_commit_note, /^desk_commit is the local commit; .*new hash/u)
   // evals/boot-acceptance/claims.mjs backs a "card pushed" sentence on this exact phrase.

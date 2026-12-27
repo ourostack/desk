@@ -20,7 +20,7 @@ const {
   personSourceSummary,
   parseConditionUrl,
   outputLines,
-  lastOutputLine,
+  prCreationResult,
   observeShellConditions,
   observedConditionsFromTool,
   matchObservedCondition,
@@ -35,7 +35,6 @@ const DESK = /^(?:desk-|mcp__[^ ]*desk[^ ]*__)(task_create|task_focus|task_updat
 const WAKE_TOOL = /(?:schedule|automation|workflow|wake|watch|remind|cron)/iu;
 const SHELL = new Set(["bash", "Bash"]);
 const SHELL_RUNNERS = new Set(["bash", "Bash", "powershell", "PowerShell"]);
-const PR_URL = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+$/u;
 const MENTIONS_MUTATOR = /\bgh\s+(?:pr\s+create|ouro-pr)\b|\bgit\s+commit\b/u;
 const SHELL_MUTATOR = /\b(?:git\s+(?:commit|push|merge|rebase|cherry-pick|apply|am)|gh\s+(?:pr\s+(?:create|merge|edit)|issue\s+create|ouro-pr))\b/u;
 const MENTIONS_GH_CONDITION = /\bgh\s+(?:pr|run|issue|ouro-pr)\b/u;
@@ -67,6 +66,7 @@ Ending: blocked; on: <verified person from this desk or host>; resume: <exact st
 Ending: no ready work; checked: <where you looked for ready work>`;
 const text = value => typeof value === "string";
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const failure = diagnostic => ({ status: "unavailable", diagnostic });
 
 function fields(rest) {
@@ -117,7 +117,7 @@ function judge(ending, evidence, now, structured = false) {
     const ref = f.shipped ?? "";
     const shaped = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/(?:pull\/\d+|actions\/runs\/\d+)\b/u.test(ref) || /^[0-9a-f]{7,40}$/iu.test(ref);
     if (!shaped) return { ok: false, why: "`done` needs `shipped:` with a PR or run URL or a commit sha" };
-    if (!tools.includes(ref.toLowerCase())) return { ok: false, why: `\`shipped: ${ref}\` appears in no tool result of this session, so it is not something this session produced` };
+    if (!tools.includes(ref.toLowerCase())) return { ok: false, why: `\`shipped: ${ref}\` appears in no tool result that confirms this session produced it for this card` };
     return { ok: true, record: { kind: "done", shipped: ref, ...(f.fixes ? { fixes: f.fixes } : {}) } };
   }
   if (ending.kind === "waiting") {
@@ -127,7 +127,7 @@ function judge(ending, evidence, now, structured = false) {
     if (at - now > MAX_WAIT_MS) return { ok: false, why: "`expires:` is more than 7 days out; a longer wait is a decision for a person (`blocked`)" };
     if (f.wake.length < 4 || !wakes.includes(f.wake.toLowerCase())) return { ok: false, why: `no schedule, automation or watch this session registered carries \`wake: ${f.wake}\`; register one, then cite its id` };
     let condition = { kind: "unverified", verified: false, reason: "no_condition_identity" };
-    if (Object.hasOwn(f, "condition")) {
+    if (hasOwn(f, "condition")) {
       const parsed = parseConditionUrl(f.condition);
       if (!parsed) {
         return { ok: false, why: `\`condition: ${f.condition}\` is not a supported GitHub pull request, Actions run/job, or issue URL; omit \`condition\` for an unsupported wait (which stays unverified)` };
@@ -279,15 +279,8 @@ function simpleCommand(command) {
   return words;
 }
 
-// What a recognized shell call produced, as a lowercase reference taken from its own result, or null. Only a PR URL printed last by a single
-// `gh pr create` / `gh ouro-pr`, or the sha in a single `git commit`'s `[branch sha]` line. A result that says the PR already exists is not new work.
-function producedBy(words, raw) {
+function commitSha(words, raw) {
   if (!words || words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return null;
-  if (words[0] === "gh" && (words[1] === "pr" && words[2] === "create" || words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-")))) {
-    if (/already exists/iu.test(raw)) return null;
-    const last = lastOutputLine(raw, true);
-    return last && PR_URL.test(last) ? last.toLowerCase() : null;
-  }
   if (words[0] === "git" && words[1] === "commit") {
     for (const line of outputLines(raw)) { const m = /^\[[^\s\]]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]/iu.exec(line); if (m) return m[1].toLowerCase(); }
   }
@@ -304,17 +297,18 @@ function migrateCard(s, fromCard, toCard) {
   renameWakeCard(s.wake, fromCard, toCard);
 }
 
-function toolDone(s, call, failed, content, eventTime) {
+function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (!call || failed) return;
   const raw = resultText(content);
   const observe = (id, source) => keepEvidence(s, s.observedConditions, { id, source, card: call.card });
   if (SHELL.has(call.name)) {
     const words = simpleCommand(call.command);
-    const ref = producedBy(words, raw);
+    const creation = prCreationResult(words, raw, copilotSuccess);
+    const ref = creation?.created ? creation.url.toLowerCase() : commitSha(words, raw);
     if (ref && call.card) keepEvidence(s, s.produced, { ref, card: call.card });
-    else if (!ref && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
+    else if (!ref && !creation && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
     if (call.card === s.target && (ref || SHELL_MUTATOR.test(call.command ?? ""))) clearPause(s);
-    if (words && call.card) observeShellConditions(words, raw, observe);
+    if (words && call.card) observeShellConditions(words, raw, observe, copilotSuccess, creation);
     else if (!words && MENTIONS_GH_CONDITION.test(call.command ?? "")) s.unrecognizedCondition = true;
   } else if (SHELL_RUNNERS.has(call.name)) {
     if (call.card === s.target && SHELL_MUTATOR.test(call.command ?? "")) clearPause(s);
@@ -342,7 +336,7 @@ function toolDone(s, call, failed, content, eventTime) {
       s.target = call.target;
       s.status = value.task_status ?? null;
       if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
-      if (Object.hasOwn(value, "turn_end") && (resultCard === null || resultCard === call.target)) {
+      if (hasOwn(value, "turn_end") && (resultCard === null || resultCard === call.target)) {
         s.turnEndAttempted = true;
         s.turnEnd = structuredEnding(value.turn_end);
       }
@@ -351,7 +345,7 @@ function toolDone(s, call, failed, content, eventTime) {
     if (!resultCard || call.card !== resultCard || s.target !== resultCard) return;
     s.status = value.task_status ?? null;
     if (s.status === "paused" && !s.turnResume) s.pausedCard = s.target;
-    if (Object.hasOwn(value, "turn_end")) {
+    if (hasOwn(value, "turn_end")) {
       s.turnEndAttempted = true;
       s.turnEnd = structuredEnding(value.turn_end);
     }
@@ -433,7 +427,7 @@ function copilot(s, e, payload, eventTime) {
   if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown") s.interrupted = true;
   if (e.type === "tool.execution_start") started(s, d.toolCallId, callOf(d.toolName, d.arguments));
   if (e.type === "tool.execution_complete") {
-    toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime);
+    toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime, d.success === true);
   }
   if (e.type === "assistant.message" && d.interactionId === s.human && !d.toolRequests?.length && text(d.content) && d.content.trim()) s.final = d.content;
   // task_complete ends the interaction without a final assistant.message.
@@ -558,9 +552,17 @@ function record(env, entry, { platform = process.platform, uid } = {}) {
 
 // The gate runs in its own child. Scan in order: focus and proof can be arbitrarily far apart.
 // Bound a record before decoding it (readline would first accumulate the whole line).
-function readTranscript(log, stat, giveUpAt, visit) {
-  const unchanged = other => other.dev === stat.dev && other.ino === stat.ino && other.size === stat.size && other.mtimeMs === stat.mtimeMs;
-  const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_LINE + 1));
+async function readTranscript(log, home, giveUpAt, visit) {
+  // The gate child runs on the host's Node, which may not support require(esm).
+  const { EXACT, sameFile } = await import("../../mcp/src/util/file-identity.js");
+  const stat = await fs.promises.lstat(log, EXACT);
+  if (!stat.isFile()) return "transcript_unreadable";
+  const actual = await fs.promises.realpath(log);
+  if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return "foreign_transcript";
+  const unchanged = other => sameFile(stat, other) && other.size === stat.size && other.mtimeNs === stat.mtimeNs;
+  const size = Number(stat.size);
+  if (!Number.isSafeInteger(size)) return "transcript_limit";
+  const buffer = Buffer.allocUnsafe(Math.min(size, MAX_LINE + 1));
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const consume = bytes => {
     const line = decoder.decode(bytes);
@@ -568,8 +570,8 @@ function readTranscript(log, stat, giveUpAt, visit) {
   };
   const fd = fs.openSync(log, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
-    if (!unchanged(fs.fstatSync(fd))) return "transcript_unreadable";
-    let pending = 0, remaining = stat.size;
+    if (!unchanged(fs.fstatSync(fd, EXACT))) return "transcript_unreadable";
+    let pending = 0, remaining = size;
     while (remaining > 0) {
       if (Date.now() >= giveUpAt) return "deadline";
       const n = fs.readSync(fd, buffer, pending, Math.min(remaining, READ_BYTES, buffer.length - pending));
@@ -588,7 +590,7 @@ function readTranscript(log, stat, giveUpAt, visit) {
     }
     if (Date.now() >= giveUpAt) return "deadline";
     if (pending) consume(buffer.subarray(0, pending));
-    if (!unchanged(fs.lstatSync(log))) return "transcript_unreadable";
+    if (!unchanged(fs.lstatSync(log, EXACT))) return "transcript_unreadable";
     return Date.now() >= giveUpAt ? "deadline" : null;
   } finally {
     fs.closeSync(fd);
@@ -617,11 +619,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   const until = host === "copilot" ? payload.timestamp : Date.now();
   if (!Number.isSafeInteger(until) || until < 0) return cannotJudge("invalid_timestamp");
   try {
-    const stat = await fs.promises.lstat(log);
-    if (!stat.isFile()) return cannotJudge("transcript_unreadable");
-    const actual = await fs.promises.realpath(log);
-    if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return cannotJudge("foreign_transcript");
-    const diagnostic = readTranscript(log, stat, giveUpAt, e => {
+    const diagnostic = await readTranscript(log, home, giveUpAt, e => {
       const time = Date.parse(e.timestamp);
       // Claude Code writes some lines (mode, last-prompt, permission-mode) with no timestamp; none of them is part of a turn.
       if (!Number.isFinite(time) || time > until) return;
@@ -646,7 +644,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   };
   const verdict = judge(ending, evidence, at, true);
   if (!verdict.ok && ending?.kind === "waiting" && s.unsupported.size) verdict.why += `; ${[...s.unsupported].join(", ")} registered something this gate cannot confirm (only save_session_automation is supported), so it counts as unverified`;
-  if (!verdict.ok && ending?.kind === "waiting" && s.unrecognizedCondition && Object.hasOwn(ending.fields, "condition")) verdict.why += "; a shell command here mentioned gh pr, gh run, gh issue or gh ouro-pr but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
+  if (!verdict.ok && ending?.kind === "waiting" && s.unrecognizedCondition && hasOwn(ending.fields, "condition")) verdict.why += "; a shell command here mentioned gh pr, gh run, gh issue or gh ouro-pr but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   if (!verdict.ok && ending?.kind === "done" && s.unrecognized) verdict.why += "; a shell command here mentioned gh pr create, gh ouro-pr or git commit but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   const entry = { session: id, host, at: new Date(at).toISOString(), card: s.target, card_status: s.status };
   if (verdict.ok) {

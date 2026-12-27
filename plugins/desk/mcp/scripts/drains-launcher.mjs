@@ -533,6 +533,13 @@ function compatibleGuest(script, group, action, complain, pickup) {
 }
 
 function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now, dir, runner }) {
+  // AX accepts leading boolean globals. A help topic or flag value named "poll" is not a poll.
+  let lead = 0
+  while (/^--(?:json|help)(?:=|$)/u.test(argv[lead])) lead++
+  const group = argv[lead], action = argv[lead + 1]
+  // The runner's two minutes include release lookup. Keep at least half for polling and returning the wakes.
+  const started = Date.now()
+  const lookup = group === "poll" ? (args, timeout) => git(args, Math.min(timeout, Math.max(1, started + 60_000 - Date.now()))) : git
   const cache = env.AGENCY_PLUGIN_CACHE ?? path.join(home, ".local", "agency", "plugins", "cache")
   const lastGood = path.join(dir, "last-good-script")
   const complain = (code, text) => {
@@ -545,7 +552,7 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
   let copy = null
   let fetchError = null
   try {
-    copy = latestCopy({ dir, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git, now, runner, home, complain })
+    copy = latestCopy({ dir, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git: lookup, now, runner, home, complain })
     fetchError = copy?.fetchError
   } catch (error) {
     fetchError = error
@@ -579,10 +586,6 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
       complain("fetch-failed", `could not fetch the released Desk (${fetchError.message}); using the Agency cache`)
     }
   }
-  // AX accepts leading boolean globals. A help topic or flag value named "poll" is not a poll.
-  let lead = 0
-  while (/^--(?:json|help)(?:=|$)/u.test(argv[lead])) lead++
-  const group = argv[lead], action = argv[lead + 1]
   const pickup = (group === "poll" && argv.some(arg => /^--pickup-receipts(?:=|$)/u.test(arg))) ||
     (group === "ack" && argv.some((arg, index) => arg.startsWith("--wake=pickup-") || (argv[index - 1] === "--wake" && arg.startsWith("pickup-"))))
   if (!compatibleGuest(script, group, action, complain, pickup)) return 1
@@ -590,6 +593,7 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
   // Shepherd limits decoded UTF-16 units; each can take three UTF-8 bytes in spawnSync's buffer.
   const schedulePoll = poll && group === "schedule"
   const childEnv = { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) }
+  if (group === "poll") childEnv.DESK_DRAINS_POLL_STARTED_AT = String(started)
   if (schedulePoll) childEnv.DESK_SCHEDULE_RUNNER = runner
   const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: childEnv })
   if (poll) {

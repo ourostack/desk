@@ -32,7 +32,7 @@
       "name": "superpowers",
       "source": "./plugins/superpowers",
       "description": "Superpowers, vendored from upstream as Desk's engineering method.",
-      "version": "7.1.2",
+      "version": "7.1.3",
       "category": "workflow",
       "tags": [
         "engineering",

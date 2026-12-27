@@ -25,6 +25,8 @@ const DIGITS = /^\d+$/u;
 const PR_CONDITION_RE = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/pull\/(\d+)$/u;
 const RUN_CONDITION_RE = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/actions\/runs\/(\d+)(?:\/job\/(\d+))?$/u;
 const ISSUE_CONDITION_RE = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/issues\/(\d+)$/u;
+const GH_API_RESOURCE = /^(?:https:\/\/api\.github\.com\/|\/?)repos\/([A-Za-z0-9_-]+\/[A-Za-z0-9._-]+)\/(pulls|issues|actions\/runs|actions\/jobs)\/([1-9]\d*)$/u;
+const COPILOT_SHELL_END = /\r?\n<shellId: \d+ completed with exit code 0>$/u;
 const REGISTRY_POINTER = /Canonical registry\s*(?:→|->)\s*`([^`]+)`/u;
 const OBSERVABLE_CONDITION_TOOLS = new Set(["create_pull_request", "create_issue", "open_pr_session", "open_issue_session"]);
 const GH_VALUE_FLAGS = new Set([
@@ -524,11 +526,65 @@ function parseGhArgs(args) {
   return { repo, job, positional };
 }
 
-function tryJson(raw) {
+function tryJson(raw, copilotApiSuccess = false) {
   if (!text(raw) || raw.length > 512 * 1024) return null;
+  if (copilotApiSuccess) raw = raw.replace(COPILOT_SHELL_END, "");
   const trimmed = raw.trim();
   if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
   try { return JSON.parse(trimmed); } catch { return null; }
+}
+
+// Allow only GET and the GitHub host. Fields can imply POST and filters can synthesize identity fields.
+function ghApiRead(words) {
+  let endpoint = null, method = false, hostname = false;
+  for (let i = 2; i < words.length; i++) {
+    let arg = words[i];
+    if (arg === "-X" || arg === "--method" || arg === "--hostname") arg += `=${words[++i]}`;
+    if (!method && ["-XGET", "-X=GET", "--method=GET"].includes(arg)) method = true;
+    else if (!hostname && arg === "--hostname=github.com") hostname = true;
+    else if (!endpoint && text(arg)) {
+      endpoint = GH_API_RESOURCE.exec(arg);
+      if (!endpoint) return null;
+    } else return null;
+  }
+  return endpoint;
+}
+
+function ghApiConditionUrl(words, raw, copilotSuccess) {
+  const endpoint = ghApiRead(words);
+  if (!endpoint) return null;
+  const [, name, resource, id] = endpoint;
+  const repo = name.toLowerCase();
+  const [owner, project] = repo.split("/");
+  if (project === "." || project === "..") return null;
+  const item = tryJson(raw, copilotSuccess);
+  if (!plain(item)) return null;
+  const condition = parseConditionUrl(item.html_url);
+  if (!condition || condition.repo !== repo || condition.url !== item.html_url.toLowerCase()) return null;
+
+  const api = `https://api.github.com/repos/${repo}`;
+  const matches = (value, expected) => value === undefined || (text(value) && value.toLowerCase() === expected);
+  const matchesId = (value, expected) => value === undefined || value === expected || (Number.isSafeInteger(value) && String(value) === expected);
+  const matchesRepo = value => value === undefined || (plain(value) && matches(value.full_name, repo)
+    && matches(value.name, project) && (value.owner === undefined || (plain(value.owner) && matches(value.owner.login, owner)))
+    && matches(value.url, api) && matches(value.html_url, `https://github.com/${repo}`));
+  if (!matches(item.url, `${api}/${resource}/${id}`) || !matches(item.repository_url, api) || !matchesRepo(item.repository)) return null;
+
+  if (resource === "pulls" || resource === "issues") {
+    // The REST id is a database key. Only number identifies a PR or issue in its repository.
+    if (condition.kind !== (resource === "pulls" ? "github_pr" : "github_issue")
+      || !Number.isSafeInteger(condition.number) || String(condition.number) !== id || !matchesId(item.number, id)) return null;
+    if (resource === "pulls" && (!matches(item.issue_url, `${api}/issues/${id}`)
+      || (item.base !== undefined && (!plain(item.base) || !matchesRepo(item.base.repo))))) return null;
+    if (resource === "issues" && item.pull_request !== undefined) return null;
+  } else {
+    const { run_id: runId, job_id: jobId } = condition;
+    if (condition.kind !== "github_run" || !/^[1-9]\d*$/u.test(runId)
+      || (resource === "actions/jobs" ? jobId !== id : jobId || runId !== id)
+      || !matchesId(item.id, id) || !matchesId(item.run_id, runId) || !matchesId(item.job_id, jobId)
+      || !matches(item.run_url, `${api}/actions/runs/${runId}`)) return null;
+  }
+  return condition.url;
 }
 
 // A single tool result may have millions of newlines. Don't turn it into an array.
@@ -546,9 +602,30 @@ function lastOutputLine(raw, skipOuro = false) {
   return last;
 }
 
-function observeShellConditions(words, raw, observe) {
+// A recognized command can still lack a creation receipt. Keep that distinct from a wrapper.
+function prCreationResult(words, raw, copilotSuccess) {
+  if (words?.[0] !== "gh") return null;
+  const ouro = words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-"));
+  if (!ouro && !(words[1] === "pr" && words[2] === "create")) return null;
+  const source = ouro ? "gh ouro-pr" : "gh pr create";
+  const result = { source, url: null, created: false };
+  for (let i = ouro ? 2 : 3; i < words.length; i++) {
+    if (["--title", "-t", "--body", "-b", "--body-file", "-F"].includes(words[i])) { i++; continue; }
+    if (/^(?:--dry-run|--web|-w|--help|-h)(?:=|$)/u.test(words[i])) return result;
+  }
+  if (!text(raw)) return result;
+  const output = copilotSuccess ? raw.replace(COPILOT_SHELL_END, "") : raw;
+  if (/<shellId:/iu.test(output)) return result;
+  const last = lastOutputLine(output, ouro);
+  if (last && PR_CONDITION_RE.test(last)) {
+    result.url = last;
+    result.created = !/already exists/iu.test(output);
+  }
+  return result;
+}
+
+function observeShellConditions(words, raw, observe, copilotSuccess = false, creation = prCreationResult(words, raw, copilotSuccess)) {
   if (!Array.isArray(words) || words[0] !== "gh") return;
-  if (words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return;
   const found = new Set();
   const emit = (parsed, source) => {
     if (found.has(parsed.id)) return;
@@ -567,17 +644,17 @@ function observeShellConditions(words, raw, observe) {
     }
   };
 
-  // gh ouro-pr / gh pr create
-  if (words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-"))) {
-    const last = lastOutputLine(raw, true);
-    if (last) add(last, "gh ouro-pr", new Set(["github_pr"]));
+  if (creation) {
+    if (creation.url) add(creation.url, creation.source);
     return;
   }
-  if (words[1] === "pr" && words[2] === "create") {
-    const last = lastOutputLine(raw);
-    if (last) add(last, "gh pr create", new Set(["github_pr"]));
+  if (words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return;
+  if (words[1] === "api") {
+    const url = ghApiConditionUrl(words, raw, copilotSuccess);
+    if (url) add(url, "gh api");
     return;
   }
+
   if (words[1] === "issue" && words[2] === "create") {
     const last = lastOutputLine(raw);
     if (last) add(last, "gh issue create", new Set(["github_issue"]));
@@ -717,7 +794,7 @@ module.exports = {
   personSourceSummary,
   parseConditionUrl,
   outputLines,
-  lastOutputLine,
+  prCreationResult,
   observeShellConditions,
   observedConditionsFromTool,
   matchObservedCondition,
