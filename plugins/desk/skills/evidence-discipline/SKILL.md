@@ -60,7 +60,7 @@ When the operator states a fact (who has access, what was decided, what happened
 Before wrapping an expression in something that hides its failures (a self-restarting runner such as Task Scheduler, a systemd `Restart=always` unit or a CronJob, or a polling loop such as `until <expr>; do sleep N; done` or a background wait on a CLI's output), run the inner expression once, in the foreground, under the same account, environment and comparison. Then wrap it.
 
 - **Supervised runner:** run one iteration through a temporary one-shot entry with the same principal, exercising the cold-start path (no cache). Check the exit code, the expected artifact and that no orphan processes remain.
-- **Polling loop:** first look for a command that already waits, such as `gh ouro-pr watch <link>...`, where it's installed, for github.com pull requests and runs. If you have none, run the compared command once and check that it exits 0, that the field it reads exists and is non-empty, and that its type and shape match what you compare it to. `gh pr checks 70 --json conclusion` fails because the field is not there, so `until [ "$(...)" = "SUCCESS" ]` would spin forever while CI finished long ago.
+- **Polling loop:** run the compared command once and check that it exits 0, that the field it reads exists and is non-empty, and that its type and shape match what you compare it to. `gh pr checks 70 --json conclusion` fails because the field is not there, so `until [ "$(...)" = "SUCCESS" ]` would spin forever while CI finished long ago.
 
 A supervisor that says "running" while every iteration exits 1, and a loop that can never match, both fail silently. Debug at the one-shot level.
 
