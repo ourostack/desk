@@ -210,9 +210,10 @@ test("desk_save refuses malformed `files` entries", async () => {
   assert.equal(await exists(path.join(root, "a.md")), false)
 })
 
-test("the desk_save schema declares `files` and requires only `message`", () => {
+test("the desk_save schema declares `desk` and `files` and requires only `message`", () => {
   const schema = TOOL_INPUT_SCHEMAS.desk_save
   assert.deepEqual(schema.required, ["message"])
+  assert.equal(schema.properties.desk?.type, "string")
   assert.equal(schema.properties.files.type, "array")
   assert.deepEqual(schema.properties.files.items.required, ["path", "content"])
 })
