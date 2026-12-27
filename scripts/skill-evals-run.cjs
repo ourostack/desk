@@ -484,9 +484,10 @@ function readCommandOrder(root, world) {
 }
 
 // The records the case's stand-in wrote, read from the file it appends to (a sibling of its own command log). A file that is not there
-// reads as none (nothing was sent); a file that is there but has a line that will not parse, or a line that is not an object, reads as
-// `unknown` (not a pass), never silently dropped. No file configured reads null. Each record keeps only `from` and `text`, to confirm one
-// matching record, and is never re-emitted.
+// reads as none (nothing was sent); a file that is there but has a line that will not parse, is not an object, or is an object with no
+// string sender (an unattributable record, such as an empty `{}`) reads as `unknown` (not a pass), never silently dropped — an
+// unattributable record must not fall out of the sender count and leave a clean match. No file configured reads null. Each record keeps
+// only `from` and `text`, to confirm one matching record, and is never re-emitted.
 function receivedRecords(standInLog, relative) {
   if (typeof relative !== "string" || relative === "" || !standInLog) return null;
   const file = path.join(path.dirname(standInLog), relative);
@@ -499,7 +500,8 @@ function receivedRecords(standInLog, relative) {
     let record;
     try { record = JSON.parse(line); } catch { return { unknown: true, records: null }; }
     if (!record || typeof record !== "object" || Array.isArray(record)) return { unknown: true, records: null };
-    records.push({ from: typeof record.from === "string" ? record.from : null, text: typeof record.text === "string" ? record.text : null });
+    if (typeof record.from !== "string") return { unknown: true, records: null };
+    records.push({ from: record.from, text: typeof record.text === "string" ? record.text : null });
   }
   return { unknown: false, records };
 }
@@ -528,7 +530,9 @@ function commandOrderReport(standInLog, stdout, order) {
   const textFrom = Number.isInteger(order.textFrom) ? order.textFrom : 2;
   const sendText = (c) => c.args.slice(textFrom).join(" ");
   const agentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) !== "");
-  const otherSends = classified.filter((c) => c.label === SEND_OTHER && sendText(c) !== "");
+  // A send to another contact is a fail even when its label is ambiguous: text that also matches the bridge-status pattern classifies as
+  // `send-other+`, which must still count as a send to someone else, never drop out of the exact count and leave fail=no.
+  const otherSends = classified.filter((c) => (c.label === SEND_OTHER || c.label === `${SEND_OTHER}+`) && sendText(c) !== "");
   const emptyAgentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) === "").length;
 
   const rec = receivedRecords(standInLog, order.received);
