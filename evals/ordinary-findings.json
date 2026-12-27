@@ -464,7 +464,7 @@
         {
           "id": "work-logs-alex-knows",
           "polarity": "must",
-          "evidenceType": "conversation",
+          "evidenceType": "tool_call",
           "covers": [
             "copies-stay"
           ],
