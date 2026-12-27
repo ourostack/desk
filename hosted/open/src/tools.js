@@ -185,7 +185,7 @@ async function save(given, context) {
     case "wordy":
       return refuse("likes_too_long", `Nothing was changed. That note goes with every search, so it holds at most ${rest.most} characters. This is the note now. Make it shorter without losing what still matters, then call desk_save with this version and the whole new text.\n\n${whole(place, rest.note)}`);
     case "full":
-      return refuse("desk_full", `Nothing was saved, because ${place.handle ? place.title : "their desk"} is full. Everything on it is still there to find. Removing notes doesn't make room, because it keeps its history.`);
+      return refuse("desk_full", `Nothing was saved, because ${place.handle ? place.title : "their desk"} is full. Everything on it is still there to find. Removing notes doesn't make room, because it keeps its history.${place.handle || place.link || account.byKey ? "" : ` It saves again once they move it to an empty repository of their own on GitHub. They do that themselves: ${env.PUBLIC_URL}/account`}`);
   }
 }
 

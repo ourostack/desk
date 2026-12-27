@@ -271,8 +271,8 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   // The Markdown files that aren't the same in two commits, as a map of path to its blob in each. Null is a commit with nothing in it.
   const differ = async (was, is) => markdown(...(await Promise.all([was, is].map(async (one) => one && (await commitAt(one)).tree))));
 
-  // Calls `each(oid, type, object, packed)` for every object in `pack`, which may be `limit` bytes together.
-  async function unpack(pack, each, limit) {
+  // Calls `each(oid, type, object, packed)` for every object in `pack`, which may be `limit` bytes together, and `big` once, before that comes to more than we hold.
+  async function unpack(pack, each, limit, big) {
     room = Math.min(room, BOTH - pack.byteLength);
     let size = 0;
     let before;
@@ -283,8 +283,9 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       one.length = 0;
       return byteLength + EACH;
     };
-    for (const one of objectsIn(pack, KEPT / 2, limit)) {
-      if ((size += await taken(one)) < LOT) continue;
+    for (const one of objectsIn(pack, KEPT / 2, limit, big ? FULL : Infinity)) {
+      if (!one) await big();
+      if (!one || (size += await taken(one)) < LOT) continue;
       size = 0;
       // Cloudflare stops a desk whose writes have waited for half a minute, which taking 45 MB of notes apart in one go did. So no more than two lots wait at once.
       await new Promise((next) => setTimeout(next));
@@ -544,12 +545,12 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
     },
 
     /** Downloads all that `remote` has beside what is here. The desk doesn't change yet, because a download can fail halfway. Returns its last commit, or null when it has none, and `take`, which makes this repository
-     * that one, at once, and whether it is `whole`: not only what is new. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. `remote.part` says to leave its history and other files there, and so does unpacking to more than `remote.most`. The `part` it answers says which it was. */
+     * that one, at once, and whether it is `whole`: not only what is new. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. `remote.part` says to leave its history and other files there, and so does unpacking to more than `remote.most`. The `part` it answers says which it was. `remote.big` is called before what came is more than we hold. */
     async restore(remote, from = null) {
       const there = (await refs(remote)).get(MAIN) ?? null;
       const objects = new Set();
       let { part, most } = remote;
-      const download = async (from) => unpack(await packOf(remote, [there], { part, from }), async (...one) => objects.add(await keep(...one)), part ? Infinity : most);
+      const download = async (from) => unpack(await packOf(remote, [there], { part, from }), async (...one) => objects.add(await keep(...one)), part ? Infinity : most, remote.big);
       const all = async () => {
         objects.clear();
         this.rest();

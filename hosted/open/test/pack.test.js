@@ -92,6 +92,17 @@ test("what comes to too much is refused before it is unpacked, by itself or as a
   assert.throws(() => [...objectsIn(pack, -1, all - 1)], TOO_MUCH);
 });
 
+test("it says so once, before it makes what takes all that came past a size", () => {
+  const names = (pack, large) => [...objectsIn(pack, -1, Infinity, large)].map((one) => one && Buffer.from(one[2]).toString().slice(0, 5));
+  const [small, zeros] = [Buffer.from("small"), Buffer.alloc(50_000, "0")];
+  assert.deepEqual(names(packed([[3, small], [3, zeros], [3, zeros]]), 20_000), ["small", null, "00000", "00000"]);
+  assert.deepEqual(names(packed([[3, small], [3, zeros]]), 60_000), ["small", "00000"]);
+  // Made as a change, and one that comes before what it is a change to.
+  const grows = change(small, 5, Buffer.alloc(100, "1"));
+  assert.deepEqual(names(packed([[3, small], [6, grows, 0]]), 1000), ["small", null, "small"]);
+  assert.deepEqual(names(packed([[7, grows, oidOf("blob", small)], [3, small]]), 1000), ["small", null, "small"]);
+});
+
 test("a pack that is cut off, or has one byte that isn't what was sent, gives nothing", () => {
   const [pack] = chain(5);
   const none = (bytes) => assert.throws(() => objectsIn(bytes, 1000).next(), /cut off or changed/);

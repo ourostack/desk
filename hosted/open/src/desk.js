@@ -1,6 +1,5 @@
 // One person's desk: their notes, ready to search, and their whole Git repository, in one Durable Object. Every save is a commit, and it
 // counts as saved once the desk's own repository has it too: in Cloudflare Artifacts, or on GitHub if they moved it there.
-import { Buffer } from "node:buffer";
 import { DurableObject } from "cloudflare:workers";
 import git from "isomorphic-git";
 import { count } from "./accounts.js";
@@ -42,10 +41,12 @@ const LIKED = 4000;
 const INBOX = "_inbox/";
 const TOLD = 5;
 const REPLY = 60_000;
-// Bytes. Claude can save less than half of this in one note, but on GitHub they can put a file of any size there. A row takes at most 2 MB, and one can hold a note and a change to it.
+// Characters. Claude can save less than half of this in one note, but on GitHub they can put a file of any size there. It is at most 3 MB, and a row takes 8 with the title and all (measured 2026-12-27).
 const LONGEST = 1_000_000;
 /** The version of a note longer than that, or of one that can't be read. It is listed with a line saying where to read it, and can only be forgotten here. */
 export const TOO_LONG = "too-long";
+// Bytes. A desk comes back to us from GitHub only when it is smaller, because at `FULL` it takes no more saves. One took 5 to 8 KB on a desk of 106 MB (measured 2026-12-27), so there is room for at least 1,200.
+const FITS = 40_000_000;
 const COPYING = 30 * RETRY;
 const DAY = 86_400_000;
 // Characters of notes that go in search in one go, or 10,000 notes when they are short, so that most desks are done in their first answer. After each `STEP` of them it waits until they are stored.
@@ -53,7 +54,7 @@ const PORTION = 40_000_000;
 const STEP = 2_000_000;
 // A desk held in part gathers old folder listings with every commit. This many more than it needs, about 2,000 commits, and it takes them afresh.
 const OLD = 20_000;
-// Cloudflare stops a desk that has used five minutes of processor time or all of its memory. When that has cut this many tries at taking a repository short, it is too big, and one try a day is enough. After `HALF` of them it is taken in part.
+// Cloudflare stops a desk that has used five minutes of processor time or all of its memory. When that has cut this many tries at taking a repository short, it is too big, and one try a day is enough. After `HALF` of them it is taken in part. Only a try with more in it than we hold counts, because a deploy stops small ones too.
 const STOPS = 5;
 const HALF = 2;
 /** What a desk whose repository can't be taken in fails with. */
@@ -106,6 +107,8 @@ export class Desk extends DurableObject {
     this.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')");
     // Notes the commit `indexed` has that search doesn't have yet, or only as they were.
     this.sql.exec("CREATE TABLE IF NOT EXISTS due (path TEXT PRIMARY KEY, oid TEXT NOT NULL)");
+    // What their repository said it doesn't have, since when, and when to ask for it again.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS refused (oid TEXT PRIMARY KEY, since INTEGER NOT NULL, next INTEGER NOT NULL)");
     // What each commit the repository didn't have did to a note, when this store took what is there, until it is made again on top.
     this.sql.exec("CREATE TABLE IF NOT EXISTS again (id INTEGER PRIMARY KEY, oid TEXT, path TEXT NOT NULL, was TEXT, content TEXT, change TEXT, name TEXT, at INTEGER, message TEXT)");
     // Every change until the repository has it, and small ones for a while after. `change` is null for a whole note, and `made` is its commit, or null when a newer one stayed instead.
@@ -229,6 +232,8 @@ export class Desk extends DurableObject {
     });
   }
 
+  // Whether it is too big to come back to us.
+  #outgrown = () => Boolean(this.#fact("part")) || this.sql.databaseSize >= FITS;
   #isIn = ({ id }) => JSON.parse(this.#fact("github"))?.id === id;
 
   async #fits({ id }, remote) {
@@ -241,11 +246,11 @@ export class Desk extends DurableObject {
   reachable() {
     return this.#next(async () => {
       await this.#ready();
-      return { reached: (await this.#look()) && (await this.#send()), part: Boolean(this.#fact("part")) };
+      return { reached: (await this.#look()) && (await this.#send()), part: Boolean(this.#fact("part")), outgrown: this.#outgrown() };
     });
   }
 
-  /** Keeps the desk in the repository `github` from now on, or with us again when that is null. All of it is there before anything changes. Answers `{ read }`, which is false when the old repository couldn't be read for what changed there, false when the new one has something else in it, or "part" when only part of this desk is here. */
+  /** Keeps the desk in the repository `github` from now on, or with us again when that is null. All of it is there before anything changes. Answers `{ read }`, which is false when the old repository couldn't be read for what changed there, or false when the new one has something else in it. With `stays` it is too big and nothing moved, and that says whether "part" or the "whole" of it is here. */
   move(github) {
     return this.#next(async () => {
       await this.#ready();
@@ -253,9 +258,14 @@ export class Desk extends DurableObject {
       const same = github && this.#isIn(github);
       // Anything only the old repository has comes too. Ours is erased afterwards, so it has to be read; theirs stays, so it may be out of reach.
       const read = same || (await this.#look());
-      // It can have grown since all of it was counted.
-      if (!github && read && this.#fact("github") && !this.#fact("part")) await this.#afresh();
-      if (!same && this.#fact("part")) return "part";
+      if (!same && this.#fact("part")) return { stays: "part", read };
+      // With us it would soon take no more saves. It can have grown since all of it was counted, so that is done again, and it is as big as it gets once every note is in search.
+      if (!github && this.#fact("github")) {
+        if (this.#outgrown()) return { stays: "whole", read };
+        if (read) await this.#afresh();
+        for (let left = Infinity; read && this.#filling("") < left; ) { left = this.#filling(""); await this.#fill(); }
+        if (this.#outgrown()) return { stays: this.#fact("part") ? "part" : "whole", read };
+      }
       if (!same) {
         if (!read && !this.#fact("github")) throw new Error("Our repository can't be read");
         // Whichever way this ends, the alarm reads where the desk is, and erases ours if it is on GitHub.
@@ -364,7 +374,7 @@ export class Desk extends DurableObject {
     // Who said it is Desk's to write: the one who made the note, whatever its text says and whoever changes it later.
     if (content && shared) content = marked(content, { by: (old ? marksOf(old.body).by : by) ?? "" });
     if (small && !shared && old.name === root + LIKES && content.length > Math.max(LIKED, old.body.length)) return { state: "wordy", note: this.#shown(root)(old), most: LIKED };
-    if (content && Buffer.byteLength(content) > LONGEST) return { state: "long" };
+    if (content?.length > LONGEST) return { state: "long" };
     if (content && !old) await this.#fill(await blobOf(content));
     // First, because whoever never got the answer to a save asks again with the version from before it.
     const same = content && (old ? old.body === content && old : this.sql.exec(`SELECT name, version FROM notes WHERE ${HERE} AND version = ?2 AND body = ?3`, root, await versionOf(content), content).toArray()[0]);
@@ -521,7 +531,7 @@ export class Desk extends DurableObject {
 
   // Puts what is due in search, or only the note at the path or with the content `one`. It does some of it now and the alarm goes on, so nobody waits for all of it and Cloudflare never stops it for taking too long.
   async #fill(one = null) {
-    const some = () => this.sql.exec("SELECT path, oid FROM due WHERE ?1 IS NULL OR ?1 IN (path, oid) ORDER BY path LIKE '%AGENTS.md' DESC LIMIT ?2", one, BATCH).toArray().map(({ path, oid }) => [path, oid]);
+    const some = () => this.sql.exec("SELECT path, oid FROM due WHERE ?1 IN (path, oid) OR (?1 IS NULL AND oid NOT IN (SELECT oid FROM refused WHERE next > ?3)) ORDER BY path LIKE '%AGENTS.md' DESC LIMIT ?2", one, BATCH, Date.now()).toArray().map(({ path, oid }) => [path, oid]);
     const part = this.#fact("part");
     let next = some();
     if (!next.length) return;
@@ -530,10 +540,12 @@ export class Desk extends DurableObject {
       // A desk held in part asks GitHub for these, so it takes one lot.
       let step = STEP;
       for (let room = part ? 0 : PORTION; next.length; next = room > 0 ? some() : []) for await (const [path, oid, body] of this.#bodies(next, true)) {
-        const [title, long] = body === null ? [nameOf(path), true] : [titleOf(body), Buffer.byteLength(body) > LONGEST];
+        if (body === null && this.#maybe(oid)) continue;
+        const [title, long] = body === null ? [nameOf(path), true] : [titleOf(body), body.length > LONGEST];
         this.ctx.storage.transactionSync(() => {
           this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here, or damaged. All that there is of it is in the desk's repository${this.#fact("github") ? "" : ", and in a copy downloaded from the account page"}.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
           this.sql.exec("DELETE FROM due WHERE path = ?", path);
+          this.sql.exec("DELETE FROM refused WHERE oid NOT IN (SELECT oid FROM due)");
         });
         const size = (body?.length ?? 0) + 4000;
         room -= size;
@@ -543,7 +555,9 @@ export class Desk extends DurableObject {
         if (this.#hurry()) room = 0;
         if (room <= 0 && !part) break;
       }
-      if (this.#due()) await this.ctx.storage.setAlarm(Date.now());
+      if (one && some().length) throw new Error("The repository says it doesn't have that note");
+      const { next: soon } = this.sql.exec("SELECT min(coalesce(next, 0)) AS next FROM due LEFT JOIN refused USING (oid)").one();
+      if (soon !== null) await this.ctx.storage.setAlarm(Math.min(Math.max(soon, Date.now()), Date.now() + 10 * RETRY));
     } catch (error) {
       // Search still works without them, and the alarm asks again.
       console.error(error);
@@ -551,10 +565,18 @@ export class Desk extends DurableObject {
     }
   }
 
-  // Each of `files`, `[path, oid]`, with what is in it. `some` is for search: what is damaged here comes from the repository again, what is damaged there too is null, and of one that is too long only the beginning comes.
+  // Whether the repository may still have what it just said it doesn't: a copy of it that is behind says so too. It is asked again after a minute, and then each time after as long as it has been. After a day it is so.
+  #maybe(oid) {
+    const now = Date.now();
+    const { since = now } = this.sql.exec("SELECT since FROM refused WHERE oid = ?", oid).toArray()[0] ?? {};
+    this.sql.exec("INSERT OR REPLACE INTO refused VALUES (?, ?, ?)", oid, since, now + Math.max(RETRY, now - since));
+    return now - since < DAY;
+  }
+
+  // Each of `files`, `[path, oid]`, with what is in it. `some` is for search: what is damaged here comes from the repository again, what isn't there is null, and of one that is too long only the beginning comes.
   async *#bodies(files, some = false) {
     const [paths, part] = [Map.groupBy(files, ([, oid]) => oid), this.#fact("part")];
-    for await (const [oid, body] of this.repo.read(paths.keys(), (part || some) && (() => this.#remote()), some ? { most: LONGEST + 4, keeps: !part } : {})) {
+    for await (const [oid, body] of this.repo.read(paths.keys(), (part || some) && (() => this.#remote()), some ? { most: 3 * LONGEST + 4, keeps: !part } : {})) {
       if (body === null && !some) throw new Error("A note is damaged");
       for (const [path] of paths.get(oid)) yield [path, oid, body];
     }
@@ -567,23 +589,24 @@ export class Desk extends DurableObject {
   }
   // As after a try that failed, so that all of it comes.
   async #afresh() {
-    this.#fact("taking", "0");
+    this.#fact("taking", this.#fact("taking") ?? "0");
     await this.#rejoin();
   }
 
   // Takes everything from the repository, then puts what is in `again` on top, which `gather` fills. Until all of it is here nothing changes, so a download that fails costs nothing.
   async #restore(from = null, gather = null) {
-    // How many tries in a row were stopped, or null when the last one ended well. One that didn't can have left what is no longer there, so the next one takes everything and clears it away.
+    // How many big tries in a row were stopped, or null when the last one ended well. One that didn't can have left what is no longer there, so the next one takes everything and clears it away.
     const taking = this.#fact("taking");
     const stops = Number(taking);
     if (taking !== null) from = null;
     if (stops >= STOPS && Date.now() - this.#fact("tried") < DAY) throw new Error(TOO_BIG);
     const remote = await this.#remote();
-    this.#fact("taking", String(stops + 1));
+    this.#fact("taking", String(stops));
+    const big = async () => { this.#fact("taking", String(stops + 1)); await this.ctx.storage.sync(); };
     this.#fact("tried", String(Date.now()));
     // Once held in part, it stays so. Nobody can stop halfway in our own store, which is full long before that.
     const github = this.#fact("github");
-    const got = this.repo.restore({ ...remote, part: remote.part || this.#fact("part") || (github && stops >= HALF), most: github ? UNPACKED : Infinity }, from).then(async (all) => {
+    const got = this.repo.restore({ ...remote, part: remote.part || this.#fact("part") || (github && stops >= HALF), most: github ? UNPACKED : Infinity, big }, from).then(async (all) => {
       if (!all.head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
       await this.repo.init();
       await gather?.();
@@ -591,7 +614,7 @@ export class Desk extends DurableObject {
     });
     const { head, take, whole, part } = await got.catch((error) => {
       // It failed without being stopped, so it says nothing about how big it is.
-      this.#fact("taking", "0");
+      this.#fact("taking", String(Math.min(stops, STOPS - 1)));
       throw error;
     });
     // With only its newest commit here, the repository itself says which of ours it has.

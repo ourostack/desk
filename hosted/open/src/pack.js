@@ -8,6 +8,7 @@ export const EACH = 900;
 const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 export const sha1 = (...parts) => parts.reduce((hash, part) => hash.update(part), createHash("sha1")).digest("hex");
 export const TOO_MUCH = new Error("That is too much to hold whole");
+const LARGE = new Error("The next one makes it large");
 const damaged = (why, cause) => new Error(`The repository sent something that Desk can't read: ${why}`, { cause });
 
 // What `changes` makes of `old`: pieces of `old`, and new bytes.
@@ -34,8 +35,8 @@ function changed(old, changes, fits) {
   return now;
 }
 
-/** Every object in `pack`, as `[oid, type, object, packed]`, and `packed` is it compressed when it came that way by itself. Many are sent as changes to another one. Those others stay in memory up to `most` bytes, and are made again when they are needed after that. TOO_MUCH is thrown before anything is made that takes what came to more than `limit` bytes. */
-export function* objectsIn(pack, most, limit = Infinity) {
+/** Every object in `pack`, as `[oid, type, object, packed]`, and `packed` is it compressed when it came that way by itself. Many are sent as changes to another one. Those others stay in memory up to `most` bytes, and are made again when they are needed after that. TOO_MUCH is thrown before anything is made that takes what came to more than `limit` bytes. Before the first that takes it and the room for keeping it past `large`, null comes. */
+export function* objectsIn(pack, most, limit = Infinity, large = Infinity) {
   const end = pack.byteLength - 20;
   const head = new DataView(pack.buffer, pack.byteOffset, pack.byteLength);
   if (end < 12 || sha1(pack.subarray(0, end)) !== hex(pack.subarray(end))) throw damaged("it was cut off or changed on the way");
@@ -47,7 +48,11 @@ export function* objectsIn(pack, most, limit = Infinity) {
   let out = 0;
   let asked;
   // One that is only made again, because another is a change to it, was counted already.
-  const fits = (start, size) => { if (start === asked && out + size > limit) throw TOO_MUCH; };
+  const fits = (start, size) => {
+    if (start !== asked) return;
+    if (out + size > limit) throw TOO_MUCH;
+    if (out + size + starts.size * EACH > large) throw LARGE;
+  };
   const keep = (start, one) => {
     const size = one.object.byteLength + EACH;
     if (size > most) return;
@@ -85,7 +90,7 @@ export function* objectsIn(pack, most, limit = Infinity) {
     }
     throw damaged("an object of another size than it says");
   };
-  // The object at `start` and where the `next` one is, or null when what it is a change to hasn't come yet.
+  // The object at `start` and where the `next` one is, or only that when what it is a change to hasn't come yet.
   const build = (start) => {
     const changes = [];
     let at = asked = start;
@@ -96,7 +101,7 @@ export function* objectsIn(pack, most, limit = Infinity) {
         one = { type, ...inflated(where) };
         break;
       }
-      if (on === undefined) return null;
+      if (on === undefined) return { next: inflated(entry(start)).next };
       changes.push([at, where]);
       at = on;
     }
@@ -108,6 +113,16 @@ export function* objectsIn(pack, most, limit = Infinity) {
     }
     return one;
   };
+  const made = function* (start) {
+    try {
+      return build(start);
+    } catch (error) {
+      if (error !== LARGE) throw error;
+    }
+    large = Infinity;
+    yield null;
+    return build(start);
+  };
   const whole = (start, { type, object, packed }) => {
     const oid = sha1(`${type} ${object.byteLength}\0`, object);
     named.set(oid, start);
@@ -118,10 +133,10 @@ export function* objectsIn(pack, most, limit = Infinity) {
   let at = 12;
   for (let left = head.getUint32(8); left; left -= 1) {
     const start = at;
-    let one = build(start);
-    at = (one ?? inflated(entry(start))).next;
+    let one = yield* made(start);
+    at = one.next;
     starts.add(start);
-    const all = one && whole(start, one);
+    const all = one.object && whole(start, one);
     // Whoever takes it is the only one who has it then.
     one = null;
     if (all) yield all;
@@ -131,8 +146,8 @@ export function* objectsIn(pack, most, limit = Infinity) {
   while (waiting.length) {
     const still = [];
     for (const start of waiting) {
-      const one = build(start);
-      if (one) yield whole(start, one);
+      const one = yield* made(start);
+      if (one.object) yield whole(start, one);
       else still.push(start);
     }
     if (still.length === waiting.length) throw damaged("a change to something that it doesn't have");

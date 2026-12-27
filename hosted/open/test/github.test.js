@@ -154,6 +154,42 @@ test("when GitHub can't be reached notes are still found and wait here, and the 
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").length, 3, "GitHub keeps what it had");
 });
 
+test("a desk too big to be with us stays on GitHub, and a smaller one can come back and go there again", { timeout: 200_000 }, async (t) => {
+  const { desk, web, page, repository } = await moved("sam/outgrown");
+  const grow = (name, millions) => edit(t, repository, (copy) => { mkdirSync(join(copy, name)); for (let n = 0; n < millions; n += 2) writeFileSync(join(copy, name, `${n}.bin`), randomBytes(2_000_000)); add(`${name}.md`, `# ${name}\n`)(copy); });
+  const saves = async (title) => { const { text } = await desk.save({ title, text: "Aardwolf." }); assert.match(text, /^Saved\./, title); };
+  grow("photos", 28);
+  assert.match((await web.press(page, "Keep it with us again")).html, /We keep your desk again/);
+  await saves("With us");
+  await service.stop();
+  service.damage("Aardwolf", (db) => { for (let n = 0; n < 20; n += 1) db.prepare("INSERT INTO files VALUES ('/full', ?, '', ?)").run(n, randomBytes(1_900_000)); });
+  await service.start();
+  const full = await desk.save({ title: "One more", text: "Aardwolf." });
+  assert.ok(full.isError && full.text.startsWith("Nothing was saved, because their desk is full.") && full.text.includes(`an empty repository of their own on GitHub. They do that themselves: ${service.url}/account`), full.text);
+  const there = await web.press(await choose(web, "sam/outgrown"), "Move it");
+  assert.match(there.html, /Your desk is on GitHub now/);
+  await saves("There again");
+
+  grow("films", 14);
+  const stays = await web.press(there, "Keep it with us again");
+  assert.match(stays.html, /Nothing moved[\s\S]*too big for us to hold all of it[\s\S]*Everything is safe in the repository it's in/);
+  await saves("Still there");
+  const { html: account } = await web.visit(`${service.url}/account`);
+  assert.match(account, /grown too big to be kept with us alone/);
+  assert.doesNotMatch(account, /Keep it with us again/);
+  assert.match(git(repository.at, "log", "-1", "--format=%s", "main"), /still-there/);
+  assert.match((await web.visit(`${service.url}/account`)).html, /On your GitHub/);
+
+  // Out of reach, it can't be said to be safe there.
+  repository.installation = 0;
+  await service.stop();
+  await service.start();
+  const away = await web.press(there, "Keep it with us again");
+  assert.match(away.html, /Nothing moved[\s\S]*can't reach its repository right now[\s\S]*new ones wait here[\s\S]*a new, empty one[\s\S]*Choose it on GitHub/);
+  assert.doesNotMatch(away.html, /Everything is safe/);
+  assert.match((await desk.search({ words: "aardwolf" })).text, /Still there/);
+});
+
 test("a lost desk comes back from GitHub, and changes there turn up within a minute", { timeout: 200_000 }, async (t) => {
   const { desk, repository } = await moved("sam/lost", [{ title: "Spare key", text: "Under the blue pot." }]);
   await service.stop();
@@ -645,16 +681,16 @@ test("a desk held whole that grows past what can be stays whole until it is load
   assert.equal(factsOf("narwhal").part ?? null, null, "it is still held whole");
   lose(repository, "narwhal", "track-7/task-7");
   github.state.down = false;
-  // Stopped once while all of it comes, and once more after it was found to be too much.
+  // Stopped once before any of it came, which doesn't count, and twice after it was found to be too much.
   let begun;
   let stops = 0;
   github.answer = (request, url, body, json, response) => {
     const asked = url.pathname.startsWith("/github/sam/grown.git/") && url.pathname.endsWith("/git-upload-pack") && body.includes("command=fetch");
-    if (!asked || stops === 2 || body.includes("filter blob:none") !== (stops === 1)) return answer(request, url, body, json, response);
+    if (!asked || stops === 3 || body.includes("filter blob:none") !== stops > 0) return answer(request, url, body, json, response);
     stops += 1;
     begun();
   };
-  for (let n = 0; n < 2; n += 1) {
+  for (let n = 0; n < 3; n += 1) {
     const stopped = new Promise((done) => (begun = done));
     await service.start();
     const lost = desk.save({ note: "track-7/task-7/task.md", add: "- a lynx" }).then(({ text }) => assert.fail(`it answered without asking for all of it: ${text}`), () => {});
@@ -674,12 +710,19 @@ test("a desk held whole that grows past what can be stays whole until it is load
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Waiting/i.test(one)).length, 1);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
   // A page they opened before that still offers it, and another repository can't have it either when they let Desk into that one instead.
-  assert.match((await web.press(page, "Keep it with us again")).html, /Nothing moved[\s\S]*too big for us to hold all of it[\s\S]*Everything is safe in the repository it's in/);
+  assert.match((await web.press(page, "Keep it with us again")).html, /Nothing moved[\s\S]*too big for us to hold all of it, so we can't move it back to us[\s\S]*Everything is safe in the repository it's in/);
+  assert.doesNotMatch((await web.visit(`${service.url}/account`)).html, /Keep it with us again/);
   service.github.make("sam/other");
   const { html: both } = await web.visit(`${service.url}/github`);
   assert.ok(both.includes("Use sam/grown") && !both.includes("Use sam/other"), "of both, only the one it is in can have it");
   repository.installation = 0;
-  assert.match((await web.visit(`${service.url}/github`)).html, /Nothing moved\. Your desk is too big for us to hold all of it/);
+  // Out of reach, it can't be said to be safe there, and with part of it here no other can take it.
+  await service.stop();
+  await service.start();
+  for (const { html } of [await web.visit(`${service.url}/github`), await web.press(page, "Keep it with us again")]) {
+    assert.match(html, /Nothing moved[\s\S]*too big for us to hold all of it[\s\S]*can't reach its repository right now/);
+    assert.doesNotMatch(html, /Everything is safe|a new, empty one/);
+  }
   repository.installation = 7;
   assert.match((await desk.save({ title: "Stayed", text: "An ibis." })).text, /^Saved\./);
   assert.match(git(repository.at, "log", "-1", "--format=%s", "main"), /stayed/i);
@@ -887,10 +930,14 @@ for (const lost of [false, true]) test(`too much came since for a desk held in p
 
 test("a repository too big ever to load is given up with a clear answer, and tried again a day later", { timeout: 200_000 }, async (t) => {
   const { desk } = await big(t, "sam/endless", 20);
-  const { asked, answer } = await cutOff(desk, "sam/endless", 5);
+  const { asked, answer } = await cutOff(desk, "sam/endless", 1);
+  await service.stop();
+  // As if five were stopped with more in them than we hold.
+  service.stores((db) => db.prepare("UPDATE facts SET value = '5' WHERE name = 'taking'").run().changes);
+  await service.start();
   assert.match((await desk.search({ words: "everywhere" })).text, /too big[\s\S]*safe on GitHub[\s\S]*earlier versions[\s\S]*once a day/);
   assert.match((await desk.save({ title: "Hat", text: "Blue." })).text, /^Nothing was saved, because Desk can't open their repository on GitHub/);
-  assert.equal(asked(), 5, "it isn't asked for again");
+  assert.equal(asked(), 1, "it isn't asked for again");
 
   service.github.answer = answer;
   await service.stop();
@@ -900,11 +947,18 @@ test("a repository too big ever to load is given up with a clear answer, and tri
   assert.match((await desk.search({ words: "everywhere" })).text, /everywhere/);
 });
 
-test("a desk that was stopped twice while it was taken whole is taken in part", { timeout: 200_000 }, async (t) => {
-  const { desk } = await big(t, "sam/twice", 20, { size: 1000, files: 1 });
-  service.github.answer = (await cutOff(desk, "sam/twice", 2)).answer;
+test("a small desk that is stopped while it is taken in stays whole, and one stopped twice for its size is taken in part", { timeout: 200_000 }, async (t) => {
+  const { desk, repository } = await big(t, "sam/twice", 20, { size: 1000, files: 1 });
+  service.github.answer = (await cutOff(desk, "sam/twice", 6)).answer;
   assert.match((await desk.save({ title: "First", text: "A potoroo." })).text, /^Saved\./);
   await finds(desk, "word7", "potoroo");
+  await service.stop();
+  assert.equal(factsOf("potoroo").part ?? null, null);
+  service.damage("potoroo", (db) => db.prepare("INSERT OR REPLACE INTO facts VALUES ('taking', '2')").run());
+  lose(repository, "potoroo", "track-7/task-7");
+  await service.start();
+  assert.match((await desk.save({ note: "track-7/task-7/task.md", add: "- a lynx" })).text, /^Saved\./);
+  await finds(desk, "word7", "potoroo", "lynx");
   await service.stop();
   assert.ok(Number(factsOf("potoroo").part) > 0);
   await service.start();
@@ -982,10 +1036,13 @@ test("notes that can't be read or are too long hold up no others, and no save th
   const { desk, repository } = await big(t, "sam/unreadable", 20, { size: 1000, files: 1 });
   const { state } = service.github;
   assert.match((await desk.save({ title: "First", text: "A tenrec." })).text, /^Saved\./);
-  // 2.4 MB, and only 800,000 characters.
-  edit(t, repository, add("nihon.md", `# Nihon\n\n${"長い話です".repeat(160_000)}\n`));
+  // As many characters as a note can have here is up to 3 MB, and one more is too many.
+  edit(t, repository, add("nihon.md", `# Nihon\n\n${"長い話です".repeat(190_000)}`));
+  edit(t, repository, add("longer.md", `# Longer\n\n${"長い話です".repeat(200_000)}`));
   assert.match((await desk.save({ title: "Second", text: "A numbat." })).text, /^Saved\./);
-  assert.match((await desk.search({ note: "nihon.md" })).text, /# Nihon\n\nThis note is too long to read or change here/);
+  assert.match((await desk.search({ note: "longer.md" })).text, /# Longer\n\nThis note is too long to read or change here/);
+  assert.match((await desk.save({ note: "nihon.md", add: "- a serval" })).text, /^Saved\./);
+  assert.match(git(repository.at, "show", "main:nihon.md"), /長い話です[\s\S]*serval$/);
   state.down = true;
   assert.match((await desk.save({ title: "Waiting", text: "A tapir." })).text, /isn't safely saved yet/);
   await service.stop();
@@ -998,13 +1055,42 @@ test("notes that can't be read or are too long hold up no others, and no save th
   });
   state.down = false;
   await service.start();
-  // The alarm comes within a minute of the save, and nobody saves until then.
+  // The alarm comes within a minute of the save, and nobody saves until then. What GitHub says it doesn't have isn't given up at once.
   const landed = () => git(repository.at, "ls-tree", "-r", "--name-only", "main").includes("/waiting.md");
-  for (const until = Date.now() + 100_000; Date.now() < until && (!landed() || /still reading/.test((await desk.search({ words: "everywhere" })).text)); ) await new Promise((next) => setTimeout(next, 1000));
+  const still = async () => /still reading 1 of/.test((await desk.search({ words: "everywhere" })).text);
+  for (const until = Date.now() + 100_000; Date.now() < until && !(landed() && (await still())); ) await new Promise((next) => setTimeout(next, 1000));
   assert.ok(landed(), "the save that waited is there");
-  assert.ok(!/still reading/.test((await desk.search({ words: "everywhere" })).text));
+  assert.match((await desk.search({ note: "nowhere.md" })).text, /hasn't read it yet/);
+  await service.stop();
+  // As if it had said so for a day.
+  service.damage("tenrec", (db) => assert.equal(db.prepare("UPDATE refused SET since = since - 86400000, next = 0").run().changes, 1));
+  await service.start();
+  await desk.search({ words: "everywhere" });
   assert.match((await desk.search({ note: "nowhere.md" })).text, /or damaged/);
   for (const n of [7, 8]) assert.equal((await desk.search({ note: `track-${n}/task-${n}/task.md` })).version, git(repository.at, "rev-parse", `main:track-${n}/task-${n}/task.md`).slice(0, 12));
   assert.match((await desk.save({ title: "Third", text: "A quoll." })).text, /^Saved\./);
   assert.equal(git(repository.at, "grep", "-l", "tapir", "main", "--", "*.md").split("\n").length, 1);
+});
+
+test("a note that GitHub says once that it doesn't have is found when it is asked again", { timeout: 200_000 }, async (t) => {
+  const { desk, repository } = await big(t, "sam/behind", 5);
+  const { github } = service;
+  const { answer } = github;
+  t.after(() => Object.assign(github, { answer }));
+  assert.match((await desk.save({ title: "First", text: "A pademelon." })).text, /^Saved\./);
+  edit(t, repository, add("late.md", "# Late\n\nA dunnart.\n"));
+  const oid = git(repository.at, "rev-parse", "main:late.md");
+  let refused = 0;
+  github.answer = (request, url, body, json, response) => {
+    if (refused || !body.includes(`want ${oid}`)) return answer(request, url, body, json, response);
+    refused += 1;
+    const line = `ERR upload-pack: not our ref ${oid}`;
+    response.writeHead(200, { "content-type": "application/x-git-upload-pack-result" }).end(`${(line.length + 4).toString(16).padStart(4, "0")}${line}`);
+  };
+  assert.match((await desk.save({ title: "Second", text: "A quoll." })).text, /^Saved\./);
+  assert.equal(refused, 1);
+  assert.match((await desk.search({ words: "dunnart" })).text, /still reading/);
+  assert.match((await desk.save({ note: "late.md", add: "- a serval" })).text, /^Saved\./);
+  await finds(desk, "dunnart", "serval", "quoll");
+  assert.match(git(repository.at, "show", "main:late.md"), /dunnart[\s\S]*serval/);
 });
