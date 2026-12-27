@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -194,6 +194,7 @@ async function syncCheckout(options) {
   // marker and logsChecked alone and a later ordinary (non-deferred) session start commits the waiting log.
   if (!publicationDeferred(options.env) && (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env }))) {
     logsChecked.add(options.root)
+    adoptMarkedEntries({ root: options.root, env: options.env })
     if (["committed", "empty"].includes(commitWaitingLogs(options.root))) clearLogsPending({ root: options.root, env: options.env })
   }
   const result = await runSync(options)

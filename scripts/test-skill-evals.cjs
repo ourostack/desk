@@ -2378,9 +2378,7 @@ if (!judging) {
         fs.writeFileSync(path.join(root, "plugins", "alpha", "plugin.json"), "{}");
         fs.writeFileSync(path.join(root, "plugins", "broken", "plugin.json"), "not json");
         fs.writeFileSync(path.join(root, "plugins", "default", "plugin.json"), JSON.stringify({ activation: { copilot: { targets: { "default:helper": { default: false }, "default:main": { default: true } } } } }));
-        for (const name of ["broken", "default"]) fs.writeFileSync(path.join(root, "plugins", name, "SKILL.md"), `${name}\n`);
-        fs.writeFileSync(path.join(root, "plugins", "alpha", "SKILL.md"), "alpha\n");
-        fs.writeFileSync(path.join(root, "plugins", "beta", "SKILL.md"), "beta\n");
+        for (const name of ["alpha", "beta", "broken", "default"]) fs.writeFileSync(path.join(root, "plugins", name, "SKILL.md"), `---\nname: ${name}\ndescription: Use for the ${name} fixture.\n---\n${name}\n`);
         suite.sources = ["plugins/beta/SKILL.md", "plugins/alpha/SKILL.md", "plugins/broken/SKILL.md", "plugins/default/SKILL.md", "source.txt"];
         suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
       });
@@ -2391,6 +2389,21 @@ if (!judging) {
       assert.deepEqual(written().run.harness.pluginDirs, ["plugins/alpha", "plugins/broken", "plugins/default"]);
       assert.equal(args[args.indexOf("--agent") + 1], "default:main", "the subject runs as the plugin's default agent");
       assert.equal(written().run.harness.agent, "default:main");
+    }
+
+    {
+      // A skill under test whose SKILL.md carries no description stops the run before a model starts, naming the skill, so a
+      // round is never spent on one the subject could not have loaded.
+      const { run } = runFixture((suite, root) => {
+        fs.mkdirSync(path.join(root, "plugins", "nodesc"), { recursive: true });
+        fs.writeFileSync(path.join(root, "plugins", "nodesc", "SKILL.md"), "---\nname: nodesc\n---\n\n# A skill with no description\n");
+        suite.sources = ["plugins/nodesc/SKILL.md", "source.txt"];
+        suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
+      });
+      const result = run(["fixture", ...fake, "--concurrency", "1"]);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /a skill under test has no usable description/u);
+      assert.match(result.stderr, /fixture: plugins\/nodesc\/SKILL\.md has an empty or missing/u);
     }
 
     {

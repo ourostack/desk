@@ -43,6 +43,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "resume|compact|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v node >/dev/null 2>&1; then node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-skill-current.cjs\"; else desk_host=claude; . \"${CLAUDE_PLUGIN_ROOT}/hooks/node-missing.sh\"; fi",
+            "timeout": 3
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -68,6 +78,16 @@
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "^Skill$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-skill-current.cjs\"",
+            "timeout": 3
+          }
+        ]
+      },
       {
         "matcher": "^mcp__(plugin_desk_)?desk__task_(focus|create)$",
         "hooks": [

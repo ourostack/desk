@@ -13,6 +13,7 @@ import { isGitRepository, commitFileContent, cleanGitStdout } from "../util/git-
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
+import { holdsOtherText, logHeader, recordLogEntry } from "../runtime/log-entries.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -81,6 +82,8 @@ export function logIgnored(root, rel, spawnGit) {
 
 const LOG_FILE = "log.md"
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
+const OTHER_TEXT = "Save this log with desk_save `paths` if its other changes are yours: it also holds uncommitted text Desk did not write. Desk commits only its own entries and leaves that text in the file."
+const NOT_RECORDED = "Save this log with desk_save `paths`: the entry is in the file, but Desk could not write to the checkout's Git folder, so nothing will commit it by itself."
 // What this process last wrote to each log: a log holding exactly those bytes is Desk's own entry waiting for its commit, not a held draft.
 const written = new Map()
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
@@ -112,7 +115,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
   const entry = `\n## ${stamp(now)}\n\n${owner}${text.trim()}\n`
   const exists = existsSync(file)
-  const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
+  const header = logHeader(track, slug)
   // What Desk means the log to hold after this entry (the file as it is now plus the entry, or the header plus the entry for a new log). Keep
   // two forms: `intended` (a string) is what capture compares against a later utf8 read of the file; `intendedBytes` (raw) is what the proof
   // hashes, so a log with invalid UTF-8 (`93 41 94`) is described by its real bytes, not U+FFFD replacements (#3460). The two agree for valid UTF-8.
@@ -123,6 +126,9 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   return () => {
     const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit) && !logIgnored(deskRoot, rel, spawnGit)
+    const otherText = onGit && exists && holdsOtherText(deskRoot, rel, spawnGit)
+    // Recorded first: the push worker commits only text it can tell is Desk's (`runtime/log-entries.js`).
+    const recorded = onGit && recordLogEntry(deskRoot, rel, exists ? [entry] : [header, entry])
     // Read HEAD once and read the prior log from that same commit, before the append, so the local commit is HEAD's own bytes
     // plus this entry (never the live file) and is parented on exactly that commit. A Git read that could not say (head null,
     // or prior.error) leaves the entry to the batched queue rather than risk dropping earlier entries or undoing a later commit.
@@ -142,7 +148,8 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // A linked worktree publishes the log synchronously; carry the proof of what Desk meant it to hold so recovery can confirm it reached
     // HEAD from HEAD's own blob, never from disk, which a clean filter dropping the entry plus a stale resave could forge (#3460 R6.1).
     const worktreeProof = worktreePublication() ? logHeadProof(intendedBytes) : {}
-    const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel, ...worktreeProof }
+    const heldText = otherText ? OTHER_TEXT : onGit && !recorded ? NOT_RECORDED : undefined
+    const base = { ...(heldText === undefined ? {} : { uncommitted_text: heldText }), ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel, ...worktreeProof }
     // Deferred publication runs no push worker, so commit this one log now or a same-session task_archive would refuse it.
     // Commit HEAD's log plus this entry (or the header plus entry for a new log), never the working-tree bytes: another
     // writer's edit to log.md around this commit then stays on disk, out of the commit, and archive refuses it. `commit:
