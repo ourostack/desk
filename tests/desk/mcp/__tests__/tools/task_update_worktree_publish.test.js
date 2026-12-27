@@ -4,7 +4,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs } from "node:fs"
+import { promises as fs, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { TOOL_IMPLS } from "../../../../../plugins/desk/mcp/src/server.js"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -27,20 +27,21 @@ function git(cwd, args) {
   return result.stdout.trim()
 }
 
-async function fixture({ policy = true, track = false } = {}) {
+async function fixture({ policy = true, track = false, prefix = "" } = {}) {
   const root = await mkTempDeskRoot()
   const origin = `${root}-origin.git`
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin], { encoding: "utf8" })
   git(root, ["init", "-q", "-b", "main"])
   git(root, ["config", "user.email", "test@example.com"])
   git(root, ["config", "user.name", "Test"])
-  await fs.mkdir(path.join(root, "track/existing"), { recursive: true })
+  const desk = path.join(root, prefix)
+  await fs.mkdir(path.join(desk, "track/existing"), { recursive: true })
   await fs.mkdir(path.join(root, ".desk"))
-  await fs.writeFile(path.join(root, "track/existing/task.md"), CARD)
+  await fs.writeFile(path.join(desk, "track/existing/task.md"), CARD)
   if (track) {
-    await fs.writeFile(path.join(root, "track/track.md"), "---\ntitle: Track\n---\n\n# Track\n")
-    await fs.mkdir(path.join(root, "track/keeper"))
-    await fs.writeFile(path.join(root, "track/keeper/task.md"), CARD.replaceAll("Existing work", "Keep this"))
+    await fs.writeFile(path.join(desk, "track/track.md"), "---\ntitle: Track\n---\n\n# Track\n")
+    await fs.mkdir(path.join(desk, "track/keeper"))
+    await fs.writeFile(path.join(desk, "track/keeper/task.md"), CARD.replaceAll("Existing work", "Keep this"))
   }
   if (policy) await fs.writeFile(path.join(root, ".desk/content-home.json"), JSON.stringify(POLICY))
   git(root, ["add", "."])
@@ -156,16 +157,16 @@ test("an occupied merge destination cannot publish just the accompanying update,
   assert.notEqual(result.update?.desk_pushed, true)
 })
 
-test("a merge publishes its accompanying edit with the move in a single push", async () => {
-  const { origin, worktree } = await fixture({ policy: false, track: true })
+test("a merge publishes its accompanying edit in a member desk in a single push", async () => {
+  const { origin, worktree } = await fixture({ policy: false, track: true, prefix: "desks/tester" })
   let pushes = 0
   const spawnGit = (command, args, options) => {
     if (args.includes("push")) pushes++
     return spawnSync(command, args, options)
   }
-  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input: { ...mergeInput, note: "Same trip." }, spawnGit, schedulePush() {} })
+  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, person: "tester", input: { ...mergeInput, note: "Same trip." }, spawnGit, schedulePush() {} })
   assert.equal(result.desk_push, "published", JSON.stringify(result))
-  assert.match(git(origin, ["show", `main:${history}`]), /Same trip\./u)
+  assert.match(git(origin, ["show", `main:desks/tester/${history}`]), /Same trip\./u)
   assert.equal(pushes, 1)
   assert.equal(git(worktree, ["status", "--porcelain"]), "")
 })
@@ -184,10 +185,11 @@ test("a merge keeps the source edit local when main has a newer source", async (
   assert.match(git(worktree, ["show", `:${history}`]), /Our note/u)
 })
 
-for (const changed of [false, true]) test(`a merge-only retry after git mv failed keeps the note once (main changed: ${changed})`, async () => {
+for (const [failAt, changed] of [[1, false], [1, true], [2, false]]) test(`a merge-only retry after git mv ${failAt} failed keeps the note once (main changed: ${changed})`, async () => {
   const { origin, root, worktree } = await fixture({ policy: false, track: true })
   const initial = git(worktree, ["rev-parse", "HEAD"])
-  const spawnGit = (command, args, options) => args[2] === "mv"
+  let moves = 0
+  const spawnGit = (command, args, options) => args[2] === "mv" && ++moves === failAt
     ? { status: 1, stderr: "busy" } : spawnSync(command, args, options)
   const merge = (extra = {}) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, schedulePush() {}, ...extra })
   await assert.rejects(merge({ spawnGit, input: { ...mergeInput, note: "Once only." } }), /Send only the merge again/u)
@@ -207,6 +209,43 @@ for (const changed of [false, true]) test(`a merge-only retry after git mv faile
     assert.equal(result.desk_push, "published", JSON.stringify(result))
     assert.equal(git(origin, ["show", `main:${history}`]).match(/Once only\./gu)?.length, 1)
   }
+})
+
+test("a lost reply to the second git mv names the moved card instead of advising an impossible retry", async () => {
+  const { origin, worktree } = await fixture({ policy: false, track: true })
+  let moves = 0
+  const spawnGit = (command, args, options) => {
+    const result = spawnSync(command, args, options)
+    return args[2] === "mv" && ++moves === 2 ? { status: null, stderr: "timeout" } : result
+  }
+  await assert.rejects(TOOL_IMPLS.task_update({ deskRoot: worktree, input: { ...mergeInput, note: "Once only." }, spawnGit, schedulePush() {} }), error => {
+    assert.doesNotMatch(error.message, /Send only the merge again/u)
+    assert.ok(error.message.includes(history), error.message)
+    assert.match(error.message, /Do not resend/u)
+    return true
+  })
+  assert.match(git(worktree, ["show", `:${history}`]), /Once only/u)
+  assert.equal(remoteCard(origin), CARD)
+})
+
+test("a replacement during Git staging cannot displace the merge-only retry's saved note", async () => {
+  const { origin, worktree } = await fixture({ policy: false, track: true })
+  const merge = (spawnGit, extra = {}) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: { ...mergeInput, ...extra }, spawnGit, schedulePush() {} })
+  await assert.rejects(merge((command, args, options) => args[2] === "mv"
+    ? { status: 1, stderr: "busy" } : spawnSync(command, args, options), { note: "Preserve me." }), /Send only the merge again/u)
+  const file = path.join(worktree, history)
+  let raced = false
+  await assert.rejects(merge((command, args, options) => {
+    if (!raced && ["add", "update-index"].includes(args[2]) && args.includes(history)) {
+      raced = true
+      writeFileSync(file, "New working copy.\n")
+    }
+    return spawnSync(command, args, options)
+  }), /Do not resend/u)
+  assert.ok(raced)
+  assert.equal(remoteCard(origin), CARD)
+  assert.match(git(worktree, ["show", `:${history}`]), /Preserve me/u)
+  assert.equal(await fs.readFile(file, "utf8"), "New working copy.\n")
 })
 
 test("a staged deletion does not release a task name still occupied on main", async () => {

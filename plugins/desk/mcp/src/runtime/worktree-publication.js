@@ -234,9 +234,10 @@ function prepare(root, binding, env) {
   }
   // A merge moves the edited card and log and can rewrite the track row. Check the original capture
   // before advancing it to the exact bytes the move intends to publish.
-  function moveCapture(file, target, revise = text => text) {
-    if (!expected.has(file)) return
-    const before = expected.get(file)
+  function moveCapture(file, target, revise = text => text, original) {
+    // A merge-only retry has no update in this call. Follow the source it read instead.
+    const before = expected.get(file) ?? original
+    if (before === undefined) return
     requireSafe(readFileSync(target, "utf8") === before, changed)
     const after = revise(before)
     requireSafe(typeof after === "string", changed)

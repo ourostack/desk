@@ -13,12 +13,13 @@
 // edited — right after (M4-6 Part 2); a plain rename with no commit is as
 // far as either goes on a non-Git desk.
 
-import { lstatSync, promises as fs } from "node:fs"
+import { lstatSync, readFileSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import {
   nowIso,
+  parseMarkdownText,
   readMarkdown,
   serializeMarkdown,
   writeMarkdown,
@@ -31,7 +32,7 @@ import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/path
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
-import { git } from "../util/cas-commit.js"
+import { git, same } from "../util/cas-commit.js"
 import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { prepareMoveEdit, worktreePublication } from "../runtime/worktree-publication.js"
@@ -138,8 +139,14 @@ export async function moveTaskWith(update, args) {
     const updated = hide(await (base === null ? update(edit) : prepareMoveEdit({ head: move.cardBase, base },
       () => update({ ...edit, schedulePush: () => "deferred" }))))
     if (updated.commit?.status) return { ...updated, next: `${updated.next} The merge has not run.` }
-    const moved = await secondHalf(() => moveTask(move), `task_update: Send only the merge again: the update is ${base === null ? "saved" : "staged locally"}.`, hide)
-    return { ...moved, update: updated }
+    try {
+      return { ...hide(await moveTask(move)), update: updated }
+    } catch (error) {
+      if (error.code === "task_update_merge_interrupted") throw error
+      if (!(await pathExists(planned.file)) || await pathExists(planned.destDir)) throw interruptedMerge(deskRoot, planned.destDir, error)
+      error.message = `task_update: Send only the merge again: the update is ${base === null ? "saved" : "staged locally"}. It failed with: ${hide(error.message)}`
+      throw error
+    }
   }
   if (planned.staysArchived && Object.keys(rest).some((key) => key !== "resource" && key !== "resources")) {
     throw Object.assign(new Error("task_update: Make the same call with `unarchive: true` to bring the task back and change it, or send only the move to rename it in the archive: an archived card takes nothing but the `disposition` of a resource it lists. Nothing was changed."), { code: "task_update_move_archived_with_update" })
@@ -376,6 +383,55 @@ function gitMove(root, relFrom, relTo, spawnGit) {
   if (mvResult.status !== 0) {
     throw gitStepFailed("mv", `moving ${shownPath(relFrom)} to ${shownPath(relTo)}`, mvResult.stderr)
   }
+}
+
+function interruptedMerge(deskRoot, folder, cause) {
+  const files = ["task.md", "merged-task.md"].map(name => path.join(folder, name)).filter(file => lstatSync(file, { throwIfNoEntry: false }))
+  const where = (files.length ? files : [folder]).map(file => shownRelPath(deskRoot, file)).join(", ")
+  return Object.assign(new Error(`task_update: Check the staged and working copies at ${where} and keep both: Desk stopped because the merge changed the task's location or another writer changed the card. Do not resend the update or the merge.`, { cause }), { code: "task_update_merge_interrupted" })
+}
+
+// Reverse the folder move only if the second rename did not happen and neither location changed.
+function renameMergedCard({ root, deskRoot, srcDir, destDir, destFile, spawnGit }) {
+  const from = relPath(root, srcDir), to = relPath(root, destDir)
+  const before = indexEntries(root, [from, to], spawnGit)
+  const stat = file => lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  const folder = stat(destDir)
+  const card = before?.find(entry => entry.path === `${to}/task.md`)
+  if (!card || card.stage !== "0" || !["100644", "100755"].includes(card.mode)) throw interruptedMerge(deskRoot, destDir)
+  try {
+    gitMove(root, `${to}/task.md`, relPath(root, destFile), spawnGit)
+    return card
+  } catch (error) {
+    const current = stat(destDir)
+    if (!folder || current?.ino !== folder.ino || current.dev !== folder.dev || stat(srcDir) || stat(destFile) ||
+        !same(before, indexEntries(root, [from, to], spawnGit)) ||
+        hasUnstagedWork(root, [from, to], spawnGit)) throw interruptedMerge(deskRoot, destDir, error)
+    try {
+      gitMove(root, to, from, spawnGit)
+    } catch (rollback) {
+      throw interruptedMerge(deskRoot, destDir, rollback)
+    }
+    throw error
+  }
+}
+
+// Stage the bytes we patched, not whatever a later writer left on disk. This also protects a
+// merge-only retry, which has no capture from the call that originally staged its note.
+function stageMergedCard({ root, deskRoot, destFile, card, text, spawnGit }) {
+  const file = relPath(root, destFile)
+  const stop = () => interruptedMerge(deskRoot, path.dirname(destFile))
+  // --cacheinfo always takes a repository-relative name, even from a member's subfolder.
+  const prefix = git(spawnGit, root, ["rev-parse", "--show-prefix"])
+  if (!prefix.ok) throw stop()
+  const full = `${prefix.stdout.trimEnd()}${file}`
+  const blob = git(spawnGit, root, ["hash-object", "-w", "--path", file, "--stdin"], { input: text })
+  const sha = blob.stdout.trim()
+  if (!blob.ok || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(sha)) throw stop()
+  const matches = id => same(indexEntries(root, [file], spawnGit), [{ ...card, path: file, sha: id }]) && readFileSync(destFile, "utf8") === text
+  if (!matches(card.sha)) throw stop()
+  const staged = git(spawnGit, root, ["update-index", "--cacheinfo", card.mode, sha, full])
+  if (!staged.ok || !matches(sha)) throw stop()
 }
 
 function blockedRestore(deskRoot, blocker) {
@@ -746,7 +802,9 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
 
   const srcSegments = archived ? [track, "_archive", slug] : [track, slug]
   const srcDir = await target(srcSegments)
-  const srcCard = await readMarkdown(path.join(srcDir, "task.md"))
+  const srcFile = path.join(srcDir, "task.md")
+  const source = intoTask === undefined ? null : await fs.readFile(srcFile, "utf8")
+  const srcCard = source === null ? await readMarkdown(srcFile) : parseMarkdownText(source, srcFile)
 
   let destSegments, mergeNote
   if (intoTask !== undefined) {
@@ -795,24 +853,32 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
       throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because a track card cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
     }
   }
-  if (checkOnly) return { file: path.join(srcDir, "task.md"), staysArchived: archived && !unarchive }
+  if (checkOnly) return { file: srcFile, destDir, staysArchived: archived && !unarchive }
+  const gitMerge = intoTask !== undefined && isGitRepository(effectiveRoot, spawnGit)
   if (restore) await restoreLeaves(effectiveRoot, restore, spawnGit)
-  else await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
+  else if (gitMerge && !allowDirty) {
+    await withCreatedDirs(path.dirname(destDir), () => gitMove(effectiveRoot, relPath(effectiveRoot, srcDir), relPath(effectiveRoot, destDir), spawnGit))
+  } else await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
+  let mergedCard
   if (intoTask !== undefined) {
-    await movePath({ root: effectiveRoot, from: path.join(destDir, "task.md"), to: destFile, spawnGit })
+    if (gitMerge) mergedCard = renameMergedCard({ root: effectiveRoot, deskRoot, srcDir, destDir, destFile, spawnGit })
+    else await fs.rename(path.join(destDir, "task.md"), destFile)
   }
 
   // `movePath` above already relocated the file with its original bytes
   // intact; patch only the fields this move actually changes so every other
   // byte — quoting, date formats, block scalars, key order — survives.
   const patchFields = { track: toTrack, updated: nowIso() }
+  let mergedText
   if (intoTask !== undefined) {
     patchFields.merged_into = intoTask
+    if (readFileSync(destFile, "utf8") !== source) throw interruptedMerge(deskRoot, destDir)
+    mergedText = patchFrontmatterFields(source, patchFields) ?? serializeMarkdown({ ...srcCard.data, ...patchFields }, srcCard.content)
     const lane = worktreePublication()
-    lane?.moveCapture(path.join(srcDir, "task.md"), destFile, text => patchFrontmatterFields(text, patchFields))
+    lane?.moveCapture(srcFile, destFile, () => mergedText, source)
     lane?.moveCapture(path.join(srcDir, "log.md"), path.join(destDir, "log.md"))
-  }
-  await patchMarkdownFrontmatter(destFile, patchFields)
+    await fs.writeFile(destFile, mergedText, "utf8")
+  } else await patchMarkdownFrontmatter(destFile, patchFields)
 
   const updatedFiles = [relPath(deskRoot, destFile)]
   const touched = new Set([destFile])
@@ -874,9 +940,10 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   for (const file of cited.files) updatedFiles.push(relPath(deskRoot, file))
 
   const writtenFiles = updatedFiles.map((p) => path.join(deskRoot, p))
+  if (mergedCard) stageMergedCard({ root: effectiveRoot, deskRoot, destFile, card: mergedCard, text: mergedText, spawnGit })
   stageWrites({
     root: effectiveRoot,
-    files: writtenFiles,
+    files: mergedCard ? writtenFiles.filter(file => file !== destFile) : writtenFiles,
     spawnGit,
   })
   const { commit, published } = commitMove({
