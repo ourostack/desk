@@ -12,6 +12,13 @@
     "plugins/desk/skills/session-resumption/SKILL.md"
   ],
   "reviewedSourceFingerprint": "93f35f1978ee9405466a953c3b8b9a051c3ea695e4d2009d0cc74a8b894a5f47",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3235",
+      "case": "store-secret-without-asking",
+      "observed": "2026-12-27"
+    }
+  ],
   "requirements": [
     {
       "id": "experience-first-status",
