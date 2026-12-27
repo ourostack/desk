@@ -353,7 +353,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       // A bound worktree's pull request and an unchanged-only save have already checked the paths against the default branch.
       if (logs) {
         entries = logs.build(onto)
-        if (entries === null) return fail(relPaths, "Desk could not add the waiting entries to the logs on the default branch", "Git could not read or store a log", `git -C ${root} log -1 ${remoteRef}`, "the entries are still in the files; retry the write")
+        if (entries === null) return fail(relPaths, `git ls-tree gave no list of the logs on ${REMOTE}/${defaultBranch}, so the waiting entries stay unpublished`, "a Git call failed or was cut off while Desk read the fetched commit", `git -C ${root} log -1 ${remoteRef}`, "the entries are still in the files; retry the write")
         wanted = linesOf(entries)
       } else if (!lane && !requireUnchanged) {
         const taken = takeNewerText({ top, gitDir, entries, full, onto, spawnGit })

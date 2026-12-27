@@ -187,7 +187,8 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
         return "committed"
       }
       // Another writer's commit came first, or a call was cut off and HEAD has just been read without the entries: built again on HEAD as it is now.
-      if (!(committed.overtaken || (committed.readback === "unknown" && left !== null)) || again >= COMMIT_AGAIN) return "commit_failed"
+      // Not a publication: its commit may still land, or be waiting in a pull request, and a second one would be another.
+      if (target !== null || !(committed.overtaken || (committed.readback === "unknown" && left !== null)) || again >= COMMIT_AGAIN) return "commit_failed"
     }
   } catch {
     return "commit_failed"

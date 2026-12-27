@@ -10,7 +10,9 @@ import { moveTaskWith, renameTrackWith } from "../../../../../plugins/desk/mcp/s
 import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { commitWaitingLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { adoptOlderEntries, holdsOtherText, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
-import { beforeWrite, logMadeFrom } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
+import { clearLogsPending, logsMayBePending, markLogsPending } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { beforeWrite, textMadeFrom } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
 
@@ -490,7 +492,7 @@ test("a branch that shares no commit with main has its log read from the branch 
   const { mine } = await fixture()
   git(mine, "switch", "-q", "--orphan", "unrelated")
   git(mine, "commit", "-q", "--allow-empty", "-m", "Unrelated")
-  assert.equal(logMadeFrom({ top: mine, file: LOG, onto: "refs/remotes/origin/main", spawnGit: spawnSync }), "HEAD")
+  assert.equal(textMadeFrom({ top: mine, file: LOG, onto: "refs/remotes/origin/main", spawnGit: spawnSync }), "HEAD")
 })
 
 test("a draft over the same lines main changed is left as it is, and Desk's entry still goes out once", async () => {
@@ -583,6 +585,121 @@ test("a log in conflict on the branch waits until the conflict is settled", asyn
   assert.equal(commitWaitingLogs(mine), "committed")
   assert.equal(count(main(LOG), "\nMy entry\n"), 1)
   assert.doesNotMatch(main(LOG), /Mine|<<<|>>>/u)
+})
+
+for (const [how, publish] of [
+  ["desk_save", async ({ mine }) => {
+    assert.equal((await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })).status, "committed")
+  }],
+  ["a merge of the branch", async ({ mine, other }) => {
+    git(mine, "commit", "-qam", "Own entry")
+    git(other, "merge", "-q", "mine")
+    git(other, "push", "-q", "origin", "main")
+  }],
+]) test(`text main corrected after ${how} published it doesn't come back`, async () => {
+  const fixed = await fixture({ diverged: true })
+  const { mine, theirs, main } = fixed
+  await log(mine, "My secret")
+  await publish(fixed)
+  assert.match(main(LOG), /My secret/u)
+  await theirs(LOG, (text) => text.replace("My secret", "Redacted"))
+  git(mine, "fetch", "-q")
+  assert.equal(commitWaitingLogs(mine), "empty")
+  await log(mine, "My later entry")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  assert.doesNotMatch(main(LOG), /My secret/u)
+  assert.match(main(LOG), /Redacted[\s\S]*My later entry/u)
+})
+
+test("a publication that may still land is not made a second time by the same worker", async () => {
+  const { mine } = await fixture({ diverged: true })
+  await log(mine, "My entry")
+  let built = 0
+  const cutOff = (command, args, options) => {
+    if (args.includes("commit-tree")) built += 1
+    return args.includes("push") ? { status: null, signal: "SIGTERM", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" } : spawnSync(command, args, options)
+  }
+  assert.equal(commitWaitingLogs(mine, cutOff), "commit_failed")
+  assert.equal(built, 1)
+})
+
+test("an entry logged with publication deferred stays on its branch", async () => {
+  const { mine, main } = await fixture({ diverged: true })
+  const answer = await task_update({ deskRoot: mine, input: { track: "track", slug: "outcome", log: "Deferred entry" }, schedulePush: push, env: { ...process.env, DESK_PUBLICATION: "deferred" } })
+  assert.equal(answer.commit, "committed")
+  assert.equal(commitWaitingLogs(mine), "empty")
+  assert.doesNotMatch(main(LOG), /Deferred entry/u)
+  assert.match(git(mine, "show", `HEAD:${LOG}`), /Deferred entry/u)
+})
+
+test("the same words logged twice in one minute are there twice, not three times", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  const same = async () => {
+    beforeWrite(path.join(mine, LOG), {})
+    recordLogEntry(mine, LOG, [entry(3, "Done")])
+    appendFileSync(path.join(mine, LOG), entry(3, "Done"))
+    return commitWaitingLogs(mine)
+  }
+  assert.equal(await same(), "committed")
+  await theirs(LOG, (text) => text + entry(4, "Their entry"))
+  assert.equal(await same(), "committed")
+  await log(mine, "Another entry")
+  commitWaitingLogs(mine)
+  for (const text of [main(LOG), await fs.readFile(path.join(mine, LOG), "utf8")]) assert.equal(count(text, "\nDone\n"), 2)
+})
+
+test("an entry main already has isn't added again after a draft that comes before it", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await theirs(LOG, (text) => text.replace("Seed entry", "Seed, theirs"))
+  const file = path.join(mine, LOG)
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Seed entry", "Seed, mine"))
+  await log(mine, "First")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  appendFileSync(file, entry(5, "Dated draft"))
+  await log(mine, "Second")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Seed, mine", "Seed entry"))
+  const answer = await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  for (const text of ["First", "Second", "Dated draft"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+})
+
+test("desk_save keeps and publishes what this branch committed before", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await log(mine, "My entry")
+  await fs.writeFile(path.join(mine, TRACK), TABLE.replace("First note.", "My committed note."))
+  git(mine, "commit", "-qam", "Own text")
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  await log(mine, "My later entry")
+  appendFileSync(path.join(mine, TRACK), "\nMy later note.\n")
+  const answer = await desk_save({ deskRoot: mine, input: { paths: [LOG, TRACK], message: "Save" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  for (const text of [main(LOG), await fs.readFile(path.join(mine, LOG), "utf8")]) assert.match(text, /My entry[\s\S]*My later entry/u)
+  for (const text of [main(TRACK), await fs.readFile(path.join(mine, TRACK), "utf8")]) assert.match(text, /Their ruling\.[\s\S]*My committed note\.[\s\S]*My later note\./u)
+})
+
+test("a log that has to wait keeps its mark when another one goes out", async () => {
+  const { other } = await fixture()
+  const second = path.join(other, "track/second")
+  await fs.mkdir(second)
+  await fs.writeFile(path.join(second, "task.md"), CARD)
+  git(other, "add", ".")
+  git(other, "commit", "-qm", "Second")
+  git(other, "checkout", "-qb", "side")
+  await fs.writeFile(path.join(other, LOG), "Side\n")
+  git(other, "commit", "-qam", "Side")
+  git(other, "checkout", "-q", "main")
+  await fs.writeFile(path.join(other, LOG), "Main\n")
+  git(other, "commit", "-qam", "Main")
+  await log(other, "Goes out").catch(() => {})
+  commitWaitingLogs(other)
+  spawnSync("git", ["-C", other, "merge", "-q", "side"])
+  await log(other, "Has to wait")
+  const at = { root: other, env: process.env }
+  markLogsPending(at)
+  await syncWorkspace({ ...at, scheduleDelivery: () => "skipped" })
+  assert.deepEqual([waitingLogs(other), logsMayBePending(at)], [[LOG], true])
+  clearLogsPending(at)
 })
 
 test("a Git that fails partway loses nothing and publishes nothing twice", async () => {

@@ -19,7 +19,7 @@ import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } fr
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode, publicationDeferred, withPublicationMode } from "./publication-mode.js"
-import { commitWaitingLogs } from "./append-lane.js"
+import { commitWaitingLogs, waitingLogs } from "./append-lane.js"
 import { hasWaitingSaves } from "./waiting-saves.js"
 import { deliveryIsPublication } from "../util/main-publish.js"
 import { axCli } from "./ax-cli.js"
@@ -203,7 +203,7 @@ async function syncCheckout(options) {
     logsChecked.add(options.root)
     adoptMarkedEntries({ root: options.root, env: options.env })
     logs = commitWaitingLogs(options.root)
-    if (["committed", "empty"].includes(logs)) clearLogsPending({ root: options.root, env: options.env })
+    if (["committed", "empty"].includes(logs) && waitingLogs(options.root).length === 0) clearLogsPending({ root: options.root, env: options.env })
   }
   let synced = await runSync(options)
   // Desk's own waiting entries can be all that is in the way: nothing marked them, or their commit was cut off a moment ago.
