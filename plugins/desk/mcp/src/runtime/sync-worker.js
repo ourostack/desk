@@ -62,7 +62,7 @@ import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublicat
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { runner, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
+import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { findNewerReleaseScript } from "./newest-release.js"
@@ -1668,12 +1668,18 @@ export function overdueSaveAsync({ root, env, signal }) {
   return awaitReads(overdueSave({ root, env }), (args) => runAsync(root, args, signal, NO_NETWORK))
 }
 
+// The reply waits for these reads, so together they get this long. After that the answer is "unknown".
+const OVERDUE_READS_MS = 1500
+
 function withOverdueSave(receipt, { root, env = process.env, spawnGit = spawnSync }) {
   try {
     // A linked checkout publishes through its own pull request.
     if (isLinkedCheckout(root)) return receipt
-    const git = runner(spawnGit, root)
-    const overdue = runReads(overdueSave({ root, env }), (args) => git(args, GIT_TIMEOUT_MS, NO_NETWORK))
+    const until = Date.now() + OVERDUE_READS_MS
+    const overdue = runReads(overdueSave({ root, env }), (args) => {
+      const timeout = until - Date.now()
+      return timeout <= 0 ? { status: null } : spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env: { ...gitEnv(), ...NO_NETWORK }, maxBuffer: 64 * 1024 * 1024 })
+    })
     if (overdue === null) return receipt
     return { ...receipt, desk_note: `${receipt.desk_note} ${overdueWords(overdue)}`, desk_oldest_unpublished: overdue }
   } catch {

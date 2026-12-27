@@ -4,7 +4,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
@@ -223,6 +223,45 @@ test("a large save keeps its age when the remote moves", async () => {
   shared.publishElsewhere({ "track/existing/theirs.md": "Theirs\n" })
   git(shared.root, ["fetch", "-q"])
   await assertOverdue(shared.root, savedAt)
+})
+
+test("slow Git holds a reply for two seconds at most, and the age becomes unknown", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  save(shared.root, 120, { [LOG]: "- Started the work\n- Found the cause\n" })
+  await work(shared.root)
+  shared.allowPushes()
+  shared.publishElsewhere({ "track/existing/theirs.md": "Theirs\n" })
+  git(shared.root, ["fetch", "-q"])
+  const limits = []
+  // Every read hangs until its own limit, as a stuck Git process does.
+  const spawnGit = (cmd, args, options) => {
+    if (!args.includes("log") && !args.includes("diff")) return spawnSync(cmd, args, options)
+    limits.push(options.timeout)
+    return spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], options)
+  }
+  const reply = deskPushReceipt({ root: shared.root, spawnGit, schedulePush: () => "pending", note: "Pushing." })
+  assert.deepEqual(limits.length, 1, "nothing is tried again once the time is up")
+  assert.ok(limits[0] <= 1500)
+  assert.deepEqual(reply.desk_oldest_unpublished, { unknown: true })
+})
+
+test("saves that landed as one squash after an old comparison are not called unknown", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  save(shared.root, 120, { [LOG]: "- Started the work\n- Found the cause\n" })
+  save(shared.root, 110, { "track/existing/new.md": "A note\n" })
+  await work(shared.root)
+  const dir = path.dirname(syncStatusPath({ root: shared.root, env: process.env }))
+  for (const name of readdirSync(dir).filter((file) => file.endsWith(".oldest-save.json"))) {
+    const record = JSON.parse(readFileSync(path.join(dir, name), "utf8"))
+    writeFileSync(path.join(dir, name), JSON.stringify({ ...record, read_at: record.read_at - 50 * MINUTE }))
+  }
+  save(shared.root, 45, { "track/existing/later.md": "Later\n" })
+  shared.allowPushes()
+  shared.publishElsewhere({ [LOG]: "- Started the work\n- Found the cause\n", "track/existing/new.md": "A note\n", "track/existing/later.md": "Later\n" })
+  git(shared.root, ["fetch", "-q"])
+  await assertQuiet(shared.root)
 })
 
 test("a branch that publishes through its own pull request says nothing, whatever was recorded for the main one", async () => {

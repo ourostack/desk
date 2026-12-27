@@ -207,8 +207,10 @@ export function* overdueSave({ root, env, now = Date.now() }) {
     const wanted = new Set([...waiting.map(({ id }) => id), ...newer.split("\n")])
     waiting = yield* missingSaves({ commits: all.split("\n").filter((id) => id !== "" && wanted.has(id)), head: refs.head, upstream: refs.target })
     if (waiting === null) return { unknown: true }
+    if (!waiting.some(({ at }) => overdue(at))) return null
   }
-  if (waiting.length > 0 && overdue(waiting[0].at)) return { saved_at: new Date(waiting[0].at).toISOString(), age_minutes: Math.floor((now - waiting[0].at) / 60_000) }
+  const oldest = waiting[0]
+  if (oldest && overdue(oldest.at)) return { saved_at: new Date(oldest.at).toISOString(), age_minutes: Math.floor((now - oldest.at) / 60_000) }
   if (compared && (record.head === refs.head || !overdue(record.read_at))) return null
   const dates = yield ["log", "--no-merges", "--format=%at", refs.head, "--not", refs.target, ...(compared ? [record.head] : []), "--"]
   return dates === null || dates.split("\n").some((date) => date !== "" && overdue(Number(date) * 1000)) ? { unknown: true } : null
