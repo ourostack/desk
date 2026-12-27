@@ -41,6 +41,104 @@ async function registry(...desks) {
 const call = (root, name, input, env) => callTool({ deskRoot: root, name, input, env })
 const answer = (res) => JSON.parse(res.content[0].text)
 
+async function saveState(root) {
+  return {
+    head: git(root, "rev-parse", "HEAD"),
+    index: git(root, "ls-files", "--stage"),
+    status: git(root, "status", "--porcelain", "--untracked-files=all"),
+    draft: await fs.readFile(path.join(root, "README.md"), "utf8"),
+  }
+}
+
+test("desk_save commits paths and file contents in the selected desk without touching the bound draft or index", async () => {
+  const bound = await gitDesk()
+  const other = await gitDesk()
+  const { env } = await registry(["reports", other])
+  await fs.writeFile(path.join(bound, "README.md"), "staged\n")
+  git(bound, "add", "README.md")
+  await fs.writeFile(path.join(bound, "README.md"), "draft\n")
+  const before = await saveState(bound)
+  await fs.writeFile(path.join(other, "README.md"), "by hand\n")
+  for (const [input, expected] of [
+    [{ desk: "reports", paths: ["README.md"] }, "by hand"],
+    [{ desk: other, files: [{ path: "README.md", content: "sent\n" }] }, "sent"],
+  ]) {
+    const head = git(other, "rev-parse", "HEAD")
+    const saved = answer(await call(bound, "desk_save", { ...input, message: "save report" }, env))
+    assert.equal(saved.status, "committed", JSON.stringify(saved))
+    assert.equal(saved.desk_root, other)
+    assert.equal(saved.desk_commit, git(other, "rev-parse", "--short", "HEAD"))
+    assert.equal(git(other, "rev-parse", "HEAD^"), head)
+    assert.equal(git(other, "show", "HEAD:README.md"), expected)
+    assert.deepEqual(await saveState(bound), before)
+  }
+  const again = answer(await call(bound, "desk_save", { desk: "sample/reports", paths: ["README.md"], message: "already saved" }, env))
+  assert.equal(again.status, "nothing_to_commit")
+  assert.equal(again.desk_root, other)
+  assert.deepEqual(await saveState(bound), before)
+})
+
+test("desk_save names the bound root only when explicitly selected, even through a link", async () => {
+  const bound = await gitDesk()
+  const { env, home } = await registry()
+  const link = path.join(home, "linked")
+  await fs.symlink(bound, link, "junction")
+  const local = answer(await call(bound, "desk_save", { files: [{ path: "README.md", content: "local\n" }], message: "local", desk: link }, env))
+  assert.equal(local.desk_root, bound)
+  assert.equal(git(bound, "show", "HEAD:README.md"), "local")
+  const omitted = answer(await call(bound, "desk_save", { paths: ["README.md"], message: "already saved" }, env))
+  assert.equal(omitted.status, "nothing_to_commit")
+  assert.equal(omitted.desk_root, undefined)
+})
+
+test("desk_save checks the selected registry entry, member and every path before writing or staging", async () => {
+  const bound = await gitDesk()
+  const solo = await gitDesk()
+  const team = await gitDesk()
+  const { home, env } = await registry(["reports", solo], ["gone", path.join(solo, "missing")])
+  await fs.appendFile(env.DESK_REGISTRY, `\n| crew | local path | repo |\n|---|---|---|\n| team | ${team} | sample/team |\n`)
+  await fs.mkdir(path.join(bound, "_meta"))
+  await fs.writeFile(path.join(bound, "_meta", "desks.md"), `| desk | local path | repo |\n|---|---|---|\n| local | ${home} | sample/local |\n`)
+  await fs.mkdir(path.join(team, "_meta"))
+  await fs.mkdir(path.join(team, "desks", "sam"), { recursive: true })
+  await fs.writeFile(path.join(team, "_meta", "desks.md"), "| alias | identity | path |\n|---|---|---|\n| sam | sample-member | desks/sam |\n")
+  await fs.symlink(bound, path.join(solo, "outside"), "junction")
+  await fs.writeFile(path.join(solo, "README.md"), "unstaged\n")
+  const save = (input, person = null, override = {}) => callTool({
+    deskRoot: bound, name: "desk_save", input: { message: "report", ...input }, person,
+    env: { ...env, DESK_PERSON: "", DESK_IDENTITY: "sample-member", ...override },
+  })
+  const report = { path: "README.md", content: "replace\n" }
+  const mine = { path: "desks/sam/report.md", content: "team report\n" }
+  const snapshot = () => Promise.all([bound, solo, team].map(saveState))
+  const before = await snapshot()
+  for (const desk of ["", 7, "unknown", "sample", "gone", home, "local"]) {
+    assert.equal(answer(await save({ desk, files: [report] })).code, "card_tool_desk_not_registered", String(desk))
+  }
+  assert.match(answer(await save({ desk: "reports", files: [report] }, "pat")).message, /person-scoped/u)
+  assert.match(answer(await save({ desk: "team", files: [mine] }, null, { DESK_IDENTITY: "outsider" })).message, /not a member/u)
+  assert.equal(answer(await save({ desk: "reports", files: [report] }, null, { DESK_PUBLICATION: "deferred" })).code, "deferred_desk_override")
+  assert.equal(answer(await save({ desk: "reports", paths: ["README.md", path.join(bound, "README.md")], files: [report] })).code, "desk_save_paths_includes_a_path_outside")
+  assert.equal(answer(await save({ desk: "team", paths: ["desks/pat/report.md"], files: [mine] }, "pat")).code, "desk_save_paths_includes_a_path_outside")
+  assert.equal(answer(await save({ desk: "team", files: [mine, report] })).code, "desk_save_path_outside_prefix")
+  for (const [bad, code] of [
+    [{ ...report, path: "../escape.md" }, "desk_save_files_cannot_write"],
+    [{ ...report, path: path.join(bound, "README.md") }, "desk_save_path_absolute"],
+    [{ ...report, path: "outside/README.md" }, "desk_save_files_cannot_write"],
+    [{ ...report, path: ".git/config" }, "desk_save_files_cannot_write"],
+    [{ ...report, path: "new.md", expected_hash: "abcdef0" }, "revision_conflict"],
+  ]) {
+    const rejected = await save({ desk: "reports", paths: ["README.md"], files: [report, bad] })
+    assert.equal(answer(rejected).code, code, rejected.content[0].text)
+  }
+  assert.deepEqual(await snapshot(), before)
+  assert.deepEqual(await fs.readdir(home), ["desks.md"])
+  const saved = answer(await save({ desk: "team", files: [mine] }, "pat"))
+  assert.equal(saved.desk_root, team)
+  assert.equal(git(team, "show", `HEAD:${mine.path}`), "team report")
+  assert.deepEqual(await saveState(bound), before[0])
+})
+
 test("deferred card writes cannot leave the selected checkout through a registered name or path", async () => {
   const root = await gitDesk()
   const sibling = await gitDesk()

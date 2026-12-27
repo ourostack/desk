@@ -36,11 +36,11 @@ import { handoffReference, isHandoffPath } from "../desk/handoff-reference.js"
 import { readableFile, readablePath } from "../indexer/discover.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
-// Every field desk_save reads off `input`, kept next to the handler so a
+// `desk` is resolved by callTool. Keep the fields next to the handler so a
 // field added to its reads is a field added here in the same diff.
 // __tests__/tool_schema_parity.test.js checks this against the tool's
 // declared schema in tool-schemas.js.
-export const DESK_SAVE_FIELDS = ["paths", "files", "message", "tidy", "content_home", "expected_hash", "expected_mtime"]
+export const DESK_SAVE_FIELDS = ["desk", "paths", "files", "message", "tidy", "content_home", "expected_hash", "expected_mtime"]
 
 const TIDY_TRAILER = "Desk-Tidy: true"
 
@@ -268,15 +268,15 @@ function misdirectedPath(deskRoot, relativePath) {
     ? otherDeskOwning(deskRoot, path.relative(deskRoot, absolute))
     : otherDeskContaining(deskRoot, absolute)
   if (owner === null) return
-  const inOwner = path.isAbsolute(relativePath) ? path.relative(owner.root, absolute) : relativePath
+  const inOwner = isPathContained(owner.root, absolute) ? path.relative(owner.root, absolute) : relativePath
   const code = "desk_save_path_belongs_to_another_desk"
   throw Object.assign(new Error(deskFailure({
     code,
     thing: "desk_save: path",
-    probably: `${relativePath} belongs to the ${owner.name} desk at ${owner.root}, not the ${path.resolve(deskRoot)} desk this session is bound to; nothing was written or committed`,
-    look: `call desk_status to see which desk this session is bound to and why`,
-    keepWorking: `save paths that live in the bound desk, and commit ${inOwner} in ${owner.root} with Git`,
-    fix: `start the session from a repository that desk owns, or pass --root ${owner.root}, then save ${inOwner} again`,
+    probably: `${relativePath} belongs to the ${owner.name} desk at ${owner.root}, not the selected desk at ${path.resolve(deskRoot)}; nothing was written or committed`,
+    look: "check `machine_desks` in desk_status",
+    keepWorking: "save paths in the selected desk separately",
+    fix: `if the other desk is registered on this machine, call desk_save with \`desk\` set to ${JSON.stringify(owner.root)} and the relative path ${inOwner}; otherwise start a session with --root ${owner.root} and save ${inOwner} there`,
   })), { code, owner_desk: owner.root })
 }
 

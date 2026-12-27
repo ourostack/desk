@@ -331,7 +331,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
   try {
     // The session's search engine (src/search/engine.js), once admission has started it: writes tell it what they changed, and searches use it.
     let target = { deskRoot, input: input ?? {}, statusContext, search: statusContext.search ?? null }
-    // `desk` points a card tool at another desk registered on this machine. That desk has its own search index and focus, so the call takes neither of this session's.
+    // A selected sibling has its own search index and focus, so the call takes neither of this session's.
     // Agents often name the session's own desk by its folder, which is the same as leaving `desk` out.
     const { desk, ...rest } = target.input
     if (SIBLING_DESK_TOOLS.includes(name) && isBoundDesk(desk, deskRoot)) target.input = rest
@@ -356,7 +356,8 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       : invoke()
     const binding = target.statusContext.root?.worktree
     let result = await withPublicationMode(env, () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run())
-    if (target.deskRoot !== deskRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
+    const reportRoot = target.deskRoot !== deskRoot || (name === "desk_save" && desk !== undefined)
+    if (reportRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
     if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {
       result = { ...result, cwd_mismatch: statusContext.root.cwd_mismatch.warning }
     }

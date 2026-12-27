@@ -1,4 +1,4 @@
-// The `desk` field on the card tools: write a card in another desk registered on this machine.
+// The `desk` field on card tools and desk_save selects a desk for one write.
 // Only a desk in the operator's registry (desk/machine-desks.js) is reachable; a path or name that is not registered is refused, so the field never widens where a session can write.
 
 import { realpathSync } from "node:fs"
@@ -6,7 +6,7 @@ import * as path from "node:path"
 import { memberMessage, resolveMember } from "../desk/crew-member.js"
 import { readMachineDesks, resolveMachineDesk } from "../desk/machine-desks.js"
 
-export const SIBLING_DESK_TOOLS = Object.freeze(["task_create", "task_update", "task_archive", "task_signoff"])
+export const SIBLING_DESK_TOOLS = Object.freeze(["task_create", "task_update", "task_archive", "task_signoff", "desk_save"])
 
 const real = (p) => {
   try {
@@ -24,7 +24,7 @@ function refusal(tool, problem) {
 }
 
 /**
- * Resolves the card tools' `desk` field to `{ deskRoot }` of a desk registered on this machine, or throws a refusal that says what to do.
+ * Resolves `desk` to the registered `{ deskRoot, person }` for this write, or throws a refusal that says what to do.
  * A name, repo or owner resolves as in desk_status; an absolute path must be a registered desk's folder.
  */
 // Only the operator-controlled registry counts (`DESK_REGISTRY` or the recorded registry path): the bound desk's own `_meta/desks.md` is writable by this session, so it cannot widen where the session writes.
