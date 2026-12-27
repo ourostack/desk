@@ -13,6 +13,7 @@ import { bootOnce, hostLoadsAgentsMd, repoStates, runBootCli } from "../../../..
 import { BOOT_TEXT_MAX_CHARS, TASKS_SHOWN_CAP, AGENTS_MD_CAP_BYTES, NO_TASK_INSTRUCTION, UNMATCHED_TASK_INSTRUCTION, formatBootText, lastSyncedAt, readAgentsMd, syncSummary, syncWords } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { PERSON_AGENTS_MIN_BYTES } from "../../../../../plugins/desk/mcp/src/runtime/agents-md.js"
 import { activeTasks } from "../../../../../plugins/desk/mcp/src/desk/active-tasks.js"
+import { lesson_add } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
 import { DEFERRED_TOOLS_HINT, DEFERRED_TOOLS_LOAD_HINT, deferredToolsHint } from "../../../../../plugins/desk/mcp/src/util/deferred-tools.js"
 
 const jq = async () => ({ code: 0, stdout: "jq-1.7\n", stderr: "" })
@@ -140,6 +141,21 @@ test("boot carries the shelf of lessons beside the person's AGENTS.md, or the de
   assert.equal(throwing.lessons_shelf, null)
   await fs.rm(path.join(root, "LESSONS.md"))
   assert.equal((await boot(root)).lessons_shelf, null)
+})
+
+test("the next boot names a newly added lesson even when the shelf already fills the topic budget", async () => {
+  const root = await desk()
+  const older = Array.from({ length: 78 }, (_, i) => `- **Handling a late delivery ${String(i + 1).padStart(3, "0")}.** Keep the receipt. (2026-01-01)`)
+  await fs.writeFile(path.join(root, "LESSONS.md"), `## Lessons\n\n${older.join("\n")}\n`)
+  const topic = "Check the return address now"
+  const added = await lesson_add({ deskRoot: root, env: {}, input: { scope: "personal", topic, body: "Read the label." } })
+  assert.equal(added.status, "added")
+  const text = formatBootText(await boot(root))
+  const topics = /topics: (.+)\.\n$/u.exec(text)?.[1]
+  assert.equal(topics?.split("; ")[0], topic, "session start should name the new topic first")
+  assert.ok(topics.length <= 1500, "the omitted count must fit too")
+  assert.match(topics, /; and 30 more$/u)
+  assert.ok(text.length <= BOOT_TEXT_MAX_CHARS)
 })
 
 test("boot gives the desk's and the person's AGENTS.md one shared size budget, the desk's file first, with a floor for the person's", async () => {
@@ -404,15 +420,15 @@ test("formatBootText prints the person's AGENTS.md after the desk's, with the sa
   assert.match(text.split("\n")[1], /^Session start cut \/work\/desk\/desks\/ari\/AGENTS\.md \(5 of 30000 bytes shown\)/u)
 })
 
-test("formatBootText names every shelved lesson's topic after the AGENTS.md files, within a bound that counts the rest", () => {
+test("formatBootText lists recent topics after the AGENTS.md files and counts the rest", () => {
   const text = formatBootText(sampleResult({ lessons_shelf: { path: "/work/desk/LESSONS.md", count: 2, topics: ["Old rule", "Other"] } }))
-  assert.match(text, /\n## The desk's AGENTS\.md[^]*\n## Your shelved lessons \(\/work\/desk\/LESSONS\.md\)\n\n2 lessons are shelved here because AGENTS\.md outgrew what session start prints\. Call task_focus to load the ones for your task, or read this file before work on any of these topics: Old rule; Other\.\n$/u)
+  assert.match(text, /\n## The desk's AGENTS\.md[^]*\n## Your shelved lessons \(\/work\/desk\/LESSONS\.md\)\n\n2 lessons are on this shelf\. Call task_focus for lessons related to your task, or read this file for the full list\. Newest topics: Other; Old rule\.\n$/u)
   const many = Array.from({ length: 400 }, (_, index) => `Topic number ${index}`)
   const long = formatBootText(sampleResult({ lessons_shelf: { path: "/work/desk/LESSONS.md", count: 400, topics: many } }))
   assert.match(long, /; and \d+ more\.\n$/u)
   assert.ok(long.length <= BOOT_TEXT_MAX_CHARS)
   assert.equal(formatBootText(sampleResult({ lessons_shelf: null })).includes("shelved"), false)
-  assert.match(formatBootText(sampleResult({ lessons_shelf: { path: "/work/desk/LESSONS.md", count: 1, topics: ["Only"] } })), /\n1 lesson is shelved here because/u)
+  assert.match(formatBootText(sampleResult({ lessons_shelf: { path: "/work/desk/LESSONS.md", count: 1, topics: ["Only"] } })), /\n1 lesson is on this shelf\./u)
 })
 
 test("formatBootText shortens a long task list, not the AGENTS.md files, to keep the output under what a host shows in full", () => {

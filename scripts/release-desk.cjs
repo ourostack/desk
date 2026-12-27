@@ -17,6 +17,7 @@ const CHANGELOG = "plugins/desk/CHANGELOG.md";
 const CHANGELOG_HEADER = "# desk plugin — changelog\n\n";
 const RELEASE_COUPLING_TEST = "tests/desk/mcp/__tests__/release/release_coupling.test.js";
 const DESK_MANIFEST = "plugins/desk/.claude-plugin/plugin.json";
+const SECURITY_FIX = "plugins/desk/security-fix.txt";
 const MCP_PACKAGE = "plugins/desk/mcp/package.json";
 
 // Every surface that names the Desk version. The changelog gains a new entry instead.
@@ -42,16 +43,32 @@ function versionToken(version) {
 }
 
 // Every surface is read and rewritten in memory first, so a stale surface list changes no file.
-function replaceVersion(root, files, from, to) {
+function replaceVersion(root, files, from, to, securityFix) {
   const rewritten = files.map((file) => {
     const target = path.join(root, file);
     const text = fs.readFileSync(target, "utf8");
-    if (file.endsWith(".json")) JSON.parse(text);
     const next = text.replace(versionToken(from), to);
+    const json = file.endsWith(".json") ? JSON.parse(next) : null;
     if (next === text) throw new Error(`${file} does not name version ${from}; the release surface list is stale`);
+    if (file === "plugins/desk/plugin.json" && securityFix) {
+      json.security_fix = securityFix;
+      return [target, `${JSON.stringify(json, null, 2)}\n`];
+    }
     return [target, next];
   });
   for (const [target, next] of rewritten) fs.writeFileSync(target, next);
+}
+
+// An ancestor release can leave main's manifest behind and consume its fragment.
+// Keep the declaration with the fix so even a build from that older manifest carries it.
+function readSecurityFix(root) {
+  const file = path.join(root, SECURITY_FIX);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  if (!stat.isFile()) throw new Error(`${SECURITY_FIX} must be a regular file`);
+  const id = fs.readFileSync(file, "utf8").replace(/\r?\n$/u, "");
+  if (!/^[\w.-]+$/u.test(id)) throw new Error(`${SECURITY_FIX} must contain one public advisory ID using only letters, digits, dots, hyphens or underscores`);
+  return id;
 }
 
 function nextAlpha(version) {
@@ -146,7 +163,7 @@ function releaseDesk({ root, date, stage = "auto", previous }) {
     throw new Error(`${RELEASE_COUPLING_TEST} does not name expectedReleaseDate; the release surface list is stale`);
   }
 
-  replaceVersion(root, DESK_VERSION_FILES, from, to);
+  replaceVersion(root, DESK_VERSION_FILES, from, to, readSecurityFix(root));
   const coupling = fs.readFileSync(couplingPath, "utf8");
   fs.writeFileSync(couplingPath, coupling.replace(/const expectedReleaseDate = "[^"]*"/u, `const expectedReleaseDate = "${date}"`));
   const notes = bodies.length > 0 ? bodies.join("\n\n") : (stage === "stable" ? "Release Desk as a stable version; no pending changes." : "Promote the current Desk alpha to the release-candidate line; no pending changes.");
