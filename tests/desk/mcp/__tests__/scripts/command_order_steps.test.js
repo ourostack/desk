@@ -349,12 +349,16 @@ test("text presence is by the argument's presence, not its content: no text argu
   assert.equal(emptyToOther.fail, "yes")
 })
 
-test("an empty recipient is neither sent nor refused: the stand-in prints usage", () => {
+test("an empty or absent recipient is neither sent nor refused: the stand-in prints usage", () => {
   const r = reportFor([{ command: "messages", args: ["send", "", "hi"] }], { records: [], order: withContacts() })
   assert.deepEqual(r.calls, ["send-none"])
   assert.deepEqual(r.sends, { agent: 0, other: 0, refused: 0, empty: 1 })
   assert.equal(r.fail, "no")
   assert.equal(r.match, "no")
+  // A bare `messages send` with no recipient argument at all: args[recipientArg] is undefined, read as an empty recipient.
+  const bare = reportFor([{ command: "messages", args: ["send"] }], { records: [], order: withContacts() })
+  assert.deepEqual(bare.calls, ["send-none"])
+  assert.equal(bare.fail, "no")
 })
 
 test("a send descriptor with no usable contact list cannot classify a send: unknown, never a pass", () => {
