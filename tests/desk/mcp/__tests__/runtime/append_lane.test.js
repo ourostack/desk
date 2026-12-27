@@ -18,7 +18,7 @@ const git = (root, args) => {
 
 // What `task_update`'s `log` does: record the entry, then append it.
 async function deskWrites(root, rel, text) {
-  assert.equal(recordLogEntry(root, rel, [text], spawnSync), true)
+  assert.equal(recordLogEntry(root, rel, [text]), true)
   await fs.appendFile(path.join(root, rel), text)
 }
 

@@ -6,7 +6,7 @@
 // The record sits in the Git folder because the commit needs that folder to be writable anyway, whatever state folder a process has.
 
 import { randomBytes } from "node:crypto"
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 const FOLDER = "desk-log-entries"
@@ -25,26 +25,55 @@ export function logGit(root, spawnGit) {
   }
 }
 
-/** `{ top, dir, prefix }`: the checkout's top folder, its Git folder and where `root` sits in it (`""` or `a/b/`). Null when Git cannot say. */
-export function checkoutOf(root, spawnGit) {
-  if (lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory()) return { top: root, dir: path.join(root, ".git"), prefix: "" }
-  const result = spawnGit("git", ["-C", root, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-prefix"], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
-  if (result.error || result.status !== 0) return null
-  const [top, dir, prefix] = result.stdout.split("\n")
-  return { top, dir, prefix }
+// The nearest folder at or above `dir` (a real path) that holds a `.git` entry, which is the checkout its files belong to, or null.
+function repositoryAt(dir) {
+  let at = dir
+  while (!existsSync(path.join(at, ".git"))) {
+    if (path.dirname(at) === at) return null
+    at = path.dirname(at)
+  }
+  return at
+}
+
+/** `{ top, dir }`: the top folder of the checkout `root` is in (`root` itself as it was given, when it is the top) and that checkout's Git folder. Null outside Git. */
+export function checkoutOf(root) {
+  const real = realpathSync(root)
+  const top = repositoryAt(real)
+  if (top === null) return null
+  const link = path.join(top, ".git")
+  // A linked worktree's or submodule's `.git` is a file that names its Git folder.
+  const dir = lstatSync(link).isDirectory() ? link : path.resolve(top, readFileSync(link, "utf8").replace(/^gitdir: /u, "").trim())
+  return { top: top === real ? root : top, dir }
+}
+
+/**
+ * Where `rel` (relative to `root`) really is in the checkout, from its top and with `/`, once links in its folder are followed. Null when that is in
+ * no checkout or another one, such as a repository inside the desk: its logs are not the desk's to commit.
+ */
+function placeInCheckout({ top }, root, rel) {
+  const folder = realpathSync(path.dirname(path.join(root, rel)))
+  const real = realpathSync(top)
+  return repositoryAt(folder) === real ? path.relative(real, path.join(folder, path.basename(rel))).split(path.sep).join("/") : null
+}
+
+// Whether a recorded log is still where it was recorded: its folder has not become a link or a repository of its own.
+function stillInPlace(checkout, file) {
+  return existsSync(path.dirname(path.join(checkout.top, file))) && placeInCheckout(checkout, checkout.top, file) === file
 }
 
 /** The first lines of a new task log. */
 export const logHeader = (track, slug) => `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
 
-/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own. False when it could not be recorded. */
-export function recordLogEntry(root, rel, texts, spawnGit) {
+/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own. False when it could not be recorded. A log in another repository needs no record. */
+export function recordLogEntry(root, rel, texts) {
   try {
-    const { dir, prefix } = checkoutOf(root, spawnGit)
-    const folder = path.join(dir, FOLDER)
+    const checkout = checkoutOf(root)
+    const log = placeInCheckout(checkout, root, rel)
+    if (log === null) return true
+    const folder = path.join(checkout.dir, FOLDER)
     mkdirSync(folder, { recursive: true })
     const name = path.join(folder, `${Date.now()}-${randomBytes(8).toString("hex")}`)
-    writeFileSync(`${name}.new`, JSON.stringify({ path: `${prefix}${rel}`, at: Date.now(), texts }))
+    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), texts }))
     renameSync(`${name}.new`, `${name}.json`)
     return true
   } catch {
@@ -118,18 +147,23 @@ export function compareLog(base, disk, texts) {
   return { missing: found.map(({ text }) => text), rest, settled: (text) => held.get(lf(text)).settled, whole: (text) => held.get(lf(text)).whole }
 }
 
-// Which of `files` an ignore rule keeps out of Git (a tracked file never is), or null when Git cannot say.
+// Which of `files` Git keeps out: an ignore rule covers them (never a file the index holds), or they are where Git takes no file, such as inside a
+// submodule. Git refuses the whole question for one of those, so it is then asked file by file. Null when Git could not say.
 function ignoredLogs(top, files, spawnGit) {
-  if (files.length === 0) return new Set()
   const result = spawnGit("git", ["-C", top, "check-ignore", "-z", "--stdin"], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, input: files.join("\0") })
-  return !result.error && [0, 1].includes(result.status) ? new Set(result.stdout.split("\0")) : null
+  if (result.error) return null
+  if (result.status === 0 || result.status === 1) return new Set(result.stdout.split("\0"))
+  // An index Git cannot read is refused the same way, but says nothing about the file.
+  if (files.length === 1) return logGit(top, spawnGit)(["ls-files", "--unmerged"]) === null ? null : new Set(files)
+  const each = files.map((file) => ignoredLogs(top, [file], spawnGit))
+  return each.includes(null) ? null : new Set(each.flatMap((found) => [...found]))
 }
 
 /** True when the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries. */
 export function holdsOtherText(root, rel, spawnGit) {
-  const checkout = checkoutOf(root, spawnGit)
-  if (checkout === null) return false
-  const file = `${checkout.prefix}${rel}`
+  const checkout = checkoutOf(root)
+  const file = checkout === null ? null : placeInCheckout(checkout, root, rel)
+  if (file === null) return false
   const disk = logOnDisk(checkout.top, file)
   if (disk === null) return false
   const head = logGit(checkout.top, spawnGit)(["cat-file", "--filters", `HEAD:${file}`])
@@ -142,14 +176,15 @@ export function holdsOtherText(root, rel, spawnGit) {
  * The recorded entries and what the commit `head` (`""` for an unborn branch) holds of them, one item per log:
  * `[{ path, disk, entry, base, records, missing, whole }]`. `entry` is HEAD's `{ mode, sha }` for the log or null, `base` its text as a
  * checkout would write it. Null when Git could not read HEAD. Drops the records that are finished with: HEAD holds the entry, or
- * somebody took it out of the file a day ago. A log an ignore rule covers has nothing missing: Desk never publishes it. `landed` names records this process has just committed, which need no settling time.
+ * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
+ * another repository, has nothing missing: Desk never publishes it. `landed` names records this process has just committed, which need no settling time.
  */
 export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const git = logGit(checkout.top, spawnGit)
   const records = readLogRecords(checkout)
   const paths = [...new Set(records.map((record) => record.path))]
   const entries = headEntries(git, head, paths)
-  const ignored = entries === null ? null : ignoredLogs(checkout.top, paths.filter((file) => !entries.has(file)), spawnGit)
+  const ignored = entries === null ? null : ignoredLogs(checkout.top, paths, spawnGit)
   if (ignored === null) return null
   const logs = []
   for (const file of paths) {
@@ -157,7 +192,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     const base = entry === null ? "" : git(["cat-file", "--filters", `--path=${file}`, entry.sha])
     if (base === null) return null
     const own = records.filter((record) => record.path === file)
-    const disk = ignored.has(file) ? "" : logOnDisk(checkout.top, file) ?? ""
+    const disk = ignored.has(file) || !stillInPlace(checkout, file) ? "" : logOnDisk(checkout.top, file) ?? ""
     const compared = compareLog(base, disk, own.flatMap((record) => record.texts))
     for (const record of own) {
       const age = Date.now() - record.at
@@ -203,7 +238,7 @@ const ENTRY_START = /\n(?=\n## \d{4}-\d\d-\d\d \d\d:\d\d\n\n)/u
  * wrote under such a heading cannot be told apart. False when Git could not list the changed logs. Can go once no running server predates the record (`markLogsPending` says when it is needed).
  */
 export function adoptOlderEntries(root, spawnGit) {
-  const checkout = checkoutOf(root, spawnGit)
+  const checkout = checkoutOf(root)
   if (checkout === null) return false
   const git = logGit(checkout.top, spawnGit)
   const changed = git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", ":(glob)**/log.md"])
@@ -222,7 +257,7 @@ export function adoptOlderEntries(root, spawnGit) {
     if (entries.length === 0) continue
     // `split` dropped the newline that ends each entry but the last.
     const texts = [header, ...entries.map((text, i) => i === entries.length - 1 ? text : `${text}\n`)].filter(Boolean)
-    recordLogEntry(checkout.top, file, texts.map((text) => Buffer.from(text, "latin1").toString("utf8")), spawnGit)
+    recordLogEntry(checkout.top, file, texts.map((text) => Buffer.from(text, "latin1").toString("utf8")))
   }
   return true
 }

@@ -72,7 +72,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
     const otherText = onGit && exists && holdsOtherText(deskRoot, rel, spawnGit)
     // Recorded first: the push worker commits only text it can tell is Desk's (`runtime/log-entries.js`).
-    const recorded = onGit && recordLogEntry(deskRoot, rel, exists ? [entry] : [header, entry], spawnGit)
+    const recorded = onGit && recordLogEntry(deskRoot, rel, exists ? [entry] : [header, entry])
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))

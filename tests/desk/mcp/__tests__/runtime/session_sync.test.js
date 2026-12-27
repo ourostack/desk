@@ -198,7 +198,7 @@ test("session start commits a task log entry an earlier server left uncommitted,
   git(cloneA, ["push", "-q", "origin", "main"])
   // What a server left when it ended inside the quiet window: the entry recorded and written, its commit never made.
   const entry = "## 2026-11-15 16:00\n\nRuling: keep it.\n"
-  recordLogEntry(cloneA, "track/work/log.md", [entry], spawnSync)
+  recordLogEntry(cloneA, "track/work/log.md", [entry])
   await fs.writeFile(path.join(cloneA, "track", "work", "log.md"), entry)
   const scheduled = []
   const result = await syncWorkspace({ scheduleDelivery: (options) => scheduled.push(options), root: cloneA, env })

@@ -745,7 +745,7 @@ test("the loop re-checks for new commits before releasing the lock, so a commit 
 // A clone whose task card is pushed, with an entry in its log that no commit holds yet.
 // What `task_update`'s `log` does: record the entry, then append it.
 function deskWrites(root, text) {
-  recordLogEntry(root, "track/work/log.md", [text], spawnSync)
+  recordLogEntry(root, "track/work/log.md", [text])
   writeFileSync(path.join(root, "track", "work", "log.md"), text, { flag: "a" })
 }
 

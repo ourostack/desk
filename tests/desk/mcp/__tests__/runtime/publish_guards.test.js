@@ -4,7 +4,7 @@ import { promises as fs, rmSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
-import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { commitWaitingLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { commitIndexPaths, commitPaths, indexEntries } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
@@ -46,7 +46,7 @@ async function fixture(t, otherFiles = 30) {
 
 // What `task_update`'s `log` does: record the entry, then append it.
 async function deskWrites(checkout, text) {
-  assert.equal(recordLogEntry(checkout, "t/card/log.md", [text], spawnSync), true)
+  assert.equal(recordLogEntry(checkout, "t/card/log.md", [text]), true)
   await fs.appendFile(path.join(checkout, "t/card/log.md"), text)
 }
 
@@ -207,7 +207,8 @@ for (const damaged of ["missing", "corrupt"]) test(`${damaged} real index cannot
     else await fs.writeFile(index, "not an index")
     if (damaged === "corrupt") {
       assert.equal(commitPaths(checkout, ["t/card/log.md"], "log", spawnSync).ok, false)
-      assert.equal(commitWaitingLogs(checkout), "stage_failed")
+      assert.equal(commitWaitingLogs(checkout), "commit_failed")
+      assert.deepEqual(waitingLogs(checkout), ["t/card/log.md"])
       assert.equal(git(origin, ["show", "main:t/card/log.md"]), "old")
     } else {
       assert.equal(commitWaitingLogs(checkout), "committed")

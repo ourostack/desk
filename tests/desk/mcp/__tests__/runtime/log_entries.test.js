@@ -55,7 +55,7 @@ const log = (root, text, extra = {}) => task_update({ deskRoot: root, input: { t
 const worker = (root) => runPushWorker({ root, clock: { sleep: () => Promise.resolve() }, quietMs: 0 })
 const entry = (text, stamp = "2026-01-02 03:04") => `\n## ${stamp}\n\n${text}\n`
 async function deskWrites(root, text, rel = LOG) {
-  assert.equal(recordLogEntry(root, rel, [text], spawnSync), true)
+  assert.equal(recordLogEntry(root, rel, [text]), true)
   await append(root, text, rel)
 }
 // A Git whose named command gives `answer` instead of running.
@@ -152,7 +152,7 @@ test("a record whose entry is already in HEAD goes only once its own text has ha
   await deskWrites(root, entry("Same."))
   assert.equal(commitWaitingLogs(root), "committed")
   // The same text again in the same minute: recorded, and not yet appended when a worker looks.
-  assert.equal(recordLogEntry(root, LOG, [entry("Same.")], spawnSync), true)
+  assert.equal(recordLogEntry(root, LOG, [entry("Same.")]), true)
   assert.equal(commitWaitingLogs(root), "empty")
   assert.equal(records(root).length, 1)
   await append(root, entry("Same."))
@@ -297,7 +297,7 @@ test("a first commit, a desk below the checkout's top and a folder outside Git",
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "desk-log-entries-bare-"))
   t.after(() => removeTree(base))
   await fs.mkdir(path.join(base, "sub/work"), { recursive: true })
-  assert.deepEqual([waitingLogs(base), commitWaitingLogs(base), recordLogEntry(base, "log.md", ["x"], spawnSync), holdsOtherText(base, "log.md", spawnSync)], [[], "empty", false, false])
+  assert.deepEqual([waitingLogs(base), commitWaitingLogs(base), recordLogEntry(base, "log.md", ["x"]), holdsOtherText(base, "log.md", spawnSync)], [[], "empty", false, false])
   assert.equal(adoptOlderEntries(base, spawnSync), false)
   await settleLogs(base, { sleep: () => assert.fail("nothing waits") })
   git(base, ["init", "-q", "-b", "main"])
@@ -431,7 +431,7 @@ test("a log an ignore rule covers stays local, and its replies do not call its e
   assert.doesNotMatch(git(origin, ["log", "-p", "main"]), /Private ruling/u)
   for (const { file } of records(root)) writeFileSync(file, JSON.stringify({ path: LOG, at: 0, texts: ["x"] }))
   assert.equal((await log(root, "Another.")).uncommitted_text, undefined)
-  assert.equal(commitWaitingLogs(root, failing("check-ignore", { status: 128, stdout: "", stderr: "" })), "commit_failed")
+  assert.equal(commitWaitingLogs(root, failing("check-ignore", { status: null, stdout: "", stderr: "", error: new Error("cut off") })), "commit_failed")
 })
 
 test("a publication that failed holds up neither the next entry nor the one it left staged", async (t) => {
@@ -486,4 +486,51 @@ test("an older server's entry is looked for again when Git could not list the lo
   await worker(root)
   assert.match(git(origin, ["show", `main:${OTHER}`]), /Late\./u)
   assert.equal(logsMayBePending({ root, env: process.env }), false)
+})
+
+test("a log in a repository inside the desk stays there, and a folder that becomes one or a link takes its waiting entry out", async (t) => {
+  const { root, origin } = await desk(t)
+  git(path.join(root, "track/work"), ["init", "-q"])
+  assert.equal((await log(root, "Not the desk's.")).uncommitted_text, undefined)
+  assert.deepEqual(records(root), [])
+  await deskWrites(root, entry("Later nested."), OTHER)
+  git(path.join(root, "track/other"), ["init", "-q"])
+  assert.deepEqual(waitingLogs(root), [])
+  assert.equal(commitWaitingLogs(root), "empty")
+  await removeTree(path.join(root, "track/other"))
+  assert.equal(commitWaitingLogs(root), "empty")
+  await worker(root)
+  assert.doesNotMatch(git(origin, ["log", "-p", "main"]), /Not the desk's|Later nested/u)
+})
+
+test("a task folder that is a link is committed at its real place", { skip: process.platform === "win32" && "links need rights on Windows" }, async (t) => {
+  const { root } = await desk(t)
+  symlinkSync("work", path.join(root, "track/alias"))
+  await deskWrites(root, entry("Through the link."), "track/alias/log.md")
+  assert.deepEqual(waitingLogs(root), [LOG])
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(git(root, ["show", `HEAD:${LOG}`]), `Earlier.\n${entry("Through the link.")}`)
+})
+
+test("a log where Git takes no file holds up no other, and a Git that is cut off while asking leaves everything waiting", async (t) => {
+  const { root } = await desk(t)
+  const sub = "track/sub/log.md"
+  await fs.mkdir(path.join(root, "track/sub"))
+  git(root, ["update-index", "--add", "--cacheinfo", `160000,${git(root, ["rev-parse", "HEAD"]).trim()},track/sub`])
+  await deskWrites(root, entry("In a submodule."), sub)
+  await deskWrites(root, entry("Free."))
+  const cutOff = (command, args, options) => args.includes("check-ignore") && !options.input.includes("\0") ? { status: null, stdout: "", stderr: "", error: new Error("cut off") } : spawnSync(command, args, options)
+  assert.equal(commitWaitingLogs(root, cutOff), "commit_failed")
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(git(root, ["show", `HEAD:${LOG}`]), `Earlier.\n${entry("Free.")}`)
+  assert.equal(commitWaitingLogs(root), "empty")
+})
+
+test("a log that is now ignored and staged for removal is not published before that removal is committed", async (t) => {
+  const { root } = await desk(t)
+  await fs.writeFile(path.join(root, ".gitignore"), "log.md\n")
+  git(root, ["rm", "-q", "--cached", "--", LOG])
+  await deskWrites(root, entry("Private."))
+  assert.equal(commitWaitingLogs(root), "empty")
+  assert.equal(git(root, ["show", `HEAD:${LOG}`]), "Earlier.\n")
 })

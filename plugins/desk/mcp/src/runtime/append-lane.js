@@ -31,7 +31,7 @@ function headOf(top, spawnGit) {
 
 /** The task logs, relative to the checkout's top and with `/`, that hold an entry of Desk's HEAD lacks. When Git cannot say, every log with a recorded entry. */
 export function waitingLogs(root, spawnGit = spawnSync) {
-  const checkout = checkoutOf(root, spawnGit)
+  const checkout = checkoutOf(root)
   const records = checkout === null ? [] : readLogRecords(checkout)
   if (records.length === 0) return []
   const head = headOf(checkout.top, spawnGit)
@@ -42,7 +42,7 @@ export function waitingLogs(root, spawnGit = spawnSync) {
 /** Waits until no waiting log has changed for `quietMs`, at most `maxWaitMs`. `sleep` is the caller's clock. */
 export async function settleLogs(root, { sleep, spawnGit = spawnSync, quietMs = APPEND_QUIET_MS, maxWaitMs = APPEND_MAX_WAIT_MS, now = Date.now }) {
   const until = now() + maxWaitMs
-  const top = checkoutOf(root, spawnGit)?.top
+  const top = checkoutOf(root)?.top
   for (;;) {
     // A log removed since Git listed it has no time to wait for.
     const times = waitingLogs(root, spawnGit).map((rel) => statSync(path.join(top, rel), { throwIfNoEntry: false })).filter(Boolean).map((stats) => stats.mtimeMs)
@@ -92,7 +92,7 @@ function commitPlans(top, plans, message, head, target, spawnGit) {
 /** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". Never throws. */
 export function commitWaitingLogs(root, spawnGit = spawnSync) {
   try {
-    const checkout = checkoutOf(root, spawnGit)
+    const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
     const { top } = checkout
     for (let again = 0; ; again += 1) {
