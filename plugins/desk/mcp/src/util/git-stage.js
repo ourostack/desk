@@ -231,6 +231,21 @@ export function indexEntries(root, relPaths, spawnGit) {
   })
 }
 
+/**
+ * Sets the index to exactly `entries` (`[{ mode, sha, path }]`, paths from the checkout's top, which `root` must be) at their paths, never reading the files there.
+ * A refusal for the index lock changed nothing, so it is tried again within the usual wait. True when Git took them.
+ */
+export function setIndexEntries(root, entries, spawnGit) {
+  const input = entries.map(({ mode, sha, path: file }) => `${mode} ${sha}\t${file}\0`).join("")
+  const deadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
+  for (;;) {
+    const result = run(spawnGit, root, ["update-index", "-z", "--index-info"], { input })
+    if (!result.error && result.status === 0) return true
+    if (!INDEX_LOCK_HELD.test(String(result.stderr)) || Date.now() >= deadline) return false
+    sleepSync(LOCK_RETRY_MS)
+  }
+}
+
 // #561: a commit Git was killed for (a post-commit hook such as Git LFS's outlasting GIT_TIMEOUT_MS) or reported as failed can
 // still have landed. The failed dispatch is never repeated (a commit's hooks may already have run); HEAD is read back once instead.
 const READBACK_LIMIT = 50

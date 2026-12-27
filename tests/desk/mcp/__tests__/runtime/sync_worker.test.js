@@ -23,6 +23,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { DESK_TEST_REAL_STATE } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { deskProblemCard } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-template.js"
 import { recordPendingIsolation } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
@@ -742,12 +743,18 @@ test("the loop re-checks for new commits before releasing the lock, so a commit 
 })
 
 // A clone whose task card is pushed, with an entry in its log that no commit holds yet.
+// What `task_update`'s `log` does: record the entry, then append it.
+function deskWrites(root, text) {
+  recordLogEntry(root, "track/work/log.md", [text], spawnSync)
+  writeFileSync(path.join(root, "track", "work", "log.md"), text, { flag: "a" })
+}
+
 async function cloneWithWaitingLog() {
   const { origin, cloneA } = await mkOriginWithClone()
   mkdirSync(path.join(cloneA, "track", "work"), { recursive: true })
   await writeAndCommit(cloneA, "track/work/task.md", "card\n", "card")
   git(cloneA, ["push", "-q", "origin", "main"])
-  writeFileSync(path.join(cloneA, "track", "work", "log.md"), "## first\n")
+  deskWrites(cloneA, "## first\n")
   return { origin, cloneA }
 }
 
@@ -756,7 +763,7 @@ test("the worker commits a task's waiting log entries and pushes them, and goes 
   let pushes = 0
   const spawnGit = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
-    if (args.includes("push") && result.status === 0 && ++pushes === 1) writeFileSync(path.join(cloneA, "track", "work", "log.md"), "## first\n## second\n")
+    if (args.includes("push") && result.status === 0 && ++pushes === 1) deskWrites(cloneA, "## second\n")
     return result
   }
   const result = await runPushWorker({ root: cloneA, env: process.env, clock: instantClock, spawnGit, quietMs: 0 })
@@ -770,8 +777,8 @@ test("with no remote the worker still commits a waiting log, and a log Git will 
   const root = await mkPlainRepo()
   mkdirSync(path.join(root, "track", "work"), { recursive: true })
   await writeAndCommit(root, "track/work/task.md", "card\n", "card")
-  writeFileSync(path.join(root, "track", "work", "log.md"), "## first\n")
-  const refused = (cmd, args, opts) => (args.includes("commit") ? { status: 1, stdout: "", stderr: "hook refused" } : spawnSync(cmd, args, opts))
+  deskWrites(root, "## first\n")
+  const refused = (cmd, args, opts) => (args.includes("commit-tree") ? { status: 1, stdout: "", stderr: "hook refused" } : spawnSync(cmd, args, opts))
   assert.deepEqual(await runPushWorker({ root, env: process.env, clock: instantClock, spawnGit: refused, quietMs: 0 }), { result: "skipped" })
   assert.match(git(root, ["status", "--porcelain"]), /track\/work\/log\.md/u)
   assert.deepEqual(await runPushWorker({ root, env: process.env, clock: instantClock, quietMs: 0 }), { result: "skipped" })

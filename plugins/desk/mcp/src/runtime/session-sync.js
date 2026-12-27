@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -192,6 +192,7 @@ async function syncCheckout(options) {
   // Only when a log was written here since, or this is the process's first pull: a whole-tree Git call is not paid on every pull.
   if (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env })) {
     logsChecked.add(options.root)
+    adoptMarkedEntries({ root: options.root, env: options.env })
     if (["committed", "empty"].includes(commitWaitingLogs(options.root))) clearLogsPending({ root: options.root, env: options.env })
   }
   const result = await runSync(options)

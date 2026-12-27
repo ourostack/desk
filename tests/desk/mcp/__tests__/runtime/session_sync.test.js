@@ -26,6 +26,7 @@ import {
   syncWorkspace,
 } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { prepareRuntime } from "../../../../../plugins/desk/mcp/src/runtime/bootstrap.js"
 import { ensureBootDependencies } from "../../../../../plugins/desk/mcp/src/runtime/boot-dependencies.js"
 import { deliveryPaths, protectedArchivePaths, removeWorktree, replay, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
@@ -195,8 +196,10 @@ test("session start commits a task log entry an earlier server left uncommitted,
   await fs.mkdir(path.join(cloneA, "track", "work"), { recursive: true })
   await writeAndCommit(cloneA, "track/work/task.md", "card\n", "card")
   git(cloneA, ["push", "-q", "origin", "main"])
-  // What an older Desk left when its server ended inside the quiet window: the entry written, its commit never made.
-  await fs.writeFile(path.join(cloneA, "track", "work", "log.md"), "## 2026-11-15 16:00\n\nRuling: keep it.\n")
+  // What a server left when it ended inside the quiet window: the entry recorded and written, its commit never made.
+  const entry = "## 2026-11-15 16:00\n\nRuling: keep it.\n"
+  recordLogEntry(cloneA, "track/work/log.md", [entry], spawnSync)
+  await fs.writeFile(path.join(cloneA, "track", "work", "log.md"), entry)
   const scheduled = []
   const result = await syncWorkspace({ scheduleDelivery: (options) => scheduled.push(options), root: cloneA, env })
   assert.equal(git(cloneA, ["log", "-1", "--format=%s"]).trim(), "task_update: log track/work")

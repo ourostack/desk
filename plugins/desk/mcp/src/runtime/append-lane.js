@@ -1,47 +1,51 @@
 // The commit for the cheap append path: a task's `log.md` entry is in the file when `task_update` returns, and the detached
 // push worker (`runtime/sync-worker.js`) commits it, so the entry never depends on the server living through a quiet moment.
 //
-// A waiting log is a task's `log.md` (a `log.md` beside a `task.md`) that Git holds as changed or untracked. The worker
-// waits until no waiting log has changed for `quietMs`, and never more than `maxWaitMs`, then commits every waiting log in
+// A waiting log is a task's `log.md` that holds an entry Desk wrote (`runtime/log-entries.js` records each one) and HEAD lacks. The worker
+// waits until no waiting log has changed for `quietMs`, and never more than `maxWaitMs`, then commits the waiting entries of every log in
 // one commit and pushes once, so rapid appends become one commit and one push. Session start commits any a server left
-// behind (`runtime/session-sync.js`). A commit Git refuses leaves the logs written and waiting for the next worker or start.
+// behind (`runtime/session-sync.js`). A commit Git refuses leaves the entries written and waiting for the next worker or start.
+//
+// The commit is HEAD's log plus those entries, never the file: text or edits anyone else has in a log stay in the file, and what they
+// staged stays staged, until they commit it (#3644).
 
 import { spawnSync } from "node:child_process"
-import { existsSync, statSync } from "node:fs"
+import { statSync } from "node:fs"
 import * as path from "node:path"
-import { commitPaths, hasUnstagedWork, stagePaths, stagedChanges } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
+import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { recordToolCommit } from "../util/tool-commits.js"
+import { checkoutOf, compareLog, logGit, readLogRecords, readWaitingLogs, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
+// How often a commit is built again because another writer committed the same log first, or a call was cut off.
+const COMMIT_AGAIN = 3
 
-/** The task logs under `root` that differ from HEAD or are untracked, relative to `root` and with `/`. Empty when Git cannot say. */
+// HEAD's commit, `""` for an unborn branch, or null when Git cannot say.
+function headOf(top, spawnGit) {
+  const result = spawnGit("git", ["-C", top, "rev-parse", "--verify", "-q", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
+  if (result.error || ![0, 1].includes(result.status)) return null
+  return result.stdout.trim()
+}
+
+/** The task logs, relative to the checkout's top and with `/`, that hold an entry of Desk's HEAD lacks. When Git cannot say, every log with a recorded entry. */
 export function waitingLogs(root, spawnGit = spawnSync) {
-  const git = (args) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
-  const glob = [":(glob)**/log.md"]
-  let found
-  if (existsSync(path.join(root, ".git"))) {
-    // One status call (what differs from HEAD, and what is untracked) in place of a diff and an ls-files; it takes no lock. Its paths are
-    // relative to the top of the repository, which `root` is here.
-    const status = git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", ...glob])
-    if (status.status !== 0) return []
-    found = String(status.stdout).split("\0").filter((entry) => entry.length > 3).map((entry) => entry.slice(3))
-  } else {
-    const changed = git(["diff", "--name-only", "-z", "--relative", "HEAD", "--", ...glob])
-    const untracked = git(["ls-files", "-z", "--others", "--exclude-standard", "--", ...glob])
-    if (changed.status !== 0 || untracked.status !== 0) return []
-    found = `${changed.stdout}${untracked.stdout}`.split("\0")
-  }
-  // A removed log is not an append. A conflicted one never commits: Git refuses a commit of named paths mid-merge, and Desk refuses one on a detached HEAD.
-  return found.filter((rel) => rel !== "" && existsSync(path.join(root, rel)) && existsSync(path.join(root, path.dirname(rel), "task.md")))
+  const checkout = checkoutOf(root, spawnGit)
+  const records = checkout === null ? [] : readLogRecords(checkout)
+  if (records.length === 0) return []
+  const head = headOf(checkout.top, spawnGit)
+  const logs = head === null ? null : readWaitingLogs(checkout, head, spawnGit)
+  return logs === null ? [...new Set(records.map((record) => record.path))] : logs.filter((log) => log.missing.length > 0).map((log) => log.path)
 }
 
 /** Waits until no waiting log has changed for `quietMs`, at most `maxWaitMs`. `sleep` is the caller's clock. */
 export async function settleLogs(root, { sleep, spawnGit = spawnSync, quietMs = APPEND_QUIET_MS, maxWaitMs = APPEND_MAX_WAIT_MS, now = Date.now }) {
   const until = now() + maxWaitMs
+  const top = checkoutOf(root, spawnGit)?.top
   for (;;) {
     // A log removed since Git listed it has no time to wait for.
-    const times = waitingLogs(root, spawnGit).map((rel) => statSync(path.join(root, rel), { throwIfNoEntry: false })).filter(Boolean).map((stats) => stats.mtimeMs)
+    const times = waitingLogs(root, spawnGit).map((rel) => statSync(path.join(top, rel), { throwIfNoEntry: false })).filter(Boolean).map((stats) => stats.mtimeMs)
     const newest = Math.max(0, ...times)
     const wait = Math.min(newest + quietMs, until) - now()
     if (wait <= 0) return
@@ -53,19 +57,71 @@ function commitMessage(rels) {
   return rels.length === 1 ? `task_update: log ${path.posix.dirname(rels[0]).split("/").slice(-2).join("/")}` : `task_update: log ${rels.length} cards`
 }
 
-/** Commits every waiting log under `root` in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". Never throws. */
+const plainFile = (mode) => mode === "100644" || mode === "100755"
+
+// What to commit for one log (`wanted`) and what the index then holds (`staged`, absent to leave it alone). Null when it cannot be built.
+// A checkout on another branch publishes from its index (`publishes`), so a log with somebody's staged version waits until they have committed it.
+function planLog(git, log, indexed, publishes) {
+  if (log.entry !== null && !plainFile(log.entry.mode)) return null
+  const mode = log.entry?.mode ?? "100644"
+  const sha = writeLogBlob(git, log.path, log.entry, log.base, log.missing)
+  if (sha === null) return null
+  const wanted = { mode, sha, stage: "0", path: log.path }
+  // HEAD's log is not in the index when somebody staged its removal, which stays theirs.
+  if (indexed === undefined) return log.entry === null || publishes ? { wanted, staged: wanted } : { wanted }
+  if (indexed.stage !== "0" || !plainFile(indexed.mode)) return null
+  if (indexed.sha === log.entry?.sha || indexed.sha === sha) return { wanted, staged: { ...wanted, mode: indexed.mode } }
+  // Somebody staged another version. It keeps their text and gains Desk's entries, or committing it would take the entries out again.
+  const theirs = git(["cat-file", "--filters", `--path=${log.path}`, indexed.sha])
+  if (theirs === null) return null
+  // A commit that failed earlier left Desk's own entries staged, and nobody else's text.
+  if (compareLog(log.base, theirs, log.missing).rest === log.base.replaceAll("\r\n", "\n")) return { wanted, staged: { ...wanted, mode: indexed.mode } }
+  if (publishes) return null
+  const { missing } = compareLog(theirs, log.disk, log.missing)
+  const merged = missing.length === 0 ? indexed.sha : writeLogBlob(git, log.path, indexed, theirs, missing)
+  return merged === null ? null : { wanted, staged: { ...indexed, sha: merged } }
+}
+
+function commitPlans(top, plans, message, head, target, spawnGit) {
+  const wanted = plans.map((plan) => plan.wanted)
+  const rels = wanted.map((entry) => entry.path)
+  if (target === null) return commitIndexPaths(top, rels, wanted, message, spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
+  return publishCardCommit({ root: top, relPaths: rels, message, defaultBranch: target, spawnGit, expectedEntries: wanted.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort() })
+}
+
+/** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". Never throws. */
 export function commitWaitingLogs(root, spawnGit = spawnSync) {
   try {
-    const rels = waitingLogs(root, spawnGit)
-    if (rels.length === 0) return "empty"
-    if (!stagePaths(root, rels, spawnGit).ok) return "stage_failed"
-    const committed = commitPaths(root, rels, commitMessage(rels), spawnGit)
-    // A commit reported as failed or unknown may have landed (a timeout on a slow machine): when nothing at these paths is left to commit, it did.
-    if (!committed.ok) {
-      if (hasUnstagedWork(root, rels, spawnGit) || stagedChanges(root, rels, spawnGit)?.length !== 0) return "commit_failed"
-      recordToolCommit(root)
+    const checkout = checkoutOf(root, spawnGit)
+    if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
+    const { top } = checkout
+    for (let again = 0; ; again += 1) {
+      const head = headOf(top, spawnGit)
+      const waiting = head === null ? null : readWaitingLogs(checkout, head, spawnGit)?.filter((log) => log.missing.length > 0)
+      if (!waiting) return "commit_failed"
+      if (waiting.length === 0) return "empty"
+      const index = indexEntries(top, waiting.map((log) => log.path), spawnGit)
+      if (index === null) return "stage_failed"
+      const git = logGit(top, spawnGit)
+      const target = defaultBranchForPublication(top, spawnGit)
+      // A log that cannot be built, such as one in conflict, waits by itself and holds up no other.
+      const built = waiting.map((log) => ({ log, plan: planLog(git, log, index.find((entry) => entry.path === log.path), target !== null) })).filter(({ plan }) => plan !== null)
+      const [logs, plans] = [built.map(({ log }) => log), built.map(({ plan }) => plan)]
+      const rels = logs.map((log) => log.path)
+      if (plans.length === 0 || !setIndexEntries(top, plans.flatMap((plan) => plan.staged ?? []), spawnGit)) return "stage_failed"
+      const committed = commitPlans(top, plans, commitMessage(rels), head, target, spawnGit)
+      const landed = new Set(logs.flatMap((log) => log.records.filter((record) => record.texts.every(log.whole)).map((record) => record.file)))
+      const after = headOf(top, spawnGit)
+      const left = after === null ? null : readWaitingLogs(checkout, after, spawnGit, landed)
+      if (committed.ok) return "committed"
+      // A commit reported as failed or unknown may have landed (a timeout on a slow machine): when HEAD holds every entry, it did.
+      if (left !== null && !left.some((log) => rels.includes(log.path) && log.missing.length > 0)) {
+        recordToolCommit(top)
+        return "committed"
+      }
+      // Another writer's commit came first, or a call was cut off and HEAD has just been read without the entries: built again on HEAD as it is now.
+      if (!(committed.overtaken || (committed.readback === "unknown" && left !== null)) || again >= COMMIT_AGAIN) return "commit_failed"
     }
-    return "committed"
   } catch {
     return "commit_failed"
   }

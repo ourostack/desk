@@ -1,0 +1,5 @@
+Desk's background writer now publishes only the log entries Desk wrote (#3644). It used to commit every changed task log whole, so an unfinished draft that someone else had in any `log.md` could reach the remote a few seconds after an unrelated `task_update`, even when `task_archive` had just refused that log. Their text now stays in the file, uncommitted, and anything they staged stays staged.
+
+If you write in a log by hand, nothing commits it for you any more. Save it with `desk_save`. When you add an entry to a log that holds such text, the reply says so in `uncommitted_text`.
+
+A chat still running an earlier Desk marks its entries in a way this version understands, so this version still commits them. In those chats, text written directly under one of Desk's entries can still go out with it until the server picks up this release.
