@@ -9,7 +9,7 @@ import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { pathExists } from "../util/fm.js"
-import { isGitRepository, commitFileContent } from "../util/git-stage.js"
+import { isGitRepository, commitFileContent, cleanGitStdout } from "../util/git-stage.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
@@ -61,11 +61,13 @@ export function headLogAt(root, head, rel, spawnGit) {
   const mode = line.split("\t")[0].split(" ")[0]
   // Read history as raw bytes (no `encoding`, so stdout is a Buffer) and keep it a Buffer: a tracked log with invalid UTF-8 (`93 41 94`)
   // decoded as a string comes back as U+FFFD and re-encodes to different bytes, rewriting earlier history under the new commit (#3460 R5.5).
-  // A tracked log can exceed Node's default 1 MiB stdout cap (ENOBUFS at 1,048,577 bytes, status null), which would drop every earlier
-  // entry from the deferred commit; give it the same 64 MiB the two `git show` reads in local-recovery.js use (#3460 R7).
+  // A tracked log can exceed Node's default 1 MiB stdout cap (ENOBUFS at 1,048,577 bytes); give it the same 64 MiB the two `git show` reads
+  // in local-recovery.js use (#3460 R7). Over maxBuffer Node truncates stdout and sets `error` while `status` can still be 0, so take the bytes
+  // only on a clean run (cleanGitStdout): a cut-off read must leave the entry to the batched queue, never commit HEAD's log with its tail lost.
   const show = spawnGit("git", ["-C", root, "show", `${head}:${relFwd}`], { windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 })
-  if (show.status !== 0) return { error: true }
-  const content = Buffer.isBuffer(show.stdout) ? show.stdout : Buffer.from(String(show.stdout))
+  const bytes = cleanGitStdout(show)
+  if (bytes === null) return { error: true }
+  const content = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes))
   return { content, mode }
 }
 
@@ -82,10 +84,11 @@ const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the e
 // What this process last wrote to each log: a log holding exactly those bytes is Desk's own entry waiting for its commit, not a held draft.
 const written = new Map()
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
-// The byte length and SHA-256 of what Desk means the log to hold, CRLF-normalised the same way recovery normalises HEAD's blob (a latin1
-// round-trip so invalid bytes pass through unchanged), so recovery can prove a linked worktree's entry reached HEAD regardless of disk (#3460 R6.1).
-const logHeadProof = (text) => {
-  const norm = Buffer.from(Buffer.from(text, "utf8").toString("latin1").replace(/\r\n/gu, "\n"), "latin1")
+// The byte length and SHA-256 of what Desk means the log to hold, taken from the raw bytes (a Buffer, never a UTF-8 string that would fold
+// invalid bytes like `93 41 94` to U+FFFD and describe the wrong length) and CRLF-normalised the same way recovery normalises HEAD's blob (a
+// latin1 round-trip so invalid bytes pass through unchanged), so recovery can prove a linked worktree's entry reached HEAD regardless of disk (#3460 R6.1).
+const logHeadProof = (bytes) => {
+  const norm = Buffer.from(bytes.toString("latin1").replace(/\r\n/gu, "\n"), "latin1")
   return { published_log_bytes: norm.length, published_log_sha256: createHash("sha256").update(norm).digest("hex") }
 }
 
@@ -110,9 +113,12 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const entry = `\n## ${stamp(now)}\n\n${owner}${text.trim()}\n`
   const exists = existsSync(file)
   const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
-  // The exact text Desk means the log to hold after this entry (the file as it is now plus the entry, or the header plus the entry for a new
-  // log). A linked worktree publishes this synchronously; recovery proves our entry reached HEAD by hashing this against HEAD's own blob.
-  const intended = `${exists ? readFileSync(file, "utf8") : header}${entry}`
+  // What Desk means the log to hold after this entry (the file as it is now plus the entry, or the header plus the entry for a new log). Keep
+  // two forms: `intended` (a string) is what capture compares against a later utf8 read of the file; `intendedBytes` (raw) is what the proof
+  // hashes, so a log with invalid UTF-8 (`93 41 94`) is described by its real bytes, not U+FFFD replacements (#3460). The two agree for valid UTF-8.
+  const oldBytes = exists ? readFileSync(file) : Buffer.from(header, "utf8")
+  const intended = `${oldBytes.toString("utf8")}${entry}`
+  const intendedBytes = Buffer.concat([oldBytes, Buffer.from(entry, "utf8")])
   worktreePublication()?.capture(file, intended)
   return () => {
     const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
@@ -135,7 +141,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     const scratch = scratchPathWarning(text, "This entry")
     // A linked worktree publishes the log synchronously; carry the proof of what Desk meant it to hold so recovery can confirm it reached
     // HEAD from HEAD's own blob, never from disk, which a clean filter dropping the entry plus a stale resave could forge (#3460 R6.1).
-    const worktreeProof = worktreePublication() ? logHeadProof(intended) : {}
+    const worktreeProof = worktreePublication() ? logHeadProof(intendedBytes) : {}
     const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel, ...worktreeProof }
     // Deferred publication runs no push worker, so commit this one log now or a same-session task_archive would refuse it.
     // Commit HEAD's log plus this entry (or the header plus entry for a new log), never the working-tree bytes: another

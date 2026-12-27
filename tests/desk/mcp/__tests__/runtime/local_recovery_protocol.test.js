@@ -819,3 +819,14 @@ test("headLogMatchesIntended is false when HEAD lacks the blob, the blob is too 
   // A longer HEAD blob still matches when the intended bytes are an exact leading prefix.
   assert.equal(headLogMatchesIntended(root, {}, "log.md", "HEAD", good, () => ({ status: 0, stdout: Buffer.from("an entry line\nand more\n") })), true)
 })
+
+test("headLogMatchesIntended rejects a cut-off `git show` whose truncated bytes still match the marker (#3460 R7)", () => {
+  // A blob over maxBuffer comes back with stdout truncated and `error` (ENOBUFS) set while status can stay 0. The partial bytes can match a
+  // short marker by coincidence, but a cut-off read is no evidence of HEAD's real blob: it must read false, never trust the truncated content.
+  const marker = markerFor("an entry line\n")
+  const full = Buffer.from("an entry line\n")
+  const enobufs = Object.assign(new Error("stdout maxBuffer length exceeded"), { code: "ENOBUFS" })
+  assert.equal(headLogMatchesIntended(root, {}, "log.md", "HEAD", marker, () => ({ status: 0, error: enobufs, stdout: full })), false)
+  // A read killed by a signal (status 0) is rejected the same way.
+  assert.equal(headLogMatchesIntended(root, {}, "log.md", "HEAD", marker, () => ({ status: 0, signal: "SIGKILL", stdout: full })), false)
+})

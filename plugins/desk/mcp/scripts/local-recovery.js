@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { resolveStartupStateBranch } from "../src/runtime/startup-resolve.js"
 import { redactCredentialLikeText } from "../src/util/redact.js"
+import { cleanGitStdout } from "../src/util/git-stage.js"
 import { TOOL_COMMIT_ENV } from "../src/desk/card-commit-guard.js"
 import { defineCli, defineCommand, parse } from "../src/lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../src/lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -279,14 +280,16 @@ function indexReadyToArchive(root, env, rel, head) {
 export function logCommitLanded(root, env, rel, commitId, headState, headAfter, spawnGit = spawnSync) {
   if (headState !== "committed" || typeof commitId !== "string" || !/^[0-9a-f]{7,64}$/u.test(commitId)) return false
   if (spawnGit("git", ["merge-base", "--is-ancestor", commitId, String(headAfter)], { cwd: root, env, timeout: 5000, windowsHide: true }).status !== 0) return false
-  const read = (rev) => spawnGit("git", ["--literal-pathspecs", "show", `${rev}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+  // cleanGitStdout, not a status check: `git show` of a blob over maxBuffer truncates stdout with `error` set while status can stay 0, so a
+  // cut-off read would compare partial content and could read as landed; take the bytes only on a clean run, else no evidence (#3460 R7).
+  const read = (rev) => cleanGitStdout(spawnGit("git", ["--literal-pathspecs", "show", `${rev}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }))
   const atCommit = read(commitId)
   const atHead = read(String(headAfter))
-  if (atCommit.status !== 0 || atHead.status !== 0) return false
+  if (atCommit === null || atHead === null) return false
   // Decode both as latin1 (1:1 byte↔codepoint), never UTF-8: two different invalid byte sequences both become U+FFFD under UTF-8 and would
   // compare equal, so an entry whose earlier bytes changed in history could read as landed (#3460 R5.5). CRLF is still normalized.
   const norm = (out) => (Buffer.isBuffer(out) ? out.toString("latin1") : String(out)).replace(/\r\n/gu, "\n")
-  return norm(atHead.stdout).startsWith(norm(atCommit.stdout))
+  return norm(atHead).startsWith(norm(atCommit))
 }
 
 // R4.1 point 2 (#3460): a deferred log that stayed `queued` (the file was already dirty, so Desk made no commit and has no id) is still
@@ -322,9 +325,11 @@ export function headLogMatchesIntended(root, env, rel, head, marker, spawnGit = 
   if (typeof marker?.published_log_bytes !== "number" || typeof marker?.published_log_sha256 !== "string") return false
   if (typeof rel !== "string" || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/u).includes("..") || typeof head !== "string" || head === "") return false
   const relFwd = rel.split(path.sep).join("/")
-  const blob = spawnGit("git", ["--literal-pathspecs", "show", `${head}:${relFwd}`], { cwd: root, env, maxBuffer: 64 * 1024 * 1024, timeout: 5000, windowsHide: true })
-  if (blob.status !== 0) return false
-  const norm = Buffer.from(Buffer.from(blob.stdout).toString("latin1").replace(/\r\n/gu, "\n"), "latin1")
+  // cleanGitStdout, not a status check: a HEAD blob over maxBuffer comes back truncated with `error` set while status can stay 0, and a cut-off
+  // blob could still match a short marker; take the bytes only on a clean run, else false so the caller stays unknown (#3460 R7).
+  const bytes = cleanGitStdout(spawnGit("git", ["--literal-pathspecs", "show", `${head}:${relFwd}`], { cwd: root, env, maxBuffer: 64 * 1024 * 1024, timeout: 5000, windowsHide: true }))
+  if (bytes === null) return false
+  const norm = Buffer.from(Buffer.from(bytes).toString("latin1").replace(/\r\n/gu, "\n"), "latin1")
   if (norm.length < marker.published_log_bytes) return false
   return createHash("sha256").update(norm.subarray(0, marker.published_log_bytes)).digest("hex") === marker.published_log_sha256
 }

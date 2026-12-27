@@ -20,6 +20,13 @@ import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines } 
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 
+// A `git show` of a blob can exceed maxBuffer: Node then truncates stdout and sets `error` (ENOBUFS) while `status` can still be 0 (seen on
+// some machines), so a status-only check would read a cut-off blob as a whole one and drop its tail (#3460). Return the stdout bytes only on
+// a clean run — no error, no signal, status 0 — and null otherwise, so a cut-off, killed or failed read counts as no evidence, not content.
+export function cleanGitStdout(run) {
+  return !run.error && run.signal == null && run.status === 0 ? run.stdout : null
+}
+
 // Bounds every git call so a hung hook or a held lock can never block a tool
 // call indefinitely. Git hooks stay enabled — disabling them is not this
 // module's call to make; a hook that runs long simply times out like any

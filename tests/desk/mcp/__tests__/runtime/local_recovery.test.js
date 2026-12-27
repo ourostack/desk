@@ -793,6 +793,18 @@ test("logCommitLanded compares history byte-exact from a Buffer or a string", as
   assert.equal(logCommitLanded("/r", {}, "log.md", "abc1234", "committed", "headafter", seam("plain string bytes")), true, "equal string reads match")
 })
 
+// R7 (#3460): a `git show` of a blob over maxBuffer returns truncated stdout with `error` (ENOBUFS) set while status can stay 0. The two
+// truncated reads can satisfy the prefix test though the full blobs differ past the cut, so a status-only gate would read not-landed as landed.
+// cleanGitStdout takes the bytes only on a clean run, so a cut-off or signal-killed read counts as no evidence.
+test("logCommitLanded rejects a cut-off or signal-killed `git show` whose truncated reads still match (#3460 R7)", async () => {
+  const { logCommitLanded } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const enobufs = Object.assign(new Error("stdout maxBuffer length exceeded"), { code: "ENOBUFS" })
+  const show = (extra) => (_cmd, a) =>
+    a.includes("merge-base") ? { status: 0 } : a.includes("show") ? { status: 0, ...extra, stdout: Buffer.from("## entry\n") } : { status: 0 }
+  assert.equal(logCommitLanded("/r", {}, "log.md", "abc1234", "committed", "headafter", show({ error: enobufs })), false, "a cut-off read does not count as landed")
+  assert.equal(logCommitLanded("/r", {}, "log.md", "abc1234", "committed", "headafter", show({ signal: "SIGKILL" })), false, "a signal-killed read does not count as landed")
+})
+
 // R4.1 point 2 (#3460): a deferred log left `queued` (the file was already dirty, so Desk made no commit and returned no id) carries the
 // appended file's byte length and SHA-256. Recovery reads `queued` only if the leading bytes on disk still hash to that, so our entry is
 // demonstrably there; a stale save that put HEAD's log or an older draft back reads `unknown`, never queued for a later committer. The
@@ -1571,6 +1583,35 @@ test("a lost log entry the tool returned no path for reads unknown without an 'a
   assert.doesNotMatch(result.report.readback, /at null/u, "no 'The entry at null' when no path came back")
   assert.match(result.report.readback, /no path came back/u)
   assert.equal(result.exitCode, 2)
+})
+
+// R6.1 (#3460): a log-only result (status "logged") with no commit marker and no verified publish is neither a queued write nor an unexpected
+// result (it used to throw unexpected_tool_result): it falls through to the asked-for-log check and reads unknown (partial, exit 2), the entry's
+// path still recorded. The twin that carries no path at all records a null path, so the log-only fall-through is proven both ways.
+test("a log-only result with no commit marker and no verified publish reads unknown, with or without a kept path", async () => {
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const withPathRoot = fixture()
+  const withPath = await runRecovery({
+    argv: [...args(withPathRoot)], env: env(), cwd: withPathRoot, input: input(logOnly), timeoutMs: 15000,
+    launch: fakeServer(withPathRoot, {
+      onDispatch: () => writeFileSync(path.join(withPathRoot, "work/one/log.md"), `# Log\n\n## 2026-12-26 12:00\n\n${logOnly.log}\n`),
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md" }, // no commit marker, never pushed
+    }),
+  })
+  assert.equal(withPath.report.effects.log, "unknown", JSON.stringify(withPath.report))
+  assert.notEqual(withPath.report.code, "unexpected_tool_result")
+  assert.equal(withPath.report.log.path, "work/one/log.md", "the entry's path is recorded, not dropped")
+  assert.equal(withPath.exitCode, 2)
+
+  const noPathRoot = fixture()
+  const noPath = await runRecovery({
+    argv: [...args(noPathRoot)], env: env(), cwd: noPathRoot, input: input(logOnly), timeoutMs: 15000,
+    launch: fakeServer(noPathRoot, { onDispatch: () => {}, updateDelayMs: 0, result: { status: "logged" } }), // log-only, no path at all
+  })
+  assert.equal(noPath.report.effects.log, "unknown", JSON.stringify(noPath.report))
+  assert.notEqual(noPath.report.code, "unexpected_tool_result")
+  assert.equal(noPath.report.log.path, null, "a log-only result with no path records a null path")
+  assert.equal(noPath.exitCode, 2)
 })
 
 // A clean filter that keeps blank lines and `#`-prefixed lines (header, `##` headings) and drops every other line — the entry text. node keeps

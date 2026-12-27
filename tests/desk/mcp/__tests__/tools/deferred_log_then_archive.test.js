@@ -396,6 +396,17 @@ test("headLogAt distinguishes absent, a read error, and the log's content with i
   assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", asString).content, Buffer.from("a plain string"), "a string show result is wrapped as bytes")
 })
 
+// R7 (#3460): a `git show` over maxBuffer returns truncated stdout with `error` (ENOBUFS) set while status can stay 0. Committing that
+// truncated content would drop the log's tail from HEAD's own bytes, so headLogAt must read a cut-off or signal-killed show as an error
+// (leaving the entry queued), never as the log's short content.
+test("headLogAt treats a cut-off or signal-killed `git show` as a read error, never a short log (#3460 R7)", () => {
+  const enobufs = Object.assign(new Error("stdout maxBuffer length exceeded"), { code: "ENOBUFS" })
+  const show = (extra) => (_cmd, args) =>
+    args.includes("ls-tree") ? { status: 0, stdout: "100644 blob deadbeef\ttrack/x/log.md\0" } : { status: 0, ...extra, stdout: Buffer.from("## only the head\n") }
+  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", show({ error: enobufs })), { error: true }, "a cut-off show is a read error, not a short log")
+  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", show({ signal: "SIGKILL" })), { error: true }, "a signal-killed show is a read error")
+})
+
 test("logIgnored blocks unless Git confirms the log is not ignored", () => {
   assert.equal(logIgnored("/r", "track/x/log.md", () => ({ status: 0 })), true, "exit 0 means Git ignores the path")
   assert.equal(logIgnored("/r", "track/x/log.md", () => ({ status: 1 })), false, "exit 1 is a confirmed non-match, the one case that allows a commit")
