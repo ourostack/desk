@@ -415,6 +415,24 @@ export function logCommitState(root, env, rel, head, probe = {}) {
   }
 }
 
+// Whether a commit is reachable from a ref: true yes, false no, null when Git could not decide (a bad object or a failed read).
+function commitReachable(root, env, commit, ref) {
+  const r = spawnSync("git", ["merge-base", "--is-ancestor", commit, ref], { cwd: root, env, timeout: 5000, windowsHide: true })
+  return r.status === 0 ? true : r.status === 1 ? false : null
+}
+
+// Whether `commit` holds something other than `before` at one of the call's own paths: true yes, false no, null when Git could not decide.
+// desk_commit is HEAD as the tool read it after committing, so a branch switched in between can make it another commit (#3460).
+function savedAt(root, env, commit, before, rels) {
+  const at = (ref, rel) => {
+    const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}:${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
+    return r.status === 0 ? r.stdout.trim() : r.status === 1 ? "" : null
+  }
+  const pairs = rels.map((rel) => [at(commit, rel), at(before, rel)])
+  if (pairs.some(([now, then]) => now !== null && then !== null && now !== then)) return true
+  return pairs.length === 0 || pairs.some((pair) => pair.includes(null)) ? null : false
+}
+
 /** One mutation at most, through the ordinary MCP bootstrap and admission. */
 export async function runRecovery({
   argv = process.argv.slice(2), options, env = process.env, cwd = process.cwd(),
@@ -637,12 +655,25 @@ export async function runRecovery({
       report.effects.log = "unknown"
       report.log = { path: loggedPath, state: loggedPath === null ? null : logCommitState(root, env, loggedPath, report.git.headAfter) }
     }
+    // A HEAD move alone does not prove THIS card committed: a deferred log entry or a concurrent writer also moves HEAD (#3460). Credit
+    // the card only when the tool's own commit (result.desk_commit) is reachable from the new HEAD and was not reachable before the
+    // call. task_archive returns no desk_commit, so it keeps the plain HEAD-move reading; a Git check that cannot decide stays unknown.
+    const headsKnown = report.git.headBefore !== null && report.git.headAfter !== null
+    const cardCommit = typeof result.desk_commit === "string" ? result.desk_commit : null
+    const inAfter = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headAfter) : null
+    const inBefore = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headBefore) : null
+    const ownPaths = report.operation === "desk_save" ? [...(payload.paths ?? []), ...(payload.files ?? []).map((file) => file.path)] : typeof result.path === "string" ? [result.path] : []
+    const saved = inAfter && inBefore === false ? savedAt(root, env, cardCommit, report.git.headBefore, ownPaths) : null
     report.effects.commit = logOnly ? report.effects.log
       : result.commit?.status === "failed" ? "failed"
       : result.commit?.status === "unknown" ? "unknown"
-      : report.git.headBefore !== null && report.git.headAfter !== null
-        ? report.git.headBefore !== report.git.headAfter ? "observed" : "not_observed"
-        : "unknown"
+      : !headsKnown ? "unknown"
+      : report.operation === "task_archive" && report.git.headBefore !== report.git.headAfter ? "observed"
+      : cardCommit === null ? "not_observed"
+      : inAfter === null || inBefore === null ? "unknown"
+      : !inAfter || inBefore ? "not_observed"
+      : saved === null ? "unknown"
+      : saved ? "observed" : "not_observed"
     const push = result.desk_push ?? queuedLog?.desk_push
     report.effects.push = published ? "pull_request"
       : result.desk_push === "published" && result.desk_pushed === true ? "published"

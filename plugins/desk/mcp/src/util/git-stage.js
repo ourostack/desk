@@ -651,8 +651,10 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
       const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
       if (answer.overtaken && again < QUALIFY_AGAIN) return commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 })
-      const { commit, ...result } = answer // commitIndexPaths carries the commit id only for commitFileContent's index refresh; commitPaths' result is unchanged
-      return result
+      // commitIndexPaths carries the commit id it made; return it on success so task.js's desk_commit is that commit, not whatever HEAD
+      // holds when task.js reads it (a branch switched in between would otherwise hand back another commit's id) (#3460). A failure strips it.
+      const { commit, ...result } = answer
+      return answer.ok ? answer : result
     }
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:

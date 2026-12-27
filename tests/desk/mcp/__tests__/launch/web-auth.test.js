@@ -577,38 +577,64 @@ test("a command timeout drains an in-flight snapshot write so no .tmp file remai
   }
 })
 
-test("a stage open that outlasts a command timeout stays bounded, writes nothing and removes its .tmp file", async () => {
+async function checkLateStageOpen(t, removalOutlastsClose) {
   const nonPictures = (dir) => fs.readdirSync(dir).filter((name) => !/^screenshot-[0-9a-f-]{36}\.png$/u.test(name))
   const root = await mkTempRoot("auth-timeout-late-open-")
   const native = fakeDriver()
-  let releaseOpen
-  const heldOpen = new Promise((resolve) => { releaseOpen = resolve })
-  let openEntered = false
+  const timeout = 150
+  const clock = t.mock.timers
+  clock.enable({ apis: ["setTimeout"] })
+  const openEntered = Promise.withResolvers()
+  const heldOpen = Promise.withResolvers()
   let writeCalls = 0
   const originalOpen = fs.promises.open
-  fs.promises.open = async (...args) => {
+  t.mock.method(fs.promises, "open", async (...args) => {
     const file = await originalOpen(...args)
-    if (String(args[0]).startsWith(root) && args[1] === "wx") {
-      openEntered = true
+    if (path.dirname(args[0]) === root && args[1] === "wx") {
       const write = file.writeFile.bind(file)
       file.writeFile = async (...data) => { writeCalls++; return write(...data) }
-      await heldOpen
+      openEntered.resolve(args[0])
+      await heldOpen.promise
     }
     return file
-  }
-  const adapter = adapterFor(native, root, 150)
+  })
+  const adapter = adapterFor(native, root, timeout)
   try {
-    await assert.rejects(adapter.call(["snapshot", "--save"]), /AUTH_TIMEOUT/u)
-    assert.equal(openEntered, true, "stage open must be in flight when timeout closes the context")
-    releaseOpen()
+    const command = assert.rejects(adapter.call(["snapshot", "--save"]), { authCode: "AUTH_TIMEOUT", message: /^AUTH_TIMEOUT:/u })
+    const stage = await Promise.race([openEntered.promise, command])
+    assert.ok(stage, "stage open must be in flight when timeout closes the context")
+    clock.tick(timeout)
+    // Let the fake driver collect evidence and close the context before expiring the separate staging drain.
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(native.calls.some(call => call[0] === "context.close"))
+    clock.tick(timeout)
+    await command
+
+    // Real disk latency must not decide which side of close's deadline the removal falls on.
+    const unlink = fs.promises.unlink
+    t.mock.method(fs.promises, "unlink", async file => {
+      if (file === stage) clock.tick(removalOutlastsClose ? timeout : timeout - 1)
+      return unlink(file)
+    })
+    heldOpen.resolve()
+    if (removalOutlastsClose) {
+      await assert.rejects(adapter.close(), { authCode: "AUTH_TIMEOUT; retained cleanup uncertainty: AUTH_CLOSE_FAILED" })
+    }
     await adapter.close()
     assert.equal(writeCalls, 0, "a stage open finishing after close must not write snapshot bytes")
     assert.deepEqual(nonPictures(root), [], "the late .tmp file is removed and nothing is published")
   } finally {
-    releaseOpen()
-    fs.promises.open = originalOpen
-    await adapter.close().catch(() => {})
+    heldOpen.resolve()
+    await adapter.close()
   }
+}
+
+test("a stage open that outlasts a command timeout stays bounded, writes nothing and removes its .tmp file", async t => {
+  await checkLateStageOpen(t, false)
+})
+
+test("close reports pending stage removal at its deadline and succeeds on retry", async t => {
+  await checkLateStageOpen(t, true)
 })
 
 test("closing a native context whose CDP session already closed does not invoke a stale detach", async () => {

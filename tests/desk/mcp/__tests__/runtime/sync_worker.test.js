@@ -1433,6 +1433,64 @@ function duringPostPushRead(root, changeCheckout, readNumber = 1, spawnGit = spa
   }
 }
 
+test("saves arriving between the post-push list and both counts are delivered without filing a problem (#3684)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  let pushed = false
+  const arrivals = new Map([["--cherry-pick", "later"], ["--count", "last"]])
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("push") && result.status === 0) pushed = true
+    const step = args.find(arg => arrivals.has(arg))
+    if (pushed && args.includes("rev-list") && step) {
+      const name = arrivals.get(step)
+      arrivals.delete(step)
+      writeFileSync(path.join(cloneA, `${name}.md`), `${name}\n`)
+      git(cloneA, ["add", `${name}.md`])
+      git(cloneA, ["commit", "-qm", name])
+    }
+    return result
+  }
+  const reports = []
+  const result = await runPushWorker({ root: cloneA, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
+  assert.deepEqual(reports, [])
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), "seed\nfirst\nlater\nlast\n")
+})
+
+for (const [fault, detail] of [
+  ["missing row", /pending commit list and count disagree/u],
+  ["inconsistent total", /counts disagree with the local count/u],
+  ["invalid count", /invalid local commit count/u],
+]) test(`post-push ${fault}: the count stays unknown and the report names the failed check (#3684)`, async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  let queued = false
+  const spawnGit = duringPostPushRead(cloneA, () => { queued = true }, 1, (cmd, args, opts) => {
+    if (queued && args.includes("rev-list")) {
+      if (fault === "missing row" && args.includes("--cherry-pick")) return { status: 0, stdout: "", stderr: "" }
+      if (fault === "inconsistent total" && args.includes("--count") && !args.includes("--cherry-mark")) return { status: 0, stdout: "2\n", stderr: "" }
+      if (fault === "invalid count" && args.includes("--count")) return { status: 0, stdout: "private-data\n", stderr: "warning: unrelated Git setting\n" }
+    }
+    return spawnSync(cmd, args, opts)
+  })
+  const reports = []
+  const result = await runPushWorker({ root: cloneA, clock: instantClock, spawnGit, fileProblem: report => reports.push(report) })
+  assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(originCommitCount(origin), 2)
+  assert.equal(git(cloneA, ["log", "-1", "--format=%s"]), "queued\n")
+  const status = readSyncStatus({ root: cloneA, env: process.env })
+  assert.equal(status.unpushed, null)
+  assert.ok(status.last_push_at)
+  assert.equal(reports.length, 1)
+  assert.match(reports[0].fixAttempt, /completed an earlier delivery round/u)
+  assert.equal(reports[0].reason, `pending_unreadable: ${status.error}`)
+  assert.match(status.error, detail)
+  assert.equal(reports[0].fixAttempt.includes("rechecked"), fault !== "invalid count")
+  assert.doesNotMatch(reports[0].fixAttempt, /timeout/u)
+  assert.doesNotMatch(status.error, /private-data|unrelated Git setting|no stderr|refs\/|[0-9a-f]{40}/u)
+})
+
 test("a brief detach while checking for more work delivers the queued commit without filing a problem (#3419)", async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   git(cloneA, ["remote", "rename", "origin", "shared"])

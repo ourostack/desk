@@ -12,6 +12,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
 const { assignShards, shardFiles, loadDurations, defaultTablePath, WINDOWS_SHARDS, SHARD_TARGET_SECONDS } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
 const { checkTable, refreshTable, driftedFiles } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
+const { SLOW_FILES_MS } = await import(pathToFileURL(path.join(scripts, "run-suite-files.mjs")).href)
 const { suiteFiles } = await import(pathToFileURL(path.join(scripts, "suite-files.mjs")).href)
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
@@ -271,11 +272,14 @@ test("main keeps the Windows suite's installed dependencies cached under the key
   assert.ok("schedule" in warm.on, "a daily run restores a cache GitHub evicted")
 })
 
-test("a hung test file is killed within 10 minutes, well inside the shard job's own limit", () => {
+test("a hung test file is killed within 10 minutes unless it is listed as slow, well inside the shard job's own limit", () => {
   const runner = readFileSync(path.join(scripts, "run-suite-files.mjs"), "utf8")
   const fileMs = Number(/"--timeout-ms", "(\d+)"/u.exec(runner)[1])
   assert.ok(fileMs <= 10 * 60_000, `a hung file may hold a shard for ${fileMs / 60_000} min`)
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
   const jobMinutes = workflow.jobs["windows-suite"]["timeout-minutes"]
   assert.ok(jobMinutes * 60_000 >= 2 * fileMs, "a job must outlast a timed-out file plus the rest of its shard")
+  for (const [file, ms] of Object.entries(SLOW_FILES_MS)) {
+    assert.ok(ms > fileMs && jobMinutes * 60_000 >= 2 * ms, `${file}: the longer limit must still leave the job time for the rest of its shard`)
+  }
 })

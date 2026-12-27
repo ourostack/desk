@@ -1709,7 +1709,7 @@ echo theirs > a.txt && git add a.txt && git commit -q -m theirs && echo latest >
   await fs.writeFile(file, "ours\n")
   git(root, ["add", "a.txt"])
   const committed = commitPaths(root, ["a.txt"], "ours", spawnSync)
-  assert.deepEqual(committed, { ok: true, stderr: "" })
+  assert.deepEqual(committed, { ok: true, stderr: "", commit: git(root, ["rev-parse", "HEAD"]).trim() })
   assert.equal(git(root, ["log", "--format=%s"]), "ours\ntheirs\nbase\n")
   assert.equal(git(root, ["show", "HEAD^:a.txt"]).trim(), "theirs")
   assert.equal(git(root, ["show", "HEAD:a.txt"]).trim(), "latest")

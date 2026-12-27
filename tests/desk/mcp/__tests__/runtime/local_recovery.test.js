@@ -450,7 +450,7 @@ async function recoverDeferred(root, result) {
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   return runRecovery({
     argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
-    launch: fakeServer(root, { onDispatch: () => putCommitId(result, commitLogThenDropFromIndex(root)), updateDelayMs: 0, result }),
+    launch: fakeServer(root, { onDispatch: () => { if (result.status === "updated") { commitCard(root); result.path = "work/one/task.md"; result.desk_commit = git(root, "rev-parse", "HEAD") } putCommitId(result, commitLogThenDropFromIndex(root)) }, updateDelayMs: 0, result }),
   })
 }
 function assertUnreconciled(result) {
@@ -1428,10 +1428,19 @@ function commitCard(root) {
 }
 async function mixed(during, answer = MIXED, extra = []) {
   const root = fixture()
+  const cardCommit = () => git(root, "log", "-1", "--format=%H", "--", "work/one/task.md")
+  const seedCard = cardCommit()
+  const stamped = answer === MIXED ? { ...answer } : answer // clone only the shared MIXED constant; keep a test's own object identity
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
     argv: [...args(root), ...extra], env: env(), cwd: root, input: input(logOnly),
-    launch: fakeServer(root, { onDispatch: () => during(root), updateDelayMs: 0, result: answer }),
+    launch: fakeServer(root, { onDispatch: () => {
+      during(root)
+      // Mirror the real tool: a call that committed the card returns that commit's id, unless the test set its own desk_commit.
+      const now = cardCommit()
+      if (now !== seedCard && !("desk_commit" in answer)) stamped.desk_commit = now
+      if (stamped.status === "updated" && !("path" in stamped)) stamped.path = "work/one/task.md"
+    }, updateDelayMs: 0, result: stamped }),
   })
   return { root, ...result }
 }
@@ -1459,6 +1468,72 @@ test("a committed log with a failed card reports the card failure, keeps the log
   assert.equal(exitCode, 2)
   assert.match(report.readback, /committed locally/u)
   assert.match(git(root, "show", "HEAD:work/one/log.md"), /committed by the fixture/u)
+})
+
+test("a card-only worktree-check failure with a committed log is not a card commit: the log's HEAD move is not credited to the card (#3460)", async () => {
+  // Deferred next_step + log: the card's own worktree check fails, so task.md's new next step stays on disk uncommitted, but Desk
+  // commits the log. HEAD moves because of the log alone; recovery must read that as incomplete card publication, never a card write.
+  const logCommittedCardOnDisk = (root) => {
+    writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n\nnext step stays on disk\n") // edited, never committed
+    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    git(root, "add", "work/one/log.md")
+    git(root, "commit", "-m", "log")
+    putCommitId(answer, git(root, "rev-parse", "HEAD"))
+  }
+  const answer = { status: "updated", log: { path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" } }
+  const { report, exitCode, root } = await mixed(logCommittedCardOnDisk, answer, ["--publication", "deferred"])
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report))
+  assert.equal(report.effects.log, "observed")
+  assert.equal(report.code, "commit_not_observed")
+  assert.equal(report.status, "partial")
+  assert.equal(exitCode, 2)
+  // The only commit the move carried was the log; the card's new next step is still only on disk.
+  assert.equal(git(root, "show", "--format=", "--name-only", "HEAD"), "work/one/log.md")
+  assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: drafting/u)
+  assert.doesNotMatch(git(root, "show", "HEAD:work/one/task.md"), /next step stays on disk/u)
+})
+
+test("another writer's unrelated commit during a failed card update is not this card's commit (#3460)", async () => {
+  // The card's own Git worktree check fails, so no desk_commit is returned, but a concurrent writer commits an unrelated card in the
+  // same window. The HEAD move is the other writer's, not this card's, so the card must read not_observed, never a successful write.
+  const otherWriterCommits = (root) => {
+    mkdirSync(path.join(root, "work/two"), { recursive: true })
+    writeFileSync(path.join(root, "work/two/task.md"), "---\nname: Two\nstatus: processing\n---\n\n# Two\n")
+    git(root, "add", "work/two/task.md")
+    git(root, "commit", "-m", "another writer")
+  }
+  const answer = { status: "updated", log: { path: "work/one/log.md", commit: "queued" } } // card failed its worktree check: no desk_commit
+  const { report, exitCode, root } = await mixed(otherWriterCommits, answer)
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report))
+  assert.equal(report.code, "commit_not_observed")
+  assert.equal(report.status, "partial")
+  assert.equal(exitCode, 2)
+  assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: drafting/u) // this card's next step never reached HEAD
+  assert.equal(git(root, "show", "--format=", "--name-only", "HEAD"), "work/two/task.md") // only the other writer's commit landed
+})
+
+test("a desk_commit Git cannot resolve leaves the card unknown, not not_observed (#3460)", async () => {
+  // The card really committed, but the reachability check cannot decide (a missing commit object). Recovery must stay unknown rather
+  // than claim the card was not committed; a failed history read is not evidence of absence.
+  const answer = { status: "updated", desk_commit: "0".repeat(40), log: { path: "work/one/log.md", commit: "queued" } }
+  const { report, exitCode } = await mixed((root) => { commitCard(root) }, answer)
+  assert.equal(report.effects.commit, "unknown", JSON.stringify(report))
+  assert.equal(exitCode, 2)
+})
+
+test("a desk_commit already in HEAD before the call is not credited to this card (#3460)", async () => {
+  // The tool returns a commit that was already present before the call, and the card then commits. Reachable-now is not enough: it
+  // must not have been reachable before, or an older commit would read as this call's card write.
+  const root = fixture()
+  const seed = git(root, "rev-parse", "HEAD")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const answer = { status: "updated", desk_commit: seed, log: { path: "work/one/log.md", commit: "queued" } }
+  const { report, exitCode } = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input(logOnly),
+    launch: fakeServer(root, { onDispatch: () => commitCard(root), updateDelayMs: 0, result: answer }),
+  })
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report))
+  assert.equal(exitCode, 2)
 })
 
 test("a committed-log claim is unknown, not observed, when HEAD does not hold it", async () => {
@@ -1500,7 +1575,7 @@ test("a verified worktree card+log update with the log committed at HEAD is obse
       onDispatch: () => {
         writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## 2026-12-26 12:00\n\nfirst entry\n")
         git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log")
-        answer.desk_root = root
+        commitCard(root); answer.path = "work/one/task.md"; answer.desk_commit = git(root, "rev-parse", "HEAD"); answer.desk_root = root
         answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
       },
       updateDelayMs: 0, result: answer,
@@ -1715,7 +1790,7 @@ test("a verified worktree card+log update under eol=crlf reads observed when the
       onDispatch: () => {
         writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\r\n\r\n## 2026-12-26 12:00\r\n\r\nfirst entry\r\n") // CRLF on disk
         git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log")
-        answer.desk_root = root
+        commitCard(root); answer.path = "work/one/task.md"; answer.desk_commit = git(root, "rev-parse", "HEAD"); answer.desk_root = root
         answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
       },
       updateDelayMs: 0, result: answer,
@@ -1757,6 +1832,7 @@ test("a verified worktree card-only update stays completed, with no log evidence
       onDispatch: () => {
         writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
         git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card")
+        answer.desk_commit = git(root, "rev-parse", "HEAD")
         answer.desk_root = root
         answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
       },
@@ -2247,4 +2323,104 @@ test("a recovery with an unrecognized push state falls back to the desk's sync v
   const answer = { status: "updated", commit: { status: "committed" }, desk_push: "surprise" }
   const { report } = await mixed(writeLog, answer, [])
   assert.equal(report.effects.push, "not_applicable")
+})
+
+// task.js reads HEAD for desk_commit after its card commit, so a branch switched in between hands back another commit's id. A HEAD move
+// alone cannot stand as proof the card was saved: recovery must compare the card at desk_commit against the card at headBefore (#3460).
+async function cardCommitSampledAfterBranchSwitch(after) {
+  const answer = { status: "updated", path: "work/one/task.md", desk_push: "pending" }
+  return mixed((root) => {
+    writeLog(root); git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log")
+    git(root, "branch", "elsewhere")
+    commitCard(root)
+    git(root, "checkout", "-q", "elsewhere")
+    after?.(root)
+    answer.desk_commit = git(root, "rev-parse", "HEAD")
+  }, answer)
+}
+test("a branch switched to the log commit before desk_commit was read makes the card read not_observed (#3460)", async () => {
+  const { report } = await cardCommitSampledAfterBranchSwitch()
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report.effects))
+})
+test("a branch switch where that branch then gains only an unrelated commit still reads not_observed (#3460)", async () => {
+  const { report } = await cardCommitSampledAfterBranchSwitch((root) => { writeFileSync(path.join(root, "other.md"), "x\n"); git(root, "add", "other.md"); git(root, "commit", "-m", "other") })
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report.effects))
+})
+test("the card commit with an unrelated commit landed on top before desk_commit was read still reads observed (#3460)", async () => {
+  const answer = { status: "updated", path: "work/one/task.md", desk_push: "pending" }
+  const { report } = await mixed((root) => { commitCard(root); writeFileSync(path.join(root, "other.md"), "x\n"); git(root, "add", "other.md"); git(root, "commit", "-m", "other"); answer.desk_commit = git(root, "rev-parse", "HEAD") }, answer)
+  assert.equal(report.effects.commit, "observed", JSON.stringify(report.effects))
+})
+test("a lost card commit and an unindexed log together: the card reads not_observed, and the reply still carries the log's index advice and no-resend line (#3460)", async () => {
+  const answer = { status: "updated", path: "work/one/task.md", log: { path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" }, desk_push: "pending" }
+  const { report, exitCode } = await mixed((root) => {
+    writeLog(root); git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log committed")
+    const sha = git(root, "rev-parse", "HEAD")
+    git(root, "rm", "--cached", "-q", "work/one/log.md") // the deferred commit left the index at the old HEAD: committed, but absent from the index
+    putCommitId(answer, sha)
+    answer.desk_commit = sha // the tool read HEAD after the log commit; no card commit of its own rode with it
+  }, answer)
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report.effects))
+  assert.equal(report.effects.log, "observed", "the log commit is confirmed at HEAD")
+  assert.equal(report.log.archivable, false, "the index lacks the log, so the folder is not ready to archive")
+  assert.equal(report.code, "commit_not_observed", "commit_not_observed is the headline when both hold")
+  assert.equal(exitCode, 2)
+  // The log's index advice and no-resend line must still reach the reader even though commit_not_observed is the code.
+  assert.match(report.readback, /git reset -q -- work\/one\/log\.md/u)
+  assert.match(report.readback, /Do not resend/u)
+})
+
+// With a foreign card edit on the branch that was switched to, the recovery check alone would read that edit as this card's success; the real
+// commit id (what commitPaths now returns, #3460) is the proof, because that commit is not reachable from the branch switched to.
+test("a branch switched to one carrying its own card edit still reads not_observed when desk_commit is the real commit id (#3460)", async () => {
+  const answer = { status: "updated", path: "work/one/task.md", desk_push: "pending" }
+  const { report } = await mixed((root) => {
+    git(root, "branch", "elsewhere") // elsewhere = HEAD before this card commit
+    commitCard(root)
+    const real = git(root, "rev-parse", "HEAD") // the card commit Desk actually made
+    git(root, "checkout", "-q", "elsewhere")
+    writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: paused\n---\n\n# Another writer\n")
+    git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "another writer")
+    answer.desk_commit = real // the real commit id, not the HEAD (another writer's edit) task.js would otherwise read
+  }, answer)
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report.effects))
+})
+
+// Through the real task_update (#3460): a git wrapper switches HEAD to a sibling branch with its own card edit exactly when task.js reads HEAD
+// for desk_commit. Because commitPaths now returns the id of the commit it made, task.js's desk_commit is that commit — not the switched HEAD's
+// foreign edit — so recovery reads the card as not saved on this checkout. Without the git-stage fix desk_commit is the foreign edit and this reads observed.
+test("through the real task_update, a branch switch to a foreign card edit at the desk_commit read reads not_observed (#3460)", async () => {
+  const root = fixture()
+  const realGit = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
+  const bin = path.join(root, ".slg-bin")
+  mkdirSync(bin, { recursive: true })
+  const flag = path.join(root, ".slg-flag")
+  writeFileSync(path.join(bin, "git"), [
+    "#!/bin/bash",
+    `R='${realGit}'`,
+    `if [ -f '${flag}' ] && [ "$1" = -C ] && [ "$3" = rev-parse ] && [ "$4" = --short ] && [ "$#" = 5 ]; then`,
+    `  d="$2"; rm -f '${flag}'`,
+    `  t=$("$R" -C "$d" rev-parse --show-toplevel)`,
+    `  "$R" -C "$t" branch slgother HEAD~1`,
+    `  "$R" -C "$t" symbolic-ref HEAD refs/heads/slgother`,
+    `  "$R" -C "$t" read-tree -u --reset HEAD`,
+    `  echo "another writer edit" > "$t/work/one/task.md"`,
+    `  "$R" -C "$t" -c user.name=a -c user.email=a@b.invalid add work/one/task.md`,
+    `  "$R" -C "$t" -c user.name=a -c user.email=a@b.invalid commit -qm "another writer" -- work/one/task.md`,
+    "fi",
+    'exec "$R" "$@"',
+    "",
+  ].join("\n"), { mode: 0o755 })
+  writeFileSync(flag, "go")
+  // The test server runs in-process, so task.js's git goes through process.env.PATH; prepend the wrapper there and restore it after.
+  const savedPath = process.env.PATH
+  process.env.PATH = `${bin}:${savedPath}`
+  try {
+    const result = await recover(root, update, [])
+    if (result.shutdownError) throw result.shutdownError
+    assert.equal(result.report.effects.commit, "not_observed", JSON.stringify(result.report))
+    assert.equal(result.exitCode, 2)
+  } finally {
+    process.env.PATH = savedPath
+  }
 })

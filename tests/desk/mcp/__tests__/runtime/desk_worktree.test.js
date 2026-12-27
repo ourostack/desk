@@ -97,6 +97,7 @@ function fixture(t, companions = false) {
     }
     if (args[0] === "pr" && ["list", "view"].includes(args[1])) {
       provider.onRead?.()
+      if (provider.unreadablePulls) return { status: 1, stdout: "", stderr: "unavailable" }
       if (provider.inconclusive) return { status: 0, stdout: "[]" }
       const prs = provider.creates ? [{
         url, number: 17, state: "OPEN", baseRefName: provider.base, headRefName: provider.head, headRefOid: provider.deletedHead ?? git(origin, "rev-parse", provider.head),
@@ -106,7 +107,7 @@ function fixture(t, companions = false) {
         assert.equal(args[2], "17")
         return { status: 0, stdout: JSON.stringify(prs[0]) }
       }
-      if (provider.history && args.includes("all")) prs.push({ ...prs[0], ...provider.history, state: "CLOSED", number: 16, url: url.replace("17", "16") })
+      if (provider.history && args.includes("all")) prs.push({ ...prs[0], state: "CLOSED", number: 16, url: url.replace("17", "16"), ...provider.history })
       return { status: 0, stdout: JSON.stringify(prs) }
     }
     return { status: 1, stdout: "", stderr: "" }
@@ -966,6 +967,46 @@ test("a remote advance during the write holds the card without pushing or adopti
   assert.equal(recordedPublication({ root: lane, env, head: route.publication }), null)
 })
 
+function earlierMerge(lane, base) {
+  return { state: "MERGED", headRefName: branch, headRefOid: git(lane, "rev-parse", `${base}^`),
+    baseRefName: "main", isCrossRepository: false, mergeCommit: { oid: base } }
+}
+
+test("a saved card publishes once when an earlier merge used its branch name", async t => {
+  const { provider, lane, origin, base, call, options: { env } } = fixture(t)
+  provider.onCheck = pass => { if (pass === 2) throw new Error("Remote unavailable") }
+  const result = await call("task_update", { ...task, note: "Saved once" })
+  assert.equal(result.status, "commit_failed", JSON.stringify(result))
+  const { publication: head, steps } = result.commit.route_around
+  const resume = steps.find(step => step.argv.includes("--publish-saved")).argv
+  const old = earlierMerge(lane, base)
+  provider.unreadablePulls = true
+  await runRoute(resume, env, 1, /pr list failed/iu)
+  delete provider.unreadablePulls
+  for (const override of [{ state: "OPEN" }, { state: "CLOSED" }, { headRefOid: null }, { mergeCommit: null },
+    { mergeCommit: { oid: head } }, { isCrossRepository: true }]) {
+    provider.history = { ...old, ...override }
+    await runRoute(resume, env, 1, /pull request/iu)
+  }
+  provider.history = { ...old, headRefOid: head }
+  await runRoute(resume, env, 1, /remote already/iu)
+  assert.equal(git(origin, "for-each-ref", `refs/heads/${branch}`), "")
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  assert.equal(git(lane, "diff", "--cached", head), "")
+  assert.equal(provider.pushes.length, 0)
+  assert.equal(provider.creates, 0)
+  provider.history = old
+  await runRoute(resume, env, 0, /open pull request .*17.*pushed the saved commit/iu)
+  await runRoute(resume, env, 1, /no matching/iu)
+  assert.equal(git(origin, "rev-parse", branch), head)
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(readSyncStatus({ root: lane, env }).worktree_pr.url, url)
+  assert.equal(recordedPublication({ root: lane, env, head }), null)
+  assert.deepEqual(provider.pushes, [`${head}:refs/heads/${branch}`])
+  assert.equal(provider.creates, 1)
+})
+
 test("a saved checkout can follow another writer's exact PR without sending the commit again", async t => {
   const { provider, options, lane, origin, base } = fixture(t)
   const { env } = options
@@ -1043,8 +1084,19 @@ test("a second advance holds the commit; a lost saved push cannot be dispatched 
   assert.equal(git(origin, "rev-parse", branch), publication)
   assert.equal(git(lane, "rev-parse", "HEAD"), base)
   await runRoute(resume, env, 1, /no matching/iu)
+  const old = earlierMerge(lane, base)
+  for (const override of [{ headRefOid: publication }, { state: "OPEN" }, { number: 17, url }]) {
+    provider.history = { ...old, ...override }
+    await runRoute(recover, env, 1, /pull request/iu)
+  }
+  assert.equal(git(lane, "diff", "--cached", publication), "")
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  provider.history = old
   const reconciled = await runRoute(recover, env, 0, /nothing was pushed/iu)
   assert.equal(git(lane, "rev-parse", "HEAD"), publication)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(readSyncStatus({ root: lane, env }).worktree_pr.url, url)
+  assert.equal(recordedPublication({ root: lane, env, head: publication }), null)
   assert.equal(provider.pushes.length, 1)
   assert.equal(provider.creates, 1)
   t.diagnostic(`task_update: ${result.status}. ${result.next} ${lost.replaceAll(lane, "<worktree>")}${reconciled}Pushes: ${provider.pushes.length}. Pull requests: ${provider.creates}.`)

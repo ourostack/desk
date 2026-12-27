@@ -1,1 +1,0 @@
-[Merge relays](docs/relays.md) and Crew's own pull requests now carry the one credit line Copilot's cloud requires on its commits into the squash message, instead of pausing or dropping it. Other AI credit still stays out.

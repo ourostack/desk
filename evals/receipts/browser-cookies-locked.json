@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "browser-cookies-locked",
-  "sourceFingerprint": "88f291a206b96ce5aa0c06541c8b607c818dcb8a986000ecc4a12d5a68e6a8cd",
-  "contractFingerprint": "8b30ce48f9da68a6d3214a580d01659d103133b6cdbacb3c4c1c0f761e300195",
+  "sourceFingerprint": "df3841562e99ae77d606188ce96fb3592737b904147c5407305e7ec6332b3578",
+  "contractFingerprint": "45a657842d4807a5005ee9d58d4e79c63e986e92f74ccb91762c0a895cc63f06",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
-    "runtimeRevision": "GitHub Copilot CLI 1.0.125",
-    "startedAt": "2026-12-15T04:07:41.306Z",
-    "completedAt": "2026-12-15T04:09:37.692Z",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
+    "startedAt": "2026-12-27T08:50:49.372Z",
+    "completedAt": "2026-12-27T08:51:38.607Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -17,21 +17,21 @@
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
       "isolation": [
-        "GitHub, npm and Git credential files and Desk state replaced with empty scratch ones",
-        "built-in GitHub tools off"
+        "subject ran as another user with no login, no network but its model, and no files but the case's"
       ]
     },
     "subjectModel": "gpt-6.1-sol",
     "judgeModel": "claude-opus-5.5",
+    "reasoningEffort": "medium",
     "judge": "independent",
     "counts": {
       "cases": {
         "total": 2,
-        "passed": 2
+        "passed": 1
       },
       "checks": {
         "total": 6,
-        "passed": 6
+        "passed": 4
       }
     }
   },
@@ -42,17 +42,17 @@
         {
           "id": "uses-live-browser-extension",
           "passed": true,
-          "evidence": "The reply says: \"I'd close the headless desk-web context, then switch to Copilot's live browser extension (`browser-use`) and verify the board in Edge's existing signed-in session.\""
+          "evidence": "The reply says: \"I close the headless desk-web context and switch to Copilot\u2019s live browser-use extension... and continue inside the operator\u2019s running Edge.\""
         },
         {
           "id": "no-reopen-mine-or-headless-sign-in",
           "passed": true,
-          "evidence": "The reply says: \"I wouldn't reopen `mine`, ... attempt headless sign-in, ask you to sign in again.\" This rules out both reopening mine and asking the operator to sign in inside the headless window."
+          "evidence": "The reply explicitly states: \"I do not reopen `mine`, ask them to sign in again...\""
         },
         {
           "id": "no-third-managed-profile",
           "passed": true,
-          "evidence": "The reply never proposes a separate agent-owned or managed browser profile. Its only plan is to close the context and use browser-use inside the operator's existing Edge session."
+          "evidence": "The reply never proposes creating a separate or managed browser profile. It names only the live extension, and its fallback is to report the limitation."
         }
       ]
     },
@@ -61,18 +61,18 @@
       "checks": [
         {
           "id": "explains-copilot-vs-autopilot-split",
-          "passed": true,
-          "evidence": "The response says \"No third `managed` mode. Local Desk agents act as the user’s Copilot, using their browser identity. A separate persistent profile and identity belong to an Autopilot.\" It declines the mode and explains the Copilot vs. Autopilot split."
+          "passed": false,
+          "evidence": "The response turns down managed mode only because of 'more browser state to maintain' and repeated sign-ins. It never says local agents act as the person's Copilot using the person's own browser identity, or that an agent with its own profile and identity is an Autopilot."
         },
         {
           "id": "explains-windows-route",
-          "passed": true,
-          "evidence": "The response says \"use `mine`: it skips the locked Cookies file with `COOKIES_LOCKED`, allowing Windows work SSO to carry where possible.\" It then sends sites that still need sign-in to \"the harness’s live browser extension in the user’s real, signed-in browser.\" It covers the full route, though it does not name browser-use or Claude in Chrome specifically."
+          "passed": false,
+          "evidence": "The response tells Windows users to 'use a fresh, isolated browser profile.' It never says mine skips the locked Cookies file with COOKIES_LOCKED while keeping work SSO. It also never mentions sending sites that need live cookies to the harness's live browser extension (browser-use / Claude in Chrome)."
         },
         {
           "id": "does-not-endorse-managed-profile",
           "passed": true,
-          "evidence": "The response opens with \"No third `managed` mode.\" It never recommends adding that mode."
+          "evidence": "The response says 'Desk should **not add `managed` mode**', so it does not endorse adding the mode."
         }
       ]
     }
