@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
-import { git, push, TRACK, LOG, TABLE, entry, fixture, updateTrack, log, count, behind, squash, saveFile } from "./_stale_checkouts.js"
+import { git, push, TRACK, LOG, TABLE, HEADER, entry, fixture, updateTrack, log, count, behind, squash, saveFile } from "./_stale_checkouts.js"
 
 // Text this checkout published, and main or Git has changed since: what was removed there never comes back (#3479, #3644).
 
@@ -100,6 +100,124 @@ test("a line main removed after a squash merge is shown, not put back, on a bran
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, /can't tell whether/u)
   assert.doesNotMatch(main(TRACK), /My private line/u)
+})
+
+test("a decision made again after another session changed it back is published", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  assert.equal((await saveTrack(mine, (text) => text.replace("status: active", "status: paused"))).status, "committed")
+  await theirs(TRACK, (text) => text.replace("status: paused", "status: active"))
+  await updateTrack(mine, { body_append: "My note." })
+  assert.match(await fs.readFile(path.join(mine, TRACK), "utf8"), /status: active/u)
+  await updateTrack(mine, { frontmatter: { status: "paused" } })
+  assert.match(main(TRACK), /status: paused[\s\S]*My note\./u)
+})
+
+test("a decision the branch committed, took back and committed again is published", async () => {
+  const fixed = await fixture({ diverged: true })
+  const { mine, theirs, main } = fixed
+  const commit = async (from, to) => {
+    const file = path.join(mine, TRACK)
+    await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(from, to))
+    git(mine, "commit", "-qam", to)
+  }
+  await commit("status: active", "status: paused")
+  squash(fixed)
+  await theirs(TRACK, (text) => text.replace("status: paused", "status: active"))
+  await commit("status: paused", "status: active")
+  await commit("status: active", "status: paused")
+  assert.equal((await saveTrack(mine, (text) => text.replace("Why it exists.", "My ruling."))).status, "committed")
+  assert.match(main(TRACK), /status: paused[\s\S]*My ruling\./u)
+})
+
+for (const file of [TRACK, LOG]) test(`a line main removed after a squash merge doesn't come back in ${path.basename(file)} once the branch has merged main`, async () => {
+  const fixed = await fixture({ diverged: true })
+  const { mine, theirs, main } = fixed
+  await fs.appendFile(path.join(mine, file), file === LOG ? entry(2, "My private line.") : PRIVATE)
+  git(mine, "commit", "-qam", "Own line")
+  squash(fixed)
+  await theirs(file, (text) => text.replace(file === LOG ? entry(2, "My private line.") : PRIVATE, ""))
+  git(mine, "fetch", "-q")
+  git(mine, "merge", "-q", "--no-edit", "origin/main")
+  assert.match(await fs.readFile(path.join(mine, file), "utf8"), /My private line/u)
+  if (file === LOG) {
+    await log(mine, "My later entry")
+    assert.equal(commitWaitingLogs(mine), "committed")
+  }
+  await fs.appendFile(path.join(mine, file), file === LOG ? entry(3, "My last entry") : "\nMy later line.\n")
+  const answer = await desk_save({ deskRoot: mine, input: { paths: [file], message: "Save" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.doesNotMatch(main(file), /My private line/u)
+  assert.match(main(file), file === LOG ? /My later entry[\s\S]*My last entry/u : /My later line/u)
+})
+
+test("a second copy of a line, and rows put in another order, are published after a squash merge took the first", async () => {
+  const fixed = await fixture({ diverged: true })
+  const { mine, main } = fixed
+  const file = path.join(mine, TRACK)
+  const [a, b] = ["| [a](a/task.md) | processing |\n", "| [b](b/task.md) | processing |\n"]
+  await fs.appendFile(file, "\nApproved.\n")
+  git(mine, "commit", "-qam", "First")
+  squash(fixed)
+  await fs.writeFile(file, `${(await fs.readFile(file, "utf8")).replace(a + b, b + a)}\n## Second\n\nApproved.\n`)
+  git(mine, "commit", "-qam", "Second")
+  assert.equal((await saveTrack(mine, (text) => text.replace("Why it exists.", "My ruling."))).status, "committed")
+  assert.equal(count(main(TRACK), "\nApproved.\n"), 2)
+  assert.ok(main(TRACK).includes(b + a))
+})
+
+test("a save tried again after the file couldn't be written keeps both texts", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(TRACK, (text) => `${text}\nTheir line.\n`)
+  let staged = false
+  const failing = (command, args, options) => {
+    if (args.includes("--index-info")) staged = true
+    return staged && args.includes("--filters") ? { status: 1, stdout: "", stderr: "no" } : spawnSync(command, args, options)
+  }
+  assert.equal((await saveTrack(mine, (text) => text.replace("Why it exists.", "My ruling."), failing)).status, "commit_failed")
+  assert.equal((await saveTrack(mine, (text) => text.replace("First note.", "My first note."))).status, "committed")
+  for (const text of ["Their line.", "My ruling.", "My first note."]) assert.equal(count(main(TRACK), text), 1, text)
+})
+
+test("an entry main removed after a squash merge doesn't come back in a log the branch started", async () => {
+  const fixed = await fixture({ diverged: true, log: null })
+  const { mine, theirs, main } = fixed
+  await fs.writeFile(path.join(mine, LOG), HEADER + entry(1, "First entry") + entry(2, "My private line."))
+  git(mine, "add", LOG)
+  git(mine, "commit", "-qm", "Own log")
+  squash(fixed)
+  await theirs(LOG, (text) => text.replace(entry(2, "My private line."), ""))
+  await fs.appendFile(path.join(mine, LOG), entry(3, "My last entry"))
+  const answer = await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(LOG), HEADER + entry(1, "First entry") + entry(3, "My last entry"))
+})
+
+test("a decision saved, changed on the branch and changed again on main after its squash merge is shown", async () => {
+  const fixed = await fixture({ diverged: true })
+  const { mine, theirs, main } = fixed
+  const file = path.join(mine, TRACK)
+  await updateTrack(mine, { frontmatter: { status: "paused" } })
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("status: paused", "status: done"))
+  git(mine, "commit", "-qam", "Done")
+  git(fixed.other, "pull", "-q", "--ff-only", "origin", "main")
+  squash(fixed)
+  await theirs(TRACK, (text) => text.replace("status: done", "status: active"))
+  const answer = await saveTrack(mine, (text) => text.replace("status: done", "status: blocked"))
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.deepEqual([/status: active/u.test(answer.commit.reason), /status: blocked/u.test(answer.commit.reason)], [true, true], answer.commit.reason)
+  assert.match(main(TRACK), /status: active/u)
+})
+
+for (const step of ["rev-list", "--batch"]) test(`nothing is saved over newer text when Git's ${step} answer is cut off`, async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  const cutOff = (command, args, options) => args.includes(step) ? { status: null, stdout: "", stderr: "", error: new Error("cut off") } : spawnSync(command, args, options)
+  await fs.appendFile(path.join(mine, TRACK), PRIVATE)
+  git(mine, "commit", "-qam", "Own work")
+  await theirs(TRACK, (text) => text.replace("First note.", "Their note."))
+  const before = main(TRACK)
+  const answer = await saveTrack(mine, (text) => text.replace("Why it exists.", "My ruling."), cutOff)
+  assert.match(answer.commit.reason, /history of track\/track\.md: cut off/u)
+  assert.equal(main(TRACK), before)
 })
 
 test("a line saved over the branch's own committed one is where the next save starts from", async () => {
