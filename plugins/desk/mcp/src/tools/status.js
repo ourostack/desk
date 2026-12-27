@@ -55,7 +55,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     return refs && source === crewCountSource(delivery, refs, recorded.unpushed)
   }
   // Once the remote has the commits a block counted, the block is out of date, whoever pushed them (#3846).
-  if (recorded?.blocked && (delivery || !await blockDeliveredAsync({ root: deskRoot, recorded, signal }))) {
+  if (recorded?.blocked && !await blockDeliveredAsync({ root: deskRoot, recorded, signal })) {
     const paths = Array.isArray(recorded.paths) ? [...new Set(recorded.paths)] : []
     const blocking = blockingEntriesFor(recorded)
     return {

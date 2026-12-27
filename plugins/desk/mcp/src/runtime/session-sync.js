@@ -226,7 +226,7 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
   const scheduled = canDeliver && (left === null || left.length > 0 || waiting())
     ? scheduleDelivery({ root, env, debounceMs: 0 }) : "skipped"
   if (left === null || left.length === 0) return result
-  const blocked = recorded?.blocked === true && (recorded.crew_delivery || !blockDelivered({ root, spawnGit, recorded, pending: left }))
+  const blocked = recorded?.blocked === true && !blockDelivered({ root, spawnGit, recorded, pending: left })
   const reason = blocked ? recorded.reason ?? null : offline ? result.cause : null
   const paths = blocked && Array.isArray(recorded.paths) ? [...new Set(recorded.paths)] : []
   const blocking = blocked ? blockingEntriesFor(recorded) : []
