@@ -453,9 +453,14 @@ function restNews(slot) {
  * (`api.newsOf`, from a moment before the earliest any judging asks for), each REST read it cannot answer whole (more comments or
  * events than its pages hold, another issue) asked over REST as before. A failed or unaffordable read leaves REST to answer everything.
  */
+const unlessTokenRefused = (fallback) => error => {
+  if (error?.code === "drains_gh_token_refused") throw error
+  return fallback
+}
+
 async function newsView(api, repo, items, affordable) {
   if (!api.newsOf || items.length === 0 || !affordable()) return api
-  const news = await api.newsOf(repo, items, affordable).catch(() => null)
+  const news = await api.newsOf(repo, items, affordable).catch(unlessTokenRefused(null))
   if (!news?.size) return api
   const heads = new Map([...news.values()].flatMap((x) => x.heads))
   const of = (r, n) => (r === repo ? news.get(n) : undefined)
@@ -773,7 +778,7 @@ async function selfCaused(api, repo, issue, event, recentComments, tail) {
   if (filedByDrain(source)) return true
   const where = source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo
   if (source.pull_request) {
-    const pull = await api.pull(where, source.number).catch(() => null)
+    const pull = await api.pull(where, source.number).catch(unlessTokenRefused(null))
     if (DRAIN_BRANCH_PREFIXES.some((prefix) => String(pull?.head?.ref ?? "").startsWith(prefix))) return true
   }
   // The drain's marked status comment on this issue names the source: the link between an issue and the pull request the drain opened for it.
@@ -781,11 +786,11 @@ async function selfCaused(api, repo, issue, event, recentComments, tail) {
   const mention = new RegExp(where === repo ? `(?:^|[^\\w/])#${source.number}(?!\\d)|${ref}` : ref, "u")
   const ownMention = (comment) => ownStatus(comment, api.login) && mention.test(comment.body)
   if (recentComments.some(ownMention)) return true
-  const here = await commentTail(api, repo, issue, tail, ownMention).catch(() => [])
+  const here = await commentTail(api, repo, issue, tail, ownMention).catch(unlessTokenRefused([]))
   if (here.some(ownMention)) return true
   const names = new RegExp(`#${issue.number}(?!\\d)|/${escapePattern(repo)}/issues/${issue.number}(?!\\d)`, "u")
   const at = Date.parse(event.created_at)
-  const comments = await api.comments(where, source.number, isoSeconds(at - CROSS_REFERENCE_SLACK_MS)).catch(() => [])
+  const comments = await api.comments(where, source.number, isoSeconds(at - CROSS_REFERENCE_SLACK_MS)).catch(unlessTokenRefused([]))
   return comments.some((comment) => ownStatus(comment, api.login) && names.test(comment.body) && [comment.created_at, comment.updated_at].some((time) => Math.abs(at - Date.parse(time)) <= CROSS_REFERENCE_SLACK_MS))
 }
 
@@ -2531,7 +2536,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
               timeline: slot.timelineDone ? null : { since: slot.since, after: slot.timelineCursor },
             }))
           if (entries.length === 0) break
-          const answer = await graphql(newsQuery(entries), { owner, name }, { allowPartial: true }).catch(() => null)
+          const answer = await graphql(newsQuery(entries), { owner, name }, { allowPartial: true }).catch(unlessTokenRefused(null))
           if (!answer) { aborted = true; break }
           if (Number.isFinite(answer.data.rateLimit?.cost)) meter.graphqlCost = answer.data.rateLimit.cost
           const failed = aliasFailures(answer.errors)

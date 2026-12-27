@@ -1044,6 +1044,43 @@ for (const useGhToken of [false, true]) test(`a comment failure preserves that m
   assert.deepEqual(out.errors, [])
 })
 
+test("GH_TOKEN: a refused batched read cannot fall back to REST and offer a wake", async () => {
+  const w = await world([issue(1, T(0))], { drain: { ...DRAIN, useGhToken: true } })
+  await w.poll()
+  w.issues[0] = { ...issue(1, T(5)), comments: 1 }
+  w.api.newsOf = async () => { throw Object.assign(new Error("GitHub refused the token"), { code: "drains_gh_token_refused" }) }
+  w.comments = async () => [{ id: 1, body: "me too", created_at: T(5), updated_at: T(5), user: { login: "someone" } }]
+  const refused = await w.poll()
+  assert.deepEqual(refused.wakes, [])
+  assert.equal(refused.errors[0].code, "drains_gh_token_refused")
+  delete w.api.newsOf
+  assert.equal((await w.poll()).wakes[0].events[0].number, 1)
+})
+
+test("GH_TOKEN: newsOf propagates a refused GraphQL request", async () => {
+  const api = await connectGithub("maintainer", {
+    env: { GH_TOKEN: "synthetic-only" }, useGhToken: true,
+    fetchImpl: async url => new URL(url).pathname === "/user" ? Response.json({ login: "maintainer" }) : Response.json({}, { status: 401 }),
+  })
+  await assert.rejects(api.newsOf(DRAIN.repo, [{ number: 1, since: T(0) }]), { code: "drains_gh_token_refused" })
+})
+
+for (const part of ["pull", "issue comments", "source comments"]) test(`GH_TOKEN: a refusal reading ${part} cannot offer a cross-reference`, async () => {
+  const w = await world([issue(1, T(0))], { drain: { ...DRAIN, useGhToken: true } })
+  await w.poll()
+  w.issues[0] = issue(1, T(5))
+  w.timeline = async () => [crossReference(T(5), sourceIssue(2, part === "pull" ? { pull_request: {} } : {}))]
+  const refused = () => { throw Object.assign(new Error("GitHub refused the token"), { code: "drains_gh_token_refused" }) }
+  if (part === "pull") w.pull = async () => refused()
+  else w.comments = async (_repo, number, _since, stop) => {
+    if (part === "issue comments" ? number === 1 && stop : number === 2) refused()
+    return []
+  }
+  const out = await w.poll()
+  assert.deepEqual(out.wakes, [])
+  assert.equal(out.errors[0].code, "drains_gh_token_refused")
+})
+
 for (const order of ["incomplete first", "refusal first", "refusal after three incomplete reads", "incomplete only"]) test(`GH_TOKEN: ${order} keeps refused wakes back without holding verified siblings unnecessarily`, async () => {
   const many = order === "refusal after three incomplete reads"
   const w = await world((many ? [1, 2, 3, 5, 6] : [1, 2, 3]).map(n => issue(n, T(0))), { drain: { ...DRAIN, useGhToken: true } })
