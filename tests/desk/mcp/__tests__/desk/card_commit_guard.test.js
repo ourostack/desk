@@ -143,6 +143,7 @@ test("a hook already running when another session reinstalls it finishes its own
     mkdirSync(hooks, { recursive: true })
     const started = path.join(root, "started")
     // An older Desk pre-commit hook and pre-push hook that pause partway; the shell has read only up to the pause.
+    // bash (macOS sh) reads a script one command at a time; dash (Linux sh) buffers small scripts whole and would hide the bug.
     const old = (name) => `#!/bin/sh\n${HOOK_MARKER} v0\n: > "${started}.${name}"\nsleep 1\necho "${name} finished"\nexit 0\n`
     for (const name of ["pre-commit", "pre-push"]) {
       writeFileSync(path.join(hooks, name), old(name))
@@ -150,7 +151,7 @@ test("a hook already running when another session reinstalls it finishes its own
     }
     const run = (name) =>
       new Promise((resolve) => {
-        const child = spawn("sh", [path.join(hooks, name)], { cwd: root, stdio: ["ignore", "pipe", "pipe"], timeout: 10000 })
+        const child = spawn("bash", [path.join(hooks, name)], { cwd: root, stdio: ["ignore", "pipe", "pipe"], timeout: 10000 })
         let out = ""
         let err = ""
         child.stdout.on("data", (chunk) => (out += chunk))
