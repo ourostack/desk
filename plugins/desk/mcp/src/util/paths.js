@@ -343,7 +343,7 @@ export function crewWorkspaceAbove(dir) {
   }
 }
 
-function canonicalPath(dir) {
+export function canonicalPath(dir) {
   try {
     return realpathSync.native(dir)
   } catch {
