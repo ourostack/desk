@@ -16,7 +16,7 @@
 import { lstatSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
-import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
+import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import {
   nowIso,
   readMarkdown,
@@ -37,6 +37,9 @@ import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
+import { assertStaysFinished } from "./task-card-file.js"
+import { commitOwnLog } from "./task-log.js"
+import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { resolveTaskHandle, resolveTrackHandle } from "../desk/handles.js"
@@ -121,14 +124,16 @@ export async function moveTaskWith(update, args) {
   if (Object.keys(rest).length === 0) return moveTask(move)
   // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
   if (intoTask !== undefined) {
-    const updated = hide(await update({ ...args, input: { ...rest, track, slug } }))
+    // The card leaves the archive with the merge, so the note that it stays there would be wrong by the time it is read.
+    const { archived_note: _stays, ...updated } = hide(await update({ ...args, input: { ...rest, track, slug } }))
     const moved = await secondHalf(() => moveTask(move), "task_update: Send only the merge again: the update is saved.", hide)
     return { ...moved, update: updated }
   }
-  // task_update refuses live work on an archived card, so that is said before the move is made.
-  const status = rest.status ?? rest.frontmatter?.status
-  if (planned.staysArchived && LIFECYCLE_STATES.includes(status) && !TERMINAL_STATUSES.has(status)) {
-    throw Object.assign(new Error(`task_update: Make the same call with \`unarchive: true\` to bring the task back and carry it on: it is in the archive, and ${status} is a status for live work. Nothing was changed.`), { code: "task_update_move_archived_with_update" })
+  // Both would stop the update once the move is saved, so they are said first.
+  const frontmatter = objectInput(rest.frontmatter, { tool: "task_update", field: "frontmatter" })
+  if (planned.staysArchived) {
+    const { data } = await readMarkdown(planned.file)
+    assertStaysFinished({ deskRoot, found: { file: planned.file, archived: true }, track, slug, status: rest.status ?? frontmatter?.status, current: data.status, code: "task_update_move_archived_with_update" })
   }
   const moved = await moveTask(move)
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
@@ -755,6 +760,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, person = nu
 
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
+  commitOwnLog(deskRoot, srcDir, spawnGit, env)
   assertClean({ tool: "task_update", root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   assertClean({
     tool: "task_update",

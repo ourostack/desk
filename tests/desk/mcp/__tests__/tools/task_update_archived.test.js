@@ -12,10 +12,11 @@ import { git } from "./_archive_state_helpers.js"
 const TRACK = "---\nschema_version: 1\ntitle: T\nstatus: active\n---\n\n## Tasks\n\n| Slug | State | Repos | Tracker link | Doing doc |\n|------|-------|-------|--------------|-----------|\n| `old` | drafting | | | |\n"
 const target = { track: "t", slug: "old" }
 
-async function archived({ onGit = false } = {}) {
+async function archived({ onGit = false, person = null, env = process.env } = {}) {
   const root = await mkTempDeskRoot()
-  await fs.mkdir(path.join(root, "t"), { recursive: true })
-  await fs.writeFile(path.join(root, "t", "track.md"), TRACK)
+  const base = person === null ? root : path.join(root, "desks", person)
+  await fs.mkdir(path.join(base, "t"), { recursive: true })
+  await fs.writeFile(path.join(base, "t", "track.md"), TRACK)
   if (onGit) {
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.email", "t@example.com")
@@ -24,17 +25,17 @@ async function archived({ onGit = false } = {}) {
     git(root, "commit", "-qm", "seed")
   }
   const schedulePush = () => {}
-  await task_create({ deskRoot: root, input: { ...target, title: "Old" }, schedulePush })
-  await task_archive({ deskRoot: root, input: { ...target, outcome: "cancelled" }, schedulePush })
-  const asked = []
+  await task_create({ deskRoot: root, person, env, input: { ...target, title: "Old" }, schedulePush })
+  await task_archive({ deskRoot: root, person, env, input: { ...target, outcome: "cancelled" }, schedulePush })
   return {
-    root, asked, file: path.join(root, "t", "_archive", "old", "task.md"),
-    update: (input) => task_update({ deskRoot: root, input: { ...target, ...input }, schedulePush, finalize: () => asked.push(input) }),
+    root, base, file: path.join(base, "t", "_archive", "old", "task.md"),
+    update: (input) => task_update({ deskRoot: root, person, env, input: { ...target, ...input }, schedulePush }),
+    call: async (input) => JSON.parse((await callTool({ deskRoot: root, person, env, name: "task_update", input: { ...target, ...input } })).content[0].text),
   }
 }
 
 test("a note, a next step and a log entry are saved in the archive, and the answer says the card is still there and how to bring it back", async () => {
-  const { root, file, update, asked } = await archived({ onGit: true })
+  const { root, file, update } = await archived({ onGit: true })
   const answer = await update({ note: "Superseded by new-one.", next_step: "Nothing.", log: "Ruling: closed for good." })
   assert.equal(answer.status, "updated")
   assert.equal(answer.path, "t/_archive/old/task.md")
@@ -51,7 +52,6 @@ test("a note, a next step and a log entry are saved in the archive, and the answ
   const logged = await update({ log: "Ruling: still closed." })
   assert.deepEqual([logged.status, logged.path, logged.archived_note], ["logged", "t/_archive/old/log.md", answer.archived_note])
   assert.match(await fs.readFile(path.join(root, "t", "_archive", "old", "log.md"), "utf8"), /closed for good\.[\s\S]*still closed\./u)
-  assert.deepEqual(asked, [])
 })
 
 test("an archived card can change to another finished status, with its row in the track, and what its proof lacks is said for an archived card", async () => {
@@ -67,13 +67,69 @@ test("an archived card can change to another finished status, with its row in th
 })
 
 test("a status for live work asks for `unarchive: true` and changes nothing; the same call with it brings the task back", async () => {
-  const { root, file, update } = await archived()
+  const { root, file, update, call } = await archived()
   const before = await fs.readFile(file, "utf8")
   for (const input of [{ status: "processing", note: "More." }, { frontmatter: { status: "blocked" } }]) {
-    await assert.rejects(update(input), (error) => error.code === "task_update_task_is_archived" && /^task_update: Make the same call with `unarchive: true` to bring the task back and carry it on: t\/_archive\/old\/task\.md is in the archive/u.test(error.message))
+    await assert.rejects(update(input), (error) => error.code === "task_update_task_is_archived" && /^task_update: Make the same call with `unarchive: true` to bring the task back and carry it on: the task is in the archive, and \w+ is a status for live work\. Nothing was changed\.$/u.test(error.message))
   }
   assert.equal(await fs.readFile(file, "utf8"), before)
-  const back = await callTool({ deskRoot: root, name: "task_update", input: { ...target, status: "processing", note: "More.", unarchive: true, return_reason: "changed_ask" } })
-  assert.equal(JSON.parse(back.content[0].text).update.path, "t/old/task.md")
+  const back = await call({ status: "processing", note: "More.", unarchive: true, return_reason: "changed_ask" })
+  assert.equal(back.update.path, "t/old/task.md")
+  assert.equal("archived_note" in back.update, false)
   assert.equal((await readFront(path.join(root, "t", "old", "task.md"))).data.status, "processing")
+})
+
+test("a rename with a live status, or with frontmatter that can't be read, is refused before the card moves", async () => {
+  const { file, call } = await archived()
+  for (const [input, code] of [
+    [{ status: "processing" }, "task_update_move_archived_with_update"],
+    [{ frontmatter: '{"status":"processing"}' }, "task_update_move_archived_with_update"],
+    [{ frontmatter: "{status" }, "object_input_pass_as_a_json_object"],
+  ]) {
+    assert.equal((await call({ to_slug: "new", ...input })).code, code)
+    await fs.access(file)
+  }
+  const moved = await call({ to_slug: "new", frontmatter: '{"owner":"kim"}', note: "Renamed." })
+  assert.equal(moved.update.path, "t/_archive/new/task.md")
+})
+
+test("the call that brings a task back works straight after a log entry, but not over a log someone else changed", async () => {
+  const { root, file, update, call } = await archived({ onGit: true })
+  const log = path.join(path.dirname(file), "log.md")
+  await update({ log: "Ruling: reopen." })
+  await fs.appendFile(log, "\nA line from another session.\n")
+  assert.equal((await call({ unarchive: true })).code, "move_commit_or_finish_that_work")
+  await update({ log: "Ruling: reopen it now." })
+  assert.equal((await call({ unarchive: true })).to, "t/old")
+  assert.match(await fs.readFile(path.join(root, "t", "old", "log.md"), "utf8"), /reopen it now/u)
+})
+
+test("a task whose whole track is archived is changed there, and the answer names the command that brings the track or the task back", async () => {
+  const { root, update } = await archived()
+  await fs.mkdir(path.join(root, "_archive"))
+  await fs.rename(path.join(root, "t"), path.join(root, "_archive", "t"))
+  const answer = await update({ note: "Kept for the record.", log: "Ruling: kept.", status: "done" })
+  assert.equal(answer.path, "_archive/t/_archive/old/task.md")
+  assert.equal(answer.log.path, "_archive/t/_archive/old/log.md")
+  assert.match(answer.archived_note, /Its track is archived too\. From the desk root, bring the track back with `git mv _archive\/t t` and commit that\.$/u)
+  assert.match(await fs.readFile(path.join(root, "_archive", "t", "track.md"), "utf8"), /\| done \|/u)
+  await fs.mkdir(path.join(root, "t"))
+  await assert.rejects(update({ status: "processing" }), /Bring the task back, commit that, then make the same call.*move the task into it with `git mv _archive\/t\/_archive\/old t\/old`\.$/u)
+})
+
+test("in a shared desk the edit stays in the member's own archive", async () => {
+  const { base, update } = await archived({ person: "kim" })
+  const answer = await update({ status: "done", note: "Closed.", log: "Ruling: closed." })
+  assert.equal(answer.path, "desks/kim/t/_archive/old/task.md")
+  assert.equal(answer.log.path, "desks/kim/t/_archive/old/log.md")
+  assert.match(await fs.readFile(path.join(base, "t", "track.md"), "utf8"), /\| done \|/u)
+  await assert.rejects(update({ slug: "none", note: "x" }), /task does not exist at desks\/kim\/t\/none\/task\.md$/u)
+})
+
+test("merging an archived task with a note doesn't say the task stays where it was", async () => {
+  const { root, call } = await archived()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "keep", title: "Keep" }, schedulePush: () => {} })
+  const merged = await call({ into_task: "keep", note: "Same work." })
+  assert.equal(merged.update.status, "updated")
+  assert.equal("archived_note" in merged.update, false)
 })

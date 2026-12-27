@@ -365,8 +365,8 @@ desk_done_evidence_note() {
     echo "$missing" | sed 's/^/  /'
     if echo "$missing" | grep -qv '_archive/'; then
       echo "If the work isn't finished, call task_update with the status it is really in and a return_reason."
-      echo '${hint}'
     fi
+    echo '${hint}'
   } >&2
 }
 desk_card_note() {

@@ -388,7 +388,8 @@ test("a call that only records a disposition on an archived card leaves its fron
   let finalized = 0
   const call = (resource, more = {}) => task_update({ deskRoot: root, input: { track: "t", slug: "chain", resource, ...more }, finalize: () => { finalized += 1 } })
   const answer = await call({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "deleted" })
-  assert.deepEqual(answer, { status: "updated", path: "t/_archive/chain/task.md", resource: { identity: "branch:o/widgets#feat/idx", owner: "task t/chain", intended: "—", disposition: "removed-and-absent: deleted" } })
+  assert.deepEqual(answer, { status: "updated", path: "t/_archive/chain/task.md", resource: { identity: "branch:o/widgets#feat/idx", owner: "task t/chain", intended: "—", disposition: "removed-and-absent: deleted" }, archived_note: answer.archived_note })
+  assert.match(answer.archived_note, /stays there/u)
   const after = await text(file)
   assert.equal(front(after), front(before))
   assert.deepEqual(after.split("\n").filter((line, index) => line !== before.split("\n")[index]), ["| branch:o/widgets#feat/idx | task t/chain | — | — | — | removed-and-absent: deleted |"])
@@ -396,6 +397,7 @@ test("a call that only records a disposition on an archived card leaves its fron
   const same = { identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "deleted" }
   const again = await task_update({ deskRoot: root, input: { track: "t", slug: "chain", resources: [same, same] } })
   assert.deepEqual([again.status, again.resources.length], ["unchanged", 2])
+  await call(same, { display_label: "Chain cleanup" })
   assert.equal(await text(file), after)
   assert.match((await call({ identity: "branch:o/widgets#feat/idx", disposition: "named transfer" })).resource_notes[0], /^Add `details`/u)
   // Anything more is an ordinary update, and the card stays where it is.

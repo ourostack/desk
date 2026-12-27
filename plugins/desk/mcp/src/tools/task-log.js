@@ -7,8 +7,8 @@ import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs
 import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
-import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
-import { pathExists } from "../util/fm.js"
+import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
+import { archivedAnswer, findCard, noSuchTask } from "./task-card-file.js"
 import { isGitRepository, stagePaths, commitPaths } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
@@ -45,12 +45,12 @@ const digest = (file) => createHash("sha256").update(readFileSync(file)).digest(
 const pad = (value) => String(value).padStart(2, "0")
 const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 
-/** The file of the task's card, live or archived, and whether it is archived. A missing card is the caller's to report: `file` is then where the live one would be. */
-export async function taskCard({ deskRoot, person, track, slug }) {
-  const file = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, "task.md"] })
-  if (await pathExists(file)) return { file, exists: true, archived: false }
-  const kept = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] })
-  return await pathExists(kept) ? { file: kept, exists: true, archived: true } : { file, exists: false, archived: false }
+/** Commits the task's log when all it holds beyond Git is what this process wrote and its worker hasn't committed yet, so a move that follows isn't told another session is working there. */
+export function commitOwnLog(root, taskDir, spawnGit, env) {
+  const file = path.join(taskDir, LOG_FILE)
+  if (!written.has(file) || !existsSync(file) || written.get(file) !== digest(file)) return
+  const rel = deskRelativePath(root, file)
+  if (logAlreadyDirty(root, rel, spawnGit)) commitDeskLogLocally(root, rel, spawnGit, env)
 }
 
 /**
@@ -60,11 +60,10 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
     throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
   }
-  const { file: card, exists: found, archived } = await taskCard({ deskRoot, person, track, slug })
-  if (!found) {
-    throw Object.assign(new Error(`task_update: Check the track and slug, then try again: task does not exist at ${deskRelativePath(deskRoot, card)}`), { code: "task_update_task_does_not_exist_at" })
-  }
-  const file = await resolveWriteTarget({ deskRoot, person, segments: [track, ...(archived ? ["_archive"] : []), slug, LOG_FILE] })
+  const found = await findCard({ deskRoot, person, track, slug })
+  if (found === null) throw noSuchTask({ deskRoot, person, track, slug })
+  const card = found.file
+  const file = await resolveWriteTarget({ deskRoot, person, segments: [...path.relative(personPrefix(deskRoot, person), path.dirname(card)).split(path.sep), LOG_FILE] })
   const rel = deskRelativePath(deskRoot, file)
   assertCleanContentTarget(deskRoot, rel, admission, "task_update", written.get(file))
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
@@ -80,7 +79,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     written.set(file, digest(file))
     search?.noteChange(rel)
     const scratch = scratchPathWarning(text, "This entry")
-    const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel }
+    const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel, ...archivedAnswer({ deskRoot, found, track, slug }) }
     // Deferred publication runs no push worker, so commit this one log now or a same-session task_archive would refuse it.
     // `commit: "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with
     // no `commit` to just its path), so task.js needs no change.
