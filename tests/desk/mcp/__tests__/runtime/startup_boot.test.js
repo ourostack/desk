@@ -128,6 +128,15 @@ test("a boot that cannot be spawned leaves one plain sentence where its result w
   assert.match(boot.text, /^Desk boot: it could not start \(spawn EAGAIN\)\. desk_status reports the desk's state\.\n$/u)
 })
 
+test("a thrown launch error keeps its code even when the program path breaks the first line", () => {
+  const folder = "x".repeat(65)
+  const spawn = () => { throw Object.assign(new Error(`spawn /${folder}/EACCES/${folder}\nmore/node EACCES`), { code: "EACCES" }) }
+  const result = startBoot({ key: "s:denied", env: {}, stateDir: stateDir(), spawn, hostOptions: { budgetMs: 0 } })
+  const saved = readFileSync(result.paths.text, "utf8")
+  assert.match(saved, /\bEACCES\b/u)
+  assert.doesNotMatch(saved, /more/u)
+})
+
 test("a missing or slow host probe never blocks launch or passes on an unverified PID", () => {
   const env = { DESK_SESSION_HOST_PID: "321", DESK_SESSION_HOST_START: "old" }
   for (const options of [{ platform: "win32" }, { budgetMs: 0 }, { inspect: () => { throw new Error("ps unavailable") } }]) {
@@ -200,6 +209,31 @@ test("the context frames the boot as Desk's own and cuts a long one at a line, l
 
 const call = (name, input = {}, extra = {}) => ({ name, input, ...extra })
 const reply = (text) => ({ content: [{ type: "text", text }] })
+
+for (const code of ["ENOENT", "EACCES"]) {
+  test(`a long program path leaves ${code} in both the first Desk reply and the saved boot result`, { skip: code === "EACCES" && process.platform === "win32" }, async () => {
+    const dir = stateDir()
+    const program = path.join(dir, "x".repeat(120), "node")
+    mkdirSync(path.dirname(program), { recursive: true })
+    if (code === "EACCES") writeFileSync(program, "not executable", { mode: 0o600 })
+    const env = { COPILOT_AGENT_SESSION_ID: "refused" }
+    const paths = bootPaths({ stateDir: dir, key: "s:refused" })
+    const spawn = (_file, args, options) => nodeSpawn(program, args, options)
+    const callTool = withStartupBoot({
+      callTool: async () => reply("status"),
+      env,
+      stateDir: dir,
+      allowInTest: true,
+      start: (options) => startBoot({ ...options, spawn, hostOptions: { budgetMs: 0 } }),
+    })
+    const first = await callTool(call("desk_status", { detail: true }))
+    assert.deepEqual(await callTool(call("desk_status")), reply("status"))
+    const saved = readFileSync(paths.text, "utf8")
+    assert.match(saved, new RegExp(`\\b${code}\\b`, "u"))
+    assert.match(saved, /^Desk boot: it could not start \(.{1,120}\)\. desk_status reports the desk's state\.\n$/u)
+    assert.ok(first.content[1].text.endsWith(saved.trimEnd()), first.content[1].text)
+  })
+}
 
 test("the server's first Desk tool reply carries the boot a hook did not deliver, once, and only appends to the reply", async () => {
   const dir = stateDir()
