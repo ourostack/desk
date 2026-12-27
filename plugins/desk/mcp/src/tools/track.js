@@ -17,7 +17,7 @@ import { objectInput } from "../util/object-input.js"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitPaths } from "../util/git-stage.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
-import { asPublished } from "../util/newer-text.js"
+import { asPublished, beforeWrite } from "../util/newer-text.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import {
   validateTrackName,
@@ -227,6 +227,7 @@ export async function track_update({ deskRoot, input, person = null, search, spa
   // In a linked worktree, refuses here when the card already holds a change this call didn't make, before it is written over.
   worktreePublication()?.capture(filePath, serializeMarkdown(merged, newBody))
   const stage = stagingAllowed(filePath, spawnGit)
+  beforeWrite(filePath, spawnGit)
   await writeMarkdown(filePath, merged, newBody)
   const { commit, merge_note } = stage ? stageAndCommitTrackCard(filePath, `track_update: ${slug}`, spawnGit, deskRoot) : {}
   if (stage && !commit) schedulePush({ root: deskRoot })

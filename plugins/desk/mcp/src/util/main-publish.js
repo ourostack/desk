@@ -29,7 +29,7 @@ import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
 import { operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
-import { NEWER_TEXT_FILE, takeNewerText } from "./newer-text.js"
+import { NEWER_TEXT_FILE, rememberVersion, takeNewerText } from "./newer-text.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -205,12 +205,13 @@ const shown = (text) => {
 const argument = (value) => (/^[\w./:\\-]+$/u.test(value) ? value : commandArgument(value))
 
 // Neither text is dropped, and the caller sees both.
-function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, target, known, main, mine } }) {
+function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, target, known, lost, main, mine } }) {
   const inTop = argument(top)
   const named = argument(file)
-  const what = main === "" && mine === ""
+  const what = lost ? `${file} here no longer has any of what ${branch} changed in it since this branch left. Desk can't tell whether you took that out or the file was put back to an older version` : main === "" && mine === ""
     ? `${branch} has a newer ${file} that Desk can't join with this save, which would have undone it`
     : `${branch} has a change to ${file} in the same place as yours, and this save would have undone it. There it says ${JSON.stringify(shown(main))}; here it says ${JSON.stringify(shown(mine))}`
+  // Once this branch has the newer text, leaving it out is plainly this session's choice.
   const again = target === file && known
     ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
     : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it`
@@ -333,6 +334,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (tree === git(["rev-parse", `${onto}^{tree}`]).stdout.trim()) {
         if (lane) return { ok: true, stderr: "", commit: onto, ...readers }
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
+        rememberVersion({ top, files: [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file)), commit: onto, spawnGit })
         return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, defaultBranch) }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
@@ -389,7 +391,10 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       // The branch may stay behind what it just published, so the next save from here must know that version as its own.
       const own = [...new Set([...guarded, ...[...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file))])]
       const landed = own.length > 0 ? treeLines(spawnGit, top, target, own) : []
-      for (const file of own.filter((name) => lineOf(landed, name) === lineOf(wanted, name))) recordToolCommit(top, process.env, lastChange(target, file))
+      for (const file of own.filter((name) => lineOf(landed, name) === lineOf(wanted, name))) {
+        if (NEWER_TEXT_FILE.test(file)) rememberVersion({ top, files: [file], commit: target, spawnGit })
+        else recordToolCommit(top, process.env, lastChange(target, file))
+      }
       return { ...answer, ...readers, ...joinedAnswer(joined, defaultBranch) }
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")

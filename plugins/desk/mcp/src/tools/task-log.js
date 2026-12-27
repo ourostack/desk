@@ -9,6 +9,7 @@ import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { pathExists } from "../util/fm.js"
+import { beforeWrite } from "../util/newer-text.js"
 import { isGitRepository, stagePaths, commitPaths } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
@@ -67,6 +68,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   return () => {
     const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
+    if (onGit) beforeWrite(file, spawnGit)
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))

@@ -27,6 +27,7 @@ import { commitHashAnswer, headSha } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, indexEntries, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
+import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
@@ -179,6 +180,7 @@ const unreadShared = (relativePath, hidden) => Object.assign(new Error(`desk_sav
 
 // O_NOFOLLOW: a symbolic link put at the target after the check fails the open instead of being written through.
 async function writeFiles(checked) {
+  for (const { absolute } of checked) beforeWrite(absolute)
   // Another person's save may have landed since the check. This look and the writes below are one step for this process, with nothing awaited between.
   for (const { absolute, before, relativePath, hidden } of checked) {
     if (before === undefined) continue
