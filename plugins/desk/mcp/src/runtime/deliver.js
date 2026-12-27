@@ -2668,26 +2668,44 @@ function checkoutObstacles(git, head, target) {
   return { index, blocked: pathsInWay, matches, staged: pathsInWay.some(file => staged.has(file)) }
 }
 
-// Hold Git's index lock from the snapshot through the rename so a concurrent
-// staged edit cannot slip past either kind of backup.
-function repairIndex(git, head, { index, blocked, matches }, stillAtHead) {
+function refusedCheckout({ blocked, matches }) {
+  return { state: "behind", reason: "local_changes", paths: blocked.length ? blocked : matches.map(match => match.file) }
+}
+
+// Keep both repairs private until Git has accepted the files and moved the
+// branch. A second refusal or interruption must leave the live index alone.
+function retryCheckout(git, head, target, obstacles, stillAtHead, install) {
+  const { index, blocked, staged } = obstacles
+  if (blocked.length && !staged) return refusedCheckout(obstacles)
   const lock = `${index}.lock`
   const run = (args, timeout, env, input) => git(args, timeout, { ...env, GIT_INDEX_FILE: lock }, input)
   try {
     writeFileSync(lock, "", { flag: "wx" })
   } catch (error) {
-    if (error.code === "EEXIST") return false
+    if (error.code === "EEXIST") return refusedCheckout(obstacles)
     throw error
   }
   let installed = false
   try {
     copyFileSync(index, lock)
-    if (!stillAtHead()) return false
-    const repaired = blocked.length ? clearAbandonedMoves(run, head, new Set(blocked)) : stageMatchingFiles(run, head, matches)
-    if (!repaired || !stillAtHead()) return false
+    if (!stillAtHead()) return { state: "behind", reason: "moved" }
+    if (blocked.length) {
+      if (!clearAbandonedMoves(run, head, new Set(blocked))) return refusedCheckout(obstacles)
+      const remaining = checkoutObstacles(run, head, target)
+      if (!remaining || remaining.blocked.length) return refusedCheckout(remaining ?? obstacles)
+      obstacles = remaining
+    }
+    if (obstacles.matches.length && !stageMatchingFiles(run, head, obstacles.matches)) return refusedCheckout(obstacles)
+    // Reverse a failed ref update to the prepared tree, not HEAD: the matching
+    // files were already on disk, including files HEAD does not track.
+    const prepared = run(["write-tree"])
+    if (prepared.status !== 0 || prepared.error || !OBJECT_ID.test(prepared.stdout.trim())) return refusedCheckout(obstacles)
+    if (!stillAtHead()) return { state: "behind", reason: "moved" }
+    const result = install(run, prepared.stdout.trim())
+    if (result.state !== "caught_up") return result
     renameSync(lock, index)
     installed = true
-    return true
+    return result
   } finally {
     if (!installed) unlinkSync(lock)
   }
@@ -2775,33 +2793,33 @@ function catchUp({ git, upstream, head, target }) {
     if (!stillAtHead()) return changed
     moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
   }
-  // A match alone never authorizes clearing staged renames. Try each repair at
-  // most once, and rescan after a rename so the report reflects what remains.
-  for (let cleared = false; moved.status !== 0;) {
-    const obstacles = checkoutObstacles(git, head, target)
-    if (!obstacles || (!obstacles.blocked.length && !obstacles.matches.length)) break
-    const { blocked, matches, staged } = obstacles
-    if ((blocked.length && (cleared || !staged)) || !repairIndex(git, head, obstacles, stillAtHead)) {
-      if (!stillAtHead()) return changed
-      return { state: "behind", reason: "local_changes", paths: blocked.length ? blocked : matches.map(match => match.file) }
-    }
-    moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
-    if (!blocked.length) break
-    cleared = true
-  }
   if (moved.status !== 0) {
-    if (alreadyInstalled(git, upstream, target)) return { state: "current" }
-    const named = [...moved.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])
-    return { state: "behind", reason: "local_changes", paths: [...new Set([...named, ...namedUntrackedPaths(moved.stderr)])] }
+    const obstacles = checkoutObstacles(git, head, target)
+    if (obstacles && (obstacles.blocked.length || obstacles.matches.length)) {
+      return retryCheckout(git, head, target, obstacles, stillAtHead, (run, prepared) => {
+        const retry = run(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+        return finish(run, retry, prepared)
+      })
+    }
   }
-  // Address the original branch directly. A switch at the same commit would
-  // also pass an object-ID comparison through HEAD and advance the wrong branch.
-  if (!onBranch()) return changed
-  const advanced = git(["update-ref", "--no-deref", "-m", "desk: catch up with delivered commits", upstream.merge, target, head])
-  if (!onBranch()) return changed
-  if (advanced.status === 0 && !advanced.error) return { state: "caught_up" }
-  if (alreadyInstalled(git, upstream, target)) return { state: "current" }
-  // Another commit landed in the moment between: put the files back to match the branch as it now is.
-  git(["read-tree", "-m", "-u", target, "HEAD"], CHECKOUT_TIMEOUT_MS, smudge)
-  return changed
+  return finish(git, moved, "HEAD")
+
+  function finish(run, move, rollback) {
+    if (move.status !== 0 || move.error || move.signal) {
+      if (alreadyInstalled(git, upstream, target)) return { state: "current" }
+      const remaining = run === git ? null : checkoutObstacles(run, head, target)
+      if (remaining?.blocked.length) return refusedCheckout(remaining)
+      const named = [...move.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])
+      return { state: "behind", reason: "local_changes", paths: [...new Set([...named, ...namedUntrackedPaths(move.stderr)])] }
+    }
+    // Address the original branch directly. A switch at the same commit would
+    // also pass an object-ID comparison through HEAD and advance the wrong branch.
+    if (!onBranch()) return changed
+    const advanced = git(["update-ref", "--no-deref", "-m", "desk: catch up with delivered commits", upstream.merge, target, head])
+    if (!onBranch()) return changed
+    if (advanced.status === 0 && !advanced.error) return { state: "caught_up" }
+    if (alreadyInstalled(git, upstream, target)) return { state: "current" }
+    run(["read-tree", "-m", "-u", target, rollback], CHECKOUT_TIMEOUT_MS, smudge)
+    return changed
+  }
 }

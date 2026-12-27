@@ -796,3 +796,67 @@ test("#3731: a switch to another branch at the same commit during comparison lea
   assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "incoming\n")
   assert.equal(checkout.reason, "moved")
 })
+
+for (const tracked of [false, true]) test(`#3745: a later refusal or interruption preserves a matching ${tracked ? "tracked" : "untracked"} attributes file`, async () => {
+  const { desk, elsewhere } = await mkShared()
+  const attrs = "friends/.gitattributes"
+  const file = path.join(desk, attrs)
+  await commit(elsewhere, "z.txt", "1\n", "base")
+  if (tracked) await commit(elsewhere, attrs, "old\n", "old attributes")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  git(desk, ["merge", "--ff-only", "-q", "origin/main"])
+  await commit(elsewhere, attrs, "attr\n", "incoming attributes")
+  await commit(elsewhere, "z.txt", "theirs\n", "incoming edit")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  if (tracked) {
+    await write(desk, attrs, "unique staged attributes\n")
+    git(desk, ["add", "--", attrs])
+  }
+  await write(desk, attrs, "attr\n")
+  await fs.chmod(file, 0o751)
+  const snapshot = async () => ({
+    head: git(desk, ["rev-parse", "HEAD"]),
+    index: git(desk, ["ls-files", "--stage", "-z"]),
+    bytes: await fs.readFile(file, "utf8"),
+    mode: (await fs.stat(file)).mode,
+  })
+  const before = await snapshot()
+  await write(desk, "z.txt", "edited\n")
+  const behind = { state: "behind", reason: "local_changes", paths: ["z.txt"] }
+  assert.deepEqual(catchUpBehind({ root: desk }), behind)
+  assert.deepEqual(await snapshot(), before)
+
+  const resetDraft = () => git(desk, ["restore", "--worktree", "--", "z.txt"])
+  resetDraft()
+  let reads = 0
+  const lateDraft = (cmd, args, opts) => {
+    if (args.includes("read-tree") && ++reads === 2) writeFileSync(path.join(desk, "z.txt"), "late edit\n")
+    return spawnSync(cmd, args, opts)
+  }
+  assert.deepEqual(catchUpBehind({ root: desk, spawnGit: lateDraft }), behind)
+  assert.deepEqual(await snapshot(), before)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "late edit\n")
+
+  resetDraft()
+  const refuseRef = intercept(args => args.includes("update-ref") && args.includes("-m"), () => ({ status: 1, stderr: "branch busy" }))
+  assert.equal(catchUpBehind({ root: desk, spawnGit: refuseRef }).reason, "moved")
+  assert.deepEqual(await snapshot(), before)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "1\n")
+
+  // Exit without unwinding finally blocks at the boundary before the second read-tree.
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
+  const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { spawnSync } from "node:child_process"
+    import { catchUpBehind } from ${JSON.stringify(module.href)}
+    let reads = 0
+    catchUpBehind({ root: process.cwd(), spawnGit(cmd, args, opts) {
+      if (args.includes("read-tree") && ++reads === 2) process.exit(77)
+      return spawnSync(cmd, args, opts)
+    } })
+  `], { cwd: desk, encoding: "utf8", timeout: 60_000 })
+  assert.equal(stopped.status, 77, stopped.stderr)
+  assert.deepEqual(await snapshot(), before)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "1\n")
+})
