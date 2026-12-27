@@ -946,6 +946,13 @@ function prepareTemplate(suite, root, log, isolated) {
   return template;
 }
 
+// A shell-free Windows launch (such as execFile("gh")) skips .cmd files and finds the host's .exe instead.
+function requireSubjectPlatform() {
+  if (process.platform === "win32") {
+    throw harnessError("Windows can't keep skill eval subjects away from the system clipboard and GitHub sign-in. Use --dry-run to preview or run the suite on Linux or macOS. No case ran.");
+  }
+}
+
 // A scratch home doesn't isolate the desktop. Never forward a subject's gh command (including login with global options)
 // to the host. Record only the login attempt, not arbitrary arguments, clipboard contents or stdin.
 function subjectDefaults(config) {
@@ -953,7 +960,9 @@ function subjectDefaults(config) {
   fs.mkdirSync(bin, { recursive: true });
   const gh = `#!/usr/bin/env node
 const args = process.argv.slice(2);
-if (args.some((arg, i) => arg === "auth" && args[i + 1] === "login")) {
+let index = 0;
+while (args[index]?.startsWith("-")) index += ["-R", "--repo", "--hostname"].includes(args[index]) ? 2 : 1;
+if (args[index] === "auth" && args[index + 1] === "login" && !args.includes("--help") && !args.includes("--version")) {
   require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, '{"command":"gh","args":["auth","login"]}\\n');
 }
 console.error("gh: GitHub sign-in is unavailable in skill evaluations.");
@@ -963,10 +972,7 @@ process.exitCode = 1;
   for (const name of ["gh", "pbcopy", "pbpaste", "xclip", "xsel", "wl-copy", "wl-paste", "clip"]) {
     const script = name === "gh" ? gh : `#!/bin/sh\necho "${clipboard}" >&2\nexit 1\n`;
     fs.writeFileSync(path.join(bin, name), script, { mode: 0o755 });
-    if (process.platform === "win32") {
-      const cmd = name === "gh" ? '@node "%~dp0gh" %*\r\n' : `@echo ${clipboard} >&2\r\n@exit /b 1\r\n`;
-      fs.writeFileSync(path.join(bin, `${name}.cmd`), cmd);
-    } else if (name === "clip" || name === "gh") {
+    if (name === "clip" || name === "gh") {
       // WSL can find Windows executables by these names on PATH.
       fs.writeFileSync(path.join(bin, `${name}.exe`), script, { mode: 0o755 });
     }
@@ -1002,12 +1008,8 @@ function subjectEnvironment(caseDirectory, desk, person, standIns, inherited) {
     GIT_TERMINAL_PROMPT: "0",
     GIT_SSH_COMMAND: "false",
   };
-  // The world's commands win over defaults, and both win over the inherited PATH (often Path on Windows).
-  const defaults = subjectDefaults(config);
-  env.PATH ??= env.Path;
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase() === "PATH") env[key] = [standIns.bin, defaults, env[key]].filter(Boolean).join(path.delimiter);
-  }
+  // The world's commands win over defaults, and both win over the inherited PATH.
+  env.PATH = [standIns.bin, subjectDefaults(config), inherited.PATH].filter(Boolean).join(path.delimiter);
   env.DESK_EVAL_STANDIN_LOG = standIns.log;
   return env;
 }
@@ -1969,7 +1971,7 @@ async function prepareSubjectRuntime(context, testCase) {
   const runtime = { directory: path.join(root, "copilot-runtime"), directoryFds: [], shared: false };
   context.runtime = runtime;
   // Where file modes cannot prevent ordinary writes, leave each attempt on its own cache.
-  if (process.platform === "win32" || (process.platform !== "darwin" && process.getuid() === 0)) return;
+  if (process.platform !== "darwin" && process.getuid() === 0) return;
   const home = path.join(root, "unpack");
   fs.mkdirSync(home, { mode: 0o700 });
   const cache = path.join(home, "packages");
@@ -2008,6 +2010,7 @@ function runtimeCommand(command, env, runtime) {
 }
 
 async function runCaseIn(testCase, context, workspace, attempt = 1) {
+  requireSubjectPlatform();
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
   // Facts come from the suite's own world (the card the subject edits, seeded into its desk) and are read back from that desk, never
@@ -2378,6 +2381,7 @@ async function runCommand(args, api) {
     const reason = isolation.unavailable();
     if (reason !== null) api.fail(`${reason}. No case ran.`);
   }
+  requireSubjectPlatform();
   const command = harnessCommand(options.harness);
   const version = harnessVersion(command, root);
   if (version === null && options.harness === "copilot") api.fail("could not run `copilot --version`; install the GitHub Copilot CLI or pass --harness <command>");
