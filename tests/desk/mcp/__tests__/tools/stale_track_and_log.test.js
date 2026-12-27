@@ -621,3 +621,18 @@ test("track_update on an older published version put back still publishes", asyn
   await updateTrack(mine, { body_append: "Note three." })
   for (const text of ["Their ruling.", "Note one.", "Note two.", "Note three."]) assert.equal(count(main(TRACK), text), 1, text)
 })
+
+test("a file put back and edited by hand after an offline save is shown", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  await updateTrack(mine, { body_append: "Note one." })
+  const offline = (command, args, options) => (args.includes("fetch") ? { status: 128, stdout: "", stderr: "no network" } : spawnSync(command, args, options))
+  const unsaved = await track_update({ deskRoot: mine, input: { slug: "track", body_append: "Note two." }, schedulePush: push, spawnGit: offline })
+  assert.equal(unsaved.commit.status, "failed", JSON.stringify(unsaved))
+  git(mine, "restore", "--source=HEAD", "--staged", "--worktree", "--", TRACK)
+  await fs.appendFile(path.join(mine, TRACK), "\nBy hand\n")
+  const before = main(TRACK)
+  const answer = await desk_save({ deskRoot: mine, input: { paths: [TRACK], message: "By hand" }, schedulePush: push })
+  assert.equal(answer.status, "commit_failed")
+  assert.equal(main(TRACK), before)
+})

@@ -29,7 +29,7 @@ import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
 import { operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
-import { NEWER_TEXT_FILE, rememberVersion, takeNewerText } from "./newer-text.js"
+import { NEWER_TEXT_FILE, rememberVersion, saveEnded, takeNewerText } from "./newer-text.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -400,6 +400,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")
   } finally {
+    saveEnded(top, entries.keys())
     git(["update-ref", "-d", fetchedRef])
     rmSync(indexFile, { force: true })
   }

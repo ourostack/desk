@@ -82,6 +82,11 @@ export function asPublished(file, spawnGit = spawnSync) {
 const rewritten = new Set()
 const keyOf = (top, file) => `${top}\0${file}`
 
+/** Call it when a save of `files` ends, published or not: later text in them may come from anyone. */
+export function saveEnded(top, files) {
+  for (const file of files) rewritten.delete(keyOf(top, file))
+}
+
 /**
  * Call it just before a tool writes a `track.md` or `log.md`. The file may have been put back to an older version
  * (`git restore`, `git stash`), taken from the default branch, or deleted. That only shows until the write: without this,
@@ -342,7 +347,6 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
-    for (const file of entries.keys()) rewritten.delete(keyOf(top, file))
   }
   const changed = [...next].filter(([file, entry]) => entry.sha !== entries.get(file)?.sha)
     .map(([file, entry]) => ({ file, ...entry, old: entries.get(file), live: path.join(top, file) }))
