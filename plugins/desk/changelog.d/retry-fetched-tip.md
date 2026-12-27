@@ -1,0 +1,1 @@
+If Git times out twice reading the upstream branch after a fetch, [Desk sync](mcp/src/runtime/deliver.js) now backs off and checks both branches again instead of waiting for another save to restart sync. Until Git can confirm what reached the remote, Desk keeps the pending count unknown ([#3786](https://github.com/ourostack/desk/issues/3786)).

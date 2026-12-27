@@ -1301,19 +1301,24 @@ test("two zero-exit timeouts keep the pending count unknown and report the retry
   assert.equal(originCommitCount(origin), 1)
 })
 
-test("after both post-fetch reads time out, the worker backs off and rechecks both tips before replay (#2989)", async () => {
+for (const command of ["rev-list", "rev-parse"]) test(`after both post-fetch ${command} reads time out, the worker backs off and rechecks both tips before replay (#2989, #3786)`, async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   const elsewhere = await mkClone(origin, "b", { trackMain: true })
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
   const first = git(cloneA, ["rev-parse", "HEAD"]).trim()
   await writeAndCommit(cloneA, "second.md", "second\n", "second")
   const files = []
+  const limits = []
+  let fetches = 0
   let recovered = false
   const spawnGit = (cmd, args, opts) => {
-    if (!recovered && args.includes("--cherry-pick") && !args.at(-1).includes("@{u}")) {
+    if (args.includes("fetch")) fetches++
+    const reading = command === "rev-list" ? args.includes("--cherry-pick") : args[2] === "rev-parse" && args[3] === "refs/remotes/origin/main"
+    if (fetches && !recovered && reading) {
+      limits.push(opts.timeout)
       return { status: null, signal: "SIGTERM", stdout: `${first}\n`, stderr: "", error: { code: "ETIMEDOUT" } }
     }
-    if (args.includes("push") || args.includes("cherry-pick")) assert.ok(recovered, "no delivery from partial output")
+    if (args.includes("push") || args.includes("cherry-pick")) assert.ok(recovered && fetches > 1, "no delivery from partial output")
     return spawnSync(cmd, args, opts)
   }
   const clock = { sleep: async (ms) => {
@@ -1322,6 +1327,7 @@ test("after both post-fetch reads time out, the worker backs off and rechecks bo
     assert.equal(status.blocked, true)
     assert.equal(status.reason, "pending_unreadable")
     assert.equal(status.unpushed, null)
+    assert.equal(status.error, `git ${command} failed (ETIMEDOUT, signal SIGTERM, retried once)`)
     assert.equal(originCommitCount(origin), 1)
     recovered = true
     await writeAndCommit(elsewhere, "first.md", "first\n", "first already delivered elsewhere")
@@ -1333,9 +1339,37 @@ test("after both post-fetch reads time out, the worker backs off and rechecks bo
     fileProblem: (args) => files.push(args),
   })
   assert.deepEqual(result, { result: "ok" })
+  assert.deepEqual(limits, [10_000, 30_000])
   assert.deepEqual(files, [])
   assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), "seed\nfirst already delivered elsewhere\nsecond\nthird\n")
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).unpushed, 0)
+})
+
+test("an exhausted fetched-tip timeout cannot pass off a local commit as published even on exit zero (#3786)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "local.md", "local\n", "local")
+  const local = git(cloneA, ["rev-parse", "HEAD"])
+  const reports = []
+  let fetches = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("fetch")) fetches++
+    assert.ok(fetches <= 2, "a timed-out tip must not restart delivery outside the retry budget")
+    if (fetches && args[2] === "rev-parse" && args[3] === "refs/remotes/origin/main") {
+      return { status: 0, stdout: local, error: { code: "ETIMEDOUT" } }
+    }
+    if (args.includes("push") || args.includes("cherry-pick")) assert.fail("cannot deliver without the fetched tip")
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await runPushWorker({
+    root: cloneA, clock: instantClock, spawnGit, retryDelaysMs: [5], findNewerScript: () => null,
+    fileProblem: ({ reason }) => reports.push(reason),
+  })
+  assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(fetches, 2)
+  assert.deepEqual(reports, ["pending_unreadable: git rev-parse exited 0 (ETIMEDOUT, retried once) (no stderr)"])
+  assert.equal(readSyncStatus({ root: cloneA, env: process.env }).unpushed, null)
+  assert.equal(git(cloneA, ["rev-parse", "HEAD"]), local)
+  assert.equal(originCommitCount(origin), 1)
 })
 
 test("a post-fetch timeout cannot hide a failed pre-fetch read after a worker handoff (#2989)", async () => {
