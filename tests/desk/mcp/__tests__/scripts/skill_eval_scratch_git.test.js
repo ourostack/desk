@@ -691,6 +691,23 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   assert.match(edits[0], /task_update.*on the hall Pi/u)
 })
 
+test("a card edit nobody could read is a harness error that quotes the edit, and no judge runs", { skip: process.platform === "win32" }, async t => {
+  const { context, workspace } = await hookFixture(t)
+  context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"done\\",\\"toolRequests\\":[{\\"name\\":\\"desk-task_update\\",\\"arguments\\":{\\"right\\":\\"The key hums on the hall Pi.\\"}}]}}"']
+  context.deadline = Date.now() + 10000
+  context.isolated.environment = () => ({})
+  let runs = 0
+  context.isolated.confined = () => { runs += 1; return context.command }
+  context.isolated.evidence = () => 'Task facts:\n{"before":{},"reference":{},"after":null,"quotedLinesUnchanged":true,"unread":true}'
+  context.log = () => {}
+  await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "file" }] }, context, workspace), (error) => {
+    assert.equal(error.harnessError, true, "not a behavior failure")
+    assert.match(error.message, /case reply: the card names the right facts .*The edit: .*task_update.*The key hums on the hall Pi/u)
+    return true
+  })
+  assert.equal(runs, 1, "only the subject ran")
+})
+
 test("only isolated kept attempts use a reader, with a fresh environment outside the finished case", { skip: process.platform === "win32" }, async t => {
   const { context, keep, workspace, privateText, retain, events, readers, root } = await hookFixture(t)
   const folder = workspace.directory
