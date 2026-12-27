@@ -90,7 +90,7 @@ export async function crew(options = {}) {
   const env = { ...process.env, HOME: home, DESK_IDENTITY: "example-red" }
   for (const checkout of [root, peer]) {
     const config = join(checkout, ".git", "config")
-    const text = readFileSync(config, "utf8").replace(/^(\s*url = ).*$/mu, (_, name) => `${name}${join(home, "origin").replaceAll("\\", "\\\\")}`)
+    const text = readFileSync(config, "utf8").replace(/^(\s*url = ).*$/mu, (_, name) => `${name}${JSON.stringify(join(home, "origin"))}`)
     assert.ok(!text.includes(basename(template)), `the copy's Git config still names the template, so a test could change it: ${config}`)
     writeFileSync(config, text)
   }
