@@ -1,0 +1,3 @@
+When a card isn't on this desk but is on another one registered on your machine, `desk_context`, `task_update`, `task_archive`, `task_signoff` and `task_focus` now name that desk and how to reach the card there, instead of saying it wasn't found. When no desk has it, the answer lists the desks Desk looked on and any it couldn't read.
+
+A blocked push now lists each file once, with its reasons together, and says when it failed and that the new save is queued for the next try. Once the blocked work has reached the remote, even through a push by hand, the next answer no longer reports the old block.

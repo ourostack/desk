@@ -1572,6 +1572,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (logged?.commit === "queued" && (logged.desk_push !== "pending" || "desk_push_blocked" in logged)) {
     result.log.desk_note = logged.desk_note
     if ("desk_push_blocked" in logged) result.log.desk_push_blocked = logged.desk_push_blocked
+    if ("desk_push_failed_at" in logged) result.log.desk_push_failed_at = logged.desk_push_failed_at
   }
   const scratch = scratchPathWarning([note, nextStep, body_append, section?.markdown, values.log], "This update")
   if (scratch !== undefined) result.scratch_paths = scratch

@@ -574,6 +574,7 @@
   "tests/desk/mcp/__tests__/tools/archive_state_boundaries_part2.test.js": 4.9,
   "tests/desk/mcp/__tests__/tools/archive_state_boundaries_part3.test.js": 2.8,
   "tests/desk/mcp/__tests__/tools/card_commit.test.js": 4.1,
+  "tests/desk/mcp/__tests__/tools/card_elsewhere.test.js": 2,
   "tests/desk/mcp/__tests__/tools/card_tool_workflows.test.js": 3.3,
   "tests/desk/mcp/__tests__/tools/card_write_worktree.test.js": 3.5,
   "tests/desk/mcp/__tests__/tools/commit_timeout_readback.test.js": 58.5,

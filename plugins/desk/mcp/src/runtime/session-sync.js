@@ -227,7 +227,7 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
     ? scheduleDelivery({ root, env, debounceMs: 0 }) : "skipped"
   if (left === null || left.length === 0) return result
   const reason = recorded?.blocked === true ? recorded.reason ?? null : offline ? result.cause : null
-  const paths = recorded?.blocked === true && Array.isArray(recorded.paths) ? recorded.paths : []
+  const paths = recorded?.blocked === true && Array.isArray(recorded.paths) ? [...new Set(recorded.paths)] : []
   const blocking = recorded?.blocked === true ? blockingEntriesFor(recorded) : []
   const partial = recorded?.blocked === true && recorded.partial_delivery === true
   return {
@@ -235,6 +235,7 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
     unpushed: {
       count: left.length, delivering: !["skipped", "blocked", "deferred"].includes(scheduled), reason, paths,
       ...(blocking.length > 0 ? { blocking } : {}),
+      ...(recorded?.blocked === true && typeof recorded.at === "string" ? { failed_at: recorded.at } : {}),
       ...(partial ? { partial_delivery: true } : {}),
     },
   }

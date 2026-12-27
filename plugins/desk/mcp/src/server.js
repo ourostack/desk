@@ -60,6 +60,7 @@ import { desk_status } from "./tools/status.js"
 export { waitForStatusInspection } from "./tools/status.js"
 export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
+import { withCardElsewhere } from "./tools/card-elsewhere.js"
 import { SIBLING_DESK_TOOLS, isBoundDesk, resolveSiblingDesk } from "./tools/sibling-desk.js"
 import { inspectWriteBranch, runGit, writeBranchProblem } from "./runtime/state-branch.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
@@ -329,9 +330,9 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       ],
     }
   }
+  let target = { deskRoot, input: input ?? {}, statusContext, search: statusContext.search ?? null }
   try {
     // The session's search engine (src/search/engine.js), once admission has started it: writes tell it what they changed, and searches use it.
-    let target = { deskRoot, input: input ?? {}, statusContext, search: statusContext.search ?? null }
     // A selected sibling has its own search index and focus, so the call takes neither of this session's.
     // Agents often name the session's own desk by its folder, which is the same as leaving `desk` out.
     const { desk, ...rest } = target.input
@@ -377,7 +378,8 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     return {
       content: [{ type: "text", text: JSON.stringify(withStuckSaves(result, { root: deskRoot, env, now: Date.now })) }],
     }
-  } catch (err) {
+  } catch (thrown) {
+    const err = await withCardElsewhere(thrown, { tool: name, deskRoot: target.deskRoot, person: target.person === undefined ? person : target.person, writer: person, input: target.input, env })
     if (name === "task_archive" && nativeReceiptTraceEnabled(env)) emitNativeReceipt(err, traceRequestId, traceWrite)
     return {
       content: [

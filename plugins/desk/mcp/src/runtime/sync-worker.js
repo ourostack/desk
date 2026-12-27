@@ -68,7 +68,7 @@ import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
-import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
+import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
@@ -702,8 +702,21 @@ function deliveredSoFar(root, env) {
   return Array.isArray(recorded) ? recorded : []
 }
 
+const localPending = (root, env, spawnGit) => undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true })
+
 function localPendingCount(root, env, spawnGit) {
-  return undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true })?.length ?? null
+  return localPending(root, env, spawnGit)?.length ?? null
+}
+
+// Whether every commit a recorded block counted has since reached the remote, so the block is out of date: something other
+// than the push worker, such as a push by hand, delivered them (#3846). An author date survives a rebase, a commit date doesn't.
+function blockDelivered({ root, spawnGit, recorded, pending }) {
+  const failed = Date.parse(recorded.at ?? "")
+  if (!(recorded.unpushed > 0) || Number.isNaN(failed) || pending === null) return false
+  if (pending.length === 0) return true
+  const dates = runner(spawnGit, root)(["log", "--no-walk=unsorted", "--format=%at", "--stdin"], GIT_TIMEOUT_MS, NO_NETWORK, `${pending.join("\n")}\n`)
+  const seconds = dates.status === 0 ? dates.stdout.trim().split(/\s+/u).map(Number) : []
+  return seconds.length === pending.length && seconds.every((second) => second * 1000 > failed)
 }
 
 // Git's patch IDs can count a squash's old drafts or hide a whitespace change.
@@ -1140,7 +1153,7 @@ function recordBlocked({
       ...failure,
       ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
       ...(paths === undefined ? {} : {
-        ...checkpoint?.patch(current), paths, blocking, partial_delivery: partialDelivery,
+        ...checkpoint?.patch(current), paths: [...new Set(paths)], blocking, partial_delivery: partialDelivery,
         last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(quarantine !== undefined ? { quarantine } : {}),
       }),
@@ -1822,8 +1835,8 @@ function pushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePu
   if (queued === "blocked" || queued === "skipped")
     return { ...saved, desk_push: "blocked", desk_push_blocked: "push_not_started", desk_note: `${local} Desk did not start a push. Check desk_status for details.` }
   if ("desk_push_blocked" in result) result.desk_note = logs
-    ? `${local} Desk scheduled a new push. Check desk_status for the previous push problem.`
-    : `Desk scheduled a new push. ${result.desk_note}`
+    ? `${local} Desk scheduled a new push for it. Check desk_status for the problem with the last push${failedWhen(result.desk_push_failed_at)}.`
+    : `This save is queued: Desk scheduled a new push. The rest of this note is about the last push. ${result.desk_note}`
   return { ...result, desk_push: "pending" }
 }
 
@@ -1849,17 +1862,19 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
     const unrecorded = unrecordedStartFailures.get(root)
     let recorded = state === "present" ? readSyncStatus({ root, env }) : null
     if (state === "unreadable") recorded = { blocked: true, reason: "status_unreadable" }
-    else if (unrecorded !== undefined && recorded?.blocked !== true && !(Date.parse(recorded?.last_push_at ?? "") > unrecorded.at)) recorded = { blocked: true, reason: "push_not_started", error: unrecorded.error }
+    else if (unrecorded !== undefined && recorded?.blocked !== true && !(Date.parse(recorded?.last_push_at ?? "") > unrecorded.at)) recorded = { blocked: true, reason: "push_not_started", error: unrecorded.error, at: new Date(unrecorded.at).toISOString() }
     const crew = crewQueue(root, env, spawnGit, recorded)
     if (crew?.reason === "publication_unverified" && !recorded.blocked)
-      recorded = { ...recorded, blocked: true, reason: crew.reason, error: crew.detail }
+      recorded = { ...recorded, blocked: true, reason: crew.reason, error: crew.detail, at: undefined }
+    const when = failedWhen(recorded?.at)
+    const failedAt = when === "" ? {} : { desk_push_failed_at: recorded.at }
     const count = crew?.waiting ?? crew?.pending?.length
     if (count) {
-      const why = recorded.blocked ? ` The last push stopped because ${blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blockingEntriesFor(recorded))}.` : ""
+      const why = recorded.blocked ? ` The last push stopped${when} because ${blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blockingEntriesFor(recorded))}.` : ""
       return {
         desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} Desk retries on the next write or session sync. To retry now, run ${publicationRecovery(root)}.`,
         desk_unpushed: count,
-        ...(recorded.blocked ? { desk_push_blocked: recorded.reason } : {}),
+        ...(recorded.blocked ? { desk_push_blocked: recorded.reason, ...failedAt } : {}),
         ...(recorded.reason === "publication_blocked" ? { desk_publication: recorded.publication } : {}),
       }
     }
@@ -1867,7 +1882,8 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       if (unrecorded !== undefined) unrecordedStartFailures.delete(root)
       return { desk_note: note }
     }
-    const countLocal = localPendingCount(root, env, spawnGit)
+    const pending = localPending(root, env, spawnGit)
+    const countLocal = pending?.length ?? null
     // A desk with no push target has nothing to be blocked on; an unreadable list is not an empty one.
     if (countLocal === null && upstreamAbsent(root, spawnGit)) return { desk_note: note }
     const left = recorded.reason === "publication_unverified" || crew?.reason === "publication_unverified" ? null : countLocal
@@ -1876,13 +1892,14 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       unrecordedStartFailures.delete(root)
       return { desk_note: note }
     }
+    if (left !== null && blockDelivered({ root, spawnGit, recorded, pending })) return { desk_note: note }
     const blocking = blockingEntriesFor(recorded)
     const why = recorded.reason === "publication_unverified" && recorded.error ? recorded.error
       : blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blocking)
     const publication = recorded.reason === "publication_blocked"
     const partial = recorded.partial_delivery === true
     const unreadableStatus = recorded.reason === "status_unreadable"
-    const detail = recorded.error ?? why
+    const detail = `${recorded.error ?? why}${when === "" ? "" : ` (last tried${when})`}`
     const waitingMaybe = (uncounted) => left === null ? uncounted : left === 0 ? "local Desk changes are waiting on this machine" : `up to ${left} local Desk commit(s) may still be only on this machine`
     const desk_note = deskFailure({
       code: "desk_push_blocked",
@@ -1896,12 +1913,12 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
         : unreadableStatus
           ? `Desk committed this, but could not confirm it reached the remote: its push status record could not be read, so ${waitingMaybe("the commits waiting could not be counted either")}`
         : left === null
-          ? `Desk committed this, but it may not be on the remote yet: the last push failed because ${why}, and Desk could not count the local commits waiting, so treat this as only on this machine`
+          ? `Desk committed this, but it may not be on the remote yet: the last push failed${when} because ${why}, and Desk could not count the local commits waiting, so treat this as only on this machine`
         : left === 0
-          ? `Desk saved this locally, but it is not on the remote yet: the last push failed because ${why}, so local Desk changes are only on this machine`
+          ? `Desk saved this locally, but it is not on the remote yet: the last push failed${when} because ${why}, so local Desk changes are only on this machine`
           : partial
-            ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because ${why}`
-            : `Desk committed this, but it is not on the remote yet: the last push failed because ${why}, so ${left} local Desk commit(s) are only on this machine`,
+            ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because the last push stopped${when}: ${why}`
+            : `Desk committed this, but it is not on the remote yet: the last push failed${when} because ${why}, so ${left} local Desk commit(s) are only on this machine`,
       look: "call desk_status and read its sync section",
       keepWorking: "Desk retries with every write and at session start, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed, and run no git for it",
       ...(publication ? {} : { fix: `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
@@ -1910,6 +1927,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       desk_note,
       ...(left === null || unreadableStatus || left === 0 ? {} : { desk_unpushed: left }),
       desk_push_blocked: recorded.reason ?? null,
+      ...failedAt,
       ...(partial ? { desk_partial_delivery: true } : {}),
       ...(blocking.length > 0 ? { desk_blocking: blocking } : {}),
       ...(publication ? { desk_publication: recorded.publication ?? null } : {}),
