@@ -34,7 +34,10 @@ test("legacy recovery preserves inventory, ownership, dispositions, extra cells 
     ["process:123", "host owner", "removed-and-absent: exited"],
     ["branch:o/r#open", "step api", ""],
   ])
-  assert.deepEqual(dueResources(out.body, { status: "done" }).map(({ identity }) => identity), ["branch:o/r#open"])
+  const due = dueResources(out.body, { status: "done" })
+  assert.deepEqual(due.map(({ identity }) => identity), ["branch:o/r#old", "branch:o/r#open"])
+  assert.match(due[0].why, /review.*trigger/u)
+  assert.doesNotMatch(due[0].action, /git branch -d/u)
   assert.equal(migrate(out.body).body, out.body)
   assert.equal(applyResource(out.body, { identity: "branch:o/r#open", disposition: "removed-and-absent", details: "deleted and absent" }, "task_update", "t/c").row.disposition, "removed-and-absent: deleted and absent")
 })

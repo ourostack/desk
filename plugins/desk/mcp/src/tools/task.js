@@ -61,8 +61,8 @@ import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
 import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
 import { tableNotes } from "../desk/table-notes.js"
-import { recordCleanupCard } from "../desk/cleanup-index.js"
-import { recordArchivedDisposition } from "./task-archived-resource.js"
+import { indexCleanup } from "../desk/cleanup-index.js"
+import { recordArchivedDisposition, resourceCard } from "./task-archived-resource.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer, archivedReadersAnswer, archiveMessage, archiveReaders, validLiveReaders } from "./task-archive-due.js"
 import { archiveTaskFile } from "./task-archive-file.js"
@@ -376,7 +376,7 @@ const OPTIONAL_RUNTIME_FIELDS = [
 // __tests__/tool_schema_parity.test.js checks these against the tool's
 // declared schema in tool-schemas.js.
 export const TASK_CREATE_FIELDS = ["track", "slug", "title", "status", "pause_reason", "body", "focus", "steps", "intake_proposal", "display_label", "desk", ...OPTIONAL_RUNTIME_FIELDS]
-export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "correct", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
+export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "correct", "replace_section", "content_home", "log", "child_session", "resources", "archived_track", "archived_task", "desk", "expected_hash", "expected_mtime"]
 export const TASK_ARCHIVE_FIELDS = ["track", "slug", "file", "evidence", "outcome", "desk"]
 
 // The three outcome records are written only by the task tools; a caller never supplies them.
@@ -1265,6 +1265,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const step = objectInput(values.step, STEP_INPUT)
   const resource = objectInput(values.resource, RESOURCE_INPUT)
   const resourceRows = resourceList(values.resources, resource)
+  for (const key of ["archived_track", "archived_task"]) {
+    if (values[key] !== undefined && (typeof values[key] !== "boolean" || resourceRows === undefined)) {
+      throw Object.assign(new Error(`task_update: Pass \`${key}\` as true or false only with \`resource\` or \`resources\`. Copy both archive flags from the cleanup reminder.`), { code: "task_update_archive_flags_resources_only" })
+    }
+  }
   const corrections = correctionList(values.correct)
   const section = objectInput(values.replace_section, REPLACE_SECTION_INPUT)
   const nextStep = nextStepValue === undefined ? undefined : requiredText(nextStepValue, nextStepKey)
@@ -1282,21 +1287,15 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error(`task_update: ${invalidStatusMessage(frontmatter.status)} (set in \`status\` or \`frontmatter.status\`)`), { code: "task_update_set_in_status_or_frontmatter" })
   }
 
-  let filePath = await resolveWriteTarget({
-    deskRoot,
-    person,
-    segments: [track, slug, "task.md"],
-  })
+  const target = resourceRows === undefined ? null : await resourceCard(deskRoot, person, values)
+  const filePath = target?.file ?? await resolveWriteTarget({ deskRoot, person, segments: [track, slug, "task.md"] })
   // An archived card takes one thing: a disposition on one of its existing resource rows, so a cleanup reminder left on a finished card can be closed (task-archived-resource.js).
-  if (!(await pathExists(filePath)) && resourceRows !== undefined) {
-    const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] })
-    if (await pathExists(archived)) {
-      assertCleanContentTarget(deskRoot, relPath(deskRoot, archived), contentAdmission, "task_update")
-      const archivedValues = Object.fromEntries(Object.entries(values).filter(([key]) => key !== "content_home"))
-      const result = await recordArchivedDisposition({ deskRoot, file: archived, track, slug, values: archivedValues, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush } })
-      if (contentAdmission !== null) result.content_admission = contentAdmission
-      return result
-    }
+  if (target?.archived) {
+    assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
+    const archivedValues = Object.fromEntries(Object.entries(values).filter(([key]) => !["content_home", "archived_track", "archived_task"].includes(key)))
+    const result = await recordArchivedDisposition({ deskRoot, file: filePath, track, slug, values: archivedValues, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush } })
+    if (contentAdmission !== null) result.content_admission = contentAdmission
+    return result
   }
   if (!(await pathExists(filePath))) {
     if (await pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] }))) {
@@ -1538,14 +1537,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (appendLog) logged = appendLog()
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
-  // The per-machine index of cards with open resource rows follows each change to them; a state folder that cannot be written never fails the card write.
-  if (resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), openResources(newBody))) {
-    try {
-      recordCleanupCard(deskRoot, relPath(deskRoot, path.dirname(filePath)), openResources(newBody).length > 0, env)
-    } catch {
-      // The reminder still comes from the card itself while it is unfinished.
-    }
-  }
+  const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
+  const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), openResources(newBody))
+  const cleanupIndex = resourceWrite || finishes
+    ? indexCleanup(deskRoot, relPath(deskRoot, path.dirname(filePath)), newBody, env, { resourceWrite }) : {}
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
   const trackRow = statusChanged ? await updateTrackRow({ filePath, slug, status: merged.status, spawnGit }) : null
   const companions = trackRow === null ? [] : ["../track.md"]
@@ -1591,10 +1586,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     if (resourceNotes.length > 0) result.resource_notes = resourceNotes
   }
   if (tablesNow.length > 0) result.table_notes = tablesNow
-  // A call that makes something due lists the card's due rows and the safe action for each; Desk never performs it. A call that finishes the card lists all of them.
-  const due = dueResources(newBody, { status: merged.status })
-  const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
-  if (finishes || due.some((item) => !dueBefore.includes(item.identity))) Object.assign(result, cleanupAnswer(due))
+  // A review date or a missing path can become due between writes, so the before/after comparison alone would miss it.
+  Object.assign(result, cleanupIndex)
+  const due = dueResources(newBody, { status: merged.status, cardDir: path.dirname(filePath) })
+  if (finishes || due.some(item => item.stale || item.retained || !dueBefore.includes(item.identity))) Object.assign(result, cleanupAnswer(due))
   if (returnReason !== undefined) {
     const line = parseReturn(merged.returns.at(-1))
     result.return_recorded = `${line.from} to ${line.to}, ${line.reason}, caught ${line.caught}`
@@ -2013,7 +2008,6 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         throw Object.assign(new Error("task_archive: Call task_archive again: card changed after admission; outside edits were retained"), { code: "task_archive_card_changed_after_admission_outside" })
       const raw = sourceCardBytes.toString("utf8"), existing = parseMarkdownText(raw, filePath)
       finalStatus = existing.data.status
-      cardBody = existing.content
       delivered = pendingDeliveryAnswer(existing.data, slug)
       const patchFields = {}
       if (archiveBump) {
@@ -2068,6 +2062,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         expected = linked
       }
       await prepared.cardWritten(expected)
+      cardBody = parseMarkdownText(expected, filePath).content
     }
     if (trackPlan) {
       await prepared.assertTrack()
@@ -2097,7 +2092,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
     }
     Object.assign(result, replacedStepAnswer(replacedNextStep))
-    Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
+    Object.assign(result, indexCleanup(deskRoot, relPath(deskRoot, archiveDir), cardBody, env),
+      cleanupAnswer(dueResources(cardBody, { status: finalStatus, cardDir: archiveDir })))
     const linkState = linkWork ? linkWork.state : prepared.stagedLinks
     const links = linkState ? linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel))) : null
     if (links) result.links = links

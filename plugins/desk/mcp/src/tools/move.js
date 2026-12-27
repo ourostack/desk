@@ -106,6 +106,9 @@ export async function moveTaskWith(update, args) {
   const { expected_hash: expectedHash, expected_mtime: expectedMtime, ...rest } = otherFields(input, TASK_MOVE_FIELDS)
   const guarded = expectedHash !== undefined || expectedMtime !== undefined
   if (Object.keys(rest).length === 0 && !guarded) return moveTask(args)
+  if (given(rest, ["archived_track", "archived_task"])) {
+    throw Object.assign(new Error("task_update: Leave out both archive flags when moving a task. The resource update follows the moved card. To change another card, send its resource update separately. Nothing was changed."), { code: "task_update_move_archive_flags" })
+  }
   const move = { ...args, input: Object.fromEntries(Object.entries(input).filter(([key]) => TASK_MOVE_FIELDS.includes(key))) }
   const { track, slug } = taskMoveSource(deskRoot, person, input)
   const { to_track: toTrack = track, to_slug: toSlug = slug, into_task: intoTask } = input
@@ -124,11 +127,13 @@ export async function moveTaskWith(update, args) {
     })
   }
   if (Object.keys(rest).length === 0) return moveTask(move)
+  // A namesake can already occupy another archive location at either end of the move.
+  const resourceTarget = given(rest, ["resource", "resources"]) ? { archived_track: false, archived_task: planned.staysArchived } : {}
   // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
   if (intoTask !== undefined) {
     const spawnGit = args.spawnGit ?? spawnSync
     const root = personPrefix(deskRoot, person)
-    const edit = { ...args, input: { ...rest, track, slug } }
+    const edit = { ...args, input: { ...rest, ...resourceTarget, track, slug } }
     const base = defaultBranchForPublication(root, spawnGit)
     move.cardBase = worktreePublication()?.head
     if (base !== null && !move.cardBase) {
@@ -153,7 +158,7 @@ export async function moveTaskWith(update, args) {
   }
   const moved = await moveTask(move)
   if (moved.commit) return { ...moved, next: `${moved.next} The accompanying update has not run.` }
-  const updated = await secondHalf(() => update({ ...args, input: { ...rest, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
+  const updated = await secondHalf(() => update({ ...args, input: { ...rest, ...resourceTarget, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
   return { ...moved, update: updated }
 }
 

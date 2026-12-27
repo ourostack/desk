@@ -121,15 +121,19 @@ const STEP = {
   description: "One row of the card's `## Steps` table.",
 }
 
-// Mirrors DISPOSITIONS and RESOURCE_FIELDS in src/desk/resources.js.
+// Mirrors RESOURCE_FIELDS in src/desk/resources.js.
 const RESOURCE = {
   type: "object",
   properties: {
     identity: text("What you created: `worktree:<absolute path>` or `branch:<owner/repo>#<name>` (`<org/project/repo>` for Azure DevOps), which Desk reminds you to clean up, or your own name for anything else. A known identity updates its row."),
     step: text("The step in the card's `## Steps` table that owns it; cleanup is due when that step is delivered or dropped."),
     intended: text("What you intend to do with it, in a few words."),
-    disposition: text("Record once the resource is dealt with: `removed-and-absent`, `named transfer`, `retained-with-trigger`, or your own words. Desk removes nothing."),
-    details: text("With `disposition`: the readback that it is gone; who took it and acknowledged; or why it stays, who owns it and what triggers its cleanup."),
+    evidence: text("Where to find the saved proof, e.g. ./proof.md relative to the task folder. Live cards only. This does not replace delivery evidence."),
+    disposition: text("Record `removed-and-absent`, `named transfer`, `retained-with-trigger`, or your own words. If only cleanup must wait, use retained-with-trigger with `review_on` or `trigger_step` and finish the verified task. Desk removes nothing."),
+    details: text("Record the owning host's absence check and what happened to evidence, who accepted the transfer, or why it stays and who owns the next check."),
+    review_on: text("For retained-with-trigger: look again on this UTC date (YYYY-MM-DD), even after archive. Use a date for triggers outside the card."),
+    trigger_step: text("For retained-with-trigger: look again when this card step is delivered or dropped, or on review_on, whichever comes first."),
+    checkout_host: text("For a retained worktree confirmed on another machine: its exact hostname. Other machines wait for the scheduled review instead of checking their own paths."),
     migrate: { type: "object", additionalProperties: true, description: "Legacy Resources table recovery with this row write: map owner, writers, intended, evidence and terminal to existing column names (case-insensitive) or null; task-card-format has the rules. Live cards only." },
   },
   required: ["identity"],
@@ -255,7 +259,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     origin_note: text("When the agent started the task: one line on what it noticed."),
     steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. Each needs an `id`; give `repo` and `depends_on` where they apply." },
   }, ["track", "slug", "title"]),
-  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. For `done`, give `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
+  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. For `done`, give `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, archived_track: flag("With resource updates, copy both archive flags from the cleanup reminder. True selects the archived track, false the current track."), archived_task: flag("With resource updates, true selects the task under the track's _archive folder, false the task directly in that track."), desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
   task_archive: schema({
     ...TASK_TARGET,
     file: text("Optional path of a superseded sibling file inside <track>/<slug>/ (for example `old-script-draft.md`) to archive into <track>/<slug>/_archive/<file> while keeping the task active. Omit to archive the whole task."),

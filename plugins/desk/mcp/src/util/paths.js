@@ -728,7 +728,7 @@ async function realpathOrSymlinkError(deskRoot, candidate) {
   }
 }
 
-async function lstatIfExists(deskRoot, candidate) {
+export async function lstatIfExists(deskRoot, candidate) {
   try {
     return await fs.lstat(candidate)
   } catch (error) {
