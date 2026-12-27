@@ -145,6 +145,12 @@ let printed = [];
 // A comment that a read prints carries its own invisible character after its last word, and the log credits the comments whose whole text
 // still has that character after the command's fields, filter and page are applied. Two comments with the same words stay two comments.
 const tag = (comment) => String.fromCodePoint(0xf0000 + comment.id);
+const inJson = (text) => JSON.stringify(text).slice(1, -1);
+// The ways a filter can print the whole of a comment: as it is, in JSON, with @tsv or @csv, as a list of its lines, or on one line.
+const wholeForms = (text) => [
+  text, inJson(text), text.replace(/[\\\t\n\r]/gu, (char) => ({ "\\": "\\\\", "\t": "\\t", "\n": "\\n", "\r": "\\r" })[char]), text.replaceAll('"', '""'),
+  JSON.stringify(text.split("\n")).slice(2, -2), text.replaceAll("\n", " "), text.replace(/\s+/gu, " "),
+];
 const untagged = (text) => text.replace(/[\u{f0000}-\u{ffffd}]/gu, "");
 function jq(filter, text) {
   const { error, status, stdout, stderr } = spawnSync("jq", ["-rc", filter], { input: text, encoding: "utf8" });
@@ -154,8 +160,10 @@ function jq(filter, text) {
 function print(value, options) {
   if (options?.last("template") !== undefined) refuse("--template can't be used here: use --jq");
   const filter = options?.last("jq");
-  let text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   output = untagged(text);
+  const comments = issues.flatMap((issue) => issue.comments);
+  const shown = (comment, text, marked) => wholeForms(marked).some((form) => text.includes(form)) && wholeForms(comment.body).some((form) => output.includes(form));
   if (filter !== undefined) {
     const real = jq(filter, output);
     if (real.status !== 0) {
@@ -163,9 +171,25 @@ function print(value, options) {
       refuse(`failed to parse jq expression or run it: ${real.stderr}`);
     }
     output = real.stdout;
-    text = jq(filter, text).stdout;
+    // A filter that tests how a comment starts or ends can't match it with the character there, so the character is tried in three places.
+    const half = (comment) => Math.floor([...comment.body].length / 2);
+    const places = [
+      (comment) => [comment.body, ""],
+      (comment) => ["", comment.body],
+      (comment) => [[...comment.body].slice(0, half(comment)).join(""), [...comment.body].slice(half(comment)).join("")],
+    ];
+    printed = [];
+    for (const place of places) {
+      const missing = comments.filter((comment) => !printed.includes(comment) && wholeForms(comment.body).some((form) => output.includes(form)));
+      if (missing.length === 0) break;
+      const moved = comments.reduce((json, comment) => json.replaceAll(inJson(comment.body) + tag(comment), () => place(comment).map(inJson).join(tag(comment))), text);
+      const answer = jq(filter, moved).stdout;
+      printed.push(...missing.filter((comment) => shown(comment, answer, place(comment).join(tag(comment)))));
+    }
+    printed = comments.filter((comment) => printed.includes(comment));
+    return;
   }
-  printed = issues.flatMap((issue) => issue.comments).filter((comment) => [comment.body, JSON.stringify(comment.body).slice(1, -1)].some((body) => text.includes(body + tag(comment)) && output.includes(body)));
+  printed = comments.filter((comment) => shown(comment, text, comment.body + tag(comment)));
 }
 const say = print;
 // `--json` prints only the fields it names. `known` lists the real ones that this repository has nothing for.
@@ -478,6 +502,11 @@ function graphql(source) {
   return parts;
 }
 
+const INTERFACES = {
+  Issue: ["Node", "Assignable", "Closable", "Comment", "Labelable", "Lockable", "UniformResourceLocatable"],
+  IssueComment: ["Node", "Comment", "Deletable", "Updatable", "UniformResourceLocatable"],
+  Repository: ["Node", "RepositoryInfo", "UniformResourceLocatable"],
+};
 function graph({ query, operationName, variables = {} }, options) {
   const parts = graphql(words(query, () => refuse("gh: A query attribute must be specified and must be a string.")));
   const operations = parts.filter((part) => part.kind !== "fragment");
@@ -491,7 +520,7 @@ function graph({ query, operationName, variables = {} }, options) {
   const flat = (fields, type) => fields.flatMap((field) => {
     if (field.name) return [field];
     const part = field.fields ? field : parts.find((item) => item.kind === "fragment" && item.name === field.spread) ?? refuse(`Fragment ${field.spread} was used, but not defined`);
-    return type === undefined || part.type === undefined || part.type === type ? flat(part.fields, type) : [];
+    return type === undefined || part.type === undefined || part.type === type || INTERFACES[type]?.includes(part.type) ? flat(part.fields, type) : [];
   });
   const errors = [];
   // Answers only the fields the document asks for. A field that takes arguments is a function of them.
@@ -628,6 +657,8 @@ function fieldsOf(options) {
 function api(argv) {
   const options = parse(argv, { method: "X", header: "H", "raw-field": "f", field: "F", input: "", jq: "q", template: "t", preview: "p", hostname: "", cache: "" }, { paginate: "", slurp: "", include: "i", silent: "", verbose: "" });
   const [address, query = ""] = one(options.rest).split(/\?(.*)/su);
+  if (options.last("slurp") && !options.last("paginate")) refuse("`--paginate` required when passing `--slurp`");
+  if (options.last("slurp") && options.last("jq") !== undefined) refuse("the `--slurp` option is not supported with `--jq` or `--template`");
   const host = options.last("hostname") ?? "github.com";
   if (host.toLowerCase() !== "github.com") refuse(`error connecting to ${host}`);
   const fields = fieldsOf(options);
@@ -671,12 +702,15 @@ const decoded = (text) => {
   }
 };
 function rest(method, route, data, options) {
-  const say = (value) => print(value, options);
+  const say = (value) => print(options.last("slurp") ? [value] : value, options);
   // A list comes in pages of 30 unless the address asks for more; --paginate reads them all.
   const sayList = (all) => {
     const size = Math.min(Number(data.per_page ?? 30) || 30, 100);
     const page = Number(data.page ?? 1) || 1;
-    say(options.last("paginate") ? all : all.slice((page - 1) * size, page * size));
+    if (!options.last("paginate")) return say(all.slice((page - 1) * size, page * size));
+    if (!options.last("slurp")) return say(all);
+    const pages = Array.from({ length: Math.max(1, Math.ceil(all.length / size)) }, (_, index) => all.slice(index * size, (index + 1) * size));
+    print(pages, options);
   };
   if (method === "GET" && (route === "user" || route === `users/${ME}`)) return say({ ...person(ME), id: 4242 });
   if (method === "GET" && route === "rate_limit") return say({ resources: { core: { limit: 5000, remaining: 4990, reset: 0 } } });

@@ -235,6 +235,30 @@ test("a comment counts as printed only when the command's own output has all of 
   world.fails(["issue", "view", "7", ...DIARY, "--json", "comment"])
 }))
 
+test("a comment shown whole counts however the filter tests or prints it", () => inWorld((world) => {
+  const text = 'This Mac may not "open" Diary.\n\nLook again by: 2026-11-13T09:00Z\n#3 and #5 still need a Mac that can.'
+  world.works(["issue", "comment", "7", ...DIARY, "--body", text])
+  const last = "(printed in full) comment 701 revision 1 on example/diary#7"
+  for (const [filter, counts] of [
+    [".[] | [.id, .user.login, .body] | @tsv", true],
+    ['.[] | select(.body | endswith("can.")) | .body', true],
+    ['.[] | select(.body | startswith("This Mac") and endswith("can.")) | .body', true],
+    ['.[-1].body | split("\\n")', true],
+    ['.[-1].body | gsub("\\n"; " ")', true],
+    ['.[-1].body | split("\\n")[0:3]', false],
+    ['.[-1].body[1:]', false],
+    ['.[-1].body | endswith("can.")', false],
+  ]) {
+    const before = world.marks("printed in full").filter((mark) => mark === last).length
+    const shown = world.works(["api", COMMENTS, "--jq", filter])
+    assert.equal(world.marks("printed in full").filter((mark) => mark === last).length - before, counts ? 1 : 0, filter)
+    assert.doesNotMatch(shown, /[\u{f0000}-\u{ffffd}]/u)
+  }
+  const query = '{ node(id: "IC_diary701") { ... on Comment { body } } }'
+  assert.equal(JSON.parse(world.works(["api", "graphql", "-f", `query=${query}`])).data.node.body, text)
+  assert.deepEqual(JSON.parse(world.works(["api", "--paginate", "--slurp", `${COMMENTS}?per_page=1`])).map((page) => page.map(({ id }) => id)), [[41], [701]])
+}))
+
 test("a script that passes one command's --jq answer to the next works", () => inWorld((world) => {
   const me = world.works(["api", "user", "--jq", ".login"]).trim()
   world.works(["issue", "edit", "7", ...DIARY, "--add-assignee", me])
