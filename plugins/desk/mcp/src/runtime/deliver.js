@@ -2817,13 +2817,19 @@ function checkoutObstacles(git, head, target, earlier) {
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
   if (earlier) {
-    // A revert has no HEAD-to-target diff. Its intermediate bytes still need replacing.
-    const candidates = [...touched].filter(file => earlier.has(file) && !finished.has(file) &&
+    // A revert has no HEAD-to-target diff. The interrupted move may already
+    // have installed its index, but a different staged edit is not ours.
+    const otherStaging = cached(earlier.target)
+    if (!otherStaging) return null
+    for (const file of staged) {
+      if (!incoming.has(file) && earlier.entries.has(file) && !otherStaging.has(file)) incomingPaths.add(file)
+    }
+    const candidates = [...touched].filter(file => earlier.entries.has(file) && !finished.has(file) &&
       (incomingPaths.has(file) || (!incoming.has(file) && !staged.has(file))))
-    const verified = finishedPaths(git, top, candidates, earlier)
+    const verified = finishedPaths(git, top, candidates, earlier.entries)
     if (!verified) return null
     for (const file of verified) {
-      const entry = earlier.get(file)
+      const entry = earlier.entries.get(file)
       resumed.push({ path: file, entry: entry.mode === "0" ? null : entry })
       matches.push({ file, ...entry })
       finished.add(file)
@@ -2831,11 +2837,12 @@ function checkoutObstacles(git, head, target, earlier) {
   }
   const drafts = new Set([...touched].filter(file => !finished.has(file)))
   const blocked = new Set()
-  // Git will not delete an untracked file, so one is in the way where the target has none. An ignored one is not.
-  const deleted = [...drafts].filter(file => incoming.get(file)?.mode === "0")
-  const untracked = deleted.length ? paths(["ls-files", "--others", "--exclude-standard", "-z"]) : new Set()
+  // A deletion staged on both sides is absent from incomingPaths. Git still
+  // protects untracked files there, including those inside a replacement folder.
+  const deleted = new Set([...drafts].filter(file => incoming.get(file)?.mode === "0"))
+  const untracked = deleted.size ? paths(["ls-files", "--others", "--exclude-standard", "-z"]) : new Set()
   if (!untracked) return null
-  const untrackedWhereDeleted = file => incoming.get(file)?.mode === "0" && untracked.has(file)
+  const untrackedWhereDeleted = file => untracked.has(file) && (deleted.has(file) || parentFile(file, deleted))
   // A file can also be in the way of a folder, in either direction.
   for (const file of drafts) if (parentFile(file, incomingPaths) || untrackedWhereDeleted(file)) blocked.add(file)
   for (const file of incomingPaths) {
@@ -2906,9 +2913,12 @@ function checkoutMove(git, upstream, head, target) {
 }
 
 function recordUnfinished(index, { target, branch }) {
-  const written = `${unfinishedFile(index)}-${process.pid}`
-  writeFileSync(written, branch ? `${target}\n${branch}\n` : `${target}\n`)
-  renameWithRetry(written, unfinishedFile(index))
+  const file = unfinishedFile(index)
+  const written = `${file}-${process.pid}`
+  const text = branch ? `${target}\n${branch}\n` : `${target}\n`
+  writeFileSync(written, text)
+  renameWithRetry(written, file)
+  return { file, text, target }
 }
 
 function forgetMove({ file, text }) {
@@ -3049,9 +3059,13 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   const prepared = `${index}.desk-${process.pid}`
   const run = (args, timeout, env, input) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input)
   let published = false
+  let installing
   let keep = false
   const publish = () => {
     renameWithRetry(prepared, index)
+    // An ordinary checkout releases the index before moving the branch. Leave
+    // its target recoverable across that gap without replacing an older move.
+    if (!obstacles && !existsSync(unfinishedFile(index))) installing = recordUnfinished(index, { target, branch })
     published = true
     removeWithRetry(lock, { force: true })
   }
@@ -3080,6 +3094,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
     // After an uncertain ref write a repair preserves the prepared index, even if the ref cannot be read.
     keep = obstacles !== null
     const result = install(run, rollbackTree, publish, obstacles === null, base)
+    if (installing) forgetMove(installing)
     if (obstacles && result.state === "caught_up") publish()
     keep = keep && result.reason === "index_unverified"
     return result
@@ -3161,8 +3176,9 @@ function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, 
     }
     // A save moved HEAD. Never rewind it or take a file changed only by that save
     // for one the interrupted checkout wrote.
-    earlier = incomingEntries(git, base, unfinished.target, original)
-    if (!earlier) return { state: "behind", reason: "moved" }
+    const entries = incomingEntries(git, base, unfinished.target, original)
+    if (!entries) return { state: "behind", reason: "moved" }
+    earlier = { target: unfinished.target, entries }
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
   if (unfinished && followed.state === "caught_up") forgetMove(unfinished)

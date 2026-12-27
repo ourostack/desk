@@ -1196,6 +1196,58 @@ async function passedByUpstream(latest = "three\n") {
   return desk
 }
 
+test("#3802: a crash after installing the index but before moving the branch survives a newer edit", async () => {
+  const { desk, elsewhere } = await behindBy(root => write(root, "z.txt", "two\n"))
+  dieAt(desk, ["update-ref", "-m"], "before")
+  assert.equal(git(desk, ["show", "HEAD:z.txt"]), "one\n")
+  assert.equal(git(desk, ["show", ":z.txt"]), "two\n")
+  assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
+  await commit(elsewhere, "z.txt", "three\n", "a newer edit")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "three\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
+})
+
+test("#3802: a save after the index was installed does not leave a reverted write staged", async () => {
+  const { desk, elsewhere } = await behindBy(root => write(root, "z.txt", "two\n"))
+  dieAt(desk, ["update-ref", "-m"], "before")
+  await commit(desk, "saved.md", "saved\n", "an intervening save")
+  await write(desk, "draft.md", "keep staged\n")
+  git(desk, ["add", "draft.md"])
+  await commit(elsewhere, "z.txt", "one\n", "undo the change")
+  git(elsewhere, ["push", "-q"])
+  assert.deepEqual(deliver({ root: desk }).checkout, { state: "caught_up" })
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "one\n")
+  assert.equal(git(desk, ["show", "origin/main:saved.md"]), "saved\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "A  draft.md\n")
+  assert.equal(git(desk, ["show", ":draft.md"]), "keep staged\n")
+})
+
+test("#3802: a folder replacing a file deleted here and upstream names the untracked drafts inside", async () => {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "d/old.txt", "one\n", "original")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["pull", "-q", "--ff-only"])
+  git(elsewhere, ["rm", "-q", "d/old.txt"])
+  git(elsewhere, ["commit", "-qm", "delete upstream"])
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  git(desk, ["rm", "-q", "d/old.txt"])
+  await write(desk, ".git/info/exclude", "d/old.txt/ignored\n")
+  await write(desk, "d/old.txt/x", "a draft\n")
+  await write(desk, "d/old.txt/sub/y", "another draft\n")
+  await write(desk, "d/old.txt/ignored", "ignored\n")
+  const before = git(desk, ["status", "--porcelain"])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["d/old.txt/sub/y", "d/old.txt/x"] })
+  assert.equal(git(desk, ["status", "--porcelain"]), before)
+  assert.equal(await fs.readFile(path.join(desk, "d/old.txt/x"), "utf8"), "a draft\n")
+  assert.equal(await fs.readFile(path.join(desk, "d/old.txt/sub/y"), "utf8"), "another draft\n")
+})
+
 test("#3745: finishing a dead Desk's move leaves main alone once another branch is checked out", async () => {
   const desk = await passedByUpstream()
   const main = git(desk, ["rev-parse", "main"])
@@ -1347,6 +1399,7 @@ test("#3802: a one-shot index lookup failure or incomplete comparison cannot adv
   for (const failed of [
     args => args.includes("merge-base") && !args.includes("--is-ancestor"),
     args => args.includes("diff-tree") && args.at(-1) === recorded,
+    args => args.includes("diff-index") && args.includes(recorded),
     args => args.includes("hash-object"),
     args => args.includes("write-tree"),
   ]) {
