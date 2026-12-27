@@ -1,0 +1,1 @@
+Show the turn-end note in Claude Code sessions that write to their transcript as the turn ends. The check gave up when the file grew while it was being read, so a session could leave an open card with no note.
