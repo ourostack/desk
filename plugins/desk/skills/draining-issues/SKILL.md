@@ -28,7 +28,7 @@ On intake, after reading existing comments, claims and fixes, post or update one
 | --- | --- |
 | Received/triaged | Read and queued; implementation has not started. |
 | Assigned/actively claimed | Name the worker; distinguish assignment from implementation actually starting. |
-| Blocked | Name the missing dependency, decision or right and who can unblock it. |
+| Blocked | Name the missing dependency, decision or right and who can unblock it. [Keep restricted details off the public issue](#who-is-doing-the-work-you-need). |
 
 For example: “Triaged by Intake worker. Implementation has not started; next I will request the missing native sample on this issue.”
 
@@ -46,9 +46,13 @@ Before waiting on another issue, check your permission to read it and to comment
 - **The work is free and in scope.** Immediately before taking it, recheck all three: current claims, assignee activity and open pull requests that supply the change. If still free, claim the other issue as you start and implement what you need there first, even if nobody watches that queue.
 - **The work is free but outside your authority.** Find the responsible maintainer or team in records you may read. Where permitted, name them on both issues and request pickup. A request is still pending until someone takes the work. If nobody answers or a reply stops short of accepting, recheck live claims, assignee activity and open pull requests that supply the change. Follow any owner you find. Report it as unowned and follow up only if you confirm it is still free. If you cannot check, report ownership as unknown.
 
-**If an update is denied or otherwise unsent**, report through a permitted channel which message did not reach which issue, what prevented it and who can send it. Knowing the team responsible for the work does not establish posting rights. If no authorized sender is known or nobody may post, say so and name who can resolve the restriction if known. Keep the update pending and respect any refusal. If delivery is uncertain, read back the issue before retrying. Until verified, report delivery as unknown.
+If you cannot verify ownership, leave it unknown and have an authorized reader check before anyone takes over.
 
-If you cannot verify ownership, leave it unknown and have an authorized reader check before anyone takes over. Share only details and links each audience may see.
+**Separate the public update from a restricted handoff.** Share only details and links each audience may see. If only the need is public, state only that need on the public issue. Keep the other issue, people, access limits, ownership and pending messages out of it.
+
+**If an update is denied or otherwise unsent**, name the authorized audience and report through a permitted channel, privately for restricted details. Say which message did not reach which issue and why. For an access restriction, specify whether you cannot read, comment or both. State what you know about ownership, who can check it, who can post the update and what independent work you are doing now.
+
+Knowing the team responsible for the work does not establish posting rights. If no authorized sender is known or nobody may post, say so and name who can resolve the restriction if known. Respect any refusal. Keep unsent updates pending, including a private report with no permitted route. If delivery is uncertain, read back the issue before retrying. Until verified, report delivery as unknown.
 
 Where allowed, link the issues both ways. Preserve the first wait time in UTC through later edits and follow up until someone takes the work.
 
