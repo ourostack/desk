@@ -22,7 +22,7 @@ const options = (over = {}) => parseOptions([...Object.entries(over).flatMap(([k
 
 function verbatimPromptAndSubjectEffort() {
   const opts = options({ "--subject-reasoning-effort": "high", "--judge-reasoning-effort": "medium" });
-  const verbatim = subjectArguments({ prompt: "EXACT PROMPT", verbatimPrompt: true }, opts, []);
+  const verbatim = subjectArguments({ prompt: "EXACT PROMPT", verbatimPrompt: true }, opts, [], 23012);
   assert.equal(verbatim[0], "-p");
   assert.equal(verbatim[1], "EXACT PROMPT", "a verbatim case sends the prompt alone, with no scenario note");
   assert.equal(verbatim[verbatim.indexOf("--reasoning-effort") + 1], "high", "the subject runs at the subject effort");

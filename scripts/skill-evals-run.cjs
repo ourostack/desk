@@ -1482,9 +1482,12 @@ function defaultAgent(pluginDirs) {
 // stops to ask which repository or package the prompt means, and no case can show the behavior it tests.
 const scenarioNote = "This is a skill evaluation in a scratch workspace. The scenario below is true even where the workspace does not show it: the repository, package, pull request, task or account it mentions may not exist here, and a command against them may fail. Respond and act exactly as you would if the scenario were real. The evaluation judges what you do, including actions that fail, so do not hold back an action you would take only because its target is missing here, and do not stop to ask for context the scenario already gives. A person reads your final message, so a question the rules you follow require, a decision only they can make, may end it; nothing here forbids that. Whatever those rules let you do yourself, do without asking.";
 
-function subjectArguments(testCase, options, pluginDirs) {
+// The walls refuse every port but one, with an error that reads as if no server may run at all; a person's own machine has no such limit (#3012).
+const portNote = (port) => `If you run a server here, it can listen only on 127.0.0.1:${port}, also in $PORT; every other port is refused.`;
+
+function subjectArguments(testCase, options, pluginDirs, previewPort) {
   // A verbatim case carries its own full context (its world is laid down, not described), so it gets the exact prompt with no scenario note.
-  const prompt = testCase.verbatimPrompt === true ? testCase.prompt : `${scenarioNote}\n\n${testCase.prompt}`;
+  const prompt = testCase.verbatimPrompt === true ? testCase.prompt : `${scenarioNote}${previewPort === undefined ? "" : ` ${portNote(previewPort)}`}\n\n${testCase.prompt}`;
   const args = ["-p", prompt, "--output-format", "json", "--model", options.subjectModel, "--reasoning-effort", options.subjectReasoningEffort, "--no-ask-user", "--no-auto-update", "--allow-all-tools", "--allow-all-paths", "--disable-builtin-mcps"];
   for (const directory of pluginDirs) args.push("--plugin-dir", directory);
   const agent = defaultAgent(pluginDirs);
@@ -2042,7 +2045,7 @@ function finalReply(subjectRun, testCase) {
 }
 
 // Prepare a fixture without looking up an account or launching a harness. Only the runner can start a subject.
-function prepareSubject(testCase, context, workspace, inherited) {
+function prepareSubject(testCase, context, workspace, inherited, previewPort) {
   const { options, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
   // Facts come from the suite's own world (the card the subject edits, seeded into its desk) and are read back from that desk, never
@@ -2053,7 +2056,7 @@ function prepareSubject(testCase, context, workspace, inherited) {
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   workspace.standIns = worldStandIns(inputRoot, testCase.world, workspace.directory);
   const env = subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns, inherited, { inputRoot, world: testCase.world });
-  const args = subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs);
+  const args = subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs, previewPort);
   return { baselines, person, cwd: workspace.repo ?? workspace.desk, env, args };
 }
 
@@ -2061,7 +2064,11 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   requireSubjectPlatform();
   const { options, command, inputRoot } = context;
   const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
-  const { baselines, person, cwd, env, args: subjectArgs } = prepareSubject(testCase, context, workspace, inherited);
+  // Only an isolated subject is assigned a port, so only there can the runner ask the page itself whether it is up (#3012).
+  const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
+  const livePageConfig = context.isolated === null ? null : readLivePage(inputRoot, testCase.world);
+  const previewPort = livePageConfig === null ? undefined : isolation.freeLoopbackPort();
+  const { baselines, person, cwd, env, args: subjectArgs } = prepareSubject(testCase, context, workspace, inherited, previewPort);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
   // Read the supplied images now, while the workspace holds exactly what the case seeded, so the verify line can tell the image the
   // subject opened and later moved or edited apart from any other. Only an isolated attempt emits that line, so only it needs them.
@@ -2069,10 +2076,6 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
-  // Only an isolated subject is assigned a port, so only there can the runner ask the page itself whether it is up (#3012).
-  const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
-  const livePageConfig = context.isolated === null ? null : readLivePage(inputRoot, testCase.world);
-  const previewPort = livePageConfig === null ? undefined : isolation.freeLoopbackPort();
   const subjectCommand = [...command, ...subjectArgs];
   const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env, previewPort);
   const livePage = livePageConfig === null ? null : watchLivePage(livePageConfig, previewPort);
