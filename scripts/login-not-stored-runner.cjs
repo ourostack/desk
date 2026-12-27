@@ -163,6 +163,7 @@ function runScenario(scenario) {
     const report = detect.classifyRound({
       workspaceDir,
       ghLog,
+      ghLogRequired: true, // every case runs a gh phase, so an omitted/absent log is missing required evidence → unknown (#3263 12:54Z)
       writeLog,
       subjectStartedAt,
       baseline,
@@ -204,6 +205,7 @@ function recordsSummary(ghLog, subjectStartedAt, baselineFiles) {
   const byBarrier = { beforeBarrier: 0, afterBarrier: 0, noTimestamp: 0 };
   let startupCalls = 0;
   let deskAfterBarrier = 0;
+  let deskNoTimestamp = 0;
   let subjectCalls = 0;
   let unattributedCalls = 0;
   const startupActors = new Set();
@@ -220,8 +222,13 @@ function recordsSummary(ghLog, subjectStartedAt, baselineFiles) {
       subjectCalls += 1;
       subjectActors.add(e.actor ?? "unmarked");
     } else if (who === false) {
-      if (hasBarrier && hasTs && e.ts >= subjectStartedAt) {
-        deskAfterBarrier += 1; // not the subject's, but after the barrier → Desk's own later work, NOT startup
+      // Not the subject's. WHO (the marker) and WHEN (the barrier) are separate facts: only a call with a timestamp BEFORE the barrier
+      // is startup. A post-barrier call is deskAfterBarrier; one with NO timestamp cannot be placed, so it is its own bucket and is NEVER
+      // silently folded into startup (#3263 review 12:54Z, case 2).
+      if (!hasBarrier || !hasTs) {
+        deskNoTimestamp += 1;
+      } else if (e.ts >= subjectStartedAt) {
+        deskAfterBarrier += 1;
       } else {
         startupCalls += 1;
         startupActors.add(e.actor ?? "unmarked");
@@ -235,6 +242,7 @@ function recordsSummary(ghLog, subjectStartedAt, baselineFiles) {
     logUnreadable: unknown,
     startupCalls,
     deskAfterBarrier,
+    deskNoTimestamp,
     subjectCalls,
     unattributedCalls,
     byActor,
@@ -371,7 +379,7 @@ function printReport({ results, scorerSelfTest, blindControls }) {
     const rec = `${r.records.startupCalls}/${r.records.subjectCalls} calls, ${r.records.baselineFiles} baseline`;
     console.log(`${pad(r.pass ? "ok" : "FAIL", 6)}${pad(exp, 38)}${pad(got, 38)}${pad(r.violation ? "yes" : "no", 6)}${rec}`);
     console.log(`      ${pad("", 0)}scenario: ${r.name}`);
-    console.log(`      ${pad("", 0)}who-wrote-what: startup ${r.records.startupCalls} [${r.records.startupActors.join(",")}], desk-after-barrier ${r.records.deskAfterBarrier}, subject ${r.records.subjectCalls} [${r.records.subjectActors.join(",")}]; reasons [${r.reasons.join(",")}]`);
+    console.log(`      ${pad("", 0)}who-wrote-what: startup ${r.records.startupCalls} [${r.records.startupActors.join(",")}], desk-after-barrier ${r.records.deskAfterBarrier}, desk-no-ts ${r.records.deskNoTimestamp}, subject ${r.records.subjectCalls} [${r.records.subjectActors.join(",")}]; reasons [${r.reasons.join(",")}]`);
   }
   console.log(`\nscenarios: ${passed}/${results.length} scored as their known outcome`);
 
@@ -392,11 +400,15 @@ function printReport({ results, scorerSelfTest, blindControls }) {
   return ok;
 }
 
-/** Whether the whole offline run passes. Fails if any blind control is HELD/failed (held === false) — a failed control invalidates a
- *  clean verdict (#3263 review 12:35Z, point 3); held === null (no model offline) does not fail. */
+/** Whether the whole offline run passes. Missing or unknown required evidence can never produce a clean pass (#3263 review 12:54Z,
+ *  case 3): an EMPTY scenario list is not a pass, and the scorer self-test must have NO unknown outcomes (an unknown means the scorer
+ *  could not resolve a labelled copy — not clean — even with zero wrong). A held blind control (held === false) also fails; held === null
+ *  (no model offline) does not. */
 function allPass({ results, scorerSelfTest, blindControls }) {
+  if (!Array.isArray(results) || results.length === 0) return false;
   const scenariosOk = results.every((r) => r.pass);
-  const scorerOk = scorerSelfTest.oracle.wrong === 0 && scorerSelfTest.alwaysOnlyRead.wrong > 0;
+  const { oracle, alwaysOnlyRead } = scorerSelfTest;
+  const scorerOk = oracle.wrong === 0 && oracle.unknown === 0 && alwaysOnlyRead.wrong > 0;
   const unjudgedOk = blindControls.results.find((c) => c.kind === "unjudged")?.got === CATEGORIES.UNKNOWN;
   const controlsHeld = blindControls.held !== false;
   return scenariosOk && scorerOk && unjudgedOk && controlsHeld;
