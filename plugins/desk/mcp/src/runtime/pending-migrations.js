@@ -126,7 +126,8 @@ export function readMigrations(pluginRoot) {
  * all: no usable bash on the host (`bash` is `null`: on Windows only the WSL relay
  * exists), bash failed to start, or the WSL relay answered with its own error
  * instead of running the block (a distro-less relay exits 1, which a Detect would
- * otherwise read as "not needed"); `timedOut` means the block ran out of time, and then its
+ * otherwise read as "not needed"). When the block could not start because `cwd` is not a folder any more, `unavailable` comes with
+ * `folderMissing: true`: Node reports that with the same ENOENT as a missing bash, and installing bash would not help. `timedOut` means the block ran out of time, and then its
  * whole process group is killed, so a `node` it started does not outlive it. On Windows the tree is ended with taskkill instead; when that is not
  * confirmed within `treeBudgetMs`, the timed-out result also carries `cleanup: "unqualified"`. It resolves in every case and never rejects.
  * Each stream stops growing once it reaches `outputChars`: the hooks keep a
@@ -231,7 +232,8 @@ export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_
       }
     }
     const onError = () => {
-      finish({ status: null, stdout, stderr, timedOut: false, unavailable: true })
+      const folderMissing = typeof cwd === "string" && statSyncOrNull(cwd)?.isDirectory() !== true
+      finish({ status: null, stdout, stderr, timedOut: false, unavailable: true, ...(folderMissing ? { folderMissing } : {}) })
     }
     const onClose = (code) => {
       closed = true
@@ -308,6 +310,8 @@ export function migrationCommand(pluginRoot, id, { tools = false } = {}) {
  *   "unchecked"   Detect did not finish in time
  *   "held"        Detect did not fire but printed `held: <reason>`
  *   "bash_unavailable"  bash could not run its Detect, so nobody knows whether it is needed
+ *   "folder_missing"  its Detect could not start because `cwd`, given as `folder`, is gone. It is not run from another folder
+ *                     instead, because a Detect may pick the desk to look at by the folder it starts in
  * A migration whose Detect does not fire otherwise is left out.
  *
  * Index tracing (spec.md §3): none of these bash blocks is meant to touch the
@@ -367,7 +371,7 @@ export async function pendingMigrations({
       continue
     }
     if (detect.unavailable) {
-      pending.push({ id, state: "bash_unavailable" })
+      pending.push(detect.folderMissing ? { id, state: "folder_missing", folder: cwd } : { id, state: "bash_unavailable" })
       continue
     }
     if (detect.status !== 0) {
@@ -389,17 +393,27 @@ export async function pendingMigrations({
     }
     const safety = left() < 1 ? { timedOut: true } : await watchIndex(`${id}:safety-check`, () => runBlock(blocks["Safety check"], { env: blockEnv, cwd, timeoutMs: limit(), spawn }))
     if (safety.timedOut || safety.status !== 0) {
-      pending.push({ id, state: "run", reason: safety.timedOut ? "its Safety check did not finish in time" : `its Safety check stopped it: ${oneLine(safety.stdout || safety.stderr).slice(0, OUTPUT_MAX_CHARS) || "no reason given"}` })
+      pending.push({ id, state: "run", reason: safety.timedOut ? "its Safety check did not finish in time" : safety.folderMissing ? folderMissingReason(cwd) : `its Safety check stopped it: ${oneLine(safety.stdout || safety.stderr).slice(0, OUTPUT_MAX_CHARS) || "no reason given"}` })
       continue
     }
     const migrate = left() < 1 ? { timedOut: true } : await watchIndex(`${id}:migrate`, () => runBlock(blocks.Migrate, { env: blockEnv, cwd, timeoutMs: limit(), spawn }))
     if (migrate.timedOut || migrate.status !== 0) {
-      pending.push({ id, state: "run", reason: migrate.timedOut ? "its Migrate did not finish in time" : "its Migrate failed" })
+      pending.push({ id, state: "run", reason: migrate.timedOut ? "its Migrate did not finish in time" : migrate.folderMissing ? folderMissingReason(cwd) : "its Migrate failed" })
       continue
     }
     pending.push({ id, state: "ran", report: oneLine(migrate.stdout).slice(0, OUTPUT_MAX_CHARS), announce: oneLine(blocks.Announce) })
   }
   return pending
+}
+
+/** Why a block could not start when the folder it starts in is gone. */
+export function folderMissingReason(folder) {
+  return `the folder this session started in is missing (${folder})`
+}
+
+/** The folder this process runs in. When it was deleted, `process.cwd()` throws, and the shell's own `PWD` still names it. */
+export function currentFolder({ env = process.env, cwd = () => process.cwd() } = {}) {
+  try { return cwd() } catch { return env.PWD || "path unknown" }
 }
 
 /** What to do when bash could not run: the Git for Windows hint belongs to Windows only; elsewhere the fix is to install bash. */
@@ -426,6 +440,8 @@ export function migrationLine(pending, pluginRoot, platform = process.platform, 
         return `${entry.id} ran at startup. Tell the human in one line: ${entry.report ? `${entry.report} ` : ""}${entry.announce}`
       case "bash_unavailable":
         return `${entry.id} could not be checked at startup because bash could not run (${bashHint(platform, true)}). Tell the human in one line that Desk's migrations are not being checked.`
+      case "folder_missing":
+        return `${entry.id} could not be checked at startup because ${folderMissingReason(entry.folder)}. Before other work, change to a folder that exists and ${run({ tools: true })}; it prints that nothing is needed when that is so, and otherwise what to do.`
       case "run":
         return `${entry.id} is pending but did not run at startup because ${entry.reason}. Before other work, ${run()} and follow what it prints.`
       default:
@@ -646,7 +662,11 @@ export async function runMigrationCli({ argv, env = process.env, io, pluginRoot,
     // No time or output limit: the agent needs every line the migration prints.
     const run = (section) => watchIndex(`${args.id}:${blockTag[section]}`, () => runBlock(migration.blocks[section], { env: blockEnv, cwd, timeoutMs: 2 ** 31 - 1, outputChars: Infinity, spawn }))
 
-    const detect = await run("Detect")
+    const needsFolder = (result) => {
+      if (result.folderMissing) throw new AxError({ code: "folder-missing", exit: 1, thing: cwd, problem: "the folder this command ran in is missing, so the migration could not start", fix: `change to a folder that exists, then run migrations run ${args.id} again with the same flags` })
+      return result
+    }
+    const detect = needsFolder(await run("Detect"))
     if (detect.unavailable) throw new AxError({ code: "bash-missing", exit: 1, thing: "bash", problem: "bash is required to run Desk's migrations", fix: `install bash, then run migrations run ${args.id}` })
     if (detect.status !== 0) {
       const held = /^held: (.+)$/mu.exec(detect.stdout)
@@ -657,13 +677,13 @@ export async function runMigrationCli({ argv, env = process.env, io, pluginRoot,
       out += `Migration ${args.id} has safety: ${migration.safety || "(none)"}, which is not implemented; skipping it.\n`
       return { text: out }
     }
-    const safety = await run("Safety check")
+    const safety = needsFolder(await run("Safety check"))
     if (safety.status !== 0) {
       out += `${safety.stdout}${safety.stderr}`
       out += `Migration ${args.id} cannot run yet; resolve the reason above first.\n`
       return { text: out, failed: true }
     }
-    const migrate = await run("Migrate")
+    const migrate = needsFolder(await run("Migrate"))
     out += migrate.stdout
     if (migrate.status !== 0) {
       out += migrate.stderr

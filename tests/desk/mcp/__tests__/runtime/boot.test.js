@@ -1901,6 +1901,17 @@ test("bootOnce: a migration bash could not check degrades boot and is named, so 
   assert.ok(result.instructions.some((line) => line.startsWith("09-x could not be checked at startup")))
 })
 
+test("bootOnce: a deleted session folder keeps the desk it is bound to and is named, with no advice to install bash", async () => {
+  const root = await mkDeskWorkspace()
+  const folder = path.join(root, "deleted-project")
+  const result = await healthyBoot(root, { cwd: folder, migrationsFn: async (options) => [{ id: "09-x", state: "folder_missing", folder: options.cwd }] })
+  assert.equal(result.root.path, root)
+  assert.equal(result.status, "degraded")
+  assert.ok(result.degraded.includes(`migration 09-x: not checked, the folder this session started in is missing (${folder})`), result.degraded.join("\n"))
+  assert.ok(result.instructions.some((line) => line.startsWith("09-x could not be checked at startup because the folder this session started in is missing")))
+  assert.ok([...result.degraded, ...result.instructions].every((line) => !/install bash/u.test(line)))
+})
+
 test("bootOnce: a migration check that throws degrades only itself", async () => {
   const root = await mkDeskWorkspace()
   const result = await healthyBoot(root, { migrationsFn: async () => { throw new Error("registry down") } })

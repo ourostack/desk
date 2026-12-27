@@ -1,0 +1,1 @@
+When the folder a session started in has been deleted, Desk now says that folder is missing and how to run its migration checks from one that exists. It used to say to install Bash, even when Bash worked.

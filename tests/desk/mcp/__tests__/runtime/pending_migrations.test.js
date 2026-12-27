@@ -9,6 +9,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import {
   MIGRATION_BUDGET_MS,
   migrationCommand,
+  currentFolder,
   migrationLine,
   parseMigration,
   pendingMigrations,
@@ -856,6 +857,72 @@ test("the run command walks one migration the way the migrations skill describes
   const captured = io()
   const code = await runMigrationCli({ argv: ["run", "08-fixed"], io: captured.io, pluginRoot: root, cwd: root, spawn: noBash })
   assert.deepEqual({ code, ...captured.out }, { code: 1, stdout: "", stderr: "migrations: bash: bash is required to run Desk's migrations. Fix: install bash, then run migrations run 08-fixed.\n" })
+})
+
+// ── A session folder that was deleted (#3770) ─────────────────────────────
+
+/** Runs blocks for real, and deletes `folder` just before the block numbered `at` (from 1) starts. */
+function deletingSpawn(folder, at) {
+  let started = 0
+  return (command, args, options) => {
+    if (++started === at) removeTreeSync(folder)
+    return spawn(command, args, options)
+  }
+}
+
+test("a deleted session folder is named as missing, never as a missing bash", async () => {
+  const root = await plugin([{ id: "01-a" }])
+  const folder = path.join(root, "deleted project")
+  const gone = await runBlock("exit 0", { env: process.env, cwd: folder, timeoutMs: 10_000 })
+  assert.deepEqual(gone, { status: null, stdout: "", stderr: "", timedOut: false, unavailable: true, folderMissing: true })
+  assert.equal((await runBlock("exit 0", { env: process.env, timeoutMs: 10_000, spawn: noBash })).folderMissing, undefined, "no folder was named, so none is missing")
+
+  const options = { pluginRoot: root, env: process.env, cwd: folder, budgetMs: 30_000 }
+  const pending = await pendingMigrations(options)
+  assert.deepEqual(pending, [{ id: "01-a", state: "folder_missing", folder }])
+  const line = await startupMigrationLine(options)
+  assert.ok(line.startsWith(`Desk migrations: 01-a could not be checked at startup because the folder this session started in is missing (${folder}). Before other work, change to a folder that exists and run \`node `), line)
+  assert.match(line, / run 01-a --tools-root <root\.path> --tools-person <[^>]+>`; it prints that nothing is needed/u)
+  assert.doesNotMatch(line, /bash/iu)
+})
+
+test("a session folder deleted between two blocks is named as the reason the migration did not run", async () => {
+  for (const at of [2, 3]) {
+    const root = await plugin([{ id: "01-a" }])
+    const folder = await mkTempRoot("desk-pending-folder-")
+    const pending = await pendingMigrations({ pluginRoot: root, cwd: folder, budgetMs: 30_000, spawn: deletingSpawn(folder, at) })
+    assert.deepEqual(pending, [{ id: "01-a", state: "run", reason: `the folder this session started in is missing (${folder})` }], `block ${at}`)
+  }
+})
+
+test("the migrations CLI names a deleted folder at every block and says to run it from one that exists", async () => {
+  for (const at of [1, 2, 3]) {
+    const root = await plugin([{ id: "01-a" }])
+    const folder = await mkTempRoot("desk-pending-folder-")
+    const out = { stdout: "", stderr: "" }
+    const io = { stdout: { write: (text) => { out.stdout += text } }, stderr: { write: (text) => { out.stderr += text } } }
+    const code = await runMigrationCli({ argv: ["run", "01-a"], io, pluginRoot: root, cwd: folder, spawn: deletingSpawn(folder, at) })
+    assert.equal(code, 1, `block ${at}`)
+    assert.ok(out.stderr.includes(`${folder}: the folder this command ran in is missing`), out.stderr)
+    assert.match(out.stderr, /Fix: change to a folder that exists, then run migrations run 01-a again with the same flags/u)
+    assert.doesNotMatch(out.stderr, /bash/iu)
+  }
+})
+
+test("currentFolder names a deleted folder by the shell's PWD instead of throwing", () => {
+  const deleted = () => { throw new Error("uv_cwd") }
+  assert.equal(currentFolder(), process.cwd())
+  assert.equal(currentFolder({ env: { PWD: "/gone" }, cwd: deleted }), "/gone")
+  assert.equal(currentFolder({ env: {}, cwd: deleted }), "path unknown")
+})
+
+test("scripts/migrations.js run from a deleted folder says so instead of crashing", { skip: process.platform === "win32" }, async () => {
+  const folder = await mkTempRoot("desk-pending-folder-")
+  const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/migrations.js", import.meta.url))
+  const run = spawnSync("bash", ["-c", 'cd "$1" && rmdir "$1" && "$2" "$3" run 02-tidy-desk', "bash", folder, process.execPath, script], { encoding: "utf8" })
+  assert.equal(run.status, 1, run.stderr)
+  assert.match(run.stderr, /the folder this command ran in is missing/u)
+  assert.doesNotMatch(run.stderr, /uv_cwd/u)
 })
 
 // ── Index tracing on `runMigrationCli` (spec.md §3) ─────────────────────────
