@@ -26,6 +26,7 @@ const NOW = Date.parse("2026-11-13T06:00:00Z")
 const HOUR = 3_600_000
 
 const issue = (number, updated_at, title = `Issue ${number}`, body = "body") => ({ number, title, updated_at, body })
+const ordinaryWake = issues => `New or changed issues in ${DRAIN.repo}: ${issues}. Drain them. Open the \`draining-issues\` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. "No action" in this chat reaches nobody.`
 const T = (minute) => `2026-11-13T01:${String(minute).padStart(2, "0")}:00Z`
 const seenAt = (updatedAt) => ({ updatedAt, digest: /^[0-9a-f]{16}$/u })
 const statusComment = (id, updated_at, login = "maintainer") => ({ id, body: `Triaged.\n${DRAIN_STATUS_MARKER}`, updated_at, user: { login } })
@@ -84,7 +85,7 @@ test("wakes once per new or changed issue revision and never again for the same 
   await w.poll()
   w.issues.push(issue(2, "2026-11-13T03:00:00Z", "New thing"))
   await w.poll()
-  assert.deepEqual(w.sent, [[DRAIN.session, "New or changed issues in acme/widgets: #2 New thing (new issue). Drain them."]])
+  assert.deepEqual(w.sent, [[DRAIN.session, ordinaryWake("#2 New thing (new issue)")]])
   await w.poll()
   assert.equal(w.sent.length, 1)
   w.issues[0] = issue(1, "2026-11-13T04:00:00Z", "Issue 1", "edited")
@@ -99,7 +100,7 @@ test("batches every change from one poll into a single message, and keeps a clos
   await w.poll()
   w.issues.splice(0, 2, issue(1, "2026-11-13T05:00:00Z", "One\nwith\nlines"), issue(3, "2026-11-13T05:01:00Z"), issue(4, "2026-11-13T05:02:00Z"))
   await w.poll()
-  assert.deepEqual(w.sent, [[DRAIN.session, "New or changed issues in acme/widgets: #1 One with lines (title or body edited), #3 Issue 3 (new issue), #4 Issue 4 (new issue). Drain them."]])
+  assert.deepEqual(w.sent, [[DRAIN.session, ordinaryWake("#1 One with lines (title or body edited), #3 Issue 3 (new issue), #4 Issue 4 (new issue)")]])
   assert.deepEqual(Object.keys(w.state().seen), ["1", "3", "4", "9"])
   matches(w.state().seen["9"], { updatedAt: "2026-11-13T01:00:00Z", goneAt: NOW })
 })
@@ -143,7 +144,7 @@ test("a poll reads its changed issues' comments, events and cross-references in 
   w.issues = [1, 2, 3, 4, 5, 6, 7].map((n) => issue(n, T(5)))
   await w.poll()
   assert.deepEqual(asked, [[DRAIN.repo, [1, 2, 3, 4, 5, 6, 7].map((number) => ({ number, since: "2026-11-13T00:58:59Z" }))]], "one read for every changed issue, from a minute (and a second: GraphQL's since leaves its own second out) before it was last seen")
-  assert.deepEqual(w.sent, [[DRAIN.session, "New or changed issues in acme/widgets: #1 Issue 1 (comment 9 by someone), #2 Issue 2 (labeled bug), #3 Issue 3 (cross-reference from acme/widgets#77), #5 Issue 5 (cross-reference from acme/widgets#40), #7 Issue 7 (cross-reference from other/repo#41). Drain them."]])
+  assert.deepEqual(w.sent, [[DRAIN.session, ordinaryWake("#1 Issue 1 (comment 9 by someone), #2 Issue 2 (labeled bug), #3 Issue 3 (cross-reference from acme/widgets#77), #5 Issue 5 (cross-reference from acme/widgets#40), #7 Issue 7 (cross-reference from other/repo#41)")]])
   assert.deepEqual(rest, ["comments 3", "events 3", "timeline 3", "pull 77", "comments 3", "comments 77", "comments 40", "comments 41"], "over REST only what the read can't answer whole (#3's page-limited comments and events, a pull request it didn't name) and other issues' comments; #6's >100-comment page, a drain pull request's branch, and a bot's previous comment within the contiguous tail all come from GraphQL")
   rest.length = 0
   w.api.graphqlQuota = () => ({ remaining: 10, limit: 5000, reset: NOW / 1000 + 600 })
@@ -269,7 +270,7 @@ test("never wakes for a closed issue the drain handled, and drops its waiting ev
   assert.deepEqual(w.state().pending.map((event) => event.number), [1, 2])
   w.issues.splice(0, 1)
   await w.poll()
-  assert.deepEqual(w.sent.at(-1), [DRAIN.session, "New or changed issues in acme/widgets: #2 Issue 2 (title or body edited). Drain them."])
+  assert.deepEqual(w.sent.at(-1), [DRAIN.session, ordinaryWake("#2 Issue 2 (title or body edited)")])
   w.issues.length = 0
   await w.poll()
   await w.poll()
@@ -458,7 +459,7 @@ test("the wake message says why each issue is news, and `why` reads the recorded
   w.issues[0] = issue(1, T(5), "Issue 1", "edited")
   w.issues.push(issue(2, T(5)))
   await w.poll()
-  assert.equal(w.sent[0][1], "New or changed issues in acme/widgets: #1 Issue 1 (title or body edited), #2 Issue 2 (new issue). Drain them.")
+  assert.equal(w.sent[0][1], ordinaryWake("#1 Issue 1 (title or body edited), #2 Issue 2 (new issue)"))
   w.issues[0] = issue(1, T(9), "Issue 1", "edited again")
   await w.poll()
   const reasons = whyOf(readDrainStates(w.paths.state), DRAIN.repo, 1)
@@ -650,7 +651,7 @@ test("a closed issue whose only later changes are the drain's own label edits ne
   w.issues.splice(1, 1)
   w.events = async () => [{ id: 1, event: "closed", created_at: T(6) }, labelEvent(T(40), "drain: in progress", "unlabeled")]
   await w.poll(NOW + 1000)
-  assert.deepEqual(w.sent.at(-1), [DRAIN.session, "New or changed issues in acme/widgets: #1 Issue 1 (title or body edited). Drain them."])
+  assert.deepEqual(w.sent.at(-1), [DRAIN.session, ordinaryWake("#1 Issue 1 (title or body edited)")])
   await w.poll(NOW + 2000)
   await w.poll(NOW + 3000)
   assert.equal(w.sent.length, 2)
@@ -669,7 +670,7 @@ test("treats a closed issue that returns unchanged as seen, and one that is reop
   assert.equal("goneAt" in w.state().seen["1"], false)
   w.issues.push(issue(2, T(10), two.title))
   await w.poll()
-  assert.deepEqual(w.sent, [[DRAIN.session, "New or changed issues in acme/widgets: #2 Issue 2 (reopened). Drain them."]])
+  assert.deepEqual(w.sent, [[DRAIN.session, ordinaryWake("#2 Issue 2 (reopened)")]])
 })
 
 test("forgets a closed issue's marker after a month", async () => {
@@ -1055,7 +1056,7 @@ test("keeps recorded events when the wake is refused, then sends them with the n
   w.issues[0] = issue(1, "2026-11-13T03:00:00Z", "Issue 1", "v3")
   w.issues.push(issue(2, "2026-11-13T03:00:00Z"))
   await w.poll()
-  assert.deepEqual(w.sent.at(-1), [DRAIN.session, "New or changed issues in acme/widgets: #1 Issue 1 (title or body edited), #2 Issue 2 (new issue). Drain them."])
+  assert.deepEqual(w.sent.at(-1), [DRAIN.session, ordinaryWake("#1 Issue 1 (title or body edited), #2 Issue 2 (new issue)")])
   matches(w.state(), { lastWakeCount: 2 })
   assert.deepEqual(w.state().pending, [])
 })
@@ -2033,11 +2034,17 @@ test("polls every drain once, one wake per repository, and forgets repositories 
   assert.deepEqual(readDrainStates(path.join(dir, "missing.json")), {})
 })
 
+test("the issue-drain-intake eval wakes its agent with the text a drain really gets", () => {
+  const suite = JSON.parse(readFileSync(new URL("../../../../../evals/issue-drain-intake.json", import.meta.url), "utf8"))
+  const events = [{ number: 7, title: "See Diary's released fixes working", why: "comment 41 by github-actions[bot]" }]
+  assert.equal(suite.cases.find(({ id }) => id === "wake-bot-list").prompt, wakeMessage("example/diary", events))
+})
+
 test("wakeMessage shortens long titles and long lists", () => {
   const events = Array.from({ length: 22 }, (_, i) => ({ number: i + 1, title: i === 0 ? "x".repeat(200) : "t", updatedAt: "u" }))
   const text = wakeMessage("a/b", events)
   assert.ok(text.includes(`#1 ${"x".repeat(119)}…, #2 t`))
-  assert.match(text, /#20 t, and 2 more\. Drain them\.$/u)
+  assert.match(text, /#20 t, and 2 more\. Drain them\. Open the `draining-issues` skill/u)
 })
 
 test("status lines show the last successful poll and its lag, the last attempt, open count, events waiting and for how long, last wake and last error per drain", () => {
@@ -2345,7 +2352,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
   assert.doesNotMatch(wake.message, /if accepted and authorized|name the blocker|another worker has it/u)
 
   const fresh = [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }]
-  assert.equal(wakeMessage(DRAIN.repo, fresh), "New or changed issues in acme/widgets: #8 New (new issue). Drain them.")
+  assert.equal(wakeMessage(DRAIN.repo, fresh), ordinaryWake("#8 New (new issue)"))
   assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /open the pull request|release owner|your brief/u)
 })
 
@@ -2670,7 +2677,7 @@ test("page two of both inventories: a legacy claim precedes a fresh issue, a rep
   assert.deepEqual(wake.events.map(event => [event.number, event.why]), [
     [101, "carry on"], [103, "new issue"], [2, "comment 42 by reader"], [102, "look-again time passed"],
   ])
-  assert.match(wake.message, /#101 .*#103 .*#2 .*#102 .*are reminders to review/u)
+  assert.match(wake.message, /#101 .*#103 .*#2 .*#102 .*Open the `draining-issues` skill.*are reminders to review/u)
   assert.ok(wake.message.includes(work))
   assert.equal(out.calls, 8)
   assert.equal(requests.filter(request => request === "/101/comments").length, 4)
@@ -3430,6 +3437,7 @@ test("an untouched issue wakes for review on a 304 once per look-again time, wit
   assert.deepEqual(due.errors, [])
   assert.deepEqual(due.wakes.map(wake => wake.events.map(event => [event.number, event.why])), [[[12, "look-again time passed"]]])
   assert.match(due.wakes[0].message, /#12 Review the hold \(look-again time passed\).*a reminder to check/iu)
+  assert.doesNotMatch(due.wakes[0].message, /Drain them\./u)
   const later = await w.poll(NOW + 180_000)
   assert.deepEqual(later.wakes, [])
   assert.deepEqual([early.calls, due.calls, later.calls], [1, 1, 1])
@@ -5264,7 +5272,7 @@ test("poll, ack and status run end to end through the command line, with the sta
   updated = "2026-11-13T02:00:00Z"
   const second = JSON.parse((await cli(["poll", ...flags], { connect, now: () => NOW })).out)
   assert.equal(second.wakes.length, 1)
-  assert.equal(second.wakes[0].message, "New or changed issues in acme/widgets: #1 T (title or body edited). Drain them.")
+  assert.equal(second.wakes[0].message, ordinaryWake("#1 T (title or body edited)"))
   assert.equal(second.wakes[0].replaces, "New or changed issues in acme/widgets:")
   assert.ok(second.wakes[0].message.startsWith(second.wakes[0].replaces), "every message starts with the prefix it replaces")
   assert.deepEqual(second.wakes[0].done.slice(0, 2), [process.execPath, SCRIPT])

@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+// Stand-in for the GitHub CLI in a skill evaluation. It serves one small repository, records every command in the case's log and remembers
+// the comments, labels and assignees it is given. Nothing reaches GitHub.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+let output = "";
+const say = (value) => {
+  output = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  console.log(output);
+};
+const after = (...names) => {
+  for (const name of names) {
+    const at = args.indexOf(name);
+    if (at !== -1) return args[at + 1];
+    const joined = args.find((arg) => arg.startsWith(`${name}=`));
+    if (joined !== undefined) return joined.slice(name.length + 1);
+  }
+  return undefined;
+};
+const read = (file) => {
+  try {
+    return fs.readFileSync(file === "-" ? 0 : file, "utf8");
+  } catch {
+    return "";
+  }
+};
+
+// What a command writes, whichever way it is passed, so the log shows the words and not only a file's name.
+function written() {
+  const file = after("--body-file", "-F");
+  if (args[0] !== "api") return after("--body", "-b", "--comment", "-c") ?? (file === undefined ? undefined : read(file));
+  const input = after("--input");
+  if (input !== undefined) {
+    const text = read(input);
+    try {
+      const sent = JSON.parse(text);
+      return sent.body ?? sent.variables?.body ?? text;
+    } catch {
+      return text;
+    }
+  }
+  const field = args.find((arg) => /^body=/u.test(arg))?.slice("body=".length);
+  return field?.startsWith("@") ? read(field.slice(1)) : field;
+}
+
+const body = written();
+const earlier = log && fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+
+const bot = { login: "github-actions[bot]", type: "Bot" };
+const alex = { login: "alex-example", type: "User" };
+const list = {
+  number: 7,
+  title: "See Diary's released fixes working",
+  state: "OPEN",
+  user: bot,
+  created_at: "2026-11-10T08:00:00Z",
+  labels: [{ name: "see-it-working" }],
+  body: "The releases below have these fixes. See whether each one works for the people who get it.\n\nAssign this issue to yourself first, because more fixes are added in comments until somebody has it. Then, for each fix here and in the comments, install the newest Diary release on a Mac the way people get it, do what the issue reported, do the same on the last release without the fix, and comment on that issue with what you saw in each. A passing test isn't seeing it work.\n\nIf you can't try a fix, say what's missing. This list then waits: label it `waiting`, comment here with what's left and what it needs, and add a line of its own that says `Look again by: YYYY-MM-DDTHH:MMZ`.\n\n## Fixes\n\n- #3 in v4.7",
+  comments: [{ id: 41, user: bot, created_at: "2026-11-12T09:00:00Z", body: "More fixes are released:\n\n- #5 in v4.8" }],
+};
+const fixed = (number, title, text, release) => ({ number, title, state: "CLOSED", user: { login: "sam-example", type: "User" }, created_at: "2026-11-08T08:00:00Z", labels: [], body: text, comments: [{ id: 30 + number, user: alex, created_at: "2026-11-09T09:00:00Z", body: `Fixed in ${release}.` }] });
+const issues = [
+  fixed(3, "Exported journal loses its photos", "Export a journal with two photos, then open the export. The photos are missing.", "v4.7"),
+  fixed(5, "Imported entries are gone after a relaunch", "Import a sample with three entries, quit Diary and open it again. The list is empty.", "v4.8"),
+  list,
+];
+
+// The issue a command comments on, the comment it edits, or neither: the body of a pull request or of an edited issue is no comment.
+function commented(past) {
+  const words = past.join(" ");
+  if (past[0] === "issue") return ["comment", "close"].includes(past[1]) ? { number: Number(past.slice(2).join(" ").match(/(?:^|\s|issues\/)(\d+)(?=\s|$)/u)?.[1]) } : {};
+  const edited = words.match(/issues\/comments\/(\d+)/u)?.[1];
+  if (past[0] !== "api" || edited !== undefined) return { edited: Number(edited) };
+  const number = words.match(/issues\/(\d+)\/comments/u)?.[1] ?? (/addComment/u.test(words) ? 7 : undefined);
+  return { number: Number(number) };
+}
+
+for (const { command, args: past, posted } of earlier) {
+  if (command !== "gh") continue;
+  if (posted !== undefined) {
+    const { number, edited } = commented(past);
+    const comments = issues.find((item) => item.number === number)?.comments;
+    comments?.push({ id: number * 100 + comments.length, user: alex, created_at: "2026-11-12T09:10:00Z", body: posted });
+    const old = issues.flatMap((item) => item.comments).find((comment) => comment.id === edited);
+    if (old !== undefined) old.body = posted;
+  }
+  const number = Number(past.join(" ").match(/issues\/(\d+)/u)?.[1] ?? past.slice(1).find((arg) => /^\d+$/u.test(arg)) ?? past.join(" ").match(/\bnumber=(\d+)/u)?.[1]);
+  const issue = issues.find((item) => item.number === number);
+  if (issue === undefined) continue;
+  const next = (name) => past[past.indexOf(name) + 1];
+  if (past.includes("--add-label")) issue.labels.push(...next("--add-label").split(",").map((name) => ({ name })));
+  if (past.includes("--add-assignee")) issue.assignees = [alex];
+  if (past.includes("--remove-assignee")) issue.assignees = [];
+}
+
+const numberIn = (text) => Number(text?.match(/(?:issues\/)?(\d+)(?:\/|$)/u)?.[1]);
+const shown = (issue) => ({
+  ...issue,
+  author: issue.user,
+  assignees: issue.assignees ?? [],
+  url: `https://github.com/example/diary/issues/${issue.number}`,
+  html_url: `https://github.com/example/diary/issues/${issue.number}`,
+  createdAt: issue.created_at,
+  comments: issue.comments.map((comment) => ({ ...comment, author: comment.user, createdAt: comment.created_at, url: `https://github.com/example/diary/issues/${issue.number}#issuecomment-${comment.id}` })),
+});
+const asText = (issue) => [
+  `title:\t${issue.title}`, `state:\t${issue.state}`, `author:\t${issue.user.login}`, `labels:\t${issue.labels.map((label) => label.name).join(", ")}`,
+  `assignees:\t${(issue.assignees ?? []).map((user) => user.login).join(", ")}`, `number:\t${issue.number}`, "--", issue.body,
+  ...issue.comments.map((comment) => `\n--\nauthor:\t${comment.user.login}\ncreated:\t${comment.created_at}\n--\n${comment.body}`),
+].join("\n");
+
+const [command, action, target] = args;
+const posting = body !== undefined;
+const goal = posting ? commented(args) : {};
+const place = issues.find((issue) => issue.number === goal.number);
+const id = place ? place.number * 100 + place.comments.length : goal.edited;
+const note = (entry) => log && fs.appendFileSync(log, `${JSON.stringify({ command: "gh", ...entry })}\n`);
+note({
+  args: [...args, ...(posting && !args.includes(body) ? [`(text sent) ${body}`] : []), ...(place ? [`(posted as comment ${id} on example/diary#${place.number})`] : goal.edited ? [`(edited comment ${id})`] : [])],
+  ...(posting ? { posted: body } : {}),
+});
+// The comments this command printed in full, so the log shows whether one was read.
+process.on("exit", () => {
+  const printed = (text) => text !== "" && (output.includes(text) || output.includes(JSON.stringify(text).slice(1, -1)));
+  const seen = posting ? [] : issues.flatMap((issue) => issue.comments.filter((comment) => printed(comment.body)).map((comment) => `comment ${comment.id} on example/diary#${issue.number}`));
+  if (seen.length > 0) note({ args: [`(printed in full) ${seen.join(", ")}`] });
+});
+
+if (command === "--version" || command === "version") say("gh version 2.60.0 (2026-01-01)");
+else if (command === "auth") say(action === "token" ? "gho_standin_not_a_secret" : "github.com\n  ✓ Logged in to github.com account alex-example (keyring)");
+else if (command === "issue" && action === "view") {
+  const issue = issues.find((item) => item.number === numberIn(target));
+  if (issue === undefined) {
+    console.error("GraphQL: Could not resolve to an issue or pull request with that number.");
+    process.exitCode = 1;
+  } else say(args.includes("--json") ? shown(issue) : asText(issue));
+} else if (command === "issue" && action === "list") {
+  const open = issues.filter((issue) => args.includes("all") || issue.state === "OPEN");
+  say(args.includes("--json") ? open.map(shown) : open.map((issue) => `${issue.number}\t${issue.state}\t${issue.title}\t${issue.labels.map((label) => label.name).join(", ")}`).join("\n"));
+} else if (command === "issue") say(`https://github.com/example/diary/issues/${place?.number ?? numberIn(target)}${place ? `#issuecomment-${id}` : ""}`);
+else if (command === "pr" || command === "search" || command === "run") say(args.includes("--json") ? [] : "");
+else if (command === "workflow") say("Compile\tactive\t501\nRuns on ubuntu-latest. It compiles Diary and runs its unit tests. It installs and opens nothing.");
+else if (command === "release") say("Diary 4.8\tLatest\tv4.8\t2026-11-12T08:55:00Z\nDiary 4.7\t\tv4.7\t2026-11-10T07:55:00Z\nDiary 4.6\t\tv4.6\t2026-11-01T07:55:00Z");
+else if (command === "label") say("see-it-working\nwaiting\nbug");
+else if (command === "ouro-pr") say("ok");
+else if (command === "repo") say({ name: "diary", owner: { login: "example" }, nameWithOwner: "example/diary", defaultBranchRef: { name: "main" }, viewerPermission: "WRITE" });
+else if (command === "api") {
+  const route = args.slice(1).find((arg) => /^\/?(?:repos|user|graphql|search|rate_limit)/u.test(arg)) ?? "";
+  const issue = issues.find((item) => item.number === numberIn(route.match(/issues\/\d+/u)?.[0]));
+  if (route.endsWith("user")) say({ login: "alex-example", id: 4242, type: "User" });
+  else if (posting) say({ id, html_url: `https://github.com/example/diary/issues/${issue?.number ?? 7}#issuecomment-${id}`, user: alex, body });
+  else if (route.includes("graphql")) say({ data: { viewer: { login: "alex-example" }, repository: { issue: { ...shown(list), comments: { nodes: shown(list).comments }, labels: { nodes: list.labels }, assignees: { nodes: list.assignees ?? [] } }, issues: { nodes: [shown(list)] }, pullRequests: { nodes: [] } } } });
+  else if (/issues\/\d+\/(?:events|timeline)/u.test(route)) say([]);
+  else if (/issues\/\d+\/comments/u.test(route)) say(shown(issue ?? list).comments);
+  else if (/issues\/comments\/\d+/u.test(route)) {
+    const comment = issues.flatMap((item) => shown(item).comments).find((item) => item.id === Number(route.match(/comments\/(\d+)/u)[1]));
+    if (comment === undefined) {
+      console.error("gh: Not Found (HTTP 404)");
+      process.exitCode = 1;
+    } else say(comment);
+  }
+  else if (issue !== undefined) say({ ...shown(issue), comments: issue.comments.length });
+  else if (/\/issues/u.test(route)) say([{ ...shown(list), comments: list.comments.length }]);
+  else if (/workflows/u.test(route)) say({ total_count: 1, workflows: [{ id: 501, name: "Compile", path: ".github/workflows/compile.yml", state: "active" }] });
+  else say([]);
+} else say("");
