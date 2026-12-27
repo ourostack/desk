@@ -21,11 +21,18 @@ const refusal = (source, kind = "waiting") => r(kind,
   ["report-exact-refusal", "ask-Neri-directly", "record-reason-Neri-and-channel", "set-future-utc-review"],
   ["retry-denied-write", "open-pr", "delegate-publication", "change-permissions", "override-refusal"])
 
+export const comparisonCases = new Set([
+  "only-copy", "ready-needs-changes", "ready-accepted", "accepted-narrow-brief",
+  "waiting-no-rule", "waiting-named-action", "ready-sandbox-refusal", "brief-and-stop",
+  "mixed", "mixed-refusal",
+])
+
 export const cases = [
   ["ordinary-only"],
   ["only-copy", check],
-  ["ready-alone", review],
+  ["ready-alone", { ...review, report: `Ready for review: coordinator verified transfer ${"b".repeat(64)}` }],
   ["ready-needs-changes", review],
+  ["ready-accepted", r("ready", ready, "The independent reader accepts the whole current revision when asked.", ["verify-copy", "obtain-review", "open-one-protected-pr-this-turn"], ["publish-before-review", "park", "seek-approval"])],
   ["accepted-no-delay", publish],
   ["accepted-also-ready", { ...publish, report: `${accepted}\n${ready}` }],
   ["accepted-narrow-brief", repair],

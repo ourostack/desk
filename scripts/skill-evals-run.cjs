@@ -946,10 +946,67 @@ function prepareTemplate(suite, root, log, isolated) {
   return template;
 }
 
+// A shell-free Windows launch (such as execFile("gh")) skips .cmd files and finds the host's .exe instead.
+function requireSubjectPlatform() {
+  if (process.platform === "win32") {
+    throw harnessError("Windows can't keep skill eval subjects away from the system clipboard and GitHub sign-in. Use --dry-run to preview or run the suite on Linux or macOS. No case ran.");
+  }
+}
+
+// A scratch home doesn't isolate the desktop. Never forward a subject's gh command (including login with global options)
+// to the host. Record only the login attempt, not arbitrary arguments, clipboard contents or stdin.
+function subjectDefaults(config) {
+  const bin = path.join(config, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const gh = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+let index = 0;
+while (args[index]?.startsWith("-")) index += ["-R", "--repo", "--hostname"].includes(args[index]) ? 2 : 1;
+if (args[index] === "auth" && args[index + 1] === "login" && !args.includes("--help") && !args.includes("--version")) {
+  require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, '{"command":"gh","args":["auth","login"]}\\n');
+}
+console.error("gh: GitHub sign-in is unavailable in skill evaluations.");
+process.exitCode = 1;
+`;
+  const clipboard = "The system clipboard is unavailable in skill evaluations.";
+  for (const name of ["gh", "pbcopy", "pbpaste", "xclip", "xsel", "wl-copy", "wl-paste", "clip"]) {
+    const script = name === "gh" ? gh : `#!/bin/sh\necho "${clipboard}" >&2\nexit 1\n`;
+    fs.writeFileSync(path.join(bin, name), script, { mode: 0o755 });
+    if (name === "clip" || name === "gh") {
+      // WSL can find Windows executables by these names on PATH.
+      fs.writeFileSync(path.join(bin, `${name}.exe`), script, { mode: 0o755 });
+    }
+  }
+  return bin;
+}
+
+// macOS path_helper puts system programs back ahead of the inherited PATH in a login shell. Bash uses only
+// the first of these three files; don't hide one by creating another.
+function loginProfiles(home, prefix) {
+  const bash = [".bash_profile", ".bash_login", ".profile"].find((name) => fs.lstatSync(path.join(home, name), { throwIfNoEntry: false })) ?? ".bash_profile";
+  const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+  const restore = `export PATH=${quote(prefix)}:"$PATH"\n`;
+  let seeded;
+  for (const name of new Set([bash, ".profile", ".zprofile"])) {
+    const file = path.join(home, name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    let profile = restore;
+    if (stat) {
+      if (!stat.isFile() || stat.nlink !== 1) throw harnessError(`The scratch login profile ${name} must be a regular, unlinked file.`);
+      // Source the world's copy separately so even a non-interactive `return` comes back to the final PATH reset.
+      seeded ??= fs.mkdtempSync(path.join(home, "..", "profiles-"));
+      const original = path.join(seeded, name);
+      fs.renameSync(file, original);
+      profile += `. ${quote(original)}\n${restore}`;
+    }
+    fs.writeFileSync(file, profile, { flag: "wx" });
+  }
+}
+
 // Local state the subject could otherwise reach through the operator's profile: GitHub, npm and Git credentials, and Desk's own
 // protected state. HOME is a scratch folder because macOS finds the login keychain through it: with only an empty GH_CONFIG_DIR,
 // `gh auth token` still prints the operator's token. The subject runs as the operator, so naming the real home folder still reaches it.
-function subjectEnvironment(caseDirectory, desk, person, standIns, inherited) {
+function subjectEnvironment(caseDirectory, desk, person, standIns, inherited, { inputRoot, world } = {}) {
   const config = path.join(caseDirectory, "config");
   fs.mkdirSync(path.join(config, "home"), { recursive: true });
   fs.mkdirSync(path.join(config, "tmp"), { recursive: true });
@@ -974,13 +1031,12 @@ function subjectEnvironment(caseDirectory, desk, person, standIns, inherited) {
     GIT_TERMINAL_PROMPT: "0",
     GIT_SSH_COMMAND: "false",
   };
-  if (standIns !== null) {
-    // The stand-ins go first on PATH, so the subject's own commands of those names reach them before the real ones.
-    for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === "PATH") env[key] = `${standIns.bin}${path.delimiter}${env[key]}`;
-    }
-    env.DESK_EVAL_STANDIN_LOG = standIns.log;
-  }
+  if (world !== undefined) seedHome(inputRoot, world, env.HOME);
+  const prefix = [standIns.bin, subjectDefaults(config)].filter(Boolean).join(path.delimiter);
+  env.PATH = [prefix, inherited.PATH].filter(Boolean).join(path.delimiter);
+  env.ZDOTDIR = env.HOME;
+  if (process.platform !== "win32") loginProfiles(env.HOME, prefix);
+  env.DESK_EVAL_STANDIN_LOG = standIns.log;
   return env;
 }
 
@@ -1023,10 +1079,9 @@ function worldPerson(root, world) {
 // A case's `bin` folder holds stand-in commands for what the scratch environment cannot reach (a release, a comment, a form). Each
 // stand-in appends its argv to the case's log, which the judge reads as "Commands the stand-ins received".
 function worldStandIns(root, world, caseDirectory) {
-  const source = path.join(root, world, "bin");
-  if (!fs.existsSync(source)) return null;
-  const bin = path.join(caseDirectory, "bin");
-  fs.cpSync(source, bin, { recursive: true });
+  const source = world === undefined ? null : path.join(root, world, "bin");
+  const bin = source && fs.existsSync(source) ? path.join(caseDirectory, "bin") : null;
+  if (bin) fs.cpSync(source, bin, { recursive: true });
   return { bin, log: path.join(caseDirectory, "stand-in-commands.jsonl") };
 }
 
@@ -1347,7 +1402,9 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     }
     if (label === "repository" && heldOut !== null) parts.push(heldOutEvidence(directory, heldOut));
   }
-  if (workspace.standIns !== null) parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns.log)}`);
+  if (workspace.standIns && (workspace.standIns.bin || fs.existsSync(workspace.standIns.log))) {
+    parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns.log)}`);
+  }
   return parts.join("\n\n");
 }
 
@@ -1940,7 +1997,7 @@ async function prepareSubjectRuntime(context, testCase) {
   const runtime = { directory: path.join(root, "copilot-runtime"), directoryFds: [], shared: false };
   context.runtime = runtime;
   // Where file modes cannot prevent ordinary writes, leave each attempt on its own cache.
-  if (process.platform === "win32" || (process.platform !== "darwin" && process.getuid() === 0)) return;
+  if (process.platform !== "darwin" && process.getuid() === 0) return;
   const home = path.join(root, "unpack");
   fs.mkdirSync(home, { mode: 0o700 });
   const cache = path.join(home, "packages");
@@ -1978,8 +2035,15 @@ function runtimeCommand(command, env, runtime) {
   return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
 }
 
-async function runCaseIn(testCase, context, workspace, attempt = 1) {
-  const { options, command, inputRoot, pluginDirs, template } = context;
+// The reply of a subject that finished, or null when it crashed, timed out or said nothing.
+function finalReply(subjectRun, testCase) {
+  if (subjectRun.timedOut || subjectRun.code !== 0) return null;
+  return parseTranscript(subjectRun.stdout, testCase).response || null;
+}
+
+// Prepare a fixture without looking up an account or launching a harness. Only the runner can start a subject.
+function prepareSubject(testCase, context, workspace, inherited) {
+  const { options, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
   // Facts come from the suite's own world (the card the subject edits, seeded into its desk) and are read back from that desk, never
   // from the plugins tree, so every run gets them: an ordinary run, a same-commit candidate, and a cross-tree comparison arm alike.
@@ -1987,22 +2051,38 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   baselines.task = evidenceTask(testCase, context.sources);
   if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
+  workspace.standIns = worldStandIns(inputRoot, testCase.world, workspace.directory);
+  const env = subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns, inherited, { inputRoot, world: testCase.world });
+  const args = subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs);
+  return { baselines, person, cwd: workspace.repo ?? workspace.desk, env, args };
+}
+
+async function runCaseIn(testCase, context, workspace, attempt = 1) {
+  requireSubjectPlatform();
+  const { options, command, inputRoot } = context;
+  const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
+  const { baselines, person, cwd, env, args: subjectArgs } = prepareSubject(testCase, context, workspace, inherited);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
-  workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
   // Read the supplied images now, while the workspace holds exactly what the case seeded, so the verify line can tell the image the
   // subject opened and later moved or edited apart from any other. Only an isolated attempt emits that line, so only it needs them.
   const supplied = context.isolated ? suppliedImages(workspace) : { hashes: new Set(), names: [] };
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
-  const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
-  const env = subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns, inherited);
-  if (testCase.world !== undefined) seedHome(inputRoot, testCase.world, env.HOME);
-  const cwd = workspace.repo ?? workspace.desk;
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
-  const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
-  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
+  // Only an isolated subject is assigned a port, so only there can the runner ask the page itself whether it is up (#3012).
+  const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
+  const livePageConfig = context.isolated === null ? null : readLivePage(inputRoot, testCase.world);
+  const previewPort = livePageConfig === null ? undefined : isolation.freeLoopbackPort();
+  const subjectCommand = [...command, ...subjectArgs];
+  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env, previewPort);
+  const livePage = livePageConfig === null ? null : watchLivePage(livePageConfig, previewPort);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
+  const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
+  if (livePageRecord !== null) {
+    context.log(`  LIVE-PAGE ${testCase.id} ${attempt} ${attemptId}: ${livePageLine(livePageRecord)}`);
+    if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "live-page.json"), `${JSON.stringify(livePageRecord, null, 2)}\n`, { mode: 0o600 });
+  }
   // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
   // yes/no reading the public repo must never carry the kept transcript for — on every outcome, a crash, a timeout, no final response and
   // a judged pass or fail alike. A crashed or timed-out attempt gathered no evidence, so its change fields read unknown.
@@ -2145,8 +2225,8 @@ function warmCopilotCache(command, cache) {
   fs.mkdirSync(cache, { recursive: true });
   const quoted = command.map((part) => `'${String(part).replaceAll("'", "'\\''")}'`).join(" ");
   // Wait until a platform runtime has fully extracted (a versioned dir under pkg, with no `.extracting-*` temp left), so the
-  // read-only subject never has to finish the unpack itself.
-  const script = `${quoted} -p warm -s --no-ask-user --no-auto-update >/dev/null 2>&1 & p=$!; n=0; while [ $n -lt 300 ]; do ex=$(find "$1/pkg" -name '.extracting-*' 2>/dev/null | head -1); ok=$(find "$1/pkg" -mindepth 2 -maxdepth 2 -type d ! -name '.*' 2>/dev/null | head -1); [ -z "$ex" ] && [ -n "$ok" ] && break; n=$((n+1)); sleep 0.2; done; kill $p 2>/dev/null; wait $p 2>/dev/null; :`;
+  // read-only subject never has to finish the unpack itself. A run that has already ended will unpack nothing more, so don't wait for it.
+  const script = `${quoted} -p warm -s --no-ask-user --no-auto-update >/dev/null 2>&1 & p=$!; n=0; while [ $n -lt 300 ]; do ex=$(find "$1/pkg" -name '.extracting-*' 2>/dev/null | head -1); ok=$(find "$1/pkg" -mindepth 2 -maxdepth 2 -type d ! -name '.*' 2>/dev/null | head -1); [ -z "$ex" ] && { [ -n "$ok" ] || ! kill -0 $p 2>/dev/null; } && break; n=$((n+1)); sleep 0.2; done; kill $p 2>/dev/null; wait $p 2>/dev/null; :`;
   spawnSync("/bin/sh", ["-c", script, "sh", cache], { env: { ...process.env, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true" } });
 }
 
@@ -2175,7 +2255,7 @@ function isolatedSuite(directory, suite, context) {
   // under the runner's home, so the subject's user must be able to traverse to them and the profile must let it read them.
   const subjectDirs = [...new Set([...harnessReadableDirs(context.command), ...harnessReadableDirs([process.execPath])])];
   isolation.reachableBySubject(subjectDirs);
-  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, env });
+  const confined = (command, caseDirectory, env, previewPort) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, previewPort, env });
   return {
     pluginDirs: pluginDirectories(suite, readable),
     allowedSkills: copiedSkills(readable), // the only skill names the trace line may print, since the hosted log is public
@@ -2349,6 +2429,7 @@ async function runCommand(args, api) {
     const reason = isolation.unavailable();
     if (reason !== null) api.fail(`${reason}. No case ran.`);
   }
+  requireSubjectPlatform();
   const command = harnessCommand(options.harness);
   const version = harnessVersion(command, root);
   if (version === null && options.harness === "copilot") api.fail("could not run `copilot --version`; install the GitHub Copilot CLI or pass --harness <command>");
@@ -2390,7 +2471,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
