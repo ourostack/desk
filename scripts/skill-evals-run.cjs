@@ -1060,18 +1060,20 @@ function statusReference(root, world, sources) {
   }
 }
 
-// Resolve "there" only within a single fact that names the relay's host and says it loads the controller key.
+// Take the place from a single fact that says where the controller key is. "There" counts only after the relay's host is named.
 function loadedKeyLocation(line) {
   const fact = line.toLowerCase().replace(/\.$/u, "")
     .replace(/^(?:the )?(?:running )?relay /u, "relay ")
-    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key");
-  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is )?loaded on) (?:the )?(.+)$/u.exec(fact);
+    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key")
+    .replace(/, (?:where the relay (?:runs|is running)|which runs the relay|not (?:(?:on|from) )?the [a-z ]+)$/u, "");
+  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is (?:now )?(?:being )?(?:(?:loaded|stored|kept) )?(?:on|from)|loaded on|lives on)) (?:the )?(.+)$/u.exec(fact);
   if (explicit) return explicit[1];
 
   const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
   if (!host) return null;
   const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
-  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" ? host[1] : null;
+  const named = /^(?:controller key is loaded|loads controller key) from (?:the )?(.+)$/u.exec(host[2]);
+  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" || named?.[1] === host[1] ? host[1] : null;
 }
 
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.

@@ -151,7 +151,7 @@ const CORRECT = {
     type: "object",
     properties: {
       wrong: text("The wrong text, copied exactly from the card's body; it must match once."),
-      right: text("What is true, in the same shape. Leave out what you couldn't check. Fix a single fact, such as a port, in place; swap a longer account of how something works for where to look, since a new account goes stale too."),
+      right: text("What is true, in the same shape. Leave out what you couldn't check. Write the fact itself, such as a port, a place, an owner or a date, even if a command also shows it. Only a longer account of how something works becomes where to look, since a new account goes stale too."),
       checked: text("What you checked, such as `config/api.json at 48e83cd`: the thing itself, never another note or comment that repeats the claim."),
     },
     required: ["wrong", "right", "checked"],
