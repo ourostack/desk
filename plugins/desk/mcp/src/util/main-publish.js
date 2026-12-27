@@ -205,7 +205,7 @@ const shown = (text) => {
 const argument = (value) => (/^[\w./:\\-]+$/u.test(value) ? value : commandArgument(value))
 
 // Neither text is dropped, and the caller sees both.
-export function clashAnswer({ top, relPaths, full, remoteRef, branch, preview = shown, clash: { file, target, known, lost, main, mine, blobs, passages } }) {
+export function clashAnswer({ top, relPaths, full, remoteRef, branch, preview = shown, clash: { file, target, known, lost, main, mine, mainBlob, link } }) {
   const inTop = argument(top)
   const named = argument(file)
   const what = lost ? `${file} here no longer has any of what ${branch} changed in it since this branch left. Desk can't tell whether you took that out or the file was put back to an older version` : main === "" && mine === ""
@@ -220,7 +220,7 @@ export function clashAnswer({ top, relPaths, full, remoteRef, branch, preview = 
     ...fail(relPaths, what, "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
     newer: { top, files: [file], remoteRef, again },
     clashed: relPaths[full.indexOf(target)],
-    conflict: { branch, known, lost, blobs, passages, gitPath: file },
+    conflict: { branch, known, lost, mainBlob, link, gitPath: file, main, mine },
   }
 }
 

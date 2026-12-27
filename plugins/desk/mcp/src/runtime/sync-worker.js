@@ -153,13 +153,14 @@ function logStates(result) {
 export function commitPendingLogs({ root, env, spawnGit = spawnSync }) {
   const observed = readSyncStatus({ root, env })?.log_conflicts
   const previous = Array.isArray(observed) ? observed.filter(record => typeof record?.path === "string") : []
-  const conflicts = []
-  const result = commitWaitingLogs(root, spawnGit, conflicts)
+  const report = { conflicts: [], saved: [] }
+  const result = commitWaitingLogs(root, spawnGit, report)
+  const { conflicts, saved } = report
   if (conflicts.length || previous.length) {
     try {
       const changed = previous.length ? logStates(run(spawnGit, root, logStatusArgs(previous))) : null
       const replaced = new Set(conflicts.map(record => record.path))
-      const cleared = previous.filter(record => replaced.has(record.path) || (changed && !changed.has(record.gitPath ?? record.path)))
+      const cleared = previous.filter(record => replaced.has(record.path) || saved.includes(record.gitPath) || (changed && !changed.has(record.gitPath)))
       if (!cleared.length && !conflicts.length) return result
       updateSyncStatus(root, env, (current) => {
         const records = Array.isArray(current.log_conflicts) ? current.log_conflicts : []
@@ -235,9 +236,9 @@ export async function logVersion(root, file, signal) {
   return read.status === 0 ? read.stdout : null
 }
 
-/** Read the two sides of all waiting log conflicts in one local Git call, off the thread serving desk_status. */
+/** Read the fetched versions in one local Git call, off the thread serving desk_status. */
 export function readLogBlobs(root, records, signal) {
-  const input = records.map(({ path, branch }) => `refs/remotes/${branch}:./${path}\n:./${path}\n`).join("")
+  const input = records.map(({ path, branch }) => `refs/remotes/${branch}:./${path}\n`).join("")
   return readLogObjects(root, "--batch", input, signal)
 }
 

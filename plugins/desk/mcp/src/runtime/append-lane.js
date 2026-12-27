@@ -10,6 +10,7 @@
 // staged stays staged, until they commit it (#3644).
 
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { statSync } from "node:fs"
 import * as path from "node:path"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
@@ -103,8 +104,21 @@ function commitPlans(top, plans, index, message, head, target, spawnGit) {
   return published
 }
 
+// Keep only coordinates for the next reply. The worker puts the index back, so the local draft exists only on disk.
+function conflictRecord(root, top, log, { main, mine, ...conflict }, git) {
+  const file = path.relative(root, path.join(top, log.path)).split(path.sep).join("/")
+  if (file.startsWith("../") || path.isAbsolute(file)) return null
+  const range = (text, part) => {
+    const passage = part.replaceAll("\r\n", "\n")
+    return [text.replaceAll("\r\n", "\n").indexOf(passage), passage.length]
+  }
+  const remote = main && git(["cat-file", "blob", conflict.mainBlob])
+  const disk = createHash("sha256").update(log.disk, "latin1").digest("hex")
+  return { path: file, ...conflict, disk, passages: [range(remote ?? "", main), range(log.disk, mine)] }
+}
+
 /** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". Never throws. */
-export function commitWaitingLogs(root, spawnGit = spawnSync, conflicts = []) {
+export function commitWaitingLogs(root, spawnGit = spawnSync, report) {
   try {
     const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
@@ -127,8 +141,11 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, conflicts = []) {
       if (plans.length === 0 || !setIndexEntries(top, plans.flatMap((plan) => plan.staged ?? []), spawnGit)) return "stage_failed"
       const committed = commitPlans(top, plans, index, commitMessage(rels), head, target, spawnGit)
       if (committed.clashed !== undefined) {
-        const file = path.relative(root, path.join(top, committed.clashed)).split(path.sep).join("/")
-        conflicts.push({ path: file, ...committed.conflict })
+        if (report) {
+          const log = logs.find(log => log.path === committed.clashed)
+          const record = conflictRecord(root, top, log, committed.conflict, git)
+          if (record) report.conflicts.push(record)
+        }
         held.add(committed.clashed)
         again -= 1
         continue
@@ -137,7 +154,10 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, conflicts = []) {
       const landed = new Set(logs.flatMap((log) => log.records.filter((record) => record.texts.every(log.whole)).map((record) => record.file)))
       const after = headOf(top, spawnGit)
       const left = after === null ? null : readWaitingLogs(checkout, after, spawnGit, landed)
-      if (committed.ok) return done
+      if (committed.ok) {
+        if (report) report.saved = rels
+        return done
+      }
       // A commit reported as failed or unknown may have landed (a timeout on a slow machine): when HEAD holds every entry, it did.
       if (left !== null && !left.some((log) => rels.includes(log.path) && log.missing.length > 0)) {
         recordToolCommit(top)

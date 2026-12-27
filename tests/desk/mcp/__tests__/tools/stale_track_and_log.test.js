@@ -416,8 +416,13 @@ test("one log that can't be joined doesn't hold up the others", async () => {
   assert.equal(commitWaitingLogs(mine), "commit_failed", "the held log keeps the pending mark")
   assert.match(main("track/second/log.md"), /Second task entry/u)
   assert.equal(main(LOG), "elsewhere.md")
-  assert.equal(commitWaitingLogs(mine), "commit_failed", "it is still held when nothing else waits")
+  assert.equal(commitPendingLogs({ root: mine }), "commit_failed", "it is still held when nothing else waits")
   assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /My entry/u)
+  const reply = await callTool({ deskRoot: mine, name: "desk_ready", input: {} })
+  const [notice] = JSON.parse(reply.content[0].text).desk_log_conflicts
+  assert.match(notice.reason, /origin\/main.*symbolic link.*regular file/u)
+  assert.doesNotMatch(JSON.stringify(notice), /elsewhere\.md|restore|checkout/u)
+  assertRoute(notice.route_around)
 })
 
 for (const diverged of [false, true]) test(`a draft in a log main has newer entries for stays out of the commit and holds up nothing, on a branch ${diverged ? "with its own commits" : "that is only behind"}`, async () => {
@@ -595,7 +600,7 @@ test("a failed fetch after a recurring clash and a failed listing cannot erase u
   commitPendingLogs({ root, env, spawnGit: refuse(args => args.includes("fetch") && ++fetches === 2) })
   assert.equal(fetches, 2)
   const afterFetch = await paths()
-  commitPendingLogs({ root, env, spawnGit: refuse(args => args.includes("status")) })
+  commitPendingLogs({ root, env, spawnGit: refuse(args => args.includes("ls-tree") || args.includes("status")) })
   assert.deepEqual({ afterFetch, afterList: await paths() }, { afterFetch: expected, afterList: expected })
 })
 
@@ -689,6 +694,7 @@ test("the next Desk reply explains a waiting log conflict without publishing it 
   await runPushWorker({ root, env, quietMs: 0, debounceMs: 0 })
   assert.match(main(LOG), /Their ruling/u)
   assert.doesNotMatch(main(LOG), /My ruling|My later entry/u)
+  assert.equal(git(root, "diff", "--cached", "--", LOG), "")
   assert.equal(await fs.readFile(path.join(root, LOG), "utf8"), before)
   assert.equal(count(main(next), "Another entry"), 1)
   const reply = await read()
@@ -711,6 +717,20 @@ test("the next Desk reply explains a waiting log conflict without publishing it 
   assert.equal((await read()).desk_log_conflicts, undefined)
   await runPushWorker({ root, env, quietMs: 0, debounceMs: 0 })
   assert.equal(readSyncStatus({ root, env }).log_conflicts, undefined)
+})
+
+test("once a writer resolves the overlap, the worker publishes only its entry and the warning ends", async () => {
+  const { root, env, read, main } = await waitingConflict()
+  assert.equal(commitPendingLogs({ root, env }), "commit_failed")
+  assert.equal((await read()).desk_log_conflicts.length, 1)
+  const file = path.join(root, LOG)
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("My ruling", "Seed entry") + "\nPrivate addition\n")
+  assert.equal(commitPendingLogs({ root, env }), "committed")
+  assert.equal(count(main(LOG), "My later entry"), 1)
+  assert.match(main(LOG), /Their ruling/u)
+  assert.doesNotMatch(main(LOG), /Private addition/u)
+  assert.match(await fs.readFile(file, "utf8"), /Private addition/u)
+  assert.equal((await read()).desk_log_conflicts, undefined)
 })
 
 test("a later reply quotes only the conflict, with credentials removed from both sides", async () => {

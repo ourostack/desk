@@ -1,27 +1,53 @@
+import { createHash } from "node:crypto"
+import { constants, promises as fs } from "node:fs"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { startupChangesNothing } from "../factory/headless-flag.js"
 import { clashAnswer } from "../util/main-publish.js"
+import { resolveWriteTarget } from "../util/paths.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { commitFailure } from "../util/route-around.js"
 import { attributeDeskPath } from "./admission-isolation.js"
 import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
+import { commandArgument } from "./pr-publication.js"
 import { logsMayBePending, logVersion, readLogBlobs, readLogStates, readSyncStatus } from "./sync-worker.js"
 
 function ownLog(record, person) {
   const file = record?.path
   const branch = record?.branch
   if (typeof file !== "string" || /[\\\0\r\n*?[\]:]/u.test(file) || typeof branch !== "string" ||
-      !/^origin\/[\w./-]+$/u.test(branch) || branch.includes("..") || !Array.isArray(record.blobs)) return false
+      !/^origin\/[\w./-]+$/u.test(branch) || branch.includes("..") || !Array.isArray(record.passages)) return false
   const { desk, task } = attributeDeskPath(file)
   return task !== null && desk === person && file === `${desk ? `desks/${desk}/` : ""}${task}/log.md` &&
     redactCredentialLikeText(file) === file && redactCredentialLikeText(branch) === branch
 }
 
+function passage(text, range) {
+  const [start, length] = Array.isArray(range) ? range : []
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length < 0) return null
+  const normalized = text.replaceAll("\r\n", "\n")
+  if (start + length > normalized.length) return null
+  return Buffer.from(normalized.slice(start, start + length), "latin1").toString("utf8")
+}
+
+async function localPassage(root, person, record) {
+  try {
+    const segments = record.path.split("/").slice(-3)
+    const file = await resolveWriteTarget({ deskRoot: root, person, segments, createPersonRoot: false })
+    if (!(await fs.lstat(file)).isFile()) return null
+    const bytes = await fs.readFile(file, { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })
+    if (createHash("sha256").update(bytes).digest("hex") !== record.disk) return null
+    return passage(bytes.toString("latin1"), record.passages[1])
+  } catch {
+    // The warning survives a moved, linked or unreadable log, but never advises replacing it.
+    return null
+  }
+}
+
 // cat-file --batch returns a header and byte-counted body for each blob, or one line for a missing path.
 function passageReader(output) {
   let at = 0
-  return (blob, passage) => {
+  return (blob, range) => {
     const end = output.indexOf("\n", at)
     const match = /^([0-9a-f]+) (\w+) (\d+)$/u.exec(output.slice(at, end))
     at = end + 1
@@ -30,9 +56,18 @@ function passageReader(output) {
     const offset = at
     at += size + 1
     if (match[1] !== blob || match[2] !== "blob") return null
-    const [start, length] = Array.isArray(passage) ? passage : [0, 0]
-    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length <= 0 || start + length > size) return ""
-    return Buffer.from(output.slice(offset + start, offset + start + length), "latin1").toString("utf8")
+    return passage(output.slice(offset, offset + size), range)
+  }
+}
+
+function linkConflict(root, file, branch) {
+  const compare = ["git", "-C", root, "diff", "--exit-code", "--no-ext-diff", "--no-textconv", `refs/remotes/${branch}`, "--", file]
+  const summary = `Desk could not publish ${file}: ${branch} has a symbolic link there.`
+  const next = `Keep the local copy. Once ${file} is a regular file on ${branch} again, start Desk to resume the waiting entry.`
+  return {
+    path: file, status: "failed", reason: `${summary} Compare with git -C ${commandArgument(root)} diff ${branch} -- ${commandArgument(file)}. ${next}`,
+    route_around: { held: true, summary, steps: [{ step: "Compare the two versions without following the link.", argv: compare }, { step: next }],
+      committed_locally_when: { argv: compare, expect: "exits 0 when the fetched file matches the local log" } },
   }
 }
 
@@ -44,13 +79,18 @@ async function ownConflicts({ root, env, person = null, signal }) {
   const [result, states] = await Promise.all([readLogBlobs(root, own, signal), readLogStates(root, own, signal)])
   const read = passageReader(result.stdout)
   const conflicts = []
-  for (const { path: file, gitPath = file, branch, blobs, passages, known, lost } of own) {
-    const main = read(blobs[0], passages?.[0])
-    const mine = read(blobs[1], passages?.[1])
-    // Unstaging is not a resolution. Only suggest restoring the exact staged version, with no later edits on disk.
+  for (const record of own) {
+    const { path: file, gitPath, branch, mainBlob, passages, known, lost } = record
+    const main = read(mainBlob, passages[0])
+    // The worker restores the previous index. Only the exact working file with no staged edits can get recovery commands.
     if (states && !states.has(gitPath)) continue
-    if (main === null || mine === null || !["M ", "A "].includes(states?.get(gitPath))) {
+    const mine = await localPassage(root, person, record)
+    if (main === null || mine === null || ![" M", "??"].includes(states?.get(gitPath))) {
       conflicts.push({ path: file, status: "unknown", reason: `Desk found a log conflict in ${file} and can't confirm both versions still match what it saw. Keep all edits. Run git status in the desk and compare the working file and the staged version with ${branch} before saving it.` })
+      continue
+    }
+    if (record.link) {
+      conflicts.push(linkConflict(root, file, branch))
       continue
     }
     const committed = clashAnswer({
