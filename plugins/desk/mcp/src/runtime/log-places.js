@@ -7,6 +7,8 @@ import * as path from "node:path"
 import Database from "../db/sqlite.js"
 import { gitDirs } from "./fast-refs.js"
 import { placeText, recordAddress, validPlace } from "../desk/record-place.js"
+import { EXACT } from "../util/file-identity.js"
+import { updateFileSync } from "../util/update-file.js"
 import { indexEntries, stagePaths } from "../util/git-stage.js"
 
 function queue(folder) {
@@ -44,8 +46,10 @@ export function withLogTurn(folder, run) {
 
 // Only the private handoff is tied to this checkout and task. Once committed,
 // the place moves with the folder, without changing the record's address.
-function logBinding(dir, name, { expected, length, occurrence, offset }) {
-  return createHash("sha256").update(JSON.stringify([realpathSync.native(dir), name, expected, length, occurrence, offset])).digest("hex")
+function logBinding(dir, name, { expected, length, occurrence, offset, shift }) {
+  const parts = [realpathSync.native(dir), name, expected, length, occurrence, offset]
+  if (shift) parts.push(shift)
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex")
 }
 
 export function queuePlace(file, bytes, position, write) {
@@ -85,6 +89,61 @@ function holds(text, record, { offset, length, occurrence }) {
     text.slice(0, offset + length).split(part).length - 1 === occurrence
 }
 
+const LOG_PLACE = /^(\.desk-place-log-([0-9a-f]{64})-[0-9a-f-]{36}\.json)(\.pending)?$/u
+const normalized = bytes => bytes.toString("utf8").replaceAll("\r\n", "\n")
+function fileId(file) {
+  const { dev, ino } = lstatSync(file, EXACT)
+  return `${dev}:${ino}`
+}
+
+// A join replaces the log by rename. Pin both sides before the swap, so a
+// stopped writer leaves exactly one applicable position, never a text search.
+function checkedPosition(dir, name, record, row, live) {
+  if (!validPlace(row.place, record) || pinned(Buffer.from(placeText(record, row.place))) !== row.expected ||
+      logBinding(dir, name, row) !== row.binding) return null
+  if (!row.shift) return row
+  const id = fileId(live)
+  if (id === row.shift.from) return row
+  if (id === row.shift.to) return { ...row, offset: row.shift.offset }
+  return null
+}
+
+export function swapJoinedLog({ live, fresh, was, main }, swap) {
+  const folder = path.dirname(live)
+  const dir = queue(folder)
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return swap()
+  return withLogTurn(folder, () => {
+    const before = normalized(readFileSync(live))
+    const staged = normalized(Buffer.from(was, "latin1"))
+    const joined = normalized(readFileSync(fresh))
+    const boundary = normalized(Buffer.from(main, "latin1")).replace(/[\r\n]+$/u, "").length
+    const after = joined + before.slice(staged.length)
+    const changes = []
+    for (const item of readdirSync(dir)) {
+      const match = LOG_PLACE.exec(item)
+      if (!match) continue
+      const [, name, record] = match
+      const receipt = path.join(dir, item)
+      const stat = lstatSync(receipt)
+      if (!stat.isFile() || stat.nlink !== 1) return refused.stderr
+      const text = readFileSync(receipt, "utf8")
+      const row = checkedPosition(dir, name, record, JSON.parse(text), live)
+      if (!row || !before.startsWith(staged) || !holds(before, record, row)) return refused.stderr
+      // Only the exact local suffix, after the remote's entries, moved.
+      // An identical entry already on main may have been deduplicated.
+      const offset = row.offset + joined.length - staged.length
+      if (offset < boundary || after.slice(offset) !== before.slice(row.offset) || !holds(after, record, { ...row, offset })) return refused.stderr
+      row.shift = { from: fileId(live), to: fileId(fresh), offset }
+      row.binding = logBinding(dir, name, row)
+      changes.push({ receipt, text, next: JSON.stringify(row) })
+    }
+    for (const { receipt, text, next } of changes) {
+      if (updateFileSync(receipt, current => current === text ? next : null, { newestWins: true }) !== next) return refused.stderr
+    }
+    return swap()
+  })
+}
+
 export const isLogBatch = (message, paths) => message.startsWith("task_update: log ") && paths.every(file => file.endsWith("/log.md"))
 
 // Both the local and default-branch commit paths take a pinned set of blobs.
@@ -104,15 +163,13 @@ export function withLogPlaces(root, paths, message, spawnGit, captured, commit) 
     const queued = withLogTurn(path.join(root, folder), () => readdirSync(dir))
     let disk
     for (const item of queued) {
-      const match = /^(\.desk-place-log-([0-9a-f]{64})-[0-9a-f-]{36}\.json)(\.pending)?$/u.exec(item)
+      const match = LOG_PLACE.exec(item)
       if (!match) continue
       const [, name, record, unfinished] = match
       const receipt = path.join(dir, item)
-      const row = JSON.parse(readFileSync(receipt, "utf8"))
+      const row = checkedPosition(dir, name, record, JSON.parse(readFileSync(receipt, "utf8")), path.join(root, log))
+      if (!row) return refused
       const { expected, place, offset } = row
-      if (!validPlace(place, record)) return refused
-      const bytes = Buffer.from(placeText(record, place))
-      if (pinned(bytes) !== expected || logBinding(dir, name, row) !== row.binding) return refused
       // Only a verified later append may wait for the next batch. A damaged
       // receipt or changed entry must not leave an untracked place behind.
       if (text.length <= offset) {
@@ -125,7 +182,7 @@ export function withLogPlaces(root, paths, message, spawnGit, captured, commit) 
       const target = path.join(root, file)
       let stat = lstatSync(target, { throwIfNoEntry: false })
       if (!stat && unfinished) {
-        writeFileSync(target, bytes, { flag: "wx", mode: 0o600 })
+        writeFileSync(target, placeText(record, place), { flag: "wx", mode: 0o600 })
         stat = lstatSync(target)
       }
       if (!stat?.isFile() || stat.nlink !== 1 || stat.size > 1024) return refused

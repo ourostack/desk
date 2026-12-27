@@ -9,8 +9,10 @@ import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { moveTaskWith, renameTrackWith } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { chatPlace, readPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
 import { beforeWrite } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { osEnv } from "../_os_env.js"
 import { assertRoute } from "./_route_around.js"
 
 // A desk checkout on another branch publishes to main. What another session put on main since that branch left it must
@@ -65,7 +67,7 @@ async function fixture({ diverged = false, log = HEADER + entry(1, "Seed entry")
 }
 
 const updateTrack = (deskRoot, input) => track_update({ deskRoot, input: { slug: "track", ...input }, schedulePush: push })
-const log = (deskRoot, text) => task_update({ deskRoot, input: { track: "track", slug: "outcome", log: text }, schedulePush: push })
+const log = (deskRoot, text, env) => task_update({ deskRoot, input: { track: "track", slug: "outcome", log: text }, schedulePush: push, env })
 const count = (text, part) => text.split(part).length - 1
 const clean = (root) => assert.equal(git(root, "status", "--porcelain"), "")
 
@@ -236,16 +238,120 @@ test("a push that main outruns takes in what landed meanwhile", async () => {
 })
 
 test("a refused push leaves both texts here, and the next save publishes them once", async () => {
-  const { mine, theirs, main } = await fixture()
-  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  const { mine, theirs, main, origin } = await fixture()
+  const env = osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), COPILOT_AGENT_SESSION_ID: "synthetic-log-writer" })
+  const another = { ...env, COPILOT_AGENT_SESSION_ID: "synthetic-next-writer" }
+  const file = path.join(mine, LOG)
+  const read = () => fs.readFile(file, "utf8")
+  const seed = await read()
+  await theirs(LOG, (text) => text + entry(2, "Their entry — café"))
   const refusing = (command, args, options) => (args.includes("push") ? { status: 1, stdout: "", stderr: "no" } : spawnSync(command, args, options))
-  await log(mine, "My entry")
+  await log(mine, "My entry", env)
+  const first = (await read()).slice(seed.length)
   assert.equal(commitWaitingLogs(mine, refusing), "commit_failed")
-  assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /Their entry[\s\S]*My entry/u)
+  const joined = await read()
+  assert.match(joined, /Their entry[\s\S]*My entry/u)
+  // An earlier copy in the remote's part is not the local append.
+  await fs.writeFile(file, joined.replace(entry(2, "Their entry — café"), first).slice(0, -first.length))
+  assert.equal(commitWaitingLogs(mine), "commit_failed")
+  assert.doesNotMatch(main(LOG), /My entry/u)
+  await fs.writeFile(file, joined)
   await theirs(LOG, (text) => text + entry(3, "Their later entry"))
-  await log(mine, "My later entry")
-  commitWaitingLogs(mine)
-  for (const text of ["Their entry", "My entry", "Their later entry", "My later entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+  await log(mine, "My later entry", another)
+  const second = (await read()).slice(joined.length)
+  assert.equal(commitWaitingLogs(mine), "committed")
+  for (const text of ["Their entry — café", "My entry", "Their later entry", "My later entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+  const copy = await mkTempDeskRoot()
+  git(copy, "clone", "-q", origin, ".")
+  assert.equal(readPlace(path.join(copy, LOG), "log", first).session, (await chatPlace(env, mine)).session)
+  assert.equal(readPlace(path.join(copy, LOG), "log", second).session, (await chatPlace(another, mine)).session)
+  assert.equal(readPlace(path.join(copy, LOG), "log", entry(2, "Their entry — café")).status, "unknown")
+  clean(mine)
+})
+
+test("a copy already on main cannot take the place of a local entry dropped by the join", async () => {
+  const { mine, theirs, origin } = await fixture()
+  const env = osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), COPILOT_AGENT_SESSION_ID: "synthetic-local-writer" })
+  const file = path.join(mine, LOG)
+  const before = await fs.readFile(file, "utf8")
+  await log(mine, "Identical words", env)
+  const copy = (await fs.readFile(file, "utf8")).slice(before.length)
+  await theirs(LOG, text => text + entry(2, "Another entry") + copy)
+  const remote = git(origin, "rev-parse", "main")
+  assert.equal(commitWaitingLogs(mine), "commit_failed")
+  assert.equal(git(origin, "rev-parse", "main"), remote)
+  assert.doesNotMatch(git(origin, "ls-tree", "-r", "--name-only", "main"), /\.desk-place-log-/u)
+})
+
+test("a stopped log swap retries the original file, not a replacement with the same text", async t => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, text => text + entry(2, "Newer"))
+  const env = osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), COPILOT_AGENT_SESSION_ID: "synthetic-joined-writer" })
+  await log(mine, "Local", env)
+  const file = path.join(mine, LOG)
+  const before = await fs.readFile(file, "utf8")
+  await fs.copyFile(file, `${file}.copy`)
+  const rename = nodeFs.renameSync
+  const failure = t.mock.method(nodeFs, "renameSync", (from, to) => {
+    if (to === file) throw Object.assign(new Error("swap stopped"), { code: "EIO" })
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.equal(commitWaitingLogs(mine), "commit_failed")
+  } finally {
+    failure.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(await fs.readFile(file, "utf8"), before)
+  await fs.rename(file, `${file}.held`)
+  await fs.rename(`${file}.copy`, file)
+  assert.equal(commitWaitingLogs(mine), "commit_failed")
+  assert.doesNotMatch(main(LOG), /Local/u)
+  await fs.rename(file, `${file}.copy`)
+  await fs.rename(`${file}.held`, file)
+  assert.equal(commitWaitingLogs(mine), "committed")
+  assert.match(main(LOG), /Newer[\s\S]*Local/u)
+})
+
+for (const when of ["before", "during"]) test(`a receipt changed ${when} the log swap is never repaired by guessing`, async t => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, text => text + entry(2, "Newer"))
+  await log(mine, "Local", osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), COPILOT_AGENT_SESSION_ID: "synthetic-joined-writer" }))
+  const gitDir = git(mine, "rev-parse", "--absolute-git-dir").trim()
+  const queue = path.join(gitDir, (await fs.readdir(gitDir)).find(name => name.startsWith("desk-pending-places-")))
+  const receipt = path.join(queue, (await fs.readdir(queue)).find(name => name.endsWith(".json")))
+  const saved = await fs.readFile(receipt, "utf8")
+  const changed = JSON.stringify({ ...JSON.parse(saved), offset: 0 })
+  const alias = path.join(queue, "alias")
+  await fs.link(receipt, alias)
+  assert.equal(commitWaitingLogs(mine), "commit_failed")
+  assert.equal(await fs.readFile(alias, "utf8"), saved)
+  await fs.unlink(alias)
+  const read = nodeFs.readFileSync
+  let swapping = false
+  const race = t.mock.method(nodeFs, "readFileSync", (file, ...args) => {
+    const text = read(file, ...args)
+    if (swapping && file === receipt && when === "during") nodeFs.writeFileSync(receipt, changed)
+    return text
+  })
+  syncBuiltinESMExports()
+  try {
+    const gitWithRace = (command, args, options) => {
+      if (args.includes("--index-info")) {
+        swapping = true
+        if (when === "before") nodeFs.writeFileSync(receipt, changed)
+      }
+      return spawnSync(command, args, options)
+    }
+    assert.equal(commitWaitingLogs(mine, gitWithRace), "commit_failed")
+  } finally {
+    race.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(await fs.readFile(receipt, "utf8"), changed)
+  assert.doesNotMatch(main(LOG), /Local/u)
+  assert.doesNotMatch(await fs.readFile(path.join(mine, LOG), "utf8"), /Newer/u)
 })
 
 for (const [what, broken, reason] of [

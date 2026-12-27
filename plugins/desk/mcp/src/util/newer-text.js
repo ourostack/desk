@@ -15,6 +15,7 @@ import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdirSyn
 import * as path from "node:path"
 
 import { gitEnv } from "../runtime/deliver.js"
+import { swapJoinedLog } from "../runtime/log-places.js"
 import { treeLines } from "./cas-commit.js"
 import { renameWithRetry } from "./rename-retry.js"
 
@@ -244,7 +245,7 @@ function moves(git, full) {
  * Puts the text of `sha` in `file` on disk. `was` is what the file held when it was staged, or null for a file that isn't
  * there. An entry added to the file meanwhile stays at its end, for the next save. Returns null, or why the text isn't there.
  */
-function writeOver({ git, gitDir, live, file, sha, was }) {
+function writeOver({ git, gitDir, live, file, sha, was, logMain }) {
   const text = git(["cat-file", "--filters", `--path=${file}`, sha])
   if (text.status !== 0) return text.said
   const folder = path.dirname(live)
@@ -263,15 +264,18 @@ function writeOver({ git, gitDir, live, file, sha, was }) {
         copyFileSync(live, old)
       }
     }
-    renameWithRetry(fresh, live)
-    if (was === null) return null
-    const now = readFileSync(old, "latin1")
-    if (now.startsWith(was)) {
-      if (now !== was) appendFileSync(live, now.slice(was.length), "latin1")
-      return null
+    const swap = () => {
+      renameWithRetry(fresh, live)
+      if (was === null) return null
+      const now = readFileSync(old, "latin1")
+      if (now.startsWith(was)) {
+        if (now !== was) appendFileSync(live, now.slice(was.length), "latin1")
+        return null
+      }
+      renameWithRetry(old, live)
+      return "the file changed while Desk was saving it"
     }
-    renameWithRetry(old, live)
-    return "the file changed while Desk was saving it"
+    return logMain === undefined ? swap() : swapJoinedLog({ live, fresh, was, main: logMain }, swap)
   } catch (error) {
     return error.message
   } finally {
@@ -311,6 +315,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   const asked = (file) => full.some((name) => name === "." || file === name || file.startsWith(`${name}/`))
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
   const joined = []
+  const logMains = new Map()
   // What each file here will have been made from once it is written: its own path, and the old one when it moved.
   const taken = new Map()
   try {
@@ -342,6 +347,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
       const answer = path.posix.basename(file) === "log.md" ? joinLog(sides) : joinEdits(sides)
       if (answer.clash) return { clash: { ...clash, ...answer.clash } }
+      if (path.posix.basename(file) === "log.md") logMains.set(target, sides.main)
       const stored = git(["hash-object", "-w", "--stdin"], Buffer.from(answer.text, "latin1"))
       const sha = stored.out.trim()
       if (sha === "") return { failed: `Git could not store ${target}: ${stored.said}` }
@@ -366,7 +372,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   }
   const remember = (file) => rememberVersion({ top, files: taken.get(file) ?? [], commit: onto, spawnGit })
   for (const [i, { file, sha, live, was }] of changed.entries()) {
-    const why = writeOver({ git, gitDir, live, file, sha, was })
+    const why = writeOver({ git, gitDir, live, file, sha, was, logMain: logMains.get(file) })
     if (why === null) {
       remember(file)
       taken.delete(file)
