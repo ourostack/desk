@@ -1127,3 +1127,60 @@ test("#3745: a save that lands during the move leaves nothing staged, keeps a st
   assert.equal(deliver({ root: desk }).checkout.state, "caught_up")
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
+
+test("#3745: a dead Desk's move finishes when it turned a file into a folder and upstream has moved on since", async () => {
+  const { desk, elsewhere } = await behindBy(async elsewhere => {
+    await write(elsewhere, "z.txt", "two\n")
+    git(elsewhere, ["rm", "-q", "old.txt"])
+    await write(elsewhere, "old.txt/inside.md", "a folder now\n")
+  })
+  dieAt(desk, ["read-tree"], "after")
+  await commit(elsewhere, "z.txt", "three\n", "a newer edit")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "@{u}"]))
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "three\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#3731: a missing file beside a matching one does not stop the move", async () => {
+  const { desk } = await behindBy(reshape)
+  await write(desk, "new file.md", "added\n")
+  unlinkSync(path.join(desk, "z.txt"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#3745: a repair that cannot put its files back after a save lands releases the index and keeps the edit", async () => {
+  const { desk } = await behindBy(reshape)
+  await write(desk, "new file.md", "added\n")
+  let edited = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!edited && args.includes("update-ref") && args.includes("-m")) {
+      edited = true
+      const saved = git(desk, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a save that needs no index"]).trim()
+      git(desk, ["update-ref", "refs/heads/main", saved])
+      writeFileSync(path.join(desk, "z.txt"), "an edit in the meantime\n")
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).reason, "moved")
+  assert.ok(edited)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "an edit in the meantime\n")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+  await commit(desk, "saved.md", "saved\n", "a later save")
+})
+
+test("#3745: while another Desk moves the checkout, no file is blamed", async () => {
+  const { desk } = await behindBy(reshape)
+  await write(desk, "new file.md", "added\n")
+  let sibling
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("read-tree")) sibling ??= catchUpBehind({ root: desk })
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "caught_up")
+  assert.deepEqual(sibling, { state: "behind", reason: "moved" })
+})
