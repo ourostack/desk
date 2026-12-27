@@ -16,10 +16,10 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
-import { withLogPlaces } from "../runtime/log-places.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines } from "./cas-commit.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
+import { isLogBatch, withLogPlaces } from "../runtime/log-places.js"
 
 // Bounds every git call so a hung hook or a held lock can never block a tool
 // call indefinitely. Git hooks stay enabled — disabling them is not this
@@ -527,7 +527,13 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   const entries = indexEntries(root, relPaths, spawnGit)
   const expected = capturedPaths(root, relPaths, spawnGit, entries)
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
-  if (spawnGit === spawnSync && expected !== null && relPaths.every(plainRelative)) {
+  // A second append can already be on disk. Committing the worktree instead of
+  // the captured log would publish it without the corresponding place.
+  const logBatch = spawnGit === spawnSync && isLogBatch(message, relPaths)
+  if (logBatch && (!entries || entries.some(entry => entry.stage !== "0") || entries.length !== relPaths.length)) {
+    return { ok: false, stderr: "Check git status: Desk could not verify the staged logs. Nothing was committed.", readback: "absent" }
+  }
+  if (spawnGit === spawnSync && (expected !== null || logBatch) && relPaths.every(plainRelative)) {
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
     if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
       const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })

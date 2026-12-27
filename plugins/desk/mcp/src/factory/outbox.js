@@ -330,7 +330,7 @@ export async function placeState(env, deskRoot) {
   await updateProtected(root, file, text => text === null ? randomBytes(SECRET_BYTES) : null, { platform, env })
   await protectLeafFile(file, platform, NAMING)
   const key = readFileSync(file)
-  if (key.length !== SECRET_BYTES) throw new Error("Invalid place key")
+  if (key.length !== SECRET_BYTES) throw Object.assign(new Error("Check the key in Desk's private places folder and restore the original from backup. Its size is wrong, so Desk cannot identify this chat."), { code: "desk_place_key_invalid" })
   async function recordParent(child, link) {
     const target = path.join(root, `${child}.parent`)
     if ((await lstatIfPresent(target, NAMING)) !== null) await protectLeafFile(target, platform, NAMING)

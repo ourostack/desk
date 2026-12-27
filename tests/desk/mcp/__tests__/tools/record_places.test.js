@@ -1,12 +1,16 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, linkSync, symlinkSync, renameSync } from "node:fs"
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, rmdirSync, linkSync, symlinkSync, renameSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { prepareCardLog } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
+import { improvement_open } from "../../../../../plugins/desk/mcp/src/tools/improvement.js"
+import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
+import { archiveFrictionEntries, scanOpenFriction } from "../../../../../plugins/desk/mcp/src/desk/friction-rollup.js"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
 import { lesson_add } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
@@ -18,7 +22,7 @@ import { readCards } from "../../../../../plugins/desk/mcp/src/desk/improvement-
 import { pollSchedules } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
 import { installSessionTrailerHooks } from "../../../../../plugins/desk/mcp/src/runtime/session-trailer.js"
 import { desk_search } from "../../../../../plugins/desk/mcp/src/tools/search.js"
-import { commitIndexPaths, indexEntries, stagePaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
+import { commitIndexPaths, commitPaths, indexEntries, stagePaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 
 const session = "synthetic:chat@example.invalid/+15550123456"
 const card = { track: "travel", slug: "book-flights", title: "Book flights" }
@@ -136,6 +140,27 @@ test("failed handoffs cannot reassign a chat; cycles, conflicting hosts and unsa
   assert.equal(git(deskRoot, "status", "--porcelain"), "")
 })
 
+test("a dedicated automation session inherits its creator without an earlier create_session", async () => {
+  const { deskRoot, env } = await fixture()
+  const parent = randomUUID()
+  const child = randomUUID()
+  env.COPILOT_AGENT_SESSION_ID = parent
+  const creator = await chatPlace(env, deskRoot)
+  const save = async (sessionId, target) => checkSafetyNet({
+    toolName: "save_session_automation", sessionId: parent, cwd: deskRoot,
+    toolArgs: JSON.stringify({ interval: "once" }),
+    toolResult: { resultType: "success", textResultForLlm: JSON.stringify({
+      sessionId, automation: { sessionId: target, id: randomUUID(), interval: "once", nextRunAt: new Date(Date.now() + 60000).toISOString() },
+    }) },
+  }, { env: { ...env, COPILOT_HOME: env.XDG_STATE_HOME } })
+  const worker = { ...env, COPILOT_AGENT_SESSION_ID: child }
+  await save(parent, child)
+  assert.notEqual((await chatPlace(worker, deskRoot)).session, creator.session)
+  await save(child, child)
+  await task_create({ deskRoot, env: worker, input: card, schedulePush() {} })
+  assert.equal(read(cardFile(deskRoot), "task").session, creator.session)
+})
+
 test("changing a private parent link or damaging the key never invents a chat", async () => {
   const options = await fixture()
   const { env, deskRoot } = options
@@ -205,6 +230,70 @@ test("a non-Git desk keeps its place locally without a queue", async () => {
   assert.equal(places(file).length, 2)
 })
 
+test("identical appends prepared against the same absent log keep both writers in order", async () => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  await task_create({ ...options, input: card })
+  const another = { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() }
+  const prepare = env => prepareCardLog({ ...options, ...card, env, person: null, admission: null, spawnGit: spawnSync, text: "Same entry", now: new Date(2026, 0, 2, 10, 0) })
+  const [first, second] = await Promise.all([prepare(env), prepare(another)])
+  first()
+  second()
+  const file = path.join(path.dirname(cardFile(deskRoot)), "log.md")
+  const entry = "\n## 2026-01-02 10:00\n\nSame entry\n"
+  assert.ok(readFileSync(file, "utf8").endsWith(entry + entry))
+  assert.equal(read(file, "log", entry, 1).session, (await chatPlace(env, deskRoot)).session)
+  assert.equal(read(file, "log", entry, 2).session, (await chatPlace(another, deskRoot)).session)
+  assert.equal(commitWaitingLogs(deskRoot), "committed")
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+})
+
+test("a writer counts the preceding identical entry after waiting and never takes an abandoned turn", async t => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  await task_create({ ...options, input: card })
+  const prepare = env => prepareCardLog({ ...options, ...card, env, person: null, admission: null, spawnGit: spawnSync, text: "Same entry", now: new Date(2026, 0, 2, 10, 0) })
+  const file = path.join(path.dirname(cardFile(deskRoot)), "log.md")
+  const lock = `${file}.append-lock`
+  const other = { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() }
+  const first = await prepare(env)
+  const second = await prepare(other)
+  const wait = t.mock.method(Atomics, "wait", () => {
+    rmdirSync(lock)
+    first()
+  }, { times: 1 })
+  mkdirSync(lock)
+  second()
+  wait.mock.restore()
+  const entry = "\n## 2026-01-02 10:00\n\nSame entry\n"
+  assert.equal(read(file, "log", entry, 1).session, (await chatPlace(env, deskRoot)).session)
+  assert.equal(read(file, "log", entry, 2).session, (await chatPlace(other, deskRoot)).session)
+  const later = await prepare(env)
+  mkdirSync(lock)
+  let clock = Date.now()
+  const now = t.mock.method(Date, "now", () => clock += 20_000)
+  assert.throws(later, { code: "task_update_log_busy" })
+  now.mock.restore()
+  assert.equal(places(file).length, 3)
+})
+
+test("a later append between staging and commit cannot make Git publish an entry without its place", async () => {
+  const options = await fixture()
+  const { deskRoot } = options
+  await task_create({ ...options, input: card })
+  const log = text => task_update({ ...options, input: { track: card.track, slug: card.slug, log: text } })
+  const { path: rel } = await log("First")
+  assert.equal(commitPaths(deskRoot, [rel], "task_update: log travel/book-flights", spawnSync).ok, false)
+  assert.ok(stagePaths(deskRoot, [rel], spawnSync).ok)
+  await log("Second")
+  const result = commitPaths(deskRoot, [rel], "task_update: log travel/book-flights", spawnSync)
+  assert.ok(result.ok)
+  assert.doesNotMatch(git(deskRoot, "show", `HEAD:${rel}`), /Second/u)
+  assert.equal(commitWaitingLogs(deskRoot), "committed")
+  assert.equal(git(deskRoot, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(name => name.includes(".desk-place-log-")).length, 2)
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+})
+
 test("log publication from another branch carries the entry's writer to main", async () => {
   const options = await fixture()
   const { deskRoot, env } = options
@@ -250,7 +339,7 @@ test("an entry arriving after the worker captured the log waits for the next com
   assert.ok(stagePaths(deskRoot, [rel], spawnSync).ok)
   const entries = indexEntries(deskRoot, [rel], spawnSync)
   await log("Second")
-  const queue = readdirSync(path.join(deskRoot, ".git")).find(name => name.startsWith("desk-log-places-"))
+  const queue = readdirSync(path.join(deskRoot, ".git")).find(name => name.startsWith("desk-pending-places-"))
   const dir = path.join(deskRoot, ".git", queue)
   writeFileSync(path.join(dir, "unrelated"), "private")
   const commit = captured => commitIndexPaths(deskRoot, [rel], captured, "task_update: log travel/book-flights", spawnSync, undefined, { head })
@@ -327,6 +416,77 @@ test("identical notes written on two machines sync as independent records, not c
   assert.equal(places(first).length, 2)
   assert.equal(read(first, "friction").status, "unknown")
   assert.equal(git(left.deskRoot, "status", "--porcelain"), "")
+})
+
+test("a failed improvement commit retries the original place without adopting a foreign file", async () => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  const writer = await chatPlace(env, deskRoot)
+  const input = { source: "andon", id: "ourostack/factory#1" }
+  const refused = (cmd, args, opts) => args.includes("add") ? { status: 1, stderr: "refused" } : spawnSync(cmd, args, opts)
+  const first = await improvement_open({ ...options, input, spawnGit: refused })
+  assert.equal(first.commit, "stage_failed")
+  const folder = path.join(deskRoot, "_meta", "improvement")
+  const file = path.join(folder, first.file_name)
+  const own = path.join(folder, places(file)[0])
+  const original = readFileSync(own)
+  const foreign = places(file)[0].replace(/[0-9a-f-]{36}\.json$/u, `${randomUUID()}.json`)
+  writeFileSync(path.join(folder, foreign), "someone else's draft")
+  writeFileSync(own, "not the original place")
+  const changed = await improvement_open({ ...options, input, spawnGit: refused })
+  assert.equal(changed.left_alone, 2)
+  writeFileSync(own, original)
+  const retry = await improvement_open({ ...options, input, env: { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() } })
+  assert.equal(retry.result, "duplicate")
+  assert.equal(git(deskRoot, "status", "--porcelain"), `?? _meta/improvement/${foreign}`)
+  const copy = await mkTempRoot("place-improvement-")
+  git(copy, "clone", "-q", deskRoot, ".")
+  assert.equal(read(path.join(copy, "_meta", "improvement", first.file_name), "improvement").session, writer.session)
+})
+
+test("a merged task retains its original place when its card becomes merged-task.md", async () => {
+  const options = await fixture()
+  const { deskRoot } = options
+  await task_create({ ...options, input: card })
+  const before = read(cardFile(deskRoot), "task")
+  await task_create({ ...options, input: { ...card, slug: "keeper" } })
+  const result = await moveTask({ ...options, input: { track: card.track, slug: card.slug, into_task: "keeper" } })
+  assert.deepEqual(read(path.join(deskRoot, result.to, "merged-task.md"), "task"), before)
+})
+
+test("archiving a friction note and a Desk lesson carries the places without indexing them", async () => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  const writer = await chatPlace(env, deskRoot)
+  const note = await friction_add({ ...options, input: { body: "A long wait" } })
+  const rule = await lesson_add({ ...options, input: { scope: "desk", topic: "Arrival", body: "Name a time.", owner: "tool:task_update" } })
+  const { entries } = await scanOpenFriction({ deskRoot, personPrefix: "" })
+  const indexed = []
+  const result = await archiveFrictionEntries({ ...options, targets: entries, statusTextFor: () => "landed", search: { noteChange: file => indexed.push(file) } })
+  assert.equal(result.commit, "committed")
+  assert.equal(result.archived_count, 2)
+  for (const [saved, kind] of [[note, "friction"], [rule, "lesson"]]) {
+    const file = path.join(deskRoot, saved.path.replace("_friction/", "_friction/_archive/"))
+    assert.equal(read(file, kind).session, writer.session)
+  }
+  assert.ok(indexed.every(name => name.endsWith(".md")))
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+})
+
+test("friction archive refuses an occupied place rather than replacing it", async () => {
+  const options = await fixture()
+  const { deskRoot } = options
+  const note = await friction_add({ ...options, input: { body: "A long wait" } })
+  const file = path.join(deskRoot, note.path)
+  const dest = path.join(path.dirname(file), "_archive")
+  mkdirSync(dest)
+  const collision = path.join(dest, places(file)[0])
+  writeFileSync(collision, "held elsewhere")
+  const { entries } = await scanOpenFriction({ deskRoot, personPrefix: "" })
+  const result = await archiveFrictionEntries({ ...options, targets: entries, statusTextFor: () => "landed" })
+  assert.equal(result.status, "refused")
+  assert.equal(readFileSync(collision, "utf8"), "held elsewhere")
+  assert.equal(read(file, "friction").status, "known")
 })
 
 test("a future, damaged or linked place never becomes evidence for a chat", async () => {

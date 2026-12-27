@@ -65,9 +65,17 @@ export async function chatPlace(env, deskRoot, scope = "desk") {
 
 // The directory travels with a card. One line on a shared shelf, or one
 // occurrence of a repeated log entry, needs a finer address than its file.
-export const recordAddress = (file, kind, part, occurrence) => createHash("sha256")
-  .update(JSON.stringify([kind, path.basename(file), part.replaceAll("\r\n", "\n"), occurrence])).digest("hex")
+export function recordAddress(file, kind, part, occurrence) {
+  const base = path.basename(file)
+  const name = kind === "task" && base === "merged-task.md" ? "task.md" : base
+  return createHash("sha256").update(JSON.stringify([kind, name, part.replaceAll("\r\n", "\n"), occurrence])).digest("hex")
+}
 const prefix = (kind, address) => `.desk-place-${kind}-${address}-`
+
+export function placeNames(file, kind, part = "", occurrence = 1) {
+  const start = prefix(kind, recordAddress(file, kind, part, occurrence))
+  return readdirSync(path.dirname(file)).filter(name => name.startsWith(start) && /^[0-9a-f-]{36}\.json$/u.test(name.slice(start.length)))
+}
 
 export function savePlace(place, file, kind, { part = "", occurrence = 1, lane, queue } = {}) {
   if (place.status !== "known") return []
@@ -87,7 +95,7 @@ export function readPlace(file, kind, part = "", occurrence = 1) {
   const record = recordAddress(file, kind, part, occurrence)
   const folder = path.dirname(file)
   try {
-    const names = readdirSync(folder).filter(name => name.startsWith(prefix(kind, record)))
+    const names = placeNames(file, kind, part, occurrence)
     if (names.length !== 1) return UNKNOWN
     const target = path.join(folder, names[0])
     const stat = lstatSync(target)

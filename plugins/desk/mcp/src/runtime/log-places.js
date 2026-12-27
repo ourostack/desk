@@ -11,18 +11,28 @@ import { indexEntries, stagePaths } from "../util/git-stage.js"
 function queue(folder) {
   const { gitDir, top } = gitDirs(folder)
   const id = createHash("sha256").update(path.relative(top, folder)).digest("hex").slice(0, 32)
-  return path.join(gitDir, `desk-log-places-${id}`)
+  return path.join(gitDir, `desk-pending-places-${id}`)
 }
 
 const blob = (bytes, algorithm) => createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
 const pinned = bytes => `${blob(bytes, "sha1")} ${blob(bytes, "sha256")}`
 const refused = { ok: false, stderr: "Check git status: a log's origin file could not be verified. Nothing was committed.", readback: "absent" }
 
-export function queueLogPlace(file, bytes, length, occurrence) {
+export function queuePlace(file, bytes, length, occurrence) {
   const dir = queue(path.dirname(file))
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  if (!lstatSync(dir).isDirectory()) throw new Error("Desk cannot record this log's place outside its checkout")
+  if (!lstatSync(dir).isDirectory()) throw Object.assign(new Error("Check the pending places folder in the Git directory and replace the link with a real folder. Desk cannot record a place outside its checkout."), { code: "desk_place_queue_unsafe" })
   writeFileSync(path.join(dir, path.basename(file)), JSON.stringify({ expected: pinned(bytes), length, occurrence }), { flag: "wx", mode: 0o600 })
+}
+
+// The improvement writer retries its own previous files. Matching a naming
+// pattern alone must never let it commit a draft somebody else left there.
+export function pendingImprovementPlace(file) {
+  if (!/^\.desk-place-improvement-[0-9a-f]{64}-[0-9a-f-]{36}\.json$/u.test(path.basename(file))) return null
+  const receipt = path.join(queue(path.dirname(file)), path.basename(file))
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.nlink !== 1 || stat.size > 1024 || !lstatSync(receipt, { throwIfNoEntry: false })?.isFile()) return null
+  return JSON.parse(readFileSync(receipt, "utf8")).expected === pinned(readFileSync(file)) ? receipt : null
 }
 
 // A later append may have queued its place while the worker was staging an
@@ -35,10 +45,12 @@ function holds(text, record, length, occurrence) {
   return false
 }
 
+export const isLogBatch = (message, paths) => message.startsWith("task_update: log ") && paths.every(file => file.endsWith("/log.md"))
+
 // Both the local and default-branch commit paths take a pinned set of blobs.
 // Extend only a log batch, never a general desk_save or a move of a folder.
 export function withLogPlaces(root, paths, message, spawnGit, captured, commit) {
-  if (!message.startsWith("task_update: log ") || !paths.every(file => file.endsWith("/log.md"))) return null
+  if (!isLogBatch(message, paths)) return null
   const pending = new Map()
   for (const log of paths) {
     const folder = path.posix.dirname(log)

@@ -3,10 +3,10 @@
 // commits it with the entries that follow it (`runtime/append-lane.js`), so ten rapid entries are one commit and one push,
 // a call never waits on a publication that is still running, and the server ending does not lose the commit.
 
-import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, appendFileSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { chatPlace, savePlace } from "../desk/record-place.js"
-import { queueLogPlace } from "../runtime/log-places.js"
+import { queuePlace } from "../runtime/log-places.js"
 import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
@@ -48,6 +48,29 @@ const digest = (file) => createHash("sha256").update(readFileSync(file)).digest(
 const pad = (value) => String(value).padStart(2, "0")
 const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 
+// The occurrence of identical entries belongs to their actual append order.
+// An empty directory is an exclusive claim across processes, not a Git file.
+function withLogTurn(file, append) {
+  const lock = `${file}.append-lock`
+  const deadline = Date.now() + GIT_TIMEOUT_MS
+  for (;;) {
+    try {
+      mkdirSync(lock)
+      break
+    } catch (error) {
+      if (error.code !== "EEXIST" || Date.now() >= deadline) {
+        throw Object.assign(new Error("task_update: Check that no writer still holds log.md.append-lock before clearing the empty lock folder and retrying. Desk could not take its turn to append."), { cause: error, code: "task_update_log_busy" })
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+    }
+  }
+  try {
+    return append()
+  } finally {
+    rmdirSync(lock)
+  }
+}
+
 /**
  * Prepare the log entry without writing it. The caller checks the card again before applying the returned append.
  */
@@ -68,11 +91,12 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const exists = existsSync(file)
   const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
-  return () => {
+  return () => withLogTurn(file, () => {
+    const exists = existsSync(file)
     const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
     if (place.status === "known") {
       const occurrence = exists ? readFileSync(file, "utf8").replaceAll("\r\n", "\n").split(entry.replaceAll("\r\n", "\n")).length : 1
-      const queue = onGit ? queueLogPlace : undefined
+      const queue = onGit ? queuePlace : undefined
       logCompanions.push(...savePlace(place, file, "log", { part: entry, occurrence, lane: worktreePublication(), queue }))
     }
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
@@ -90,7 +114,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
     return { ...base, ...(onGit ? { commit: "queued", ...receipt } : {}) }
-  }
+  })
 }
 
 const ENTRY = /^## (\d{4}-\d\d-\d\d \d\d:\d\d)\s*$/u

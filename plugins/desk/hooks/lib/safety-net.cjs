@@ -245,11 +245,13 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
   const failed = toolResult.resultType !== undefined && toolResult.resultType !== "success";
   // Use only the host's successful creation result, never the kickoff, tool
   // arguments, project identifier, or anything replayed from a transcript.
-  if (CHILD_TOOLS.has(payload.toolName) && toolResult.resultType === "success" && env.COPILOT_AGENT_SESSION_ID === payload.sessionId) {
+  const scheduled = payload.toolName === "save_session_automation" && toolArgs.clear !== true;
+  if ((CHILD_TOOLS.has(payload.toolName) || scheduled) && toolResult.resultType === "success" && env.COPILOT_AGENT_SESSION_ID === payload.sessionId) {
     const result = parseJson(toolResult.textResultForLlm ?? toolResult.content);
     const ids = new Set([result?.copilot_session_id, result?.session_id, result?.sessionId].filter(id => id != null));
     const [child] = ids;
-    if (ids.size === 1 && text(child) && UUID.test(child) && child !== payload.sessionId) {
+    if (ids.size === 1 && text(child) && UUID.test(child) && child !== payload.sessionId &&
+        (!scheduled || recordWakeTool(createWakeTracker(child), { name: payload.toolName, value: result }).kind === "saved")) {
       const { recordHandoff } = await import("../../mcp/src/desk/record-place.js");
       await recordHandoff(env, payload.cwd, payload.sessionId, child);
     }

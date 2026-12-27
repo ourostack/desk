@@ -5,11 +5,13 @@
 // `spawnGit` (over `spawnSync`) and `schedulePush` are test seams; real callers never pass them.
 
 import { spawnSync } from "node:child_process"
+import { rmSync } from "node:fs"
 import * as path from "node:path"
 import { isGitRepository, hasUnstagedWork, headHoldsStaged, keepsUnstagedWork, indexLockHeld, stagePaths, commitPaths, yieldsGitLock } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { chatPlace, savePlace } from "../desk/record-place.js"
+import { pendingImprovementPlace, queuePlace } from "../runtime/log-places.js"
 
 const GIT_TIMEOUT_MS = 10_000
 const CARD_FOLDER = "improvement"
@@ -124,11 +126,12 @@ export async function writeCardCommitted({ deskRoot, personPrefix = "", write, m
   const result = typeof file === "string" ? { ...rest, file_name: path.basename(file) } : rest
   const reported = path.isAbsolute(deskRoot) ? reportedPaths(deskRoot, folder, written) : null
   if (reported === null) return { result, commit: "unsafe_path", left_alone: 0 }
+  const onGit = isGitRepository(deskRoot, spawnGit)
   if (env && result.result === "opened" && file) {
     const place = await chatPlace(env, deskRoot)
-    for (const name of savePlace(place, file, "improvement")) reported.push(`${folder}/${name}`)
+    for (const name of savePlace(place, file, "improvement", { queue: onGit ? queuePlace : undefined })) reported.push(`${folder}/${name}`)
   }
-  if (!isGitRepository(deskRoot, spawnGit)) return { result, commit: reported.length === 0 ? "no_files" : "not_git", left_alone: 0 }
+  if (!onGit) return { result, commit: reported.length === 0 ? "no_files" : "not_git", left_alone: 0 }
   const textOf = () => (typeof message === "function" ? message(result) : message)
   const dirty = dirtyUnder(spawnGit, deskRoot, folder)
   // Git could not say which files changed: the route covers exactly the files this write reported, and only those.
@@ -136,7 +139,12 @@ export async function writeCardCommitted({ deskRoot, personPrefix = "", write, m
     if (reported.length === 0) return { result, commit: "no_files", left_alone: 0 }
     return { result, commit: "stage_failed", left_alone: 0, route_around: commitRoute({ root: deskRoot, paths: reported, message: textOf(), readback: "absent" }) }
   }
-  const stage = dirty.filter((rel) => isCardOutput(folder, rel, reported))
+  const pending = new Map()
+  for (const rel of dirty) {
+    const receipt = pendingImprovementPlace(path.join(deskRoot, rel))
+    if (receipt) pending.set(rel, receipt)
+  }
+  const stage = dirty.filter((rel) => pending.has(rel) || isCardOutput(folder, rel, reported))
   const leftAlone = dirty.length - stage.length
   if (stage.length === 0) return { result, commit: reported.length === 0 ? "no_files" : "no_change", left_alone: leftAlone }
   const text = textOf()
@@ -149,6 +157,7 @@ export async function writeCardCommitted({ deskRoot, personPrefix = "", write, m
     const code = committed.readback === "absent" ? "commit_failed" : "commit_unknown"
     return { result, commit: code, left_alone: leftAlone, route_around: commitFailure({ root: deskRoot, paths: stage, message: text, committed }).route_around }
   }
+  for (const receipt of pending.values()) rmSync(receipt, { force: true })
   schedulePush({ root: deskRoot })
   return { result, commit: "committed", left_alone: leftAlone }
 }
