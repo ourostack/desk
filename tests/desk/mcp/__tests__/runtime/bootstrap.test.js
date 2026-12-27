@@ -719,7 +719,7 @@ test("#3876: a start with a current cache does not unpack the archive, and still
     assert.equal(start().restored, false)
     assert.ok(start().unpacked > 0)
     assert.deepEqual(readdirSync(runtimeCacheDir).filter((name) => name.includes(".stage-")), [])
-    rmSync(record, { recursive: true })
+    removeTreeSync(record)
     start()
 
     writeFileSync(pack.packPaths.archivePath, "changed")
