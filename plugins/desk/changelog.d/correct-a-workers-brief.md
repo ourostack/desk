@@ -1,0 +1,1 @@
+If a worker says its brief left out pushing or opening a pull request, [Desk reminds the drain](./docs/issue-drains.md#carry-on-before-taking-new-work) to correct its own brief privately when the recorded authority covers that step. A refusal, hold or explicit stop still stands.
