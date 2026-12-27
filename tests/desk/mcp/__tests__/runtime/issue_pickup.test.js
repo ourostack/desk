@@ -2057,7 +2057,7 @@ test("a shared snapshot uses one conditional listing and no issue reads on an id
 test("a hold ending on a 304 admits one shared review and keeps the original receipt until saved", async () => {
   const w = await localQueue()
   w.set(0)
-  w.issues[0].body = "Look again by: 2026-12-01T17:00Z\nHold: h7:build\nLook again by: 2026-12-01T18:00Z\nHold: h7:delete"
+  w.issues[0].body = "Look again by: 2026-12-01T17:00Z\nHold: h7:build\nLook again by: 2026-12-01T18:00Z\nHold: h7:delete\nLook again by: 2026-12-01T19:00Z\nHold: https://private.invalid/note"
   w.api.changedIssues = async () => ({ notModified: true })
   const peer = { ...receipts, peer: true }
   await w.poll(0, receipts)
@@ -2072,7 +2072,7 @@ test("a hold ending on a 304 admits one shared review and keeps the original rec
   assert.deepEqual(await w.ack(first.pickupId, { now: Date.parse(at(4)) }), saved)
   assert.deepEqual((await w.poll(100, receipts)).pickups, [])
   assert.deepEqual((await w.poll(101, peer)).pickups, [])
-  assert.doesNotMatch(JSON.stringify(w.current), /private:unrelated/u)
+  assert.doesNotMatch(JSON.stringify(w.current), /private:unrelated|private\.invalid/u)
 })
 
 test("two journal observers racing on an untouched look-again time admit one review per time", async t => {

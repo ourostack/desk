@@ -188,7 +188,7 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         if (input.hold !== undefined) {
           if (input.target || input.relay || !validHoldName(input.hold)) throw usageError("why-target", WHY_NEEDS, "run drains why --hold h7 with just the public alias")
           const states = readDrainStates(paths.state, null)
-          if (!states) throw new AxError({ code: "desk-drains-state-invalid", exit: 1, thing: "why", problem: "The wait inventory is unreadable", fix: "Restore the original --state file and retry drains why --hold h7." })
+          if (!states || Object.values(states).some(state => !state?.seen)) throw new AxError({ code: "desk-drains-state-invalid", exit: 1, thing: "why", problem: "The wait inventory is unreadable", fix: "Restore the original --state file and retry drains why --hold h7." })
           return waitsForHold(states, input.hold)
         }
         const files = relayPaths({ env })

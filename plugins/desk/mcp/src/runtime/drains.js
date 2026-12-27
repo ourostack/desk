@@ -274,13 +274,17 @@ const wakePrefix = (repo) => `New or changed issues in ${repo}:`
 export function wakeMessage(repo, events, claimAs) {
   const claims = events.filter(event => event.carryOn)
   const ordinary = events.filter(event => !event.carryOn)
-  const shown = ordinary.flatMap((event, index) => {
-    if (index >= MAX_TITLES && !hasReview(event)) return []
+  const describe = (event, title) => {
     const why = [!reviewReason(event.why) && event.why, event.lookAgain && REVIEW, holdText(event)].filter(Boolean).join("; ")
-    const title = index < MAX_TITLES ? ` ${oneLine(event.title)}` : ""
-    return [`#${event.number}${title}${why ? ` (${why})` : ""}`]
-  })
-  const more = ordinary.length > shown.length ? `, and ${ordinary.length - shown.length} more` : ""
+    return `#${event.number}${title}${why ? ` (${why})` : ""}`
+  }
+  const shown = ordinary.slice(0, MAX_TITLES).map(event => describe(event, ` ${oneLine(event.title)}`))
+  const overflow = ordinary.slice(MAX_TITLES)
+  const reviews = overflow.filter(event => event.lookAgain && !event.endedHolds).map(event => `#${event.number}`)
+  if (reviews.length) shown.push(`${reviews.join(", ")} (${REVIEW})`)
+  for (const event of overflow) if (event.endedHolds) shown.push(describe(event, ""))
+  const extra = overflow.filter(event => !hasReview(event)).length
+  const more = extra ? `, and ${extra} more` : ""
   const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. Confirm ownership and the saved copy. Do not start another writer. Review the work, deliver if accepted and authorized, name the blocker and who can clear it, or release the claim.` : ""
   const work = ordinary.some(event => !reviewReason(event.why))
   const action = [work && "Drain them.", ordinary.some(event => event.endedHolds) && HOLD_ACTION,
@@ -784,6 +788,9 @@ function checkSeedListing(page, from) {
   }
 }
 
+// Older inventories kept only the times. An empty holds list means the poll checked those lines.
+const needsWaitInventory = entry => entry.goneAt === undefined && (!entry.lookAgain || (entry.lookAgain.times && !entry.lookAgain.holds))
+
 /** The issues to look at this poll: all the open ones, or, between full syncs, only those updated since the last change (a 304 means none). */
 async function listIssues(api, drain, state, now, saveSeed, progress, canRead) {
   if (drain.pickupJournal && !state.seeded) {
@@ -801,7 +808,7 @@ async function listIssues(api, drain, state, now, saveSeed, progress, canRead) {
     return { full: true, issues: second.issues }
   }
   // Older records have no wait inventory. One full listing also finds waits older than the delta cursor.
-  const backfill = Object.values(state.seen).some(entry => entry.goneAt === undefined && !entry.lookAgain)
+  const backfill = Object.values(state.seen).some(needsWaitInventory)
   const delta = api.changedIssues && state.seeded && state.cursor && state.syncedAt && now - Date.parse(state.syncedAt) < FULL_SYNC_MS && !backfill && !state.refresh
   if (!delta && state.seeded && !drain.pickupJournal && (drain.claimAs || !state.claimOwner)) {
     return listInventory(api, drain, state, now, progress, canRead)
@@ -819,17 +826,17 @@ const reviewOnly = event => reviewReason(event.why) && !event.carryOn
 // A page number alone cannot prove absence: updates move rows towards the front while a poll is away.
 // Keep only issue numbers and completed markers. Check gaps before retiring anything on a resumed listing.
 async function listInventory(api, drain, state, now, progress, canRead) {
-  // Changing the repair contact does not invalidate a partially checked inventory.
+  // Repair contacts and hold endings don't change which issues belong to this inventory.
   const owner = createHash("sha256").update(JSON.stringify([{ ...drain, alertSession: undefined, endedHolds: undefined }, api.login, api.credentialEpoch])).digest("hex")
   if (state.refresh?.owner !== owner) delete state.refresh
   const refresh = state.refresh ?? { owner, page: 1, started: now, done: {} }
   const resumed = refresh.page > 1
+  for (const key of Object.keys(refresh.done)) {
+    if (refresh.done[key] && (needsWaitInventory(state.seen[key]) || (drain.claimAs && state.seen[key].claim))) refresh.done[key] = false
+  }
   // Keep a claim's decision and its fresh ownership check in the same turn.
   if (drain.claimAs) {
     progress.original = state.seen
-    for (const key of Object.keys(refresh.done)) {
-      if (refresh.done[key] && state.seen[key].claim) refresh.done[key] = false
-    }
     for (const event of state.pending) if (!reviewOnly(event)) refresh.done[event.number] = false
   }
   const earlier = new Map()
@@ -1526,7 +1533,6 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
     const withdrawn = live.length !== outstanding.length
     if (!due.length && !withdrawn && !(live.length && news.has(number))) continue
     const times = due.filter(time => marker.lookAgain.times.includes(time))
-    for (const part of marker.lookAgain.holds ?? []) if (due.includes(part.key)) part.offered = true
     if (times.length) {
       // `reviewed` stays compatible with older observers. It means offered, not answered.
       state.reviewed ??= {}
@@ -1548,6 +1554,11 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
     if (reviews.length) {
       setReviews(event, reviews)
       if (event.lookAgain) recordReviewOffer(state, key, event.lookAgain, now)
+      if (event.endedHolds) {
+        // A timeout can save the inventory without its pending wake. Leave that checkpoint unoffered.
+        const holds = marker.lookAgain.holds.map(part => event.endedHolds.includes(part.key) ? { ...part, offered: true } : part)
+        state.seen[key] = { ...marker, lookAgain: { ...marker.lookAgain, holds } }
+      }
     }
     news.set(number, event)
   }
@@ -1695,7 +1706,7 @@ export function drainStatusLines(drains, states, now, causeState = {}, observati
       return `${head}: ${good}, ${state.openCount ?? "?"} open${progress}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${causes}`
     }
     const since = state.pending.map((event) => Date.parse(event.seenAt)).filter(Number.isFinite)
-    const left = Object.values(state.seen ?? {}).filter(marker => marker.goneAt === undefined && !marker.lookAgain).length
+    const left = Object.values(state.seen ?? {}).filter(needsWaitInventory).length
     const progress = `${left ? `, look-again: ${left} left to check` : ""}${state.refresh ? `, inventory resumes at page ${state.refresh.page} (${Object.values(state.refresh.done).filter(Boolean).length} checked)` : ""}${state.reviewChecks ? `, reviews left to verify: ${state.reviewChecks.length}` : ""}`
     const waiting = `${state.pending.length} waiting${since.length ? ` (oldest ${span(now - Math.min(...since))})` : ""}${progress}`
     const wake = state.lastWakeAt ? `${ago(state.lastWakeAt, now)} (${state.lastWakeCount} issue${state.lastWakeCount === 1 ? "" : "s"})` : "never"

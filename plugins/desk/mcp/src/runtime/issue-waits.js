@@ -1,13 +1,17 @@
 import { withoutFences } from "../desk/card-text.js"
 
 export const REVIEW = "look-again time passed"
-export const HOLD_REVIEW = "hold ended"
-export const HOLD_ACTION = "Check the named part against current instructions. Keep the source private and every other wait in place. Remove only the pair that ended. A review grants no permission."
+const HOLD_REVIEW = "hold ended"
+export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
-export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it, remove its line and carry on. Otherwise, write what you found and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ."
+export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ."
 
 export const validHoldName = name => typeof name === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(name)
-export const validHoldKey = key => typeof key === "string" && key.split(":").length === 2 && key.split(":").every(validHoldName)
+export function validHoldKey(key) {
+  if (typeof key !== "string") return false
+  const parts = key.split(":")
+  return parts.length === 2 && parts.every(validHoldName)
+}
 
 const validTime = text => {
   if (typeof text !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/u.test(text)) return false
@@ -52,21 +56,20 @@ export function issueWaits(issue, comments, login, previous) {
   for (const comment of comments) {
     if (login && comment.user?.login?.toLowerCase() === login.toLowerCase()) read(comment.body, true)
   }
-  if (times.size) waits.times = [...times].sort()
-  else if (issue.labels?.some(label => /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu.test(label?.name ?? label))) waits.problem ??= "missing"
-  if (holds.size) {
+  if (times.size) {
+    waits.times = [...times].sort()
     // Changing a reminder time does not end the same part twice.
     const offered = new Set(previous?.holds?.filter(item => item.offered).map(item => item.key))
     waits.holds = [...holds.values()]
     for (const item of waits.holds) if (offered.has(item.key)) item.offered = true
-  }
+  } else if (issue.labels?.some(label => /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu.test(label?.name ?? label))) waits.problem ??= "missing"
   return waits
 }
 
 export function waitsForHold(states, hold) {
   const waits = []
   for (const [repo, state] of Object.entries(states)) {
-    for (const [number, marker] of Object.entries(state.seen ?? {})) {
+    for (const [number, marker] of Object.entries(state.seen)) {
       if (marker.goneAt !== undefined) continue
       for (const { key, time, offered } of marker.lookAgain?.holds ?? []) {
         if (key.startsWith(`${hold}:`)) waits.push({ issue: `${repo}#${number}`, key, time, offered: Boolean(offered) })
@@ -85,7 +88,7 @@ export const validWaits = waits => waits && typeof waits === "object" && !Array.
   (waits.replies === undefined || waits.replies === true)
 
 export const reviewReason = why => why === REVIEW || why === HOLD_REVIEW
-export const hasReview = event => event.lookAgain || event.endedHolds
+export const hasReview = event => Boolean(event.lookAgain || event.endedHolds)
 export const reviewKeys = event => [...(event?.lookAgain ?? []), ...(event?.endedHolds ?? [])]
 export const liveReviews = (keys, waits) => keys.filter(key => waits?.times?.includes(key) || waits?.holds?.some(item => item.key === key))
 
