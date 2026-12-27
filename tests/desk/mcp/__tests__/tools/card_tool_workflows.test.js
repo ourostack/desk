@@ -56,6 +56,19 @@ test("deferred card writes cannot leave the selected checkout through a register
   }
 })
 
+test("a card tool takes the session's own desk by its folder, registered or not", async () => {
+  const bound = await gitDesk()
+  const link = path.join(realpathSync(await mkTempDeskRoot()), "linked-desk")
+  await fs.symlink(bound, link)
+  const { env } = await registry()
+  const created = answer(await call(bound, "task_create", { desk: bound, track: "t", slug: "work", title: "Work" }, env))
+  assert.equal(created.status, "created", JSON.stringify(created))
+  assert.equal(created.desk_root, undefined, "it is this session's desk, so the answer names no other")
+  assert.equal(answer(await call(bound, "task_update", { desk: ` ${link}/ `, track: "t", slug: "work", note: "through a link" }, env)).status, "updated")
+  assert.match(await fs.readFile(path.join(bound, "t", "work", "task.md"), "utf8"), /through a link/)
+  assert.equal(answer(await call(bound, "task_update", { desk: 7, track: "t", slug: "work", note: "no" }, env)).code, "card_tool_desk_not_registered")
+})
+
 test("task_update writes a card in a second registered desk, by name or path, and refuses an unregistered root", async () => {
   const bound = await gitDesk()
   const sibling = await gitDesk()
