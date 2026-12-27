@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process"
 import { indexEntries, QUALIFY_AGAIN, readBackCommit } from "./git-stage.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
-import { commitCaptured, git, headOf, held, operationAnswer, readCurrentBranch, same, singlePathAdvance, treeLines } from "./cas-commit.js"
+import { commitCaptured, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { readCaptureRecord, removeCaptureRecord } from "./capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { defineExitCodes, BASE_EXIT_CODES } from "../lib/ouro-ui/registry/ouro/ax/exit-codes.ts"
@@ -90,14 +90,17 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit }, head, now)
   if (!was.every(line => line.includes(`\t${source}/`)) || !same(moved, wanted))
     return held("The captured move differs from the original files. Keep the files and inspect the archive.")
   if (same(now, wanted)) return committed(head)
-  const onlyLog = singlePathAdvance(spawnGit, root, before, head, log)
-  if (onlyLog === null) return { state: "unknown", reason: "Git did not return the parent or changed paths for the log commit. Keep the files and repeat the check." }
-  if (!onlyLog || !same([...was, saved].sort(), now))
-    return held("The branch did not advance by just one commit adding the matching log. Keep the files and inspect the new commits.")
-  const staged = git(spawnGit, root, ["diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=none", head, "--", ...paths])
-  if (!staged.cut && staged.status === 1) return held("The archive paths have staged changes. Keep them and inspect the index.")
-  if (!staged.ok || staged.cut) return { state: "unknown", reason: `Keep the files and repeat the index check. git diff --cached reported: ${staged.stderr}` }
-  return { state: "ready", reason: "Only the matching archived log is committed. Run task_archive to check the unstaged move and finish it.", head }
+  // Only what these two folders hold now matters: other sessions' commits and merges land all the time (#3790), and task_archive rechecks both.
+  const withLog = [...was, saved].sort()
+  if (!same(now, was) && !same(now, withLog)) return held("Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits.")
+  const ancestor = git(spawnGit, root, ["merge-base", "--is-ancestor", before, head])
+  if (!ancestor.cut && ancestor.status === 1) return held(`The branch no longer descends from ${before}. Keep the files and inspect its history.`)
+  if (!ancestor.ok || ancestor.cut) return { state: "unknown", reason: `Keep the files and repeat the check. Git could not check the branch history: ${ancestor.stderr}` }
+  const index = indexEntries(root, paths, spawnGit)
+  if (index === null) return { state: "unknown", reason: "Keep the files and repeat the check. Git could not read the index at these paths." }
+  const staged = index.map(entry => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
+  if (index.some(entry => entry.stage !== "0") || (!same(staged, now) && !same(staged, withLog))) return held("The archive paths have staged changes. Keep them and inspect the index.")
+  return { state: "ready", reason: "Nothing but the matching archived log is staged or committed. Run task_archive to check the move and finish it.", head }
 }
 
 function qualify(capture, parent) {

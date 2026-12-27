@@ -64,8 +64,11 @@ test("a heading that waits for a hold lists its card, whatever the next step is 
   }
   card("undo-list", "## When the records hold lifts\n\n- Clear the old builds.")
   card("not-a-wait", "## What each entry holds\n\n## Once the hold was over\n\n```\n## When the hold lifts\n```")
-  const { waiting_for_hold: waiting } = await activeTasks(root)
-  assert.deepEqual(waiting.cards, [{ card: "site/undo-list", waits: 'Section "When the records hold lifts"' }])
+  const tasks = await activeTasks(root)
+  assert.deepEqual(tasks.waiting_for_hold.cards, [{ card: "site/undo-list", waits: 'Section "When the records hold lifts"' }])
+  const boot = formatBootText({ status: "ready", active_tasks: tasks, push_accounts: [] })
+  assert.match(boot, /\n- site\/undo-list: "Section "When the records hold lifts""/u)
+  assert.doesNotMatch(boot, /more, listed as these are dealt with/u)
 })
 
 test("no waiting card adds nothing", () => assert.deepEqual(holdWaits([{ track: "site", tasks: [{ slug: "a", next_step: "Ship it.", blocker: null }] }]), {}))
