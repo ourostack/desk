@@ -4,10 +4,11 @@ import { spawnSync } from "node:child_process"
 import { promises as fs } from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
-import { GIT_MAX_OUTPUT, operationAnswer, singlePathAdvance } from "../util/cas-commit.js"
-import { COMMIT_RETRY_TIMEOUT_MS, indexEntries, commitIndexPaths } from "../util/git-stage.js"
+import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
+import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
@@ -173,14 +174,24 @@ function relocatedHasher(git, baseline) {
   }
 }
 // Other sessions commit to the same desk all the time. A commit on this branch that leaves the archive's own paths (`git.scope`)
-// alone is followed. One that changed them is refused, as are a switched branch and a commit made by an unfinished rebase or cherry-pick.
+// alone is followed, and so, once the archive knows what it will commit (`git.expected`), is one that saved part of exactly that, such as the
+// matching log (#3790). Any other change to them is refused, as are a switched branch and a commit made by an unfinished rebase or cherry-pick.
 function followHead(git) {
   const now = headSha(git)
   const switched = branchName(git.root, git.spawnGit) !== git.branch
   if (now === git.head && !switched) return
-  if (switched || !now || !git.head || !git.branch || operationAnswer(git.spawnGit, git.root) ||
-      readGit(git.root, ["diff-tree", "-r", "--name-only", git.head, now, "--", ...git.scope], git.spawnGit).trim())
+  const saved = switched || !now || !git.head || !git.branch || operationAnswer(git.spawnGit, git.root) ? null
+    : readGit(git.root, ["diff-tree", "-r", "-z", "--no-renames", git.head, now, "--", ...git.scope], git.spawnGit).split("\0").filter(Boolean)
+  // Each change is two fields: ":<old mode> <new mode> <old sha> <new sha> <status>", then the path.
+  if (!saved || !saved.every((field, i) => {
+    if (i % 2 === 1) return true
+    const [, mode, , sha] = field.split(" ")
+    const want = git.expected?.get(saved[i + 1])
+    return want?.mode === mode && want.sha === sha
+  }))
     throw Object.assign(new Error("task_archive: Run it again: HEAD changed after preflight"), { code: "task_archive_head_changed_after_preflight" })
+  // The recovery check needs a parent from before any part of the archive was saved.
+  if (saved.length > 0) git.unsavedHead ??= git.head
   git.head = now
 }
 function assertGitState(git) {
@@ -198,6 +209,11 @@ function entriesAgree(entries, expected) {
 function indexMatches(entries, expected) {
   return entries !== null && entries.length === expected.size && entriesAgree(entries, expected)
 }
+// Nothing is lost by staging `expected` over this index: each entry is the one the archive read or already the one it will stage.
+function indexCovered(entries, before, expected) {
+  return entries !== null && entries.every(entry => entriesAgree([entry], before) || entriesAgree([entry], expected)) &&
+    [...before.keys()].every(file => entries.some(entry => entry.path === file))
+}
 // Every failure here carries `route_around` (#561, #623). A failure that found bytes Desk did not admit gets reads only: the
 // archive's admitted entries are not what the paths hold, so nothing can tell this archive's change from another session's
 // edit, and no step commits either (R3).
@@ -212,7 +228,7 @@ function differsRoute(git, paths, message) {
 function admittedRoute(git, paths, expected, message, move) {
   const branch = git.spawnGit("git", ["-C", git.root, "symbolic-ref", "--short", "-q", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
   const name = branch.status === 0 ? String(branch.stdout).trim() : ""
-  const capture = name && name === git.branch && git.head ? { before: git.head, branch: name, expected: entryLines(expected) } : null
+  const capture = name && name === git.branch && git.head ? { before: git.unsavedHead ?? git.head, branch: name, expected: entryLines(expected) } : null
   // A lost staging reply can leave the whole move staged. Keep the hand finish unless the source is still in the index.
   const unstagedArchive = move && paths.length === 2 && expected.has(`${paths[1]}/log.md`) && expected.has(`${paths[1]}/task.md`) &&
     indexEntries(git.root, [paths[0]], git.spawnGit)?.length
@@ -221,21 +237,36 @@ function admittedRoute(git, paths, expected, message, move) {
 }
 // A writer can stage a file between the last two index reads. Hold Git's lock across one final comparison and the replacement.
 // Git updates a copy of the current index, so even unrelated work staged during preflight survives.
-async function stageRetry(git, before, update) {
+// `refusal` is Git's own answer that the index was locked: wait for that writer, then stage once. Without it a held lock is an error.
+async function stageRetry(git, before, expected, update, refusal) {
   // Ask Git itself: GIT_INDEX_FILE can select a different index even in a plain checkout.
   const args = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
   const index = gitOutput(args, git.spawnGit("git", ["-C", git.root, ...args],
     { windowsHide: true, encoding: "utf8", timeout: 10000 })).replace(/\r?\n$/u, "")
   if (!path.isAbsolute(index)) return null
   const lock = `${index}.lock`
-  const handle = await fs.open(lock, "wx")
+  const deadline = Date.now() + LOCK_WAIT_MS
+  let handle
+  while (!handle) {
+    try {
+      handle = await fs.open(lock, "wx")
+    } catch (error) {
+      if (!refusal || error.code !== "EEXIST") throw error
+      if (Date.now() >= deadline) return refusal
+      await delay(LOCK_RETRY_MS)
+    }
+  }
   let installed = false
   try {
     await handle.close()
-    if (!indexMatches(indexEntries(git.root, git.scope, git.spawnGit), before)) return null
+    if (refusal) {
+      if (operationAnswer(git.spawnGit, git.root)) return refusal
+      assertGitState(git)
+    }
+    if (!indexCovered(indexEntries(git.root, git.scope, git.spawnGit), before, expected)) return null
     await fs.copyFile(index, lock)
     const result = update({ ...process.env, GIT_INDEX_FILE: lock })
-    if (result.status === 0) {
+    if (result.status === 0 && !result.error && !result.signal) {
       await fs.rename(lock, index)
       installed = true
     }
@@ -247,7 +278,9 @@ async function stageRetry(git, before, update) {
 // The archive's index update is what `git mv` does, written in one step: every path not in `expected` leaves the index and every
 // entry in `expected` goes in as admitted. No `git add` runs, so a tracked file a .gitignore pattern matches moves like any other.
 // `files` can be tens of thousands, too many for a command line, so Git is given the paths that hold them (`git.scope`) instead.
+const INDEX_LOCKED = /^fatal: Unable to create '.*index\.lock': File exists/mu
 async function publishExpected(git, files, expected, message, move, before) {
+  git.expected = expected
   assertGitState(git)
   const paths = git.scope
   const none = "0".repeat([...expected.values()][0].sha.length)
@@ -257,9 +290,14 @@ async function publishExpected(git, files, expected, message, move, before) {
   }).join("")
   const update = env => git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
     { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
-  const updated = before ? await stageRetry(git, before, update).catch(error => ({ status: 1, stderr: error.message })) : update()
+  const guarded = refusal => stageRetry(git, before, expected, update, refusal).catch(error => ({ status: 1, stderr: error.message }))
+  let updated
+  if (move) updated = indexCovered(indexEntries(git.root, paths, git.spawnGit), before, expected) ? update() : null
+  else updated = before ? await guarded() : update()
+  // Git takes the index lock before it changes anything, so only that refusal is safe to follow with a second write.
+  if (move && updated && !updated.error && !updated.signal && INDEX_LOCKED.test(updated.stderr) && !yieldsGitLock()) updated = await guarded(updated)
   if (!updated) return withNext({ status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) })
-  if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
+  if (updated.status !== 0 || updated.error || updated.signal) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
   git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
   const entries = indexEntries(git.root, paths, git.spawnGit)
@@ -292,10 +330,11 @@ async function publishExpected(git, files, expected, message, move, before) {
 // A log-only winner can leave the exact move staged. Use the retry's own checks before recommending it; never relax the hand finish.
 async function matchingLogRetry(git, move) {
   try {
-    const { root, spawnGit, head } = git
+    const { root, spawnGit } = git
     const current = headSha(git)
     const log = `${gitPath(git, move.archiveDir)}/log.md`
-    if (!singlePathAdvance(spawnGit, root, head, current, log) || operationAnswer(spawnGit, root)) return null
+    const saved = headEntries({ ...git, head: current }, move.archiveDir)
+    if (saved.length !== 1 || saved[0].path !== log || operationAnswer(spawnGit, root)) return null
     const retry = await prepareArchiveState({ ...move, spawnGit, relocated: true })
     await retry.atUse()
     if (!retry.stagedRelocation || retry.git.head !== current || retry.git.branch !== git.branch) return null
@@ -367,6 +406,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       // Another writer may have committed part of the move, such as log.md. The index must hold the whole move or match HEAD on both sides.
       const published = headEntries(git, archiveDir)
       destinationIndex = stagedRelocation ? moved : byPath(published)
+      // It may also have staged log.md without committing it yet.
+      const log = `${destination}/log.md`
+      if (!stagedRelocation && moved.has(log) && !destinationIndex.has(log) && !destinationIndexMatches()) destinationIndex.set(log, { ...moved.get(log), path: log })
       if (!entriesAgree(published, moved) || !destinationIndexMatches())
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: archived entries must match the source in HEAD and the move must be fully staged or fully unstaged"), { code: "task_archive_the_interrupted_staged_move_does" })
     } else destinationVacant(git, archiveDir)
@@ -515,7 +557,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     // Rewrites one file outside the moved folder, but only when it still holds the bytes the plan read and, in a Git desk, has no
     // unstaged, staged or untracked work. Returns null once written, else the reason it was left alone.
     async relinkInbound(file, before, after) {
-      let key = null, mode = null
+      let key = null, mode = null, previous = null
       if (git) {
         followHead(git)
         key = gitPath(git, file)
@@ -526,12 +568,13 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
           .some((args) => readGit(git.root, args, spawnGit).trim()))
           return "it has unstaged, staged or untracked changes, so another session may be editing it"
         mode = gitMode({ kind: "file", mode: Number((await fs.lstat(file, { bigint: true })).mode & 0o777n) }, held[0], git)
+        previous = held[0]
       }
       /* istanbul ignore next -- the file changed between the plan's read and this write; a test cannot time that gap, and the reason is reported. */
       if (!(await fs.readFile(file)).equals(Buffer.from(before))) return "it changed after the archive read it"
       if (git) {
         git.scope.push(key)
-        inbound.set(key, { file, after, mode })
+        inbound.set(key, { file, after, mode, previous })
       }
       await fs.writeFile(file, after)
       return null
@@ -559,10 +602,14 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       if (track) expected.set(gitPath(git, track.file),
         { sha: cleanHash(git, track.file, Buffer.from(track.after)), mode: gitMode({ kind: "file", mode: track.mode }, trackEntry, git) })
       if (relocated) await assertOtherPathAbsent()
-      assertDestinationIndex()
-      assertSourceIndex()
-      const before = relocated ? new Map([...sourceIndex, ...destinationIndex]) : null
-      if (before && track) before.set(trackEntry.path, trackEntry)
+      const before = new Map([...sourceIndex, ...destinationIndex])
+      if (track) before.set(trackEntry.path, trackEntry)
+      for (const [key, entry] of inbound) before.set(key, entry.previous)
+      // Another session may have staged or committed the matching log since the move. That is already part of this archive.
+      if (relocated || !indexCovered(indexEntries(git.root, git.scope, spawnGit), before, expected)) {
+        assertDestinationIndex()
+        assertSourceIndex()
+      }
       return publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message,
         relocated ? null : { effectiveRoot, srcDir, archiveDir, srcFile, trackFile, slug }, before)
     },

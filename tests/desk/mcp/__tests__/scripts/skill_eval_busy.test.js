@@ -1,10 +1,8 @@
 import { after, before, mock, test } from "node:test"
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import { createRequire } from "node:module"
-import fs from "node:fs"
 import os from "node:os"
-import path from "node:path"
-import { mkTempRoot } from "../_temp_roots.js"
 
 const require = createRequire(import.meta.url)
 const childProcess = require("node:child_process")
@@ -14,20 +12,32 @@ const skip = process.platform === "win32" ? "the runner stops before a case on W
 const elsewhere = /another Mac, or GitHub's Macs/u
 let runCommand, hangs
 
-// Only the Copilot commands are stand-ins: whichever step a test names never ends, so its time limit is real.
-before(async () => {
-  const fake = path.join(await mkTempRoot("eval-busy-"), "copilot.cjs")
-  fs.writeFileSync(fake, `
-    const [hangs, ...args] = process.argv.slice(2)
-    const step = args.includes("--version") ? "extraction" : args.includes("-s") ? "judge" : "subject"
-    if (step === hangs) setTimeout(() => {}, 60000)
-    else if (step === "judge") console.log(JSON.stringify({ checks: [{ id: "ok", passed: true, evidence: "Synthetic answer." }] }))
-    else if (step === "subject") console.log(JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } }))
-  `)
+// Only the Copilot commands are stand-ins. The step a test names is a real process that never ends, so its time limit is real. The
+// others answer in this process, so a slow computer can't make them time out too.
+const answers = {
+  extraction: "",
+  subject: JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } }),
+  judge: JSON.stringify({ checks: [{ id: "ok", passed: true, evidence: "Synthetic answer." }] }),
+}
+function answering(text) {
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
+  // Before any timer, even one already due after a stall.
+  process.nextTick(() => {
+    child.stdout.emit("data", `${text}\n`)
+    child.emit("close", 0)
+  })
+  return child
+}
+
+before(() => {
   const { spawn, spawnSync } = childProcess
   mock.method(account, "copilotEnvironment", () => ({ PATH: process.env.PATH, COPILOT_GITHUB_TOKEN: "synthetic" }))
   mock.method(childProcess, "spawnSync", (program, ...rest) => program === "copilot" ? { status: 0, stdout: "GitHub Copilot CLI 1.0.0" } : spawnSync(program, ...rest))
-  mock.method(childProcess, "spawn", (program, args, options) => program === "copilot" ? spawn(process.execPath, [fake, hangs, ...args], options) : spawn(program, args, options))
+  mock.method(childProcess, "spawn", (program, args, options) => {
+    if (program !== "copilot") return spawn(program, args, options)
+    const step = args.includes("--version") ? "extraction" : args.includes("-s") ? "judge" : "subject"
+    return step === hangs ? spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], options) : answering(answers[step])
+  })
   runCommand = require("../../../../../scripts/skill-evals-run.cjs").runCommand
 })
 after(() => mock.reset())
@@ -54,7 +64,7 @@ async function run(t, step, { actions, args = ["--timeout-seconds", "1"] } = {})
   t.mock.method(console, "log", (line) => { lines.push(String(line)) })
   const suite = { id: "fixture", sources: [], cases: ["one", "two"].map((id) => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] })) }
   const api = {
-    validateRepo: (root) => ({ entries: [{ file: path.join(root, "fixture.json"), fingerprint: "changed", suite }] }),
+    validateRepo: (root) => ({ entries: [{ file: `${root}/fixture.json`, fingerprint: "changed", suite }] }),
     validateReasoningEffort() {}, contractFingerprint: () => "test", fail: (message) => { throw new Error(message) },
   }
   const error = await runCommand(["fixture", "--harness", "copilot", "--no-receipt", ...args], api).then(() => null, (reason) => reason.message)
@@ -92,8 +102,7 @@ test("a busy computer never stops, queues or caps a run", { skip }, async t => {
 
 test("a judge that times out on a busy computer leaves the case unjudged and keeps the advice", { skip }, async t => {
   computer(t, loaded)
-  // Long enough for the subject to answer on a slow computer; the judge gets the same limit, twice.
-  const { error } = await run(t, "judge", { args: ["--timeout-seconds", "5"] })
+  const { error } = await run(t, "judge")
   assert.ok(error.includes(`this case was not judged): case one: the judge process timed out while this computer was busy (${numbers})`), error)
   assert.match(error, elsewhere)
   assert.doesNotMatch(error, /didn't run|Fix the behavior/u)

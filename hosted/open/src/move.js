@@ -11,11 +11,11 @@ const at = (env, { name }) => `<a href="${escapeHtml(`${env.GITHUB_URL}/${name}`
 /** What the account page says about it. */
 export async function whereItIs(env, { id, github }) {
   if (!github) return `<h2>Keep it on your own GitHub</h2><p>Only if you already use GitHub. Your desk then lives in a private repository of yours, and Claude works the same.</p>${form(ACCOUNT, [], button("Move to GitHub", "github", true))}`;
-  const { reached, part } = await env.DESK.getByName(id).reachable().catch(() => ({}));
+  const { reached, part, outgrown } = await env.DESK.getByName(id).reachable().catch(() => ({}));
   return (
-    `<h2>On your GitHub</h2><p>Your desk is kept in ${at(env, github)}. Whoever can open that can read your desk, and what they change there changes here too. ${part ? "We hold a copy of your notes, so that Claude can find them. Their earlier versions and your other files are too much to hold here, so they are only there, and your desk stays there with them." : "We hold a copy of all of it, so that Claude can find your notes."}</p>` +
+    `<h2>On your GitHub</h2><p>Your desk is kept in ${at(env, github)}. Whoever can open that can read your desk, and what they change there changes here too. ${part ? "We hold a copy of your notes, so that Claude can find them. Their earlier versions and your other files are too much to hold here, so they are only there, and your desk stays there with them." : `We hold a copy of all of it, so that Claude can find your notes.${outgrown ? " It has grown too big to be kept with us alone, so it stays there." : ""}`}</p>` +
     (reached ? "" : `<p><strong>Desk can't save there right now.</strong> Claude can still find your notes, and new ones wait here. Check that the repository is still there, private and not archived, and that nothing stops Desk by Ouro from changing its main branch. If you took Desk off it, choose it again.</p>`) +
-    form(ACCOUNT, [], (reached ? "" : button("Choose it again", "github", true)) + (part ? "" : button("Keep it with us again", "ours", true)))
+    form(ACCOUNT, [], (reached ? "" : button("Choose it again", "github", true)) + (outgrown ? "" : button("Keep it with us again", "ours", true)))
   );
 }
 
@@ -45,8 +45,9 @@ export async function fromGithub(request, env) {
   // The smallest and newest, because an empty one is what we look for, and the one the desk is in.
   const likely = theirs.filter(({ id }, number) => number < 10 || id === here.github?.id);
   const answers = await Promise.all(likely.map((one) => desk.fits(one).catch(() => null)));
-  const fits = likely.filter((_one, number) => answers[number]);
+  const fits = likely.filter((_one, number) => answers[number] === true);
   if (!fits.length && answers.includes(null)) return how(env, here, "Nothing moved. GitHub didn't let Desk look at what you chose, so try again in a minute.");
+  if (answers.includes("part") && !fits.some(({ id }) => id === here.github?.id)) return how(env, here, `Nothing moved. ${stays("to another one", false)}`);
   if (!fits.length) return how(env, here, theirs.length ? `Nothing moved. ${theirs.length === 1 ? `${escapeHtml(theirs[0].name)} isn't` : "None of the repositories you chose is"} empty, and your desk needs one that is.` : "Nothing moved. Desk can't open a private repository of yours yet.");
   const next = await env.OAUTH_PROVIDER.beginUpstream(null, { data: { desk: here.id, repositories: fits }, headers });
   return show(
@@ -66,14 +67,17 @@ export function askToMove(env, here, github, yes, headers) {
   if (here.github?.id === github.id) return show("Use it again?", `<p>Desk saves in ${at(env, github)} again, and sends what's been waiting.</p>${form(ACCOUNT, yes, button("Use it", "yes") + back)}`, { headers });
   return show(
     "Move your desk?",
-    `<p>All your notes and their history go to ${at(env, github)}, and your desk is kept there from then on.</p><ul><li>Whoever can open that repository can read your desk and change it.</li><li>Claude works as it does now. For that, we still hold a copy of all of it.</li><li>Shared spaces stay with us.</li><li>You can move back whenever you like.</li></ul>${form(ACCOUNT, yes, button("Move it", "yes") + back)}`,
+    `<p>All your notes and their history go to ${at(env, github)}, and your desk is kept there from then on.</p><ul><li>Whoever can open that repository can read your desk and change it.</li><li>Claude works as it does now. For that, we still hold a copy of all of it.</li><li>Shared spaces stay with us.</li><li>You can move back later, unless your desk has grown too big for us to hold.</li></ul>${form(ACCOUNT, yes, button("Move it", "yes") + back)}`,
     { headers },
   );
 }
 
+// Only when its repository was `read` just now can it be said to be safe there. With the `whole` of it here, it can go to another one.
+const stays = (where, read, whole) => `Your desk is too big for us to hold all of it, so we can't move it ${where}. ${read ? "Everything is safe in the repository it's in, and it goes on working there." : `Desk can't reach its repository right now. Claude can still find your notes, and new ones wait here. Let Desk into that repository again${whole ? ", or into a new, empty one" : ""}.`}`;
 /** Moves the desk to `github`, or back to us when that is null. */
 export async function move(env, person, github) {
   const moved = await env.DESK.getByName(person.id).move(github).catch((error) => { console.error(error); return null; });
+  if (moved?.stays) return show("Nothing moved", `<p>${stays(github ? "to another one" : "back to us", moved.read, moved.stays === "whole")}</p>${form(ACCOUNT, [], (moved.read ? "" : button("Choose it on GitHub", "github")) + back)}`, { status: 409 });
   await count(env, person.ours, moved ? (github ? "moved_to_github" : "moved_back") : "move_failed");
   if (moved) return go(`${ACCOUNT}?${github ? "moved" : "back"}${moved.read ? "" : "&behind"}`);
   return show("Nothing moved", `<p>Your desk is still where it was, with everything on it. ${moved === false ? "That repository isn't empty any more." : `Something went wrong on the way${github ? " to GitHub" : ""}.`}</p>${form(ACCOUNT, [], (github ? again : button("Try again", "ours")) + back)}`, { status: moved === false ? 409 : 503 });
