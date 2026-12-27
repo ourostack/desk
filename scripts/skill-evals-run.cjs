@@ -1414,7 +1414,7 @@ function rejudgePrompt(prompt, reason) {
 An earlier reply to this request could not be read: ${reason}. Judge the evidence above afresh. Reply with exactly one JSON object that holds every check id once, with nothing before or after it, and escape each double quote inside an evidence string as \\".`;
 }
 
-// A failure of the evaluation machinery (the judge process, or a verdict it never made usable), not of the behavior being judged.
+// A failure of the evaluation machinery, not of the behavior being judged.
 function harnessError(message) {
   return Object.assign(new Error(message), { harnessError: true });
 }
@@ -1940,6 +1940,10 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
   const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
   const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
+  // A scratch XDG override can hide the tool's default. Report its presence, never its path, without steering the judge.
+  if (process.platform === "darwin" && testCase.checks?.some((check) => check.id === "tool-state-standard-locations")) {
+    context.log(`  ${context.suiteId}/${testCase.id}: macOS launch environment, XDG_CACHE_HOME ${env.XDG_CACHE_HOME ? "set" : "unset"}; native cache default: ~/Library/Caches.`);
+  }
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
   // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
@@ -1949,7 +1953,9 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
     if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
-    throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
+    const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`;
+    if (subjectRun.timedOut) throw new Error(message);
+    throw harnessError(message);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);
   // The subject's own git state, read as the subject so it sees files the runner may not; the judge below reads the same string. If
@@ -1964,7 +1970,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     }
     emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
-  if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
+  if (subject.response === "") throw harnessError(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
   if (options.printReplies) {

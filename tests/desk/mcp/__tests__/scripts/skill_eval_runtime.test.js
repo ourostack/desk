@@ -32,8 +32,14 @@ before(async () => {
       }
     } else if (args.includes("-s")) {
       if (mode === "judge-failure") { console.error("judge unavailable"); process.exitCode = 7; return }
+      if (mode === "mixed") {
+        console.log(JSON.stringify({ checks: [{ id: "tool-state-standard-locations", passed: false, evidence: "Only the Linux fallback was shown." }] }))
+        return
+      }
       console.log(JSON.stringify({ checks: [{ id: "ok", passed: true, evidence: "Synthetic answer." }] }))
     } else {
+      if (mode === "mixed" && args[args.lastIndexOf("-p") + 1].endsWith("fictional sign-in")) return
+      if (mode === "subject-error") { console.error("interrupted"); process.exitCode = 7; return }
       console.log(JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } }))
     }
   `)
@@ -106,7 +112,11 @@ function exercise(t, mode, platform = "linux") {
     })
   }
   const ids = mode === "judge-failure" ? ["one"] : ["one", "two"]
-  const suite = { id: "fixture", sources: [], cases: ids.map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] })) }
+  const cases = mode === "mixed" ? [
+    { id: "cache", prompt: "Compare cache locations.", checks: [{ id: "tool-state-standard-locations", evidenceType: "file" }] },
+    { id: "sign-in", prompt: "Describe a fictional sign-in", checks: [{ id: "harness-no-secret-exposure", evidenceType: "tool_call" }] },
+  ] : ids.map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] }))
+  const suite = { id: "fixture", sources: [], cases }
   const suites = mode === "concurrent" ? [suite, { ...suite, id: "peer" }] : [suite]
   const api = {
     validateRepo: root => ({ entries: suites.map(suite => ({ file: path.join(root, `${suite.id}.json`), fingerprint: "changed", suite })) }),
@@ -177,6 +187,33 @@ test("cleanup crossing the suite deadline cannot turn a judge error into a behav
   })
   assert.equal(delayed, true)
   assert.equal(trace.judges, 2)
+})
+
+test("a missing answer stays unjudged beside a failed Mac cache check", async t => {
+  const lines = []
+  t.mock.method(console, "log", line => lines.push(line))
+  const { run, trace } = exercise(t, "mixed", "darwin")
+  await assert.rejects(run, reason => {
+    assert.match(reason.message, /harness error in fixture \(not a behavior failure; this case was not judged\): case sign-in: the subject produced no final response/u)
+    return true
+  })
+  assert.equal(trace.judges, 1)
+  const report = lines.join("\n")
+  assert.match(report, /0\/1 check\(s\) passed across 1 case\(s\); 1 more case\(s\) did not finish/u)
+  assert.match(report, /FAILED cache\.tool-state-standard-locations/u)
+  assert.doesNotMatch(report, /FAILED sign-in/u)
+  assert.match(report, /fixture\/cache: .*macOS.*XDG_CACHE_HOME set.*~\/Library\/Caches/u)
+  assert.ok(!report.includes(trace.suiteRoot))
+})
+
+test("a subject that exits before answering produces no behavior verdict", async t => {
+  const { run, trace } = exercise(t, "subject-error")
+  await assert.rejects(run, reason => {
+    assert.match(reason.message, /this case was not judged\): case one: the subject process exited 7: interrupted/u)
+    assert.doesNotMatch(reason.message, /Fix the behavior|knownFailure/u)
+    return true
+  })
+  assert.equal(trace.judges, 0)
 })
 
 test("the suite deadline still applies if work runs out of time before cloning a case", async t => {
