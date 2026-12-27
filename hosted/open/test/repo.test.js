@@ -151,7 +151,11 @@ test("work that was undone and is put back, commit by commit, is asked for toget
   assert.ok(!whole && asked <= 8, `whole ${whole}, ${asked} downloads`);
 });
 
-const stopped = (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+// An open connection keeps Node running, and an AbortSignal's own timer doesn't, so without `open` the test could end before the answer is given up on.
+const stopped = (signal) => new Promise((_, reject) => {
+  const open = setInterval(() => {}, 1000);
+  signal.addEventListener("abort", () => { clearInterval(open); reject(signal.reason); });
+});
 for (const [how, instead, most] of [
   ["refuses", async () => new Response("Busy", { status: 503 }), 2000],
   ["hangs up", async () => { throw new TypeError("fetch failed"); }, 2000],

@@ -1,1 +1,0 @@
-When two sessions change the same task or track header field, sync keeps the newer value and records the other edit in the task’s log or the card’s Progress log. If the card timestamps match, sync uses commit time. For fields that could expose private metadata, the entry tells you how to read the original card on the computer that synced it.

@@ -1,0 +1,1 @@
+Shared pickup can now finish its first inventory even when another issue or pull request mentioned an issue after its last update. Desk still notices new mentions the next time it reads the issue's timeline.

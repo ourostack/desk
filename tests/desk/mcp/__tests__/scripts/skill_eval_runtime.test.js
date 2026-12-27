@@ -46,6 +46,7 @@ before(async () => {
   mock.method(childProcess, "spawnSync", (program, args, options) => {
     if (program === "copilot") {
       assert.deepEqual(args, ["--version"])
+      active.trace.versionChecked = true
       return { status: 0, stdout: "GitHub Copilot CLI 1.0.0" }
     }
     if (program === "ps") return { status: 1 }
@@ -253,11 +254,18 @@ test("best-effort scratch removal does not swallow programming errors", async t 
   assert.throws(() => scratch.removeSuite(), fault)
 })
 
-for (const mode of ["absent", "linked", "replaced", "root", "windows"]) {
-  test(`the ${mode} package path leaves each subject on a private cache`, { skip: mode === "windows" ? false : NO_POSIX_MODES }, async t => {
-    const { run, trace } = exercise(t, mode, mode === "windows" ? "win32" : "linux")
+test("Windows stops before even probing the harness: shell-free launches bypass .cmd stand-ins", async t => {
+  const { run, trace } = exercise(t, "windows", "win32")
+  await assert.rejects(run, /Windows.*--dry-run/u)
+  assert.equal(trace.versionChecked, undefined)
+  assert.equal(trace.subjects.length + trace.judges, 0)
+})
+
+for (const mode of ["absent", "linked", "replaced", "root"]) {
+  test(`the ${mode} package path leaves each subject on a private cache`, { skip: NO_POSIX_MODES }, async t => {
+    const { run, trace } = exercise(t, mode)
     await run
-    assert.equal(trace.extractions.length, ["root", "windows"].includes(mode) ? 0 : 1)
+    assert.equal(trace.extractions.length, mode === "root" ? 0 : 1)
     assert.equal(new Set(trace.subjects.map(s => s.env.COPILOT_PKG_CACHE_HOME)).size, 2)
     for (const { env, entry } of trace.subjects) {
       assert.equal(env.COPILOT_PKG_CACHE_HOME, env.COPILOT_CACHE_HOME)
