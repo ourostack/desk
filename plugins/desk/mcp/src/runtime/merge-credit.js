@@ -1,7 +1,7 @@
 // What a merge message says about who made the change. Every AI and bot credit stays out but one: Copilot's cloud requires
 // this exact line on each commit it makes, so a squash of such a commit carries it too, once (ourostack/.github#749).
 
-export const CLOUD_LINE = "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
+const CLOUD_LINE = "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
 const AI_CREDIT = /^[ \t]*[A-Za-z-]+-by[ \t]*:.*(?:\[bot\]|(?:^|[^A-Za-z0-9])(?:copilot|claude|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|devin|aider)(?:[^A-Za-z]|$))/iu
 // GitHub's own rule looks for the name anywhere in a co-author line, inside another word too (GitHubCopilot, ClaudeCode).
 const AI_COAUTHOR = /^[ \t]*co-authored-by[ \t]*:.*(?:copilot|claude|anthropic|openai|chatgpt|codex|gemini|cursor|devin)/iu
