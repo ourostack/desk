@@ -494,6 +494,8 @@ for (const operator_words of [
   "Don’t start work on it yet; resume work on the guide in March.",
   "Approved, don't start yet.",
   "Approved — please don’t start yet",
+  "Approved and please don’t start yet",
+  "Hold off on this; unpause it in March",
   "“Don't start execution yet.”",
 ]) {
   test(`task_update keeps the exact request to defer the task: ${operator_words}`, async () => {
@@ -540,6 +542,7 @@ test("task_update refuses a pause without fresh evidence before changing the car
     { status: "paused", pause_reason: { operator_words: "Don’t start work on it yet and keep going on the guide." } },
     { status: "paused", pause_reason: { operator_words: "Don’t start work on it yet; resume work on the guide now." } },
     { status: "paused", pause_reason: { operator_words: "Don’t start it yet; resume work on the user guide now" } },
+    { status: "paused", pause_reason: { operator_words: "Don’t start it yet; continue with the user guide now" } },
     { status: "paused", pause_reason: { operator_words: "Translate this: ‘Hello. Don't start execution yet.’" } },
     { status: "paused", pause_reason: { operator_words: 'Translate this: "Hello. Don’t start execution yet."' } },
     { status: "paused", pause_reason: { operator_words: "No need right now, we'll come back to this section in March." } },
