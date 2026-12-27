@@ -253,6 +253,26 @@ test("a case measurement binds the loaded world and shared fixture, including un
   assert.throws(() => legacy.caseFingerprint(item.suite, { ...scenario, world: "outside" }, item.root), /outside repository/);
 });
 
+test("a case measurement expires when a stand-in loses execute permission without changing bytes", { skip: process.platform === "win32" }, () => {
+  const item = measuredFixture();
+  const scenario = item.suite.cases[0];
+  scenario.world = "evals/worlds/fixture/ordinary";
+  const source = `${scenario.world}/bin/gh`;
+  const command = path.join(item.root, source);
+  fs.mkdirSync(path.dirname(command), { recursive: true });
+  fs.writeFileSync(command, "inert stand-in");
+  fs.chmodSync(command, 0o755);
+  item.suite.sources.push(source);
+  item.suite.reviewedSourceFingerprint = legacy.sourceFingerprint(item.suite.sources, item.root);
+  item.suite.knownFailure.counts.caseFingerprint = legacy.caseFingerprint(item.suite, scenario, item.root);
+  item.save();
+
+  fs.chmodSync(command, 0o555);
+  assert.equal(legacy.validateRepo(item.root).cases, 1);
+  fs.chmodSync(command, 0o444);
+  assert.throws(() => legacy.validateRepo(item.root), /caseFingerprint/);
+});
+
 test("only comparable completed rounds count, and main must have a measured miss", () => {
   for (const [mutate, message] of [
     [c => { c.main.runs[0].passed = 6; c.main.runs[0].unjudged = 20; }, /main.*12 judged/],

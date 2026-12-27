@@ -633,8 +633,9 @@ function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
       if (entry.isDirectory()) collect(name, fixture);
       else {
         if (!entry.isFile()) fail(`case input must be a regular file: ${name}`);
-        const hash = crypto.createHash("sha256").update(fs.readFileSync(path.join(directory, entry.name))).digest("hex");
-        files.push([name, hash]);
+        const file = path.join(directory, entry.name);
+        const hash = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+        files.push([name, hash, fs.statSync(file).mode & 0o111]);
       }
     }
   }

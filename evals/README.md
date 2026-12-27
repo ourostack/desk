@@ -47,10 +47,18 @@ Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues
 }
 ```
 
-**Record the commit that supplied the plugins.** In a [hosted run](https://github.com/ourostack/desk/issues/3735#issuecomment-8128860807), read `PLUGINS_FROM` and the checkout hashes. If the dispatch names a candidate but `PLUGINS_FROM=main`, record the `main` checkout SHA. Use `SUITES_FROM` to find the case inputs. Get `caseFingerprint` on the suite checkout used for each measurement. It covers the suite ID, the case and checks, the files in its world and the shared fixture copied by the runner. Substitute the suite file and case ID:
+**Record the commit that supplied the plugins.** In a [hosted run](https://github.com/ourostack/desk/issues/3735#issuecomment-8128860807), read `PLUGINS_FROM` and the checkout hashes. If the dispatch names a candidate but `PLUGINS_FROM=main`, record the `main` checkout SHA.
+
+**Run the current helper from the current checkout.** Older revisions may not have it. For each measurement, pass the suite checkout identified by `SUITES_FROM` as `repoRoot`, followed by the suite file and case ID. The fingerprint covers the suite ID, case, checks and the paths, contents and execute permissions of files in the world and shared fixture.
 
 ```sh
-node -e 'const s = require(process.argv[1]); console.log(require("./scripts/skill-evals.cjs").caseFingerprint(s, s.cases.find(c => c.id === process.argv[2])))' ./evals/example.json example
+node -e '
+  const { caseFingerprint } = require("./scripts/skill-evals.cjs");
+  const [repoRoot, suiteFile, caseId] = process.argv.slice(1);
+  const file = require("node:path").join(repoRoot, suiteFile);
+  const suite = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+  console.log(caseFingerprint(suite, suite.cases.find(c => c.id === caseId), repoRoot));
+' /path/to/measured-checkout evals/example.json example
 ```
 
 Use the same case and checks, subject, judge, effort and isolation for both sides. On each side, include only runs on the named full commit SHA. Link each GitHub Actions run once and report its counts separately. Count a round as passed only if every check passed. Record unfinished or unjudged rounds in `unjudged`, never in `passed` or `failed`. Replace those rounds to reach the required judged count.
