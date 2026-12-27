@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, offersNow, readClaim } from "./issue-claims.js"
+import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, offersNow, ownClaimComment, readClaim } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -290,7 +290,8 @@ const CARRY_ACTION = [
   "Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check.",
   "If the claim says it belongs in another pull request, take it there.",
   "Publish only a clean copy without private history.",
-  "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
+  "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
+  "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result.",
   "If the work must wait, write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next. Without that time the claim comes back with other news, at most once a day.",
   "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody. Find out who holds it and ask them where they will see it; an issue comment alone may reach nobody.",
   "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. Give its exact words and ask whoever can change it.",
@@ -317,7 +318,7 @@ export function wakeMessage(repo, events, claimAs) {
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
-    ? `Check existing claims before assigning work. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>".`
+    ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>".`
     : ""
   return [wakePrefix(repo), first, news, handoff].filter(Boolean).join(" ")
 }
@@ -753,13 +754,16 @@ async function changedByOthers(api, repo, issue, before, rules, edited, replies)
   const comments = replies.filter((comment) => comment.updated_at > since)
   const tail = {}
   for (const entry of comments) {
-    if (ownStatus(entry, api.login) || ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
+    if (ownStatus(entry, api.login) || ownClaimComment(entry, api.login, rules.claimAs) || ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
     return `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
   }
   // A reopen is the drain's own when its claim (a `drain:` label event) came up to CLAIM_SLACK_MS before it, so the read reaches back that far past the revision.
   const feed = await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(since) - CLAIM_SLACK_MS))
   const claims = feed.filter(isDrainLabel)
-  const news = feed.filter((event) => event.created_at > since).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
+  // `gh ouro-pr claim` assigns the issue to its own account right after its comment.
+  const ownClaims = replies.filter((entry) => ownClaimComment(entry, api.login, rules.claimAs) && !entry.body.startsWith("Released")).map((entry) => Date.parse(entry.created_at))
+  const byClaim = (event) => event.event === "assigned" && [event.assigner, event.assignee].every((who) => who?.login?.toLowerCase() === api.login.toLowerCase()) && ownClaims.some((at) => Math.abs(Date.parse(event.created_at) - at) <= CLAIM_SLACK_MS)
+  const news = feed.filter((event) => event.created_at > since && !byClaim(event)).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
   return news ?? (await crossReference(api, repo, issue, since, comments, tail))
 }
 
@@ -1368,7 +1372,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
-  const rules = { pickups, account: api.login, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
+  const rules = { pickups, account: api.login, claimAs: drain.claimAs, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
   const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now, canRead) : null
   if (seed?.deferred.length) return seed
   const seen = full ? {} : { ...state.seen }

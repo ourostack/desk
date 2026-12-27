@@ -620,6 +620,70 @@ function validateWorld(suite, testCase, repoRoot, label) {
   if (unlisted !== undefined) fail(`${label}: world file ${unlisted} is not in sources; list every world file, as for a fixture`);
 }
 
+// Include the inputs the runner copies, even when the suite lists only part of the fixture.
+function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
+  const root = fs.realpathSync(repoRoot);
+  const files = [];
+  function collect(relative, fixture) {
+    const directory = path.resolve(root, relative);
+    if (escapes(root, directory) || escapes(root, fs.realpathSync(directory))) fail(`case input outside repository: ${relative}`);
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (fixture && entry.name === "node_modules") continue;
+      const name = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) collect(name, fixture);
+      else {
+        if (!entry.isFile()) fail(`case input must be a regular file: ${name}`);
+        const file = path.join(directory, entry.name);
+        const hash = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+        files.push([name, hash, fs.statSync(file).mode & 0o111]);
+      }
+    }
+  }
+  if (testCase.world !== undefined) collect(testCase.world, false);
+  const fixture = suite.sources.find((source) => /^evals\/fixtures\/[^/]+\//u.test(source));
+  if (fixture) collect(fixture.split("/").slice(0, 3).join("/"), true);
+  return controlsFingerprint({ suite: suite.id, testCase, files: files.sort() });
+}
+
+// As with a receipt, validate the declaration offline. The links are for review, not independent proof of the runs.
+function validateFailureCounts(counts, fingerprint, label) {
+  if (!exactly(counts, ["caseFingerprint", "subjectModel", "judgeModel", "reasoningEffort", "isolated", "main", "change"]) ||
+      !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
+    fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);
+  }
+  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture`);
+  validateReasoningEffort(counts.reasoningEffort, `${label}: counts.reasoningEffort`);
+  const runs = new Set();
+  for (const side of ["main", "change"]) {
+    const arm = counts[side];
+    if (side === "change" && arm === null) continue;
+    const where = `${label}: counts.${side}`;
+    if (!exactly(arm, ["commit", "runs"]) || !commitId(arm.commit) || !Array.isArray(arm.runs) || arm.runs.length === 0) {
+      fail(`${where} needs a full commit SHA and linked runs`);
+    }
+    if (side === "change" && arm.commit === counts.main.commit) fail(`${label}: main and change must measure different commits`);
+    let judged = 0;
+    let misses = 0;
+    for (const run of arm.runs) {
+      if (!exactly(run, ["url", "passed", "failed", "unjudged"]) || typeof run.url !== "string" ||
+          !/^https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/[1-9]\d*$/u.test(run.url)) {
+        fail(`${where} needs an ourostack/desk Actions run URL and passed, failed and unjudged counts per run`);
+      }
+      const id = run.url.split("/").at(-1);
+      if (runs.has(id)) fail(`${where}: duplicate run ${id}`);
+      runs.add(id);
+      if (![run.passed, run.failed, run.unjudged].every((value) => Number.isSafeInteger(value) && value >= 0) ||
+          !Number.isSafeInteger(judged + run.passed + run.failed)) {
+        fail(`${where}: use nonnegative safe integer counts`);
+      }
+      judged += run.passed + run.failed;
+      misses += run.failed;
+    }
+    if (judged < 12) fail(`${where} needs at least 12 judged rounds; report unfinished rounds separately as unjudged`);
+    if (side === "main" && misses === 0) fail(`${where} must show at least one miss`);
+  }
+}
+
 function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStaleSources = false, pluginsRoot = null } = {}) {
   if (!isObject(suite)) fail(`${label}: suite must be an object`);
   if (suite.schemaVersion !== schemaVersion) fail(`${label}: schemaVersion must be ${schemaVersion}`);
@@ -675,7 +739,8 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
   if (suite.knownFailure !== undefined) {
     const seen = new Set();
     for (const known of knownFailures(suite)) {
-      if (!isObject(known) || !exactly(known, ["issue", "case", "observed"]) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
+      const keys = ["issue", "case", "observed"];
+      if ((!exactly(known, keys) && !exactly(known, [...keys, "counts"])) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
         fail(`${label}: knownFailure needs an issue URL, a case id and an observed date`);
       }
       if (!caseIds.has(known.case)) fail(`${label}: knownFailure names unknown case: ${known.case}`);
@@ -688,9 +753,15 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
   }
 
   const fingerprint = sourceFingerprint(suite.sources, repoRoot, fallbackRoot, pluginsRoot);
-  if (!allowStaleSources && fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt.`);
+  if (!allowStaleSources && fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt. ${joinTheOrder}`);
   for (const testCase of suite.cases) {
     if (testCase.world !== undefined) validateWorld(suite, testCase, repoRoot, label);
+  }
+  for (const known of knownFailures(suite)) {
+    if (!Object.hasOwn(known, "counts")) continue;
+    const testCase = suite.cases.find(({ id }) => id === known.case);
+    const where = `${label}: knownFailure ${known.case}`;
+    validateFailureCounts(known.counts, caseFingerprint(suite, testCase, repoRoot), where);
   }
   return {
     requirements: requirements.size,
@@ -743,14 +814,17 @@ function verifyReceipt(resultFile, repoRoot = process.cwd()) {
   }
   const entry = corpus.entries.find(({ suite }) => suite.id === receipt.suiteId);
   if (!entry) fail(`result receipt names unknown suite: ${receipt.suiteId}`);
-  return checkReceipt(receipt, entry);
+  const summary = checkReceipt(receipt, entry);
+  if (summary.judge === undefined) return summary;
+  return { ...summary, subjectModel: receipt.run.subjectModel, judgeModel: receipt.run.judgeModel };
 }
 
 function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   if (receipt.sourceFingerprint !== entry.fingerprint) fail("result receipt sourceFingerprint does not match current sources");
   if (receipt.contractFingerprint !== contractFingerprint(entry.suite)) fail("result receipt contractFingerprint does not match the current contract");
   // A knownFailure excuses failed checks in the case it names and nothing else.
-  const knownCases = new Set(knownFailures(entry.suite).map((known) => known.case));
+  const known = knownFailures(entry.suite);
+  const knownCases = new Set(known.map((item) => item.case));
   let excused = 0;
   if (!isObject(receipt.run)) fail("result receipt needs a run object");
   for (const field of ["actor", "model", "runtimeRevision"]) {
@@ -797,7 +871,11 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   for (const caseId of expectedCases.keys()) {
     if (!resultCases.has(caseId)) fail(`missing result case: ${caseId}`);
   }
-  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) {
+    const legacy = known.filter((item) => !item.counts);
+    if (legacy.length === known.length) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+    if (legacy.length > 0) fail(`suite ${entry.suite.id} passed. Review only the knownFailure entries without counts: ${legacy.map((item) => item.case).join(", ")}.`);
+  }
   return { suiteId: entry.suite.id, excused, cases: expectedCases.size, checks: entry.suite.cases.reduce((total, testCase) => total + testCase.checks.length, 0), judge: receipt.run.judge };
 }
 
@@ -811,8 +889,11 @@ function receiptPath(root, suiteId) {
   return path.join(root, receiptsDirectory, `${suiteId}.json`);
 }
 
+// Said where a change that needs a run first goes red. Workers read this, not the README, and asked the evaluation owner to place them (#3761).
+const joinTheOrder = "Before you run it alone, see whether other finished changes need the same suite: \"How groups land\" in evals/README.md links the table. Once your branch is public and somebody else has read it, add it there yourself. Nobody has to confirm your place.";
+
 function evidenceError(label, contract, reason) {
-  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, and if a case fails for an unrelated reason, name it in "knownFailure" with an issue URL and run again. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}).`;
+  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, and if a case fails for an unrelated reason, name it in "knownFailure" with an issue URL and run again. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}). ${joinTheOrder}`;
 }
 
 // A suite whose contract fingerprint is not the grandfathered one needs a current receipt in which every check passes,
@@ -919,7 +1000,8 @@ async function main(args) {
   }
   if (command === "verify" && first && !extra) {
     const result = verifyReceipt(first, second);
-    console.log(`Verified ${result.suiteId}: ${result.cases} case(s), ${result.checks} check(s); receipt is complete/current and evidence was not judged.${result.judge === "self-judged" ? " The run was SELF-JUDGED: its subject and judge were the same model." : ""}`);
+    const roles = result.judge === undefined ? "" : ` Recorded subject ${result.subjectModel}, judge ${result.judgeModel}.`.replace(/\s+/gu, " ");
+    console.log(`Verified ${result.suiteId}: ${result.cases} case(s), ${result.checks} check(s); receipt is complete/current and evidence was not judged.${roles}${result.judge === "self-judged" ? " The run was SELF-JUDGED: its subject and judge were the same model." : ""}`);
     return;
   }
   fail(usage());
@@ -945,4 +1027,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
+module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };

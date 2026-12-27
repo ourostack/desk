@@ -454,24 +454,22 @@ scenario("08-preflight-and-archived-resource-policy-preserve-records", async () 
   const untouched = original.equals(await io.readFile(f.card)) && !exists(f.dst)
   await complete(f)
   await archiveOwned(f, { input: { track: "t", slug: SLUG } })
-  const raw = await io.readFile(f.archived, "utf8")
-  const front = raw.match(/^---[\s\S]*?\n---\n/u)?.[0]
   const requestsBefore = await requests(f)
   const mixed = await attempt(() => task_update(options(f, { input: { track: "t", slug: SLUG,
-    note: "MUST_NOT_APPEND", resource: { identity: RESOURCE, disposition: "retained-with-trigger", details: "owner QA; trigger: qualification review" } } })))
-  const mixedUntouched = raw === await io.readFile(f.archived, "utf8")
+    note: "APPENDED_ONCE", resource: { identity: RESOURCE, disposition: "retained-with-trigger", details: "owner QA; trigger: qualification review" } } })))
   const sameStatus = await attempt(() => task_update(options(f, { input: { track: "t", slug: SLUG, status: "done" } })))
+  const front = (await io.readFile(f.archived, "utf8")).match(/^---[\s\S]*?\n---\n/u)?.[0]
   const disposition = await attempt(() => task_update(options(f, { input: { track: "t", slug: SLUG,
-    resource: { identity: RESOURCE, disposition: "retained-with-trigger", details: "owner QA; trigger: qualification review" } } })))
+    resource: { identity: RESOURCE, disposition: "retained-with-trigger", details: "owner QA; trigger: second review" } } })))
   const after = await io.readFile(f.archived, "utf8")
   const requestsAfter = await requests(f)
   return { root: f.root, wrong, badOutcome, mixed, sameStatus, disposition, requestsBefore, requestsAfter,
     checks: {
       wrongPersonAndBadOutcomeRefuseBeforePayloadWrite: Boolean(wrong.error && badOutcome.error) && untouched,
-      archivedMixedNeverReplaysAppend: Boolean(mixed.error) && mixedUntouched && !after.includes("MUST_NOT_APPEND"),
+      archivedMixedAppendsOnceInTheArchive: /stays there/u.test(mixed.result?.archived_note) && after.split("APPENDED_ONCE").length === 2,
       narrowResourceDispositionWorksWithoutCompletionOrAcceptance: disposition.result?.status === "updated" &&
         after.startsWith(front) && after.includes("retained-with-trigger") &&
         (await readCard(f.archived)).data.signoff.state === "delivered_unsigned",
-      resourceOnlyDoesNotRequestFactoryAgain: JSON.stringify(requestsBefore) === JSON.stringify(requestsAfter),
+      archivedEditsDoNotRequestFactoryAgain: JSON.stringify(requestsBefore) === JSON.stringify(requestsAfter),
     } }
 })

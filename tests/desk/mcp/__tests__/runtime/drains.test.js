@@ -2331,6 +2331,78 @@ test("generic same-login updates cannot replace a named handoff, its age or its 
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [1, 3])
 })
 
+// What `gh ouro-pr` posts.
+const ouroPrPost = (id, text, marker, when, login = "maintainer") => ({ id, body: `${text}\n\n<!-- ouro-${marker} -->`, created_at: when, updated_at: when, user: { login } })
+const claimPost = (id, name, when, login) => ouroPrPost(id, `Claimed by ${name}: building this now.`, `claim: ${name}`, when, login)
+const releasePost = (id, name, when) => ouroPrPost(id, `Released by ${name}.`, `claim-release: ${name}`, when)
+const savedClaim = (id, when) => ({ ...claim(id, `Ready for review: ${work}`, when), created_at: when })
+const hoursOn = hours => new Date(Date.parse(T(0)) + hours * HOUR).toISOString().replace(".000Z", "Z")
+
+for (const [name, comments, id] of [
+  ["its renewed claim keeps the record of its finished work", [savedClaim(1, hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(3))], 1],
+  ["a claim made after a peer let go is its own", [claimPost(1, "peer", hoursOn(0)), releasePost(2, "peer", hoursOn(0.1)), claimPost(3, owner.claimAs, hoursOn(0.2))], 3],
+  ["a claim made after a peer's lapsed is its own", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(2.1))], 2],
+  ["a takeover is its own", [claimPost(1, "peer", hoursOn(0)), ouroPrPost(2, `Taken over by ${owner.claimAs} from peer: it stopped.`, `claim: ${owner.claimAs}`, hoursOn(0.1))], 2],
+  ["a peer that claimed at the same time but second doesn't hide it", [claimPost(1, owner.claimAs, hoursOn(0)), claimPost(2, "peer", hoursOn(0))], 1],
+  ["an issue it claimed again by editing its old comment is its own", [{ ...claim(1, "Working.", hoursOn(1)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5))], 1],
+  ["a release by a peer that doesn't have the issue changes nothing", [claimPost(1, owner.claimAs, hoursOn(0)), releasePost(2, "peer", hoursOn(0.1))], 1],
+  ["claims whose order can't be told give it to nobody", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), created_at: undefined }, claimPost(2, "peer", hoursOn(0.1))]],
+  ["a gh ouro-pr claim edited after its release stays released", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), updated_at: hoursOn(1) }, releasePost(2, owner.claimAs, hoursOn(0.5))]],
+  ["a losing peer's report doesn't stand in for its own", [claimPost(1, owner.claimAs, hoursOn(0)), { ...claim(2, "Pull request: #19", hoursOn(0.1), "peer"), created_at: hoursOn(0.1) }], 1],
+  ["a peer that claimed after its release has the issue, though it edited its old comment", [{ ...savedClaim(1, hoursOn(0.6)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5)), claimPost(3, "peer", hoursOn(0.7))]],
+  ["notes below its marker don't lose its claim", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), body: `${claimPost(1, owner.claimAs, hoursOn(0)).body}\nReady for review: ${work}` }], 1],
+  ["notes below a peer's marker don't lose the peer's claim", [{ ...claimPost(1, "peer", hoursOn(0)), body: `${claimPost(1, "peer", hoursOn(0)).body}\nTests pass.` }, claimPost(2, owner.claimAs, hoursOn(0.1))]],
+  ["a peer that claimed first keeps the issue", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(0.1))]],
+  ["a peer that claimed after its lapse has the issue", [savedClaim(1, hoursOn(0)), claimPost(2, "peer", hoursOn(3))]],
+  ["a claim it released is over", [savedClaim(1, hoursOn(0)), releasePost(2, owner.claimAs, hoursOn(1))]],
+  ["another account can't claim in its name", [claimPost(1, "peer", hoursOn(0)), releasePost(2, "peer", hoursOn(0.1)), claimPost(3, owner.claimAs, hoursOn(0.2), "stranger")]],
+]) test(`of several claims on an issue, ${name}`, async () => {
+  const w = await world([{ ...issue(7, hoursOn(4)), comments: comments.length }, issue(8, hoursOn(4))], { drain: owner })
+  w.comments = async () => comments
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  await w.poll()
+  w.issues.push(issue(9, hoursOn(4)))
+  const { wakes } = await w.poll()
+  assert.deepEqual(wakes[0].events.filter(event => event.carryOn).map(event => [event.number, event.carryOn.id]), id ? [[7, id]] : [])
+  if (comments[0].body.includes(work) && id) assert.ok(wakes[0].message.includes(work))
+})
+
+test("the drain's own gh ouro-pr comments don't wake it, and a peer's under the same login do", async () => {
+  const w = await world([{ ...issue(7, T(0)), comments: 0 }], { drain: owner })
+  await w.poll()
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  const comments = [claimPost(1, owner.claimAs, T(1))]
+  w.comments = async () => comments
+  w.events = async () => [lifecycle("assigned", T(1), "maintainer", { assigner: { login: "maintainer" }, assignee: { login: "maintainer" } })]
+  w.issues[0] = { ...issue(7, T(1)), comments: 1 }
+  assert.deepEqual((await w.poll()).wakes, [])
+  comments.push(releasePost(2, owner.claimAs, T(2)))
+  w.issues[0] = { ...issue(7, T(2)), comments: 2 }
+  assert.deepEqual((await w.poll()).wakes, [])
+  comments.push(claimPost(3, "peer", T(3)))
+  w.issues[0] = { ...issue(7, T(3)), comments: 3 }
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["comment 3 by maintainer"])
+})
+
+test("an assignment to somebody else right after the drain's claim still wakes it", async () => {
+  const w = await world([{ ...issue(7, T(0)), comments: 0 }], { drain: owner })
+  await w.poll()
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  w.comments = async () => [claimPost(1, owner.claimAs, T(1))]
+  w.events = async () => [lifecycle("assigned", T(1), "teammate", { assigner: { login: "maintainer" }, assignee: { login: "teammate" } })]
+  w.issues[0] = { ...issue(7, T(1)), comments: 1 }
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["assigned teammate"])
+})
+
+test("a wake with new issues says how to claim them and what to do with finished work", async () => {
+  const w = await world([], { drain: owner })
+  await w.poll()
+  w.issues.push(issue(9, T(1)))
+  const { message } = (await w.poll()).wakes[0]
+  assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
+  assert.match(message, /already built, have the worker open the pull request from that commit/u)
+})
+
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
   const w = await world([{ ...issue(7, T(0)), comments: 1 }], { drain: owner })
   w.comments = async () => [claim(71, `Ready for review: ${work}`)]
@@ -2343,7 +2415,8 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
-    "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
+    "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
+    "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result.",
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
@@ -2353,7 +2426,9 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
 
   const fresh = [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }]
   assert.equal(wakeMessage(DRAIN.repo, fresh), ordinaryWake("#8 New (new issue)"))
-  assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /open the pull request|release owner|your brief/u)
+  const named = wakeMessage(DRAIN.repo, fresh, owner.claimAs)
+  assert.ok(named.startsWith(`${ordinaryWake("#8 New (new issue)")} Claim each issue`))
+  assert.doesNotMatch(named, /you or your worker open the pull request|release owner|your brief/u)
 })
 
 // Each `wake` files a new issue, so the poll always has other news to deliver.
@@ -2979,7 +3054,7 @@ test("only live own claims lead a wake; a missing PR or idle report is not evide
     claim(18, `Ready for review: ${work}`),
     claim(19, "Review and release remain open."),
     claim(20, `Ready for review: coordinator verified transfer ${"c".repeat(64)}`),
-    { ...statusComment(21, T(0)), body: `Example:\n<!-- ouro-claim: widget-drain -->\nThis isn't a live claim.\n${DRAIN_STATUS_MARKER}` },
+    { ...statusComment(21, T(0)), body: `Example:\n\`\`\`\n<!-- ouro-claim: widget-drain -->\n\`\`\`\nThis isn't a live claim.\n${DRAIN_STATUS_MARKER}` },
   ]
   const rows = notes.map((_, index) => ({ ...issue(index + 1, T(0)), comments: 1 }))
   rows[5].labels = [{ name: "blocked" }]
