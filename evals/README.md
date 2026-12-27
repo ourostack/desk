@@ -83,6 +83,39 @@ In cases with a `timing` check, `[replies at request: 1; at completion: 2]` mean
 
 Add scenarios from observed regressions, not to inflate counts.
 
+## Running hosted on GitHub's macOS runners
+
+`.github/workflows/isolated-skill-evals.yml` runs the suites under `--isolated` on a GitHub-hosted macOS runner, so they stop queueing behind an operator's own Mac. The runner's own code and every privileged step come from `main`; the wording under test (and any new suites) come from a second checkout at the `ref` you name. Dispatch it with:
+
+```
+gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
+  -f ref=<commit-or-branch> -f suites="evals/<suite>.json"
+```
+
+`ref` takes a full or short commit SHA, or a branch or tag name. `suites` is space-separated files or ids. The other inputs match the runner's flags: `plugins_from` / `suites_from` (`candidate`, the ref, or `main`), `allow_stale_sources` for a cross-version comparison, `subject_model` / `judge_model` / `reasoning_effort`, `concurrency`, `rounds`, the two timeouts, and `verify_receipts` to check a same-commit receipt before the runner is gone. `cases` runs only the case ids you list (comma-separated, as `--case` takes), so a single case runs hosted without hand-cutting a suite file; like any partial run it writes no receipt. The workflow runs only from `main` (any other dispatch ref is skipped and can't reach the model login), and the public log prints every failed check, so a red reads from the log alone.
+
+### Making a trial branch on GitHub without a local checkout
+
+A comparison or a trial usually needs a branch that doesn't exist yet — `main` with a candidate commit merged in, or a one-file change — and you can build it through the GitHub API without cloning or checking anything out. The dispatch then names that branch as `ref`.
+
+Create the branch at a base commit, then add to it:
+
+```
+# A branch starting at a base commit (e.g. current main):
+base=$(gh api repos/ourostack/desk/commits/main --jq .sha)
+gh api -X POST repos/ourostack/desk/git/refs -f ref=refs/heads/<branch> -f sha="$base"
+
+# A real merge commit of a candidate into it (keeps the candidate's commits and tree):
+gh api -X POST repos/ourostack/desk/merges -f base=<branch> -f head=<candidate-commit-or-branch>
+
+# Or change a single file in place (read its blob sha first, then overwrite):
+sha=$(gh api repos/ourostack/desk/contents/<path>?ref=<branch> --jq .sha)
+gh api -X PUT repos/ourostack/desk/contents/<path> -f message="trial" -f branch=<branch> \
+  -f sha="$sha" -f content="$(base64 < local-or-piped-bytes)"
+```
+
+Leave the drain's own branches alone; make your own trial branch under a name of yours. Because the trial branch supplies only the second checkout, its own copy of the runner code never runs — the privileged steps are always `main`'s.
+
 ## Worker decisions
 
 Run `node scripts/skill-evals.cjs run worker-decisions --keep <directory>` to check how workers handle an earlier handoff marked blocked. The prompts request `session-start` so the suite tests decisions after startup, not skill discovery. In each raw trace, check that `session.skills_loaded` names this checkout's `plugins/desk/skills/session-start/SKILL.md` and that the matching skill call succeeded before the work began.

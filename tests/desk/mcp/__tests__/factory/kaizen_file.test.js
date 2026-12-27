@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, promises as fs, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
-import { FRICTION_CLASSES, MAX_CARDS_PER_DAY, PUBLIC_PLUGINS, cardBlock, fileKaizenCard, fingerprintOf, normalizeTitle, privateCard, publicCard, rewritePrivate } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
+import { FRICTION_CLASSES, MAX_CARDS_PER_DAY, PUBLIC_PLUGINS, cardBlock, credentialIn, fileKaizenCard, fingerprintOf, normalizeTitle, privateCard, publicCard, rewritePrivate } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
 import { readStatus, setConsent, writeMarker, writeStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { indexJob } from "./_index_helper.js"
 import { parseCard } from "../../../../../plugins/desk/mcp/src/factory/pipeline/kaizen.js"
@@ -303,6 +303,12 @@ test("fingerprintOf returns the same 32 hex the filer embeds in its marker, for 
   assert.notEqual(await fingerprintOf(env, { plugin: "crew", frictionClass: "mcp_tool", title: "Shell calls fail often" }), embedded)
   assert.notEqual(await fingerprintOf(env, { plugin: "desk", frictionClass: "hook", title: "Shell calls fail often" }), embedded)
 }))
+
+test("report findings carry only the category and starting line, even when a value wraps", () => {
+  assert.deepEqual(credentialIn("Retry failed.\nContacted 192.0.2.17."), { category: "address", line: 2 })
+  assert.deepEqual(credentialIn("Retry failed.\r\ntoken:\r\nplaceholder"), { category: "token", line: 2 })
+  assert.deepEqual(rewritePrivate("a@example.org\nOpen /home/placeholder/notes").firstPath, { category: "path", line: 2 })
+})
 
 test("no made-up machine path or address is left in what a public issue gets, however it is written", () => {
   for (const [given, wanted] of [
