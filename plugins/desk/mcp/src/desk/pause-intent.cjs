@@ -16,7 +16,7 @@ const DO_NOT = "(?:don['’]?t|do\\s+not)";
 // A comma can introduce a narrower scope and a colon can introduce text to process.
 // Match the whole opening of a start deferral, not just the words after either mark.
 const PLEASE = "(?:please,?\\s+)?";
-const DEFERRAL_OPENING = `(?:^|[.!?;])(?<lead>[^.!?;]+[:,])??\\s*(?:but\\s+)?${PLEASE}`;
+const DEFERRAL_OPENING = `(?:^|[.!?;])(?<lead>[^.!?;]+[:,—-])??\\s*(?:but\\s+)?${PLEASE}`;
 const TASK_LEAD = new RegExp(`^(?:ok(?:ay)?|for\\s+(?:now|${SUBJECT}))[:,]$`, "iu");
 const COME_BACK = `(?:we(?:['’]ll|\\s+will)\\s+)?come\\s+back\\s+to\\s+${SUBJECT}(?:\\s+(?:in|on|after|next|when|later)\\b|${END_OR_TIME})`;
 const START_DEFERRAL = new RegExp(
@@ -52,11 +52,12 @@ const RESUME_PHRASE = new RegExp(
 
 // Only a complete present instruction to continue a named activity can narrow a hold.
 // Leave pronouns, generic task references and any timing or other qualifiers with the hold.
-const OTHER_WORK = `(?!${SUBJECT}\\b)the\\s+(?!${WORK}\\b)\\p{L}[\\p{L}-]*`;
+const ACTIVITY_WORD = `(?!(?:${WORK}|task|card|reminder)\\b)\\p{L}[\\p{L}-]*`;
+const OTHER_WORK = `the\\s+${ACTIVITY_WORD}`;
 const CONTINUE_OTHER_WORK = new RegExp(
   `^${PLEASE}(?:` + [
     `(?:(?:keep\\s+going|continue\\s+working)\\s+on|(?:continue|carry\\s+on)\\s+with)\\s+${OTHER_WORK}(?:\\s+now)?`,
-    `resume\\s+work\\s+on\\s+${OTHER_WORK}\\s+now`,
+    `resume\\s+work\\s+on\\s+${OTHER_WORK}(?:\\s+${ACTIVITY_WORD})?\\s+now`,
   ].join("|") + ")[.!]?$",
   "iu",
 );
@@ -65,7 +66,7 @@ function startIntent(text, deferrals) {
   let intent = null;
   for (const match of deferrals) {
     const lead = match.groups.lead?.trim();
-    const before = lead?.endsWith(",") ? lead.slice(0, -1) : "";
+    const before = lead && !lead.endsWith(":") ? lead.slice(0, -1).trimEnd() : "";
     if (lead?.includes(":") && !TASK_LEAD.test(lead)) continue;
     // A continuation can disambiguate a final pronoun ("it", "work on it"), not "execution" or "this task".
     if (/\b(?:it|this)$/iu.test(match.groups.object)) {

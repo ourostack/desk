@@ -389,7 +389,9 @@ export function loadTaskContext(db, rows) {
   // Meaning search ranks the whole desk. One binding avoids SQLite's variable limit on large archives.
   const ownerRows = db
     .prepare(
-      `SELECT path, status, updated_at, log_entries
+      `SELECT path, status, updated_at, log_entries,
+              CASE WHEN is_archived AND status = 'cancelled' AND json_valid(frontmatter)
+                   THEN json_type(frontmatter, '$.pause_at_cancellation.operator_words') = 'text' END AS held
        FROM docs
        WHERE path IN (SELECT value FROM json_each(?))`,
     )
@@ -415,7 +417,9 @@ export function enrichSearchRow({ row, owners, now }) {
     const dir = archivedTaskDir(row.doc_path)
     const log = owners.logs.get(dir)
     // Even a hit in the log itself is only one passage; a later entry can withdraw it.
-    const extra = log && owners.tasks.has(dir) ? { task_log: log.path } : {}
+    const task = owners.tasks.get(dir)
+    const extra = log && task ? { task_log: log.path } : {}
+    if (task?.held) extra.task_hold = task.path
     return { status: row.status, stateStatus: row.status, multiplier: 1, extra }
   }
   const taskDir = owningTaskDir(row.doc_path, row.track, row.task_slug)
@@ -661,6 +665,9 @@ async function acrossDesks(context, desks, kind, input) {
   const page = results.slice(0, clampLimit(input.limit)).map(row => row.hit)
   if (page.some(hit => hit.task_log)) {
     reply.note = [reply.note, "Before asking again, read the archived task's log with desk_search (desks: [hit.desk], path: hit.task_log). Check the owner's dated words, scope and later changes; a card's status is not their answer."].filter(Boolean).join(" ")
+  }
+  if (page.some(hit => hit.task_hold)) {
+    reply.note = [reply.note, "For hits with task_hold, check the hold recorded at cancellation before relying on an earlier approval. Read pause_at_cancellation with desk_search (desks: [hit.desk], path: hit.task_hold)."].filter(Boolean).join(" ")
   }
   const searched = answers.map(({ target }) => target)
   const freshness = await crewFreshness(searched, before, signal, reply.note)

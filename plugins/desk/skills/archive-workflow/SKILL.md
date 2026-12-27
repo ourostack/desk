@@ -108,7 +108,7 @@ archived directories travel intact. nothing is flattened, nothing is summarized:
 
 ## Retrieving archived tasks
 
-Before asking again, use `desk_recall` with the part's name. On a plan hit, open `task_log` with `desk_search` using `desks: [hit.desk]` and `path: hit.task_log`. Check the dated words against the original plan and later decisions. A stale "needs go" note or a cancelled card doesn't withdraw a yes. A later change or withdrawal from the owner takes precedence. Reuse a clear answer only for the work it covers, never as standing authority. Missing evidence, uncertain attribution or unclear scope leaves the question open. Don't copy private quotes into shared notes or issues.
+Before asking again, use `desk_recall` with the part's name. On a plan hit, open `task_log` with `desk_search` using `desks: [hit.desk]` and `path: hit.task_log`. If the hit has `task_hold`, read `path: hit.task_hold` on that same desk too: `pause_at_cancellation` can hold a later request not in the log. Check the dated words against the original plan and later decisions. A stale "needs go" note or a cancelled card doesn't withdraw a yes. A later change or withdrawal from the owner takes precedence. Reuse a clear answer only for the work it covers, never as standing authority. Missing evidence, uncertain attribution or unclear scope leaves the question open. Don't copy private quotes into shared notes or issues.
 
 to look something up from the back of the room:
 ```bash

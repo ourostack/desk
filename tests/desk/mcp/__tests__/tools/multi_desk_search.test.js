@@ -70,15 +70,17 @@ test("a part named only in a nested archived plan points to that member's log, w
   await writeFile(team, "_meta/desks.md", roster)
   for (const member of ["red", "blue"]) {
     const folder = `desks/${member}/_archive/garden/_archive/spring-plan`
-    await writeFile(team, `${folder}/task.md`, "Garden")
+    await writeFile(team, `${folder}/task.md`, `---\nstatus: cancelled\npause_at_cancellation:\n  operator_words: "Hold off until ${member} replies."\n---\nGarden`)
     await writeFile(team, `${folder}/repo/first/planning.md`, "Part four: irrigation")
     await writeFile(team, `${folder}/log.md`, `GO from ${member}, 3 March: "the garden only"`)
   }
   const page = await desk_recall({ ...fixture, input: { topic: "irrigation" } })
   assert.deepEqual(sources(page), ["team:desks/red/_archive/garden/_archive/spring-plan/repo/first/planning.md"])
-  assert.doesNotMatch(JSON.stringify(page), /blue|the garden only/u)
+  assert.doesNotMatch(JSON.stringify(page), /blue|the garden only|Hold off until/u)
   const [hit] = page.results
   assert.equal(hit.task_log, "desks/red/_archive/garden/_archive/spring-plan/log.md")
+  assert.equal(hit.task_hold, "desks/red/_archive/garden/_archive/spring-plan/task.md")
+  assert.match((await desk_search({ ...fixture, input: { desks: [hit.desk], path: hit.task_hold } })).content, /Hold off until red replies/u)
   const source = await desk_search({ ...fixture, input: { desks: [hit.desk], path: hit.task_log } })
   assert.equal(source.content, 'GO from red, 3 March: "the garden only"')
   await writeFile(team, "_shared/_archive/spring-plan/task.md", "Trellis")

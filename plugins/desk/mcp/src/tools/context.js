@@ -90,7 +90,7 @@ function decisionReview(entries, maxChars) {
   const matches = entries.filter(entry => LOG_PASSAGE.test(withoutFences(entry.text)))
   if (!matches.length) return null
   const review = {
-    note: "Excerpts, not permission. Use desk_search with read_full to check the dated words, scope and later entries. The owner's changes or withdrawals override an earlier yes; guesses and archive status don't.",
+    note: "Excerpts, not permission. Check task.frontmatter for pause_reason or pause_at_cancellation and use desk_search with read_full for the dated words, scope and later entries. The owner's changes or withdrawals override an earlier yes; guesses and archive status don't.",
     entries: [],
     truncated: false,
   }
@@ -234,6 +234,9 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   }
 
   const [card, revision] = await Promise.all([readMarkdown(found.file), fileRevision(found.file)])
+  for (const reason of [card.data.pause_reason, card.data.pause_at_cancellation]) {
+    if (typeof reason?.operator_words === "string") reason.operator_words = redactCredentialLikeText(reason.operator_words)
+  }
   const whole = { ...beforeHandover({ found, card }), ...await settledLinks({ card, env, gh }) }
   const taskDir = path.dirname(found.file)
   const relCard = deskRelativePath(deskRoot, found.file)

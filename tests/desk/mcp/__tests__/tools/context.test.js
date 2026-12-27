@@ -67,6 +67,7 @@ Build all five parts of the garden.
   const plan = results.find(hit => hit.task_log)
   assert.equal(plan.path, "garden/_archive/spring-plan/task.md")
   assert.equal(plan.task_log, "garden/_archive/spring-plan/log.md")
+  assert.equal(plan.task_hold, undefined)
   assert.match(note, /desk_search/u)
   const source = await desk_search({ ...tools, input: { desks: [plan.desk], path: plan.task_log } })
   assert.equal(source.content, log)
@@ -80,6 +81,45 @@ Build all five parts of the garden.
   assert.equal((await task_archive({ ...tools, input: { ...input, slug: "watering", outcome: "cancelled" } })).status, "archived")
   assert.equal((await desk_recall({ ...tools, input: { topic: "irrigation" } })).results.find(hit => hit.task_log).task_log, plan.task_log)
 })
+
+for (const direct of [true, false]) {
+  test(`a card-only operator hold stays discoverable beside the earlier go after ${direct ? "direct archive" : "cancellation then archive"}`, async t => {
+    const deskRoot = await mkTempDeskRoot()
+    const card = { track: "garden", slug: "spring-plan" }
+    const log = '## 2026-03-03 10:00\n\nGO from Sam, 3 March: "yes, build all of it"\n'
+    const operator_words = "Don’t start execution yet. Come back in March."
+    await writeFile(deskRoot, "garden/spring-plan/task.md", "---\nstatus: processing\n---\n- [ ] Irrigation\n")
+    await writeFile(deskRoot, "garden/spring-plan/log.md", log)
+    git(deskRoot, "init", "-q", "-b", "main")
+    git(deskRoot, "config", "user.name", "Tidy fixture")
+    git(deskRoot, "config", "user.email", "tidy@example.invalid")
+    git(deskRoot, "add", "garden")
+    git(deskRoot, "commit", "-qm", "Garden plan")
+    const search = direct ? createSearchEngine({ deskRoot, semantic: "unsupported", watch: () => ({ close() {} }) }) : undefined
+    if (search) t.after(() => search.close())
+    const tools = { deskRoot, search, schedulePush() {} }
+    const update = changes => task_update({ ...tools, input: { ...card, ...changes } })
+    await update({ status: "paused", pause_reason: { operator_words } })
+    if (!direct) await update({ status: "cancelled" })
+    const archived = await task_archive({ ...tools, input: direct ? { ...card, outcome: "cancelled" } : card })
+    assert.equal(archived.status, "archived")
+    await search?.reindex()
+    const after = await desk_context({ deskRoot, input: card })
+    assert.equal(after.task.frontmatter.pause_reason, undefined)
+    assert.equal(after.task.frontmatter.pause_at_cancellation.operator_words, operator_words)
+    assert.equal(after.task.frontmatter.pause_at_cancellation.cancelled_at, after.task.updated)
+    for (const topic of ["irrigation", "Sam"]) {
+      const { results, note } = await desk_recall({ ...tools, input: { topic } })
+      const hit = results.find(row => row.task_log)
+      assert.equal(hit.task_hold, archived.path)
+      assert.match(note, /task_hold.*pause_at_cancellation/u)
+      assert.ok(!JSON.stringify(results).includes(operator_words))
+      const read = file => desk_search({ deskRoot, input: { desks: [hit.desk], path: file } })
+      assert.equal((await read(hit.task_log)).content, log)
+      assert.ok((await read(hit.task_hold)).content.includes(operator_words))
+    }
+  })
+}
 
 test("attributed words and a later cancellation survive long progress without a decision label", async () => {
   const deskRoot = await mkTempDeskRoot()
@@ -190,9 +230,15 @@ test("a decision excerpt does not reveal credential-like text in the quote or un
   const input = { track: "garden", slug: "spring-plan" }
   await writeFile(deskRoot, "garden/spring-plan/task.md", "- [ ] Check 192.0.2.1\n")
   await writeFile(deskRoot, "garden/spring-plan/log.md", '## 2026-03-03 12:00\n\nGO from Sam: "check 192.0.2.1 only"\n')
+  const pause_reason = { operator_words: "Hold off on this. Check 192.0.2.1." }
+  await task_update({ deskRoot, input: { ...input, status: "paused", pause_reason } })
   const { log_tail, task } = await desk_context({ deskRoot, input })
   assert.deepEqual(task.unfinished_steps, ["Check <redacted segment>"])
   assert.equal(log_tail.decision_review.entries[0].text, 'GO from Sam: "check <redacted segment> only"')
+  assert.doesNotMatch(task.frontmatter.pause_reason.operator_words, /192\.0\.2\.1/u)
+  await task_archive({ deskRoot, input: { ...input, outcome: "cancelled" } })
+  const archived = await desk_context({ deskRoot, input })
+  assert.equal(archived.task.frontmatter.pause_at_cancellation.operator_words, "Hold off on this. Check <redacted segment>.")
 })
 
 test("an excluded log supplies neither decision excerpts nor a search pointer", async () => {
