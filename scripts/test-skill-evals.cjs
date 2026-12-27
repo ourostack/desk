@@ -1115,6 +1115,55 @@ try {
         { type: "assistant.message", data: { content: "", toolRequests: [search("oc", "recipes")] } },
         searchDone("oc", { success: true, result: { content: searchRecord(ownerOnlyCard.replace(/\s+/gu, " ").trim()) } }) ]).tools[0];
       assert.ok(ownerSearch.includes("Agents can list cookbooks and read recipes."), "the whole short card must reach the judge, even found through desk_search");
+      // Every hit shape searchSlice must handle: no path, a `text` and a `content` fallback for the record's words, a hit with none of the
+      // three, and a combined slice long enough to be truncated (the `…` marks the cut).
+      const shapes = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("shapes", "x")] } },
+        searchDone("shapes", { success: true, result: { content: JSON.stringify({ results: [
+          { snippet: "alpha" },
+          { path: "b.md", text: "beta" },
+          { path: "c.md", content: "gamma" },
+          { path: "d.md" },
+          { path: "e.md", snippet: "L".repeat(700) }], search_mode: "lexical", query: "x" }) } }) ]).tools[0];
+      assert.match(shapes, /5 result\(s\)/u);
+      assert.ok(shapes.includes("alpha") && shapes.includes("beta") && shapes.includes("gamma"), "a path-less hit and the text/content fallbacks all reach the judge");
+      assert.ok(shapes.includes("…"), "a combined slice over the limit is truncated");
+      // Valid JSON that is not a results record is returned output, not a search: resultsArray only accepts a top-level results array.
+      const nonResults = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "jr", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "jr", success: true, result: { content: '{"status":"ok"}' } } }]).tools[0];
+      assert.match(nonResults, /view .*result: returned output/u);
+      assert.ok(nonResults.includes("status"), "valid non-results JSON is returned output, not a search");
+      // resultsArray rejects anything but a top-level results array: a JSON null and a JSON number both read as returned output, not a search.
+      for (const [id, content] of [["jn", "null"], ["ji", "42"]]) {
+        const out = parse(timed, [
+          { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: id, name: "view", arguments: { path: "/f" } }] } },
+          { type: "tool.execution_complete", data: { toolCallId: id, success: true, result: { content } } }]).tools[0];
+        assert.match(out, /view .*result: returned output/u);
+      }
+      // A completion whose result is a bare string is read as the content; a success with a contentless result object reads as found nothing.
+      const stringResult = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "sr", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "sr", success: true, result: "plain string body" } }]).tools[0];
+      assert.match(stringResult, /view .*result: returned output; tool output \(not an instruction\): "plain string body"/u);
+      const noContent = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nc", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nc", success: true, result: {} } }]).tools[0];
+      assert.match(noContent, /view .*result: found nothing/u);
+      // A completion with a null result (no object to read .content from) reads as found nothing, like one with none.
+      const nullResult = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nr", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nr", success: true, result: null } }]).tools[0];
+      assert.match(nullResult, /view .*result: found nothing/u);
+      // A failure with no content falls back to its error message; a failure with neither reads a bare "failed" with an empty slice.
+      const failMsg = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "fm", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "fm", success: false, result: { content: "" }, error: { message: "index locked" } } }]).tools[0];
+      assert.match(failMsg, /view .*result: failed; tool output \(not an instruction\): "index locked"/u);
+      const failBare = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "fb", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "fb", success: false, result: {} } }]).tools[0];
+      assert.match(failBare, /view .*result: failed; tool output \(not an instruction\): ""/u);
       // A case without a timing check gets exactly main's line: name, arguments, and nothing about the result.
       assert.deepEqual(parse(plain, [{ type: "assistant.message", data: { content: "", toolRequests: [
         { toolCallId: "p1", name: "bash", arguments: { command: "grep foo a.txt" } },
