@@ -379,7 +379,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       content: [{ type: "text", text: JSON.stringify(withStuckSaves(result, { root: deskRoot, env, now: Date.now })) }],
     }
   } catch (thrown) {
-    const err = await withCardElsewhere(thrown, { tool: name, deskRoot: target.deskRoot, person: target.person === undefined ? person : target.person, writer: person, input: target.input, env })
+    const err = await withCardElsewhere(thrown, { tool: name, deskRoot: target.deskRoot, person: target.person === undefined ? person : target.person, primary: target.statusContext.root?.worktree?.primary, writer: person, input: target.input, env })
     if (name === "task_archive" && nativeReceiptTraceEnabled(env)) emitNativeReceipt(err, traceRequestId, traceWrite)
     return {
       content: [

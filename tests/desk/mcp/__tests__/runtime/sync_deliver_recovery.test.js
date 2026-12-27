@@ -168,7 +168,7 @@ test("a write tool's note says the work is only local, how much and why, while t
   const blocked = deskPushNote({ root: desk, note })
   assert.equal(blocked.desk_unpushed, 2)
   assert.equal(blocked.desk_push_blocked, "auth_failed")
-  assert.match(blocked.desk_note, /not on the remote yet: the last push failed at \S+ because the remote refused this machine's credentials, so 2 local Desk commit\(s\) are only on this machine; to look further, call desk_status.*friction_add with \{"error_code":"desk_push_blocked"\}/u)
+  assert.match(blocked.desk_note, /not on the remote yet: the last push failed because the remote refused this machine's credentials, so 2 local Desk commit\(s\) are only on this machine; to look further, call desk_status.*friction_add with \{"error_code":"desk_push_blocked"\}/u)
   assert.doesNotMatch(blocked.desk_note, /pushing it in the background/u)
   updateSyncStatus(desk, process.env, { blocked: true, reason: null, paths: "state.json" })
   assert.equal(deskPushNote({ root: desk, note }).desk_push_blocked, null)
@@ -184,7 +184,7 @@ test("desk_save's reply says its commit is only local, never that it is pushing,
   const result = await desk_save({ deskRoot: desk, input: { files: [{ path: "tasks/notes.md", content: "notes\n" }], message: "save notes" }, schedulePush: () => {} })
   assert.equal(result.desk_pushed, false)
   assert.equal(result.desk_unpushed, 1)
-  assert.match(result.desk_note, /^desk: push: Desk committed this, but it is not on the remote yet: the last push failed at \S+ because the remote could not be reached/u)
+  assert.match(result.desk_note, /^desk: push: Desk committed this, but it is not on the remote yet: the last push failed because the remote could not be reached/u)
 })
 
 test("boot starts delivery for local commits unless the remote cannot be used, and says how many and why", async () => {
@@ -200,6 +200,12 @@ test("boot starts delivery for local commits unless the remote cannot be used, a
   assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: "conflict", paths: ["state.json"] })
   updateSyncStatus(desk, process.env, { blocked: true, reason: undefined, paths: "x", delivered: [] })
   assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: null, paths: [] })
+  // #3846: a block recorded before the only commit left here was written is about commits the remote has since taken.
+  const [before, after] = [-60_000, 60_000].map(ms => new Date(Date.now() + ms).toISOString())
+  updateSyncStatus(desk, process.env, { blocked: true, reason: "conflict", paths: ["state.json"], unpushed: 1, at: after })
+  assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: "conflict", paths: ["state.json"], failed_at: after })
+  updateSyncStatus(desk, process.env, { at: before })
+  assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: null, paths: [] })
   updateSyncStatus(desk, process.env, { blocked: false, fetchedAt: 0 })
 
   git(desk, ["remote", "set-url", "origin", path.join(desk, "no-such-origin")])
@@ -208,7 +214,7 @@ test("boot starts delivery for local commits unless the remote cannot be used, a
   assert.deepEqual(offline.unpushed, { count: 1, delivering: false, reason: offline.cause, paths: [] })
   assert.ok(["unreachable", "auth_failed"].includes(offline.cause), offline.cause)
   assert.match(offline.diagnostic, /the remote cannot be used from this machine right now/u)
-  assert.equal(started.length, 3, "nothing is started while the remote cannot be used")
+  assert.equal(started.length, 5, "nothing is started while the remote cannot be used")
 })
 
 test("a delivery keeps the delivered entries another writer records while it pushes", async () => {

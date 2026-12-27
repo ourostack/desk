@@ -26,8 +26,8 @@ async function registered({ solo, crew = [] }) {
   return { ...process.env, HOME: home, DESK_REGISTRY: file, DESK_IDENTITY: "sample-member", DESK_PERSON: "" }
 }
 
-async function refused(deskRoot, name, input, env, person = null) {
-  const result = await callTool({ deskRoot, name, input: { track: "t", slug: "work", ...input }, env, person })
+async function refused(deskRoot, name, input, env, person = null, statusContext = {}) {
+  const result = await callTool({ deskRoot, name, input: { track: "t", slug: "work", ...input }, env, person, statusContext })
   assert.equal(result.isError, true)
   return JSON.parse(result.content[0].text)
 }
@@ -64,12 +64,46 @@ test("a Crew card is found in the member's own folder, archived or not, and a so
   await fs.writeFile(path.join(team, "_meta", "desks.md"), "| alias | identity | path |\n|---|---|---|\n| sam | sample-member | desks/sam |\n")
   const file = await card(team, "desks", "sam", "t", "_archive", "work")
   const env = await registered({ solo: [["mine", here]], crew: [["team", team]] })
-  assert.ok((await refused(here, "task_update", { note: "x" }, env)).message.includes(`on the team desk, at ${file} (archived)`))
+  const crew = (await refused(here, "task_update", { note: "x" }, env)).message
+  assert.ok(crew.includes(`on the team desk, at ${file} (archived)`))
+  assert.ok(crew.includes(`desk: "${team}"`))
+  // `desk` would reach the folder DESK_PERSON names there, not the one the card is in.
+  const named = (await refused(here, "task_update", { note: "x" }, { ...env, DESK_PERSON: "samuel" })).message
+  assert.ok(named.includes(file), named)
+  assert.doesNotMatch(named, /Pass `desk/u)
 
   await card(here, "t", "other")
   const solo = (await refused(team, "task_update", { slug: "other", note: "x" }, env, "sam")).message
   assert.match(solo, /Call task_update on that desk's own Desk server/u)
   assert.doesNotMatch(solo, /Pass `desk/u)
+})
+
+test("a card this desk has in another place is named there, not on the other desk that has one like it", async () => {
+  const [here, other] = [await desk(), await desk()]
+  const env = await registered({ solo: [["mine", here], ["reports", other]] })
+  await card(other, "t", "work")
+  const live = await card(here, "t", "work")
+  const said = async (name, input) => (await refused(here, name, input, env)).message
+  assert.equal(await said("task_update", { unarchive: true }), `task_update: Make the same call without \`unarchive\`: this card is on the mine desk and isn't archived, at ${live}.`)
+
+  const archived = await card(here, "t", "_archive", "done")
+  for (const [name, input] of [["task_update", { log: "x" }], ["task_archive", { file: "notes.md" }]]) {
+    assert.equal(await said(name, { slug: "done", ...input }), `${name}: Bring the task back with task_update and \`unarchive: true\`, then try again: this card is archived on the mine desk, at ${archived}.`)
+  }
+  const whole = await card(here, "_archive", "old", "work")
+  assert.ok((await said("task_update", { track: "old", note: "x" })).includes(`Read ${whole} instead: this card's whole track is archived on the mine desk`))
+})
+
+test("a worktree is not sent to its own primary, and an isolated checkout is not told to pass `desk`", async () => {
+  const [here, worktree, other] = [await desk(), await desk(), await desk()]
+  const env = await registered({ solo: [["mine", here], ["reports", other]] })
+  await card(here, "t", "work")
+  const { message } = await refused(worktree, "desk_context", {}, env, null, { root: { worktree: { primary: here } } })
+  assert.ok(message.endsWith(`Desk looked on: mine (only its worktree at ${worktree}), reports.`), message)
+
+  await card(other, "t", "elsewhere")
+  const isolated = (await refused(here, "task_update", { slug: "elsewhere", note: "x" }, { ...env, DESK_PUBLICATION: "deferred" })).message
+  assert.match(isolated, /Call task_update on that desk's own Desk server: this card is on the reports desk/u)
 })
 
 test("a card on no desk names the desks looked on and those that could not be read", async () => {
@@ -87,7 +121,11 @@ test("a desk that fails or never answers neither fails the call nor holds it", a
   const [here, broken, stuck] = [await desk(), await desk(), await desk()]
   const env = await registered({ solo: [["mine", here], ["broken", broken], ["stuck", stuck]] })
   const error = Object.assign(new Error("task_update: task does not exist at t/work"), { code: "task_update_task_does_not_exist_at" })
-  const find = ({ deskRoot }) => deskRoot === broken ? Promise.reject(new Error("EIO")) : new Promise(() => {})
+  const find = async ({ deskRoot }) => {
+    if (deskRoot === here) return null
+    if (deskRoot === broken) throw new Error("EIO")
+    return new Promise(() => {})
+  }
   const started = Date.now()
   const call = { tool: "task_update", deskRoot: here, input: { track: "t", slug: "work" }, env, find }
   const { message } = await withCardElsewhere(error, call)

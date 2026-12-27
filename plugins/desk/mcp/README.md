@@ -77,7 +77,7 @@ Eligible whole-session Copilot sources whose raw logs are gone can supply a boun
 
 **Saving in another desk.** Pass its registered name, repo or absolute folder as `desk` on each `desk_save` call. Give `paths` for existing files or `files` for text to write. Both `paths` and `files[].path` are relative to the selected desk. Select a nested desk separately. In another Crew, use the alias your GitHub account has on that roster (`desks/<alias>/`); `files` can also write `_shared/`. When you pass `desk`, the reply includes `desk_root`.
 
-**When a card isn't on this desk.** `desk_context`, `task_update`, `task_archive`, `task_signoff` and `task_focus` look for it on the other desks registered on this machine, for a second at most. The answer names the desk that has it and how to reach it there, or lists the desks Desk looked on and any it couldn't read. In a Crew, Desk looks only in your own folder.
+**When a card isn't on this desk.** `desk_context`, `task_update`, `task_archive`, `task_signoff` and `task_focus` look for it on every desk registered on this machine, and stop waiting for a slow desk's cards after a second. The answer names the desk that has it and how to reach it there, says if it is archived on this desk, or lists the desks Desk looked on and any it couldn't read. In a Crew, Desk looks only in your own folder.
 
 **Pausing work.** Give a reason with `status: "paused"` in `task_create` or `task_update`, as a top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
 
@@ -95,7 +95,7 @@ In a partial clone, comparing local changes with the fetched branch can still re
 
 During replay, Git lists the paths each commit changed and checks the private worktree without waiting on the shared checkout’s file monitor. If Git can’t give Desk a complete path list for a save, the whole batch stays pending. If a cherry-pick times out, Desk replays the same commits once more in a clean private worktree. A second timeout stops that push and leaves the commits pending. If Git replacement refs could change which versions get published, Desk stops at the first timeout.
 
-When a push is blocked, `desk_status`, session start and the card tools list each file once and say when Desk last tried. `desk_push_failed_at` in a card tool's reply is that time. If `desk_push` is `pending`, the save is queued for a new push. Once every commit that was blocked has reached the remote, even through your own `git push`, the card tools stop reporting that block; `desk_status` stops when nothing on this machine is left to push.
+When a push is blocked, `desk_status`, session start and the card tools list each file once and say when Desk last tried. `desk_push_failed_at` in a card tool's reply is that time. If `desk_push` is `pending`, the save is queued for a new push. Once every commit that was blocked has reached the remote, even through your own `git push`, those answers stop reporting that block.
 
 After a push, Desk checks the same branch and upstream for new commits. If the checkout is still detached or points to a different branch or upstream when Desk needs to continue, it leaves the remaining commits local. Once you return to the original branch and upstream, the next sync can send them.
 

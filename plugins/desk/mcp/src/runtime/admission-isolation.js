@@ -150,9 +150,9 @@ function formatBlockingEntry(attr, { includeReason = false }) {
   return `${attr.path}${ownerText}${reasonText}`
 }
 
-/** Formats a list of blocking entries into one readable clause. */
+/** Formats a list of blocking entries into one readable clause, each path once. */
 export function formatBlockingSummary(entries, options = {}) {
-  return entries.map((entry) => formatBlockingEntry(entry, options)).join("; ")
+  return onePerPath(entries).map((entry) => formatBlockingEntry(entry, options)).join("; ")
 }
 
 /** " at <time>" for when a blocked push was last tried, or "" when the record has no time. */

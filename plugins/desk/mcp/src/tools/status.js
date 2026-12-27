@@ -8,7 +8,7 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { rootStatus } from "../runtime/status-root.js"
 
@@ -54,9 +54,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     const refs = readUpstreamRefs(deskRoot)
     return refs && source === crewCountSource(delivery, refs, recorded.unpushed)
   }
-  // Once the remote has everything here, a block that counted unpushed commits is out of date, whoever pushed them (#3846).
-  const refs = recorded?.blocked && recorded.unpushed > 0 && !delivery ? readUpstreamRefs(deskRoot) : null
-  if (recorded?.blocked && !(refs !== null && refs.head === refs.target)) {
+  // Once the remote has the commits a block counted, the block is out of date, whoever pushed them (#3846).
+  if (recorded?.blocked && (delivery || !await blockDeliveredAsync({ root: deskRoot, recorded, signal }))) {
     const paths = Array.isArray(recorded.paths) ? [...new Set(recorded.paths)] : []
     const blocking = blockingEntriesFor(recorded)
     return {

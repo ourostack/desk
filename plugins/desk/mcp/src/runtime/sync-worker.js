@@ -710,13 +710,23 @@ function localPendingCount(root, env, spawnGit) {
 
 // Whether every commit a recorded block counted has since reached the remote, so the block is out of date: something other
 // than the push worker, such as a push by hand, delivered them (#3846). An author date survives a rebase, a commit date doesn't.
-function blockDelivered({ root, spawnGit, recorded, pending }) {
-  const failed = Date.parse(recorded.at ?? "")
-  if (!(recorded.unpushed > 0) || Number.isNaN(failed) || pending === null) return false
+export function blockDelivered({ root, spawnGit, recorded, pending }) {
+  if (!countedBlock(recorded) || pending === null) return false
   if (pending.length === 0) return true
   const dates = runner(spawnGit, root)(["log", "--no-walk=unsorted", "--format=%at", "--stdin"], GIT_TIMEOUT_MS, NO_NETWORK, `${pending.join("\n")}\n`)
-  const seconds = dates.status === 0 ? dates.stdout.trim().split(/\s+/u).map(Number) : []
-  return seconds.length === pending.length && seconds.every((second) => second * 1000 > failed)
+  const seconds = dates.status === 0 ? authorSeconds(dates.stdout) : []
+  return seconds.length === pending.length && allAfter(seconds, recorded)
+}
+
+const countedBlock = (recorded) => recorded.unpushed > 0 && !Number.isNaN(Date.parse(recorded.at ?? ""))
+const authorSeconds = (stdout) => stdout.trim().split(/\s+/u).filter(Boolean).map(Number)
+const allAfter = (seconds, recorded) => seconds.every((second) => second * 1000 > Date.parse(recorded.at))
+
+/** `blockDelivered` for desk_status: one read off the main thread, which counts a commit the remote has under another id as still here. */
+export async function blockDeliveredAsync({ root, recorded, signal }) {
+  if (!countedBlock(recorded)) return false
+  const dates = await runAsync(root, ["log", "--format=%at", "@{u}..HEAD"], signal, NO_NETWORK)
+  return dates.status === 0 && allAfter(authorSeconds(dates.stdout), recorded)
 }
 
 // Git's patch IDs can count a squash's old drafts or hide a whitespace change.
@@ -1836,7 +1846,7 @@ function pushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePu
     return { ...saved, desk_push: "blocked", desk_push_blocked: "push_not_started", desk_note: `${local} Desk did not start a push. Check desk_status for details.` }
   if ("desk_push_blocked" in result) result.desk_note = logs
     ? `${local} Desk scheduled a new push for it. Check desk_status for the problem with the last push${failedWhen(result.desk_push_failed_at)}.`
-    : `This save is queued: Desk scheduled a new push. The rest of this note is about the last push. ${result.desk_note}`
+    : `This save is queued: Desk scheduled a new push. ${result.desk_note}`
   return { ...result, desk_push: "pending" }
 }
 

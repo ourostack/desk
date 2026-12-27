@@ -3,6 +3,7 @@
 
 import * as path from "node:path"
 import { readDesks } from "../desk/read-desks.js"
+import { publicationDeferred } from "../runtime/publication-mode.js"
 import { deskRelativePath } from "../util/paths.js"
 import { SIBLING_DESK_TOOLS } from "./sibling-desk.js"
 import { findCard } from "./task-focus.js"
@@ -17,7 +18,7 @@ const NO_CARD = new Set([
   "task_focus_check_the_track_and_slug",
 ])
 
-// The answer waits this long at most for the other desks, whose folders may be slow to read.
+// The answer waits this long at most for the cards to be looked up, as a desk's folder may be slow to read.
 const LOOK_MS = 1000
 
 async function look(desk, { track, slug, find }) {
@@ -33,43 +34,63 @@ async function look(desk, { track, slug, find }) {
   }
 }
 
-// A session that writes as a Crew member cannot write to a solo desk with `desk` (sibling-desk.js).
-function reach({ tool, desk, writer }) {
-  const own = `call ${tool} on that desk's own Desk server`
-  if (!SIBLING_DESK_TOOLS.includes(tool)) return `Read that file, or ${own}`
-  return writer && desk.kind !== "crew" ? own[0].toUpperCase() + own.slice(1) : `Pass \`desk: "${desk.path}"\` in the same call, or ${own}`
+// Whether a call with `desk` would reach this card. A session that writes as a Crew member cannot write to a solo desk,
+// DESK_PERSON picks the folder on another Crew (sibling-desk.js), and an isolated checkout takes no other desk (server.js).
+function takesDesk({ desk, writer, env }) {
+  if (publicationDeferred(env)) return false
+  return desk.kind === "crew" ? !env.DESK_PERSON || env.DESK_PERSON === desk.person : !writer
+}
+
+function reach({ tool, desk, writer, env }) {
+  const own = `all ${tool} on that desk's own Desk server`
+  if (!SIBLING_DESK_TOOLS.includes(tool)) return `Read that file, or c${own}`
+  return takesDesk({ desk, writer, env }) ? `Pass \`desk: "${desk.path}"\` in the same call, or c${own}` : `C${own}`
+}
+
+const fileOf = ({ desk, card }) => path.join(desk.path, deskRelativePath(desk.path, card.file))
+
+// The tool found no card where it needs one, but this desk has it in another place. Null when the card is where it should be.
+function onThisDesk({ tool, code, found, here }) {
+  const { archived, trackArchived } = found.card
+  const file = fileOf(found)
+  if (trackArchived) return `${tool}: Read ${file} instead: this card's whole track is archived on the ${here} desk, so ${tool} can't change it there.`
+  if (archived) return `${tool}: Bring the task back with task_update and \`unarchive: true\`, then try again: this card is archived on the ${here} desk, at ${file}.`
+  return code === "task_update_move_no_archived_task_to_unarchive"
+    ? `${tool}: Make the same call without \`unarchive\`: this card is on the ${here} desk and isn't archived, at ${file}.` : null
 }
 
 /**
  * `error` from a card tool, or, when it says the card is missing, the same error (and code) saying where the card is or
- * which desks were looked on. `deskRoot` and `person` are the desk
- * the call was for, `writer` the member this session writes as. Never throws, and waits at most LOOK_MS.
+ * which desks were looked on. `deskRoot` and `person` are the desk the call was for, `primary` the registered checkout
+ * when that desk is a linked worktree, and `writer` the member this session writes as. Never throws.
  */
-export async function withCardElsewhere(error, { tool, deskRoot, person = null, writer = null, input, env, find = findCard }) {
+export async function withCardElsewhere(error, { tool, deskRoot, person = null, primary = deskRoot, writer = null, input, env, find = findCard }) {
   const { track, slug } = input
   if (!NO_CARD.has(error?.code) || typeof track !== "string" || typeof slug !== "string") return error
   try {
-    const { targets, skipped } = readDesks({ deskRoot, person, env })
-    const looks = await Promise.all(targets.filter((desk) => !desk.current).map((desk) => look(desk, { track, slug, find })))
+    const { targets, skipped } = readDesks({ deskRoot, person, primary, env })
+    const looks = await Promise.all(targets.map((desk) => look(desk, { track, slug, find })))
     const here = targets.find((desk) => desk.current)?.name ?? path.basename(deskRoot)
+    const found = looks.find(({ desk, card }) => desk.current && card)
+    if (found) {
+      const message = onThisDesk({ tool, code: error.code, found, here })
+      return message === null ? error : Object.assign(new Error(message), { code: error.code })
+    }
     const holders = looks.filter(({ card }) => card)
     const message = holders.length > 0
-      ? holders.map(({ desk, card }) => {
-        const file = path.join(desk.path, deskRelativePath(desk.path, card.file))
-        return `${tool}: ${reach({ tool, desk, writer })}: this card is on the ${desk.name} desk, at ${file}${card.archived ? " (archived)" : ""}, not on the ${here} desk.`
-      }).join(" ")
-      : `${error.message.replace(/\.$/u, "")}. ${lookedOn({ here, looks, skipped: skipped.filter(({ desk }) => desk !== here) })}`
+      ? holders.map(({ desk, card }) => `${tool}: ${reach({ tool, desk, writer, env })}: this card is on the ${desk.name} desk, at ${fileOf({ desk, card })}${card.archived ? " (archived)" : ""}, not on the ${here} desk.`).join(" ")
+      : `${error.message.replace(/\.$/u, "")}. ${lookedOn({ looks, skipped, worktree: primary === deskRoot ? null : deskRoot })}`
     return Object.assign(new Error(message), { code: error.code })
   } catch {
     return error
   }
 }
 
-function lookedOn({ here, looks, skipped }) {
-  const read = [here, ...looks.filter(({ unread }) => !unread).map(({ desk }) => desk.name)]
+function lookedOn({ looks, skipped, worktree }) {
+  const read = looks.filter(({ unread }) => !unread).map(({ desk }) => (desk.current && worktree ? `${desk.name} (only its worktree at ${worktree})` : desk.name))
   const unread = [
     ...looks.filter((entry) => entry.unread).map(({ desk }) => `${desk.name} (its folder could not be read in time)`),
     ...skipped.map(({ desk, reason }) => `${desk} (${reason.replace(/\.$/u, "")})`),
   ]
-  return `Desk looked on: ${read.join(", ")}.${unread.length > 0 ? ` It could not look on: ${unread.join("; ")}.` : ""}`
+  return `Desk looked on: ${read.join(", ") || "none"}.${unread.length > 0 ? ` It could not look on: ${unread.join("; ")}.` : ""}`
 }
