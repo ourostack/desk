@@ -1209,7 +1209,14 @@ function leftBranch({ root, env = process.env, spawnGit = spawnSync, branch }) {
   const delivered = readSyncStatus({ root, env })?.delivered
   const left = readUndeliveredCommits({ root, spawnGit, delivered: Array.isArray(delivered) ? delivered : [], head: `refs/heads/${branch}`, upstream: `${branch}@{upstream}`, patchIds: new Map() })
   if (!left.ok || left.commits.length > 0)
-    recordNotStarted({ root, env, error: `the checkout left branch ${branch} while its push waited for its turn; sync again on that branch` })
+    recordNotStarted({ root, env, error: deskFailure({
+      code: "desk_push_left_branch",
+      thing: "background push",
+      probably: `the checkout left branch ${branch} while this push waited for the one before it`,
+      look: `git log '${branch}@{upstream}..${branch}'`,
+      keepWorking: "the save is committed on that branch, so keep working",
+      fix: `switch back to ${branch}, then run ${publicationRecovery(root)}`,
+    }) })
   return true
 }
 
@@ -1340,7 +1347,14 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   child.once("exit", (code) => {
     clear()
     // The shell's own codes for a command it could not start.
-    if (waits && (code === 126 || code === 127)) recordPushNotStarted({ root, env, error: `the shell could not start ${process.execPath} (exit ${code})` })
+    if (waits && (code === 126 || code === 127)) recordPushNotStarted({ root, env, error: deskFailure({
+      code: "desk_push_node_missing",
+      thing: "background push",
+      probably: `Node was moved or removed after this server started, so its shell ended with ${code}`,
+      look: process.execPath,
+      keepWorking: "the save is committed, so keep working; say it is saved locally, not pushed",
+      fix: `restart this session to use the Node installed now, or run ${publicationRecovery(root)}`,
+    }) })
   })
   child.once("error", clear)
 }
