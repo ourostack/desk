@@ -568,7 +568,6 @@ test("unsafe worktrees refuse before editing and a named desk cannot redirect to
   options.env.DESK_PUBLICATION = "deferred"
   await refused()
   delete options.env.DESK_PUBLICATION
-  assert.equal((await call("task_update", { ...task, desk: lane, note: "no" })).code, "card_tool_desk_not_registered")
   git(lane, "switch", "-q", "--detach")
   assert.match(JSON.stringify(await call("task_update", { ...task, note: "no" })), /detached/iu)
   git(lane, "switch", "-q", branch)
@@ -592,6 +591,15 @@ test("unsafe worktrees refuse before editing and a named desk cannot redirect to
   await refused()
   writeFileSync(join(lane, "track/track.md"), "dirty\n")
   await refused()
+})
+
+test("naming the worktree's own folder writes there, never in the primary clone", async t => {
+  const { primary, lane, call } = fixture(t)
+  const before = readFileSync(join(primary, card))
+  const result = await call("task_update", { ...task, desk: lane, note: "named by its folder" })
+  assert.equal(result.status, "updated", JSON.stringify(result))
+  assert.match(readFileSync(join(lane, card), "utf8"), /named by its folder/)
+  assert.deepEqual(readFileSync(join(primary, card)), before)
 })
 
 test("an unchanged capture needs no push; an interrupted log push is attempted just once", async t => {

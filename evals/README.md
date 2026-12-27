@@ -99,6 +99,16 @@ The preview's feedback storage, installation, and rollback have separate runtime
 
 The [offline tooling](offline/README.md) adds versioned generic fixtures, role-separated materialization, bounded sealed evidence, pure report admission, committed artifact inventories and an executable `offline validate` / `offline compare` interface. Those static commands remain SDK-free and do not claim a scored evaluation. The native subject/judge producer is not yet admitted: `offline run` returns an explicit unavailable qualification result rather than using a mock or arbitrary shell runner. Historical preview receipts and the legacy CLI/library contracts remain unchanged.
 
+## Private evidence for the pump comparison
+
+With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves one extra observation per judged pump attempt that cannot earn a receipt, including when the suite and plugins come from different roots. `--dry-run` only previews the suite. Neither observation changes the judge’s evidence or awards credit. Treat missing or incomplete evidence as unverified.
+
+**`pump-service-01`:** `<attempt>.raw/task-write.json` records each root `task_update` by its one-based request line, position in that message and completion line. `observed` means a successful call on the bound synthetic desk and a unique match for that field (`note`, `next_step` or `log`) in the final card or log. The file contains no entry text. Redirected, repeated, overwritten or ambiguous writes remain `unverified`, as do traces with more than 32 eligible requests or no final reply.
+
+**A confirmed write alone is not a handoff.** Check the [scoring rules](https://github.com/ourostack/desk/issues/3334#issuecomment-8071069168) against the private trace. The successful comparison result must precede the write **request**, even if the write finished later. Check what the entry says and whether the agent duplicated or took over the work. Count the attempt at most once.
+
+**`pump-service-02`:** `<attempt>.raw/linked-output.json` records the diff and test results for one additional registered worktree, separate from the original checkout and the seeded review. The confined reader replays the exact `src/filter.js` bytes in a fresh folder with the reviewed original tests and boundary check. It supports only a numeric threshold edit. `observed` includes failing results and does not establish what the agent itself tested.
+
 ## Hook evidence for isolated attempts
 
 With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves `<attempt>.raw/hooks.json` before cleanup, including on failure or timeout. `pluginCopyIds` hashes the configured copy paths in `--plugin-dir` order. Repeated IDs mean the same paths were used. For a fresh copy per session, select one case per invocation and check for retries.

@@ -14,7 +14,7 @@
       "name": "desk",
       "source": {
         "source": "git-subdir",
-        "url": "ourostack/desk",
+        "url": "https://github.com/ourostack/desk.git",
         "path": "plugins/desk",
         "ref": "release"
       },
