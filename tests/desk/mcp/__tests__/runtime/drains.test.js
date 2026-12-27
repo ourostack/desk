@@ -2324,6 +2324,60 @@ test("generic same-login updates cannot replace a named handoff, its age or its 
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [1, 3])
 })
 
+// What `gh ouro-pr` posts.
+const ouroPrPost = (id, text, marker, when, login = "maintainer") => ({ id, body: `${text}\n\n<!-- ouro-${marker} -->`, created_at: when, updated_at: when, user: { login } })
+const claimPost = (id, name, when, login) => ouroPrPost(id, `Claimed by ${name}: building this now.`, `claim: ${name}`, when, login)
+const releasePost = (id, name, when) => ouroPrPost(id, `Released by ${name}.`, `claim-release: ${name}`, when)
+const savedClaim = (id, when) => ({ ...claim(id, `Ready for review: ${work}`, when), created_at: when })
+const hoursOn = hours => new Date(Date.parse(T(0)) + hours * HOUR).toISOString().replace(".000Z", "Z")
+
+for (const [name, comments, id] of [
+  ["its renewed claim keeps the record of its finished work", [savedClaim(1, hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(3))], 1],
+  ["a claim made after a peer let go is its own", [claimPost(1, "peer", hoursOn(0)), releasePost(2, "peer", hoursOn(0.1)), claimPost(3, owner.claimAs, hoursOn(0.2))], 3],
+  ["a claim made after a peer's lapsed is its own", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(2.1))], 2],
+  ["a takeover is its own", [claimPost(1, "peer", hoursOn(0)), ouroPrPost(2, `Taken over by ${owner.claimAs} from peer: it stopped.`, `claim: ${owner.claimAs}`, hoursOn(0.1))], 2],
+  ["a peer that claimed at the same time but second doesn't hide it", [claimPost(1, owner.claimAs, hoursOn(0)), claimPost(2, "peer", hoursOn(0))], 1],
+  ["an issue it claimed again by editing its old comment is its own", [{ ...claim(1, "Working.", hoursOn(1)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5))], 1],
+  ["a peer that claimed first keeps the issue", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(0.1))]],
+  ["a peer that claimed after its lapse has the issue", [savedClaim(1, hoursOn(0)), claimPost(2, "peer", hoursOn(3))]],
+  ["a claim it released is over", [savedClaim(1, hoursOn(0)), releasePost(2, owner.claimAs, hoursOn(1))]],
+  ["another account can't claim in its name", [claimPost(1, "peer", hoursOn(0)), releasePost(2, "peer", hoursOn(0.1)), claimPost(3, owner.claimAs, hoursOn(0.2), "stranger")]],
+]) test(`of several claims on an issue, ${name}`, async () => {
+  const w = await world([{ ...issue(7, hoursOn(4)), comments: comments.length }, issue(8, hoursOn(4))], { drain: owner })
+  w.comments = async () => comments
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  await w.poll()
+  w.issues.push(issue(9, hoursOn(4)))
+  const { wakes } = await w.poll()
+  assert.deepEqual(wakes[0].events.filter(event => event.carryOn).map(event => [event.number, event.carryOn.id]), id ? [[7, id]] : [])
+  if (comments[0].body.includes(work) && id) assert.ok(wakes[0].message.includes(work))
+})
+
+test("the drain's own gh ouro-pr comments don't wake it, and a peer's under the same login do", async () => {
+  const w = await world([{ ...issue(7, T(0)), comments: 0 }], { drain: owner })
+  await w.poll()
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  const comments = [claimPost(1, owner.claimAs, T(1))]
+  w.comments = async () => comments
+  w.issues[0] = { ...issue(7, T(1)), comments: 1 }
+  assert.deepEqual((await w.poll()).wakes, [])
+  comments.push(releasePost(2, owner.claimAs, T(2)))
+  w.issues[0] = { ...issue(7, T(2)), comments: 2 }
+  assert.deepEqual((await w.poll()).wakes, [])
+  comments.push(claimPost(3, "peer", T(3)))
+  w.issues[0] = { ...issue(7, T(3)), comments: 3 }
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["comment 3 by maintainer"])
+})
+
+test("a wake with new issues says how to claim them and what to do with finished work", async () => {
+  const w = await world([], { drain: owner })
+  await w.poll()
+  w.issues.push(issue(9, T(1)))
+  const { message } = (await w.poll()).wakes[0]
+  assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
+  assert.match(message, /already built, have the worker open the pull request from that commit/u)
+})
+
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
   const w = await world([{ ...issue(7, T(0)), comments: 1 }], { drain: owner })
   w.comments = async () => [claim(71, `Ready for review: ${work}`)]
@@ -2347,7 +2401,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
 
   const fresh = [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }]
   assert.equal(wakeMessage(DRAIN.repo, fresh), "New or changed issues in acme/widgets: #8 New (new issue). Drain them.")
-  assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /open the pull request|release owner|your brief/u)
+  assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /you or your worker open the pull request|release owner|your brief/u)
 })
 
 // Each `wake` files a new issue, so the poll always has other news to deliver.

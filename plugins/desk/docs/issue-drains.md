@@ -197,6 +197,8 @@ For a named session, set `account` to its GitHub login and `claimAs` to the exac
 { "repo": "example/widgets", "session": "widgets-session", "account": "maintainer", "claimAs": "widget-drain" }
 ```
 
+Claim each issue as you start its worker, with `gh ouro-pr claim <issue link> --as widget-drain`, and never with a comment you write yourself. The command assigns the issue, so nobody takes it for free. When two agents claim together it keeps the first and tells the other. If a claim already says `Ready for review: <commit link>`, it gives you that commit: open the pull request from it instead of building the fix again. Keep your notes on the comment it posts. `gh ouro-pr release` ends the claim. Neither comment wakes the drain that made it. When an issue has several claims, Desk goes by the same rules as the command: the first one stands until it's released, taken over, or replaced by a claim made over two hours later.
+
 The next full poll checks all open issues. A wake puts your claims first, with the quiet time and a link to the work or comment. Desk reads the named claim itself when it carries the status marker. Only older claims without that marker use a separate progress report from the same account. `events` carries `carryOn` for these issues. An ordinary reply on the same issue keeps its reason. Neither the title limit nor the age of the claim limits this list. `ack` confirms delivery only. Until the claim changes, it can come back with later news. Two kinds come back less often, each at most a day after its last confirmed delivery:
 
 - **Accepted, with no pull request:** first with the next wake after it is new or edited.
