@@ -123,6 +123,8 @@ Desk saves the old tip under `refs/desk/crew-recovery/<local>` before changing f
 
 **If tracked drafts block recovery**, the same command makes a local copy and stops without switching. It names the files and the last modification times it can observe. Desk stores the index and the raw working bytes as separate commits, even when Git's filters make a working file look identical to its staged version. It reads both back before reporting the draft ref under `refs/desk/crew-recovery/`. Run `git diff <draft-ref>~2 <draft-ref>~1` for the staged changes and `git diff <draft-ref>~1 <draft-ref>` for the working changes. Untracked files stay out of both snapshots.
 
+Retrying with the same local tip, staged tree and working bytes rechecks and reuses the same draft ref. A different snapshot gets a new ref. Desk never replaces or removes a previous backup.
+
 The host cannot yet confirm that every writer has exited and prevent new writers from taking the files through the switch. A timestamp, a process list or a saved copy cannot provide that guarantee. Leave the checkout intact and use a separate checkout for current work. Only retry the switch after the owner has reconciled the drafts and the checkout is clean.
 
 For a clean recovery, Git reserves `HEAD` and its branch before Desk checks the branch name and installs the fetched files. Desk holds the index lock through the branch update. If another Git writer holds a lock, wait for it to finish and run session sync again.

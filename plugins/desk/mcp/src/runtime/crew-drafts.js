@@ -1,6 +1,6 @@
 // A verified copy protects the bytes, not the writer. Git has no record of
 // which session owns these edits, and index.lock cannot reserve working files.
-import { createHash, randomBytes } from "node:crypto"
+import { createHash } from "node:crypto"
 import { lstatSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { removeWithRetry } from "../util/remove-retry.js"
@@ -73,7 +73,6 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
       "commit-tree", tree, "-p", parent, "-m", `desk: Crew ${part} before recovery`])
     const staged = oid(["write-tree"])
     read(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", staged, "--"])
-    const parent = commit(staged, head, "index")
     const entries = []
     for (const file of files) {
       if (file.removed) continue
@@ -82,11 +81,20 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
     }
     if (entries.length) read(["update-index", "-z", "--index-info"], entries.join(""))
     const working = oid(["write-tree"])
-    const tip = commit(working, parent, "working files")
-    const ref = `refs/desk/crew-recovery/drafts-${randomBytes(16).toString("hex")}`
+    // Commit dates change on retry. Key the ref by the old tip and both trees
+    // instead, and put an existing ref through the same readback as a new one.
+    const key = createHash("sha256").update(`${head}:${staged}:${working}`).digest("hex")
+    const ref = `refs/desk/crew-recovery/drafts-${key}`
+    const direct = () => read(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref])
     if (!stable()) throw unverifiable()
-    read(["update-ref", "--no-deref", ref, tip, "0".repeat(head.length)])
-    const verified = () => read(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref]) === `${ref} ${tip}`
+    let tip
+    if (direct()) tip = oid(["rev-parse", "--verify", `${ref}^{commit}`])
+    else {
+      const parent = commit(staged, head, "index")
+      tip = commit(working, parent, "working files")
+      read(["update-ref", "--no-deref", ref, tip, "0".repeat(head.length)])
+    }
+    const verified = () => direct() === `${ref} ${tip}`
     if (!verified() || read(["rev-parse", `${ref}^{tree}`, `${ref}~1^{tree}`, `${ref}~2`]).replaceAll("\r\n", "\n") !== `${working}\n${staged}\n${head}`) throw unverifiable()
     const paths = read(["diff-tree", "-r", "--no-renames", "--name-only", "-z", `${ref}~2`, `${ref}~1`])
     if (paths !== files.filter(file => file.staged).map(file => `${file.name}\0`).join("")) throw unverifiable()

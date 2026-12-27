@@ -1519,9 +1519,14 @@ async function recoverCrew({ root, env, spawnGit, input }) {
     fix: fix ?? "resolve the cause and run session-sync.js on this Crew to check the latest tips before retrying",
   }))
   if (input["recover-publication"] !== undefined || input["publish-saved"] !== undefined) throw held("Choose only one checkout to recover")
-  assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
-  const before = readSyncStatus({ root, env })
-  const current = () => isDeepStrictEqual(before, readSyncStatus({ root, env }))
+  const file = syncStatusPath({ root, env })
+  assertNotRealStateUnderTest(path.dirname(file), { env })
+  const record = readCheckedObject(file)
+  if (record.state === "unreadable") throw held("Desk could not read the Crew sync record")
+  const key = deliveryKey(root)
+  const before = workerStatus(record.value, key)
+  // An absent record qualifies for :unverified; a malformed replacement never does.
+  const current = () => key === deliveryKey(root) && isDeepStrictEqual(record, readCheckedObject(file))
   const recovery = { token: input["recover-crew"], current }
   const checkout = await catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
   const { backup, commits, files, unpublished, drafts } = checkout
@@ -1532,7 +1537,7 @@ async function recoverCrew({ root, env, spawnGit, input }) {
       : "The recorded merge does not qualify for local recovery"
     throw held((checkout.detail ?? problem) + review, backup, checkout.fix)
   }
-  updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
+  if (record.state === "present" && current()) updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
     ? { ...caughtUpStatus(status, { state: "caught_up", backup, followed: checkout.followed, unpublished }, before), last_pull: null } : {})
   return {
     result: "caught_up", backup, commits, files,

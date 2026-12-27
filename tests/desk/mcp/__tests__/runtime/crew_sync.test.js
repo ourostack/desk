@@ -891,6 +891,29 @@ test("a staged-only status cannot hide working bytes normalized by a clean filte
   assert.equal(git(root, "rev-parse", "HEAD"), head)
 })
 
+test("retries reuse only a verified copy of the same Crew draft layers (#3826)", async () => {
+  const { root, env, head, recover } = await mixedSquash()
+  write(root, mine, "Staged")
+  git(root, "add", "--", mine)
+  write(root, mine, "Working")
+  const retry = async () => draftRef(await pushCli(root, env, { recover }))
+  const first = await retry()
+  const original = git(root, "rev-parse", first)
+  assert.equal(await retry(), first)
+  write(root, mine, "Later")
+  const next = await retry()
+  assert.notEqual(next, first)
+  assert.equal(git(root, "rev-parse", first), original)
+  assert.equal(git(root, "show", `${first}:${mine}`), "Working")
+  assert.equal(git(root, "show", `${next}:${mine}`), "Later")
+  git(root, "update-ref", next, head)
+  const conflict = await pushCli(root, env, { recover })
+  assert.equal(conflict.code, 1)
+  assert.match(conflict.output, /could not verify the tracked edits/u)
+  assert.equal(git(root, "rev-parse", next), head)
+  assert.equal(git(root, "rev-parse", first), original)
+})
+
 test("clean recovery refuses to displace working bytes that Git status hides completely (#3826)", async () => {
   const { root, env, local } = await publishedCrew()
   updateSyncStatus(root, env, { publication: null })
@@ -1088,6 +1111,32 @@ test("HEAD and the index stay reserved between installing the incoming card and 
   assert.equal(git(root, "rev-parse", "main"), target)
   assert.equal(git(root, "rev-parse", "other"), head)
   assert.equal(fs.existsSync(join(root, ".git/index.lock")), false)
+})
+
+test("an absent Crew record becoming malformed after index installation stops recovery (#3826)", async () => {
+  const { root, env } = await crew()
+  const head = save(root, shared, "Only here")
+  const file = syncStatusPath({ root, env })
+  assert.equal(fs.existsSync(file), false)
+  const recover = catchUpBehind({ root, env, inspectOnly: true }).recovery.token
+  assert.match(recover, /:unverified$/u)
+  const incoming = git(root, "rev-parse", `origin/main:${shared}`)
+  let intervened = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!intervened && args.includes("symbolic-ref") && git(root, "rev-parse", `:${shared}`) === incoming) {
+      intervened = true
+      fs.mkdirSync(join(file, ".."), { recursive: true })
+      writeFileSync(file, "{", { flag: "wx" })
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await pushCli(root, env, { recover, spawnGit })
+  assert.ok(intervened)
+  assert.equal(result.code, 1, result.output)
+  assert.equal(readFileSync(file, "utf8"), "{")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Only here")
 })
 
 for (const change of ["publication record", "tracked file"]) test(`recovery stops when a ${change} changes after index installation (#3274)`, async () => {
