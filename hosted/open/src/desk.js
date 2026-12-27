@@ -17,8 +17,6 @@ const nameOf = (path, root = "") => { const short = path.slice(root.length + FOL
 const HERE = "substr(notes.name, 1, length(?1)) = ?1";
 // ?2 is a status, or "" for every note. What waits is still open.
 const WANTED = "(?2 = '' OR notes.status = ?2 OR (?2 = 'open' AND notes.status = 'waiting'))";
-// Two files in one of these can stand for each other. In different ones they can't, because different people see them.
-const placeOf = (path) => /^(desks\/[^/]*|[^/]*)\//.exec(path)?.[1];
 // Raised when what `#reindex` makes of a repository changes, so that every desk is indexed again.
 const INDEX = "4";
 const RETRY = 60_000;
@@ -98,11 +96,17 @@ export class Desk extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS due (path TEXT PRIMARY KEY, oid TEXT NOT NULL)");
     // What each commit the repository didn't have did to a note, when this store took what is there, until it is made again on top.
     this.sql.exec("CREATE TABLE IF NOT EXISTS again (id INTEGER PRIMARY KEY, oid TEXT, path TEXT NOT NULL, was TEXT, content TEXT, change TEXT, name TEXT, at INTEGER, message TEXT)");
+    // A missing text is never a deletion (null content in `again`). Keep its two blob names even if the next download replaces the whole history.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS held (oid TEXT NOT NULL, path TEXT NOT NULL, was TEXT, blob TEXT NOT NULL, name TEXT, at INTEGER, message TEXT, superseded INTEGER NOT NULL DEFAULT 0, sending INTEGER NOT NULL DEFAULT 0, successor TEXT, PRIMARY KEY (oid, path))");
     // Every change until the repository has it, and small ones for a while after. `change` is null for a whole note, and `made` is its commit, or null when a newer one stayed instead.
-    this.sql.exec("CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY, path TEXT NOT NULL, who TEXT, name TEXT, change TEXT, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, made TEXT)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY, path TEXT NOT NULL, who TEXT, name TEXT, change TEXT, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, made TEXT, detached INTEGER NOT NULL DEFAULT 0)");
     // Desks from before each save kept its own commit, maybe stopped halfway through this. `ours` was the newest commit that waited, and small changes are made again only when all of a note's are small.
     const has = (name, words = "") => this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = ? AND instr(sql, ?)", name, words).toArray().length;
     if (!has("changes", "made")) this.sql.exec("ALTER TABLE changes ADD COLUMN made TEXT");
+    if (!has("changes", "detached")) this.sql.exec("ALTER TABLE changes ADD COLUMN detached INTEGER NOT NULL DEFAULT 0");
+    if (!has("held", "superseded")) this.sql.exec("ALTER TABLE held ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0");
+    if (!has("held", "sending")) this.sql.exec("ALTER TABLE held ADD COLUMN sending INTEGER NOT NULL DEFAULT 0");
+    if (!has("held", "successor")) this.sql.exec("ALTER TABLE held ADD COLUMN successor TEXT");
     if (has("carried")) this.ctx.storage.transactionSync(() => {
       const ours = this.#fact("ours");
       for (const { path, was, content } of this.sql.exec("SELECT path, was, content FROM carried").toArray()) {
@@ -114,7 +118,7 @@ export class Desk extends DurableObject {
     });
     // Who changed each note last, and when, from the commits up to `credited`.
     this.sql.exec("CREATE TABLE IF NOT EXISTS saved (path TEXT PRIMARY KEY, name TEXT, at INTEGER NOT NULL)");
-    this.repo = openRepo(this.sql, async () => (this.#fact("part") ? this.#remote() : null));
+    this.repo = openRepo(this.sql, async ({ folders } = {}) => (this.#fact("part") || (folders && this.#fact("github")) ? this.#remote() : null));
   }
 
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */
@@ -146,7 +150,7 @@ export class Desk extends DurableObject {
     for (const { done, resolve, reject } of made) await done(sent).then(resolve, reject);
   }
 
-  /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet, and `filling` how many notes there can't be searched yet. `told` is what was left for `me` there and isn't done, and `likes`, only from a place of their own, how they like things. */
+  /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet, `held` names saves whose text was lost, and `filling` says how many notes there can't be searched yet. `told` is what was left for `me` there and isn't done, and `likes`, only from a place of their own, how they like things. */
   async search({ words = "", note, status = "", known, root = "", shared, me }) {
     // A save that is being sent doesn't hold this up.
     if (this.#fact("open") !== "1" || this.#fact("indexed") !== (await this.repo.head()) || (!this.#fact("part") && this.#due()) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
@@ -154,7 +158,8 @@ export class Desk extends DurableObject {
     if (note && this.#due(pathOf(note.normalize("NFC"), root))) await this.#next(() => this.#fill(pathOf(note.normalize("NFC"), root)));
     const filling = this.sql.exec("SELECT count(*) AS n FROM due WHERE substr(path, 1, length(?1)) = ?1", root).one().n;
     const long = this.sql.exec(`SELECT name, title FROM notes WHERE ${HERE} AND version = ?2 LIMIT 10`, root, TOO_LONG).toArray().map(this.#shown(root));
-    return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC"), root, status), long, ...this.#forThem(root, shared, me), filling, unsent: this.#fact("sent") !== this.#fact("indexed") };
+    const held = this.sql.exec("SELECT path, blob, superseded FROM held WHERE sending = 0 AND substr(path, 1, length(?1)) = ?1 ORDER BY at", root).toArray().map(({ path, blob, superseded }) => ({ name: nameOf(path, root), version: blob.slice(0, 12), superseded }));
+    return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC"), root, status), long, ...this.#forThem(root, shared, me), filling, held, unsent: this.#fact("sent") !== this.#fact("indexed") };
   }
 
   #forThem(root, shared, me = null) {
@@ -294,6 +299,12 @@ export class Desk extends DurableObject {
         // What is due can be gone from the repository by now.
         if (this.#due()) await this.#look();
         await this.#ready();
+        // A repaired store can have the missing text again without a change on GitHub.
+        for (const { path, blob } of this.sql.exec("SELECT path, blob FROM held WHERE superseded = 0 AND sending = 0").toArray()) {
+          if ((await this.#waitingText(path, blob)) === null) continue;
+          await this.#rejoin();
+          break;
+        }
         if (this.#fact("left")) {
           await this.#remote();
           if (this.#fact("github")) await this.#drop();
@@ -372,6 +383,7 @@ export class Desk extends DurableObject {
     const saved = content && { title: titleOf(content), body: content, version: await versionOf(content) };
     const id = this.ctx.storage.transactionSync(() => {
       this.#index(path, saved);
+      this.sql.exec("UPDATE held SET superseded = 1 WHERE path = ?", path);
       this.sql.exec("DELETE FROM changes WHERE sent = 1 AND at < ?", Date.now() - REPEAT);
       this.#credit(path, by, Date.now());
       this.#fact("credited", head);
@@ -380,12 +392,12 @@ export class Desk extends DurableObject {
     });
     return async (sent) => {
       // Joining a repository that had moved on can have made this commit again, under another name or to newer text.
-      const kept = this.sql.exec("SELECT path, made FROM changes WHERE id = ?", id).one();
+      const kept = this.sql.exec("SELECT path, made, sent FROM changes WHERE id = ?", id).one();
       // The repository had a newer one, which stays until they have seen it.
       if (forget && !kept.made && this.#note(kept.path)) return { state: "stale", note: this.#shown(root)(this.#note(kept.path)) };
       // Of what they wrote, and not of what someone after them made of it.
       const blob = content && kept.made && (await this.repo.find(kept.made, kept.path).catch(() => null));
-      return { state: sent ? "saved" : "waiting", name: nameOf(kept.path, root), version: blob?.slice(0, 12) ?? saved?.version, was: old && statusOf(old.body), whom: content && marksOf(content).for, bytes: this.sql.databaseSize, commit: this.#fact("sent") };
+      return { state: sent && kept.sent ? "saved" : "waiting", name: nameOf(kept.path, root), version: blob?.slice(0, 12) ?? saved?.version, was: old && statusOf(old.body), whom: content && marksOf(content).for, bytes: this.sql.databaseSize, commit: this.#fact("sent") };
     };
   }
 
@@ -540,7 +552,7 @@ export class Desk extends DurableObject {
   }
 
   // Takes everything from the repository, then puts what is in `again` on top. Until all of it is here nothing changes, so a download that fails costs nothing.
-  async #restore(from = null, again = false) {
+  async #restore(from = null, replay = null) {
     // How many tries in a row were stopped. One that was can have left what is no longer there, so the next one takes everything and clears it away.
     const stops = Number(this.#fact("taking"));
     if (stops) from = null;
@@ -555,71 +567,177 @@ export class Desk extends DurableObject {
       this.#fact("taking", "1");
       throw error;
     });
-    if (!head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
+    // An interrupted refill can leave only a prefix of the previously acknowledged history on GitHub. Never replace the rest with that prefix.
+    const short = replay?.refill && head && !(await this.repo.has(replay.base, head));
+    if (short && (part || !(await this.repo.has(head, replay.base)))) {
+      this.#fact("taking", null);
+      throw new Error("GitHub changed during a refill. Keeping both histories until they can be joined.");
+    }
+    const empty = (!head || short) && replay && !part && Boolean(this.#fact("github"));
+    if (!head && !empty && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
     await this.repo.init();
     // With only its newest commit here, the repository itself says which of ours it has.
-    const landed = part && whole && head ? await this.repo.landed(remote, head, this.sql.exec("SELECT DISTINCT oid FROM again WHERE oid IS NOT NULL").toArray().map(({ oid }) => oid)) : [];
+    const landed = part && whole && head ? await this.repo.landed(remote, head, this.sql.exec("SELECT oid FROM again WHERE oid IS NOT NULL UNION SELECT oid FROM held").toArray().map(({ oid }) => oid)) : [];
     this.ctx.storage.transactionSync(() => {
-      take();
-      for (const oid of landed) this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
+      // A recovered blob may still be the only copy, even when the rest of the old repository can go.
+      const keep = whole && head ? this.sql.exec("SELECT blob FROM held WHERE superseded = 0").toArray().map(({ blob }) => blob) : [];
+      take(empty ? replay.base : undefined, keep);
+      // A lost push reply can leave exactly the same tip. Neither that nor the stored short version proves search still has the text.
+      if (replay?.damaged.length) {
+        for (const path of replay.damaged) this.sql.exec("DELETE FROM notes WHERE name = ?", path);
+        this.sql.exec("INSERT INTO words (words) VALUES ('rebuild')");
+        this.#fact("indexed", null);
+      }
+      for (const oid of landed) {
+        this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
+        this.sql.exec("DELETE FROM held WHERE oid = ?", oid);
+      }
       this.#fact("taking", null);
       // How much there is of it when nothing is old.
       if (part && (whole || !this.#fact("part"))) this.#fact("part", String(this.repo.count()));
-      if (head) this.#fact("sent", head);
+      if (head || empty) this.#fact("sent", empty ? null : head);
       // The last commit both had, for telling which of ours it has.
       if (this.#fact("open") !== "carry") this.#fact("both", from);
       // Left from a time that was stopped before anything was taken.
-      if (!again && this.#fact("open") !== "carry") this.sql.exec("DELETE FROM again WHERE oid IS NOT NULL");
+      if (!replay && this.#fact("open") !== "carry") this.sql.exec("DELETE FROM again WHERE oid IS NOT NULL");
       this.#fact("open", "carry");
     });
     await this.#carry();
   }
 
+  // Only the full blob name proves this is the text of that save. Search may already have a later edit of the same note.
+  async #waitingText(path, blob) {
+    try {
+      for await (const [, body] of this.repo.read([blob])) return body;
+    } catch (error) {
+      if (error.code !== "NotFoundError") throw error;
+    }
+    const note = this.#note(path);
+    return note && (await blobOf(note.body)) === blob ? note.body : null;
+  }
+
+  // When GitHub was emptied, only the suffix of unsent saves can be rebuilt as notes. Earlier commits must go back intact.
+  async #refillBase() {
+    const waiting = this.sql.exec("SELECT made FROM changes WHERE sent = 0 AND made IS NOT NULL").toArray();
+    return this.repo.before(new Set(waiting.map(({ made }) => made)));
+  }
+
   // The repository has commits this store doesn't, as after the store was put back to an earlier day. Takes the repository's, with the commits only this store has on top.
   async #rejoin() {
-    const [ours, from] = [await this.repo.head(), this.#fact("sent")];
-    const news = await this.repo.after(from);
+    const ours = await this.repo.head();
+    let from = this.#fact("sent");
+    const initial = !from && Boolean(this.#fact("github"));
+    if (initial) from = await this.#refillBase();
+    const news = await this.repo.after(from, initial);
     // Saves from before `made` was kept: each is the commit in the same place, when there are as many of both.
     for (const { path, ids } of this.sql.exec("SELECT path, json_group_array(id) AS ids FROM changes WHERE sent = 0 AND made IS NULL GROUP BY path").toArray()) {
       const [waiting, theirs] = [JSON.parse(ids).sort((a, b) => a - b), news.filter(({ oid, files }) => files.has(path) && !this.sql.exec("SELECT 1 FROM changes WHERE made = ? AND path = ?", oid, path).toArray().length)];
       if (waiting.length === theirs.length) for (const [i, { oid }] of theirs.entries()) this.sql.exec("UPDATE changes SET made = ? WHERE id = ?", oid, waiting[i]);
     }
     if (this.#fact("open") !== "carry") this.sql.exec("DELETE FROM again WHERE oid IS NOT NULL");
-    for (const { oid } of news) this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
+    const latest = new Map();
+    for (const { oid, files } of news) {
+      this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
+      for (const path of files.keys()) latest.set(path, oid);
+    }
     // Before those of an earlier time that was stopped, which came after them.
     let id = (this.sql.exec("SELECT min(id) AS id FROM again").one().id ?? 0) - news.reduce((sum, { files }) => sum + files.size, 0);
+    const damaged = [];
+    const skipped = new Map();
     for (const { oid, name, at, message, files, all } of news) for (const [path, [was, is]] of files) {
-      let content = null;
-      if (is) for await (const [, , body] of this.#bodies([[path, is]])) content = body;
-      const saved = this.sql.exec("SELECT name, at, change FROM changes WHERE made = ? AND path = ?", oid, path).toArray()[0] ?? (name ? null : this.sql.exec("SELECT name, at FROM changes WHERE path = ? AND sent = 0 ORDER BY id DESC LIMIT 1", path).toArray()[0]);
+      const saved = this.sql.exec("SELECT name, at, CASE WHEN detached = 0 THEN change END AS change FROM changes WHERE made = ? AND path = ?", oid, path).toArray()[0] ?? (name ? null : this.sql.exec("SELECT name, at FROM changes WHERE path = ? AND sent = 0 ORDER BY id DESC LIMIT 1", path).toArray()[0]);
+      const content = is && (await this.#waitingText(path, is));
+      const current = latest.get(path) === oid;
+      if (is && current && (content === null || this.#note(path)?.body !== content)) damaged.push(path);
+      if (is && content === null) {
+        this.sql.exec("INSERT OR REPLACE INTO held (oid, path, was, blob, name, at, message, superseded) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", oid, path, was, is, saved?.name ?? name, saved?.at ?? at, message, Number(!current));
+        if (!skipped.has(path)) skipped.set(path, []);
+        skipped.get(path).push(oid);
+        continue;
+      }
+      // The first intact change inherits the base of the skipped edits, even when a deletion and a new note follow it.
+      for (const prior of skipped.get(path) ?? []) this.sql.exec("UPDATE held SET successor = ? WHERE oid = ? AND path = ?", oid, prior, path);
+      skipped.delete(path);
       this.sql.exec("INSERT INTO again VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id++, oid, path, was, content, (!all && saved?.change) || null, saved?.name ?? name, saved?.at ?? at, message);
     }
     // Ours can be made again on top of theirs, and then who saved what is read from the last commit both have.
     if (this.#fact("credited") === ours) this.#fact("credited", from);
-    await this.#restore(from, true);
+    await this.#restore(from, { base: from, damaged, refill: initial && from });
     await this.#ready();
   }
 
   // Makes each of those commits again on what is there now. Safe to call again, when it was stopped anywhere.
   async #carry() {
-    const rows = this.sql.exec("SELECT id FROM again ORDER BY id").toArray();
+    // Bind each missing edit to its successor's queue row before a conflict can rename the path. Two saves can have the same blob.
+    const held = this.sql.exec("SELECT held.*, again.id AS next FROM held LEFT JOIN again ON again.oid = held.successor AND again.path = held.path ORDER BY held.rowid").toArray();
     // A push whose answer was lost, or one that was stopped halfway: it has these, whatever was changed there since.
-    const landed = rows.length ? await this.repo.all(this.#fact("both")) : null;
-    for (const { id } of rows) {
+    if (!held.length && !this.sql.exec("SELECT 1 FROM again LIMIT 1").toArray().length) return this.#fact("open", "1");
+    const landed = await this.repo.all(this.#fact("both"));
+    const base = held.length ? await this.repo.head() : null;
+    for (const { oid, path, was, blob, name, at, message, superseded, successor, next } of held) {
+      if (landed.has(oid)) {
+        // On a restart, the local tip can include a replay made here but not yet sent.
+        if (base === this.#fact("sent")) this.sql.exec("DELETE FROM held WHERE oid = ? AND path = ?", oid, path);
+        else this.sql.exec("UPDATE held SET sending = 1 WHERE oid = ? AND path = ?", oid, path);
+        continue;
+      }
+      // An edit to a note GitHub has since removed must not bring it back when the missing text turns up.
+      const queued = this.sql.exec("SELECT id FROM again WHERE oid = ? AND path = ?", oid, path).toArray()[0];
+      const removed = was && !(await this.repo.find(base, path)) && !this.sql.exec("SELECT 1 FROM again WHERE path = ?1 AND content IS NOT NULL AND (?2 IS NULL OR id < ?2) LIMIT 1", path, queued?.id ?? null).toArray().length;
+      if (removed || superseded) {
+        this.sql.exec("UPDATE held SET superseded = 1, sending = 0 WHERE oid = ? AND path = ?", oid, path);
+        if (queued) this.sql.exec("DELETE FROM again WHERE id = ?", queued.id);
+      } else {
+        // A recovered save is itself a whole note, even if it began as an append and has since moved to another path.
+        this.sql.exec("UPDATE changes SET detached = 1 WHERE made = ? AND path = ?", oid, path);
+        if (queued) {
+          this.sql.exec("UPDATE again SET change = NULL WHERE id = ?", queued.id);
+          continue;
+        }
+        const content = await this.#waitingText(path, blob);
+        if (content !== null) {
+          this.sql.exec("INSERT INTO again (oid, path, was, content, name, at, message) VALUES (?, ?, ?, ?, ?, ?, ?)", oid, path, was, content, name, at, message);
+          continue;
+        }
+      }
+      // Keep the whole note across subsequent push races. Keep the original small change too, for recognizing a repeated request.
+      if (next !== null) {
+        this.sql.exec("UPDATE changes SET detached = 1 WHERE path = ? AND made = ?", path, successor);
+        this.sql.exec("UPDATE again SET change = NULL WHERE id = ?", next);
+      }
+    }
+    const skipped = Map.groupBy(held.filter((one) => one.next !== null && !landed.has(one.oid)), (one) => one.next);
+    for (const { id } of this.sql.exec("SELECT id FROM again ORDER BY id").toArray()) {
       const { oid, path: from, was, content, change, name, at, message } = this.sql.exec("SELECT * FROM again WHERE id = ?", id).one();
       if (!landed.has(oid)) {
         const head = await this.repo.head();
-        const [path, text] = await this.#fit(head, from, was, content, change);
-        const now = await this.repo.find(head, path);
+        let now = await this.repo.find(head, from);
+        let before = was;
+        for (const parent of skipped.get(id)?.toReversed() ?? []) {
+          if (before === now || before !== parent.blob) break;
+          before = parent.was;
+        }
+        const [path, text] = await this.#fit(head, from, now, before, content, change);
+        if (path !== from) now = await this.repo.find(head, path);
         // So that being stopped here doesn't make it twice, and what came after it follows it to its new name.
         if (text !== null) this.sql.exec("UPDATE again SET was = ?, content = ?, change = NULL WHERE id = ?", now, text, id);
         if (path !== from) {
-          this.sql.exec("UPDATE changes SET path = ?1 WHERE path = ?2 AND made IN (SELECT oid FROM again WHERE path = ?2 AND id >= ?3)", path, from, id);
-          this.sql.exec("UPDATE again SET path = ? WHERE path = ? AND id >= ?", path, from, id);
+          this.ctx.storage.transactionSync(() => {
+            const later = "SELECT oid FROM again WHERE path = ?2 AND id > ?3";
+            if (held.length) {
+              this.sql.exec(`UPDATE changes SET path = ?1 WHERE path = ?2 AND made IN (SELECT oid FROM held WHERE path = ?2 AND successor IN (${later}))`, path, from, id);
+              this.sql.exec(`UPDATE held SET path = ?1 WHERE path = ?2 AND (oid = ?4 OR oid IN (${later}) OR successor IN (${later}))`, path, from, id, oid);
+            }
+            this.sql.exec("UPDATE changes SET path = ?1 WHERE path = ?2 AND made IN (SELECT oid FROM again WHERE path = ?2 AND id >= ?3)", path, from, id);
+            this.sql.exec("UPDATE again SET path = ? WHERE path = ? AND id >= ?", path, from, id);
+          });
         }
-        const stays = text === null ? now !== null && now !== was : now === (await blobOf(text));
+        const stays = text === null ? now !== null && now !== before : now === (await blobOf(text));
         if (!stays && (text !== null || now)) await this.repo.commit([{ path, content: text }], message ?? "Keep notes the repository didn't have", { name, at });
-        this.sql.exec("UPDATE changes SET made = ? WHERE made = ? AND path = ?", text === null && stays ? null : await this.repo.head(), oid, path);
+        const made = text === null && stays ? null : await this.repo.head();
+        this.sql.exec("UPDATE changes SET made = ? WHERE made = ? AND path = ?", made, oid, path);
+        // Keep the link through every push race. A new commit here is not an acknowledgement from GitHub.
+        if (held.length && made) this.sql.exec("UPDATE held SET oid = ?, was = ?, sending = 1 WHERE oid = ? AND path = ?", made, now, oid, path);
       }
       this.sql.exec("DELETE FROM again WHERE id = ?", id);
     }
@@ -627,8 +745,7 @@ export class Desk extends DurableObject {
   }
 
   // Where a change goes and with what text, when the repository can have something newer by now: a small one is made to that, and any other is kept beside it.
-  async #fit(head, path, was, content, change) {
-    const now = await this.repo.find(head, path);
+  async #fit(head, path, now, was, content, change) {
     const wanted = content === null ? null : await blobOf(content);
     if (now === was || now === wanted || content === null) return [path, content];
     if (now && change) {
@@ -638,8 +755,8 @@ export class Desk extends DurableObject {
       if (next !== null) return [path, next];
     }
     const all = await this.repo.files(head);
-    const same = [...all].find(([one, oid]) => oid === wanted && placeOf(one) === placeOf(path));
-    return [same?.[0] ?? `${this.#free(path.slice(0, -3), (one) => all.has(`${one}.md`))}.md`, content];
+    // Identical text elsewhere does not make that file ours to edit or remove.
+    return [`${this.#free(path.slice(0, -3), (one) => all.has(`${one}.md`))}.md`, content];
   }
 
   // Where this desk's repository is and a key to it, both good for an hour.
@@ -675,15 +792,24 @@ export class Desk extends DurableObject {
     this.#run = Date.now();
   }
 
-  // True when the repository has every commit.
+  // True when the repository has every commit we could make. A save without its text waits separately.
   async #send() {
     const head = await this.repo.head();
     if (this.#fact("sent") !== head) {
-      const push = async () => this.#fact("sent", await this.repo.push(await this.#remote(), { from: this.#fact("sent") }));
+      const push = async () => {
+        const from = this.#fact("sent");
+        const refill = !from && this.#fact("github") ? await this.#refillBase() : undefined;
+        this.#fact("sent", await this.repo.push(await this.#remote(), { from, refill }));
+      };
       try {
         for (let tries = 1; ; tries += 1) {
           const error = await push().then(() => null, (refused) => refused);
           if (!error) break;
+          // Packing stops before GitHub can tell us it has moved on. Rebuild the waiting commits once, even if it hasn't.
+          if (tries === 1 && error.code === "NotFoundError" && this.#fact("github")) {
+            await this.#rejoin();
+            continue;
+          }
           // Someone else's change got there first, or it has nothing any more: take that in, and try again.
           // A repository that takes nothing from us refuses in the same way, and is as we left it.
           const was = this.#fact("sent");
@@ -693,9 +819,10 @@ export class Desk extends DurableObject {
         return this.#failed("push", error);
       }
     }
-    this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0");
+    this.sql.exec("DELETE FROM held WHERE sending = 1");
+    this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0 AND NOT EXISTS (SELECT 1 FROM held WHERE oid = changes.made AND path = changes.path)");
     this.#fact("cut_off", null);
-    if (!this.#fact("left") && !this.#due()) await this.ctx.storage.deleteAlarm();
+    if (!this.#fact("left") && !this.#due() && !this.sql.exec("SELECT 1 FROM held WHERE superseded = 0 LIMIT 1").toArray().length) await this.ctx.storage.deleteAlarm();
     return true;
   }
 }
