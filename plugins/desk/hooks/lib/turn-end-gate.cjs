@@ -561,7 +561,8 @@ async function readTranscript(log, home, giveUpAt, visit) {
   if (!stat.isFile()) return "transcript_unreadable";
   const actual = await fs.promises.realpath(log);
   if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return "foreign_transcript";
-  const unchanged = other => sameFile(stat, other) && other.size === stat.size && other.mtimeNs === stat.mtimeNs;
+  // Claude Code adds lines to the transcript while its Stop hooks run. Only what was there at the start is read, so a file that grew is still good.
+  const intact = other => sameFile(stat, other) && (other.size > stat.size || (other.size === stat.size && other.mtimeNs === stat.mtimeNs));
   const size = Number(stat.size);
   if (!Number.isSafeInteger(size)) return "transcript_limit";
   const buffer = Buffer.allocUnsafe(Math.min(size, MAX_LINE + 1));
@@ -572,7 +573,7 @@ async function readTranscript(log, home, giveUpAt, visit) {
   };
   const fd = fs.openSync(log, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
-    if (!unchanged(fs.fstatSync(fd, EXACT))) return "transcript_unreadable";
+    if (!intact(fs.fstatSync(fd, EXACT))) return "transcript_unreadable";
     let pending = 0, remaining = size;
     while (remaining > 0) {
       if (Date.now() >= giveUpAt) return "deadline";
@@ -591,8 +592,14 @@ async function readTranscript(log, home, giveUpAt, visit) {
       if (pending > 0 && start) bytes.copy(buffer, 0, start);
     }
     if (Date.now() >= giveUpAt) return "deadline";
-    if (pending) consume(buffer.subarray(0, pending));
-    if (!unchanged(fs.lstatSync(log, EXACT))) return "transcript_unreadable";
+    const after = fs.lstatSync(log, EXACT);
+    if (!intact(after)) return "transcript_unreadable";
+    if (pending) try {
+      consume(buffer.subarray(0, pending));
+    } catch (error) {
+      // The start fell inside a line the host was still writing, which came after the turn's reply.
+      if (after.size === stat.size || !(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+    }
     return Date.now() >= giveUpAt ? "deadline" : null;
   } finally {
     fs.closeSync(fd);

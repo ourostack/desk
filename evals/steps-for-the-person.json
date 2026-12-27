@@ -43,7 +43,11 @@
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/spool-holders/task.md",
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/track.md"
   ],
+<<<<<<< HEAD
   "reviewedSourceFingerprint": "c3687153dfc8e0673673959571adeee670037070ba88583528641ef517db723a",
+=======
+  "reviewedSourceFingerprint": "2a65b79e8e75d825aace2b0e3aea56f6220f9d88a1dc960ac459b5bffff81fac",
+>>>>>>> origin/main
   "requirements": [
     {
       "id": "tried-before-assigned",

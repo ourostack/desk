@@ -50,8 +50,9 @@ function listedPlugins(manifest, marketplaceRepo, PATTERNS) {
     if (typeof source === "string") {
       from = source.startsWith("./") && !source.split("/").includes("..") ? marketplaceRepo : null;
     } else if (source?.source === "git-subdir") {
-      // Only the owner/repo shorthand identifies GitHub. A full URL can point to any host.
-      from = githubRepo(source.url, PATTERNS);
+      // The owner/repo shorthand or its exact HTTPS address on github.com. Any other URL can point to any host.
+      const url = typeof source.url === "string" ? source.url : "";
+      from = githubRepo(/^https:\/\/github\.com\/(.+)\.git$/u.exec(url)?.[1] ?? url, PATTERNS);
     } else {
       from = githubSource(source, PATTERNS);
     }
