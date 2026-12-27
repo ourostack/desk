@@ -1,1 +1,1 @@
-`friction_add` no longer mistakes numbers at the end of one line and a clock time at the start of the next for an IP address. A warning now points to the title or body line and says what it found without repeating the value.
+`friction_add` no longer mistakes times on consecutive lines or bullets for an IP address. Warnings identify the title or body line without repeating the value. For a multiline report, the rewrite summary also points to the first path it changed.

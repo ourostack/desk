@@ -103,7 +103,7 @@ const PRIVATE_TEXT = [
 export function credentialIn(text) {
   for (const pattern of SECRET_TEXT) {
     const match = pattern.exec(text)
-    if (match) return { category: pattern === SLACK_TOKEN ? "slack" : "assignment", line: text.slice(0, match.index).split(/\r\n?|\n/u).length }
+    if (match) return { category: pattern === SLACK_TOKEN ? "slack" : "token", line: text.slice(0, match.index).split(/\r\n?|\n/u).length }
   }
   return credentialShapeInText(text)
 }
@@ -139,9 +139,9 @@ const PATH_REWRITES = [
 const EMAIL_ADDRESS = /(?:"[^"\n]+"|[\p{L}\p{M}\p{N}._%+-]+(?:'[\p{L}\p{M}\p{N}._%+-]+)*)@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.\p{L}{2,}/gu
 
 /**
- * `rewritePrivate(text) -> { text, homePaths, paths, emails }`: the text with each home folder (and the user's name in it) as
+ * `rewritePrivate(text) -> { text, homePaths, paths, emails, firstPath }`: the text with each home folder (and the user's name in it) as
  * `<home>`, each other machine path as `<path>`, and each email address as `<email>`, with how many of
- * each it rewrote.
+ * each it rewrote and the first path's location.
  */
 export function rewritePrivate(text) {
   let homePaths = 0
@@ -159,12 +159,18 @@ export function rewritePrivate(text) {
       return "<path>"
     })
   }
+  // Compare before rewriting email addresses so an earlier email cannot take the path's line.
+  let firstPath = null
+  if (homePaths + paths > 0) {
+    const original = text.split(/\r\n?|\n/u)
+    firstPath = { category: "path", line: 1 + out.split(/\r\n?|\n/u).findIndex((line, index) => line !== original[index]) }
+  }
   let emails = 0
   out = out.replace(EMAIL_ADDRESS, () => {
     emails += 1
     return "<email>"
   })
-  return { text: out, homePaths, paths, emails }
+  return { text: out, homePaths, paths, emails, firstPath }
 }
 
 /** `normalizeTitle(title) -> string`: lower case, with runs of anything but letters and digits as one space; the fingerprint's form of a title. */

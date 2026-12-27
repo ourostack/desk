@@ -48,7 +48,7 @@ export function isCredentialLike(value) {
 
 // In prose a leading clock starts a new numeric run. Keep checking the whole
 // report for wrapped addresses, password values and tokens after the clock.
-const LEADING_CLOCK = /^[ \t]*(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\b(?!:\d)/u
+const LEADING_CLOCK = /^\s*(?:[-*+\u2022]\s+)?(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\b(?!:\d)/u
 const WRAPPED_ADDRESS = /(?:\d{1,3}\.[ \t]*){3}$/u
 
 export function credentialShapeInText(text) {

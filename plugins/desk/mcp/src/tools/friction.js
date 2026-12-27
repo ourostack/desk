@@ -50,9 +50,9 @@ const ABOUT = new Set(["setup", "system"])
 
 const CREDENTIAL_LABELS = {
   slack: "a Slack token",
-  assignment: "a password, secret, token or key written with its value",
+  token: "a password, secret, token or key written with its value",
   password: "a password written with its value",
-  key: "a word shaped like a key (a long commit ID can look the same)",
+  key: "a word shaped like a key or token (a long commit ID can look the same)",
   address: "an IP address (a version number can look the same)",
 }
 
@@ -248,6 +248,7 @@ async function recordFriction({ deskRoot, input, person = null, search, env = pr
     card.title = title.text
     filedBody = text.text
     rewrote = rewroteLine(title.homePaths + text.homePaths, title.paths + text.paths, title.emails + text.emails)
+    if (text.firstPath && /[\r\n]/u.test(body)) rewrote += ` First ${text.firstPath.category} in the body: line ${text.firstPath.line}.`
   }
   const fingerprint = card === null || !keepsCard ? null : await fingerprintIfReady(env, deskRoot, card)
   let filed = null

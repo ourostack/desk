@@ -675,15 +675,32 @@ test("home paths and an email address are rewritten, the report files, and the r
   assert.match(await readFriction(root), /\/Users\/someone\/\.local/u)
 })
 
-test("a clock at the start of a report line does not complete an IP address on the preceding line", async () => {
+test("a clock at the start of a report line or bullet does not complete an IP address on the preceding line", async () => {
   const root = await mkTempDeskRoot()
   const env = await stateEnv({ ready: false })
-  for (const body of ["Ended at 08:15.\n08:16 retry started", "Retries: 2\r\n  9:05:30 retry started", "Step 2.3\n12:45: retry started"]) {
+  for (const body of [
+    "- Retry ended at 08:15:00\n- 08:16:00 retry started",
+    "* Retry ended at 08:15:00\r\n  * 08:16:00 retry started",
+    "Ended at 08:15.\n08:16 retry started",
+    "Retries: 2\r\n  9:05:30 retry started",
+    "Step 2.3\n12:45: retry started",
+  ]) {
     const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
     const result = await fileFriction({ deskRoot: root, input: sysInput({ body }), env, fileIssue })
     assert.equal(result.status, "filed")
     assert.equal(calls[0].body, body)
   }
+})
+
+test("the path rewrite points to the affected line without repeating the path", async () => {
+  const root = await mkTempDeskRoot()
+  const env = await stateEnv({ ready: false })
+  const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+  const body = "- Retry ended at 08:15:00\n- 08:16:00 open /home/placeholder/notes"
+  const result = await fileFriction({ deskRoot: root, input: sysInput({ body }), env, fileIssue })
+  assert.equal(calls[0].body, "- Retry ended at 08:15:00\n- 08:16:00 open <home>/notes")
+  assert.match(result.rewrote, /path.*line 2\b/u)
+  assert.doesNotMatch(result.rewrote, /placeholder|notes/u)
 })
 
 test("a warning identifies the category and line without quoting the report or saving it", async () => {
@@ -701,7 +718,7 @@ test("a warning identifies the category and line without quoting the report or s
     ["Example placeholder00001", /key/u],
     ["Example xoxb-made-up-1234", /Slack token/u],
   ]) {
-    const body = `Finished at 08:15\r\n08:16 resumed\r\n${text}`
+    const body = `- Finished at 08:15:00\r\n- 08:16:00 resumed\r\n${text}`
     await assert.rejects(fileFriction({ deskRoot: root, input: sysInput({ body }), env, fileIssue }), (error) => {
       assert.equal(error.code, "friction_add_looks_like_a_credential")
       assert.match(error.message, category)
