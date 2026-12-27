@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
-import { readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { deskPushReceipt, readSyncStatus, runPushWorker, runSyncPushCli, staleCheckoutWarning, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { catchUpBehind, deliver, deliveryPaths, removeWorktree, replay, runner, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, dirtyOtherWork, intercept, mkDiverged, snapshot, write, card } from "./_sync_delivery.js"
 
@@ -72,6 +72,23 @@ test("sync-push asks Git, not a sibling's stale record, before it says the check
   git(desk, ["fetch", "-q"])
   assert.equal(await cli({ result: "ok" }), 1)
   assert.match(said, /checkout is still behind: the checkout changed during sync/u)
+  assert.equal(await cli({ result: "behind", reason: "index_unverified" }), 1)
+  assert.match(said, /may not have finished installing the checkout index[\s\S]*Preserve the index, index\.lock/u)
+})
+
+test("#3731: the stale checkout warning ends once Git shows the checkout is current, and says so when Git named no file", async () => {
+  const { desk, elsewhere } = await mkShared()
+  const since = new Date(Date.now() - 61 * 60_000).toISOString()
+  const recorded = { checkout: { state: "behind", reason: "local_changes", since } }
+  assert.equal(staleCheckoutWarning({ root: desk, env: process.env, recorded }), null)
+  await commit(elsewhere, "tasks/later.md", "later\n", "elsewhere later")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q"])
+  assert.match(staleCheckoutWarning({ root: desk, env: process.env, recorded }), /without naming a file/u)
+  updateSyncStatus(desk, process.env, { checkout: { ...recorded.checkout, paths: ["draft.md"] } })
+  const receipt = deskPushReceipt({ root: desk, published: true })
+  assert.equal(receipt.desk_push, "published")
+  assert.match(receipt.desk_note, /^Files read from this checkout are out of date\..*draft\.md/u)
 })
 
 // ---------------------------------------------------------------------------

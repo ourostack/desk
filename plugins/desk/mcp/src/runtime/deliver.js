@@ -2621,7 +2621,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 // Moving the shared checkout to what was delivered, without overwriting anyone's work.
 // ---------------------------------------------------------------------------
 
-const OVERWRITTEN_ONE = /^(?:error: )?Untracked working tree file '(.+)' would be overwritten by (?:merge|checkout)\.?\s*$/u
+const OVERWRITTEN_ONE = /^(?:error: )?Untracked working tree file '(.+)' would be (?:overwritten|removed) by (?:merge|checkout)\.?\s*$/u
 
 /** The untracked files `git read-tree -m -u` named as in the way, from its own error text. */
 function namedUntrackedPaths(stderr) {
@@ -2662,13 +2662,15 @@ function incomingEntries(git, head, target) {
   return entries
 }
 
-// A path under what is now a file is missing too.
+// A path under what is now a file is missing too. One that cannot be read is there,
+// but matches nothing, so the checkout stays put and names it.
+const UNREADABLE = { isFile: () => false, isDirectory: () => false, isSymbolicLink: () => false }
+
 function onDisk(file) {
   try {
     return lstatSync(file, { throwIfNoEntry: false })
   } catch (error) {
-    if (error.code === "ENOTDIR") return undefined
-    throw error
+    return error.code === "ENOTDIR" ? undefined : UNREADABLE
   }
 }
 
@@ -2686,7 +2688,7 @@ function finishedPaths(git, top, files, incoming) {
       if (!stat || stat.isDirectory()) finished.add(file)
     } else if (mode === "120000" && stat?.isSymbolicLink()) {
       const link = git(["hash-object", "--stdin"], undefined, {}, readlinkSync(path.join(top, file)))
-      if (link.status === 0 && link.stdout.trim() === sha) finished.add(file)
+      if (link.stdout.trim() === sha) finished.add(file)
     } else if (mode.startsWith("100") && stat?.isFile()) regular.push(file)
   }
   for (const filters of [["--no-filters"], []]) {
@@ -2717,8 +2719,7 @@ function checkoutObstacles(git, head, target) {
   const paths = args => {
     const result = git(["-C", top, ...args])
     if (result.status !== 0 || result.error || result.signal || result.stdout.includes("\uFFFD")) return null
-    const files = result.stdout.split("\0")
-    return files.pop() === "" ? new Set(files) : null
+    return new Set(result.stdout.split("\0").slice(0, -1))
   }
   const cached = revision => paths(["diff-index", "--cached", "--no-renames", "--name-only", "-z", revision, "--"])
   const incoming = incomingEntries(git, head, target)
@@ -2873,12 +2874,14 @@ function clearDeadLock(git, index) {
 // files the branch does not track, so going back to the branch alone would delete them.
 // Only a rollback needs this, so only a rollback pays for it.
 function treeBeforeMove(git, file, snapshot, head, tip) {
+  // Without an index nothing was staged. An empty one would stage every file's deletion.
+  if (!snapshot) return tip
   const run = (args, input) => {
     const result = git(args, undefined, { GIT_INDEX_FILE: file }, input)
     return result.status === 0 && !result.error && !result.signal ? result.stdout : null
   }
   try {
-    if (snapshot) writeFileSync(file, snapshot)
+    writeFileSync(file, snapshot)
     if (tip !== head) {
       // A save landed meanwhile. Its own version of a path wins over the staged one.
       const staged = run(["diff-index", "--cached", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "-z", head, "--"])?.split("\0")
