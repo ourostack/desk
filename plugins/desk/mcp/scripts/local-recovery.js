@@ -421,16 +421,30 @@ function commitReachable(root, env, commit, ref) {
   return r.status === 0 ? true : r.status === 1 ? false : null
 }
 
+// The object `ref` holds at `rel`: its id, "" when it holds none, null when Git could not say.
+function objectAt(root, env, ref, rel) {
+  const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}:${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
+  return r.status === 0 ? r.stdout.trim() : r.status === 1 ? "" : null
+}
+
 // Whether `commit` holds something other than `before` at one of the call's own paths: true yes, false no, null when Git could not decide.
 // desk_commit is HEAD as the tool read it after committing, so a branch switched in between can make it another commit (#3460).
 function savedAt(root, env, commit, before, rels) {
-  const at = (ref, rel) => {
-    const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}:${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
-    return r.status === 0 ? r.stdout.trim() : r.status === 1 ? "" : null
-  }
-  const pairs = rels.map((rel) => [at(commit, rel), at(before, rel)])
+  const pairs = rels.map((rel) => [objectAt(root, env, commit, rel), objectAt(root, env, before, rel)])
   if (pairs.some(([now, then]) => now !== null && then !== null && now !== then)) return true
   return pairs.length === 0 || pairs.some((pair) => pair.includes(null)) ? null : false
+}
+
+// Whether archive `commit` made the move it reports, and `head` still holds it: the source is gone at both, and the destination is the commit's
+// own, new since `before`. Null when Git could not decide or a later commit changed either side, so it is not credited (#3460).
+function archivedAt(root, env, { commit, before, head, result }) {
+  const card = /^(.*)\/_archive\/([^/]+)\/task\.md$/u.exec(result.path)
+  const [source, destination] = typeof result.from === "string" ? [result.from, result.path] : card ? [`${card[1]}/${card[2]}`, path.posix.dirname(result.path)] : []
+  if (source === undefined) return null
+  const at = (ref, rel) => objectAt(root, env, ref, rel)
+  const made = at(commit, destination)
+  const held = made && made !== at(before, destination) && made === at(head, destination)
+  return held && at(commit, source) === "" && at(head, source) === "" ? true : null
 }
 
 /** One mutation at most, through the ordinary MCP bootstrap and admission. */
@@ -657,10 +671,8 @@ export async function runRecovery({
     }
     // A HEAD move alone does not prove THIS card committed: a deferred log entry or a concurrent writer also moves HEAD (#3460). Credit
     // the card only when the tool's own commit (result.desk_commit) is reachable from the new HEAD and was not reachable before the call.
-    // A full archive returns no id (a folder rename keeps the plain commit route), so it cannot use that proof. Tie its credit to its own
-    // effect instead: an archive renames the card's path, so observe it only when that path actually changed between the heads. An
-    // unrelated writer's commit leaves the archived path untouched, so it reads unknown, never a HEAD-derived observe; an unmoved HEAD is
-    // not_observed.
+    // An archive must also have made its own move there and still be in effect. One that returned no id reads unknown once HEAD has moved: a
+    // card at its destination may be another session's.
     const headsKnown = report.git.headBefore !== null && report.git.headAfter !== null
     // A commit the tool made but whose id it could not learn (a folder or deletion keeps the plain commit route, which returns no id)
     // reads unknown, never a HEAD-derived success: the tool no longer reads HEAD for it, so there is no id to credit and no false observe (#3460).
@@ -669,14 +681,15 @@ export async function runRecovery({
     const inAfter = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headAfter) : null
     const inBefore = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headBefore) : null
     const ownPaths = report.operation === "desk_save" ? [...(payload.paths ?? []), ...(payload.files ?? []).map((file) => file.path)] : typeof result.path === "string" ? [result.path] : []
-    const saved = inAfter && inBefore === false ? savedAt(root, env, cardCommit, report.git.headBefore, ownPaths) : null
+    const archiving = report.operation === "task_archive"
+    const saved = !inAfter || inBefore !== false ? null
+      : archiving && typeof result.path === "string" ? archivedAt(root, env, { commit: cardCommit, before: report.git.headBefore, head: report.git.headAfter, result })
+      : savedAt(root, env, cardCommit, report.git.headBefore, ownPaths)
     report.effects.commit = logOnly ? report.effects.log
       : result.commit?.status === "failed" ? "failed"
       : result.commit?.status === "unknown" ? "unknown"
       : !headsKnown ? "unknown"
-      : report.operation === "task_archive" && cardCommit === null
-        ? (report.git.headBefore === report.git.headAfter ? "not_observed"
-          : savedAt(root, env, report.git.headAfter, report.git.headBefore, ownPaths) ? "observed" : "unknown")
+      : archiving && cardCommit === null && report.git.headBefore !== report.git.headAfter ? "unknown"
       : committedNoId ? "unknown"
       : cardCommit === null ? "not_observed"
       : inAfter === null || inBefore === null ? "unknown"

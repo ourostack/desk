@@ -2098,8 +2098,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     const commit = await prepared.publish(archiveMessage(`task_archive: ${track}/${slug}`, readers))
     published = prepared.git !== null && commit === undefined
     const publishedToDefault = published && prepared.git.published !== undefined
-    // A known published id that Git cannot shorten keeps its full form rather than being dropped, so a full archive's reply never leaves out the commit it made (#3460).
-    const deskCommit = publishedToDefault ? (headSha(effectiveRoot, spawnGit, prepared.git.published.commit) ?? prepared.git.published.commit) : null
+    // A known id that Git cannot shorten keeps its full form rather than being dropped, so a full archive's reply never leaves out the commit it made (#3460).
+    const madeCommit = published ? prepared.git.published?.commit ?? prepared.git.committed : undefined
+    const deskCommit = madeCommit ? headSha(effectiveRoot, spawnGit, madeCommit) ?? madeCommit : null
     const receipt = published ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: publishedToDefault }) : null
     await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: finalStatus })
     const result = commit

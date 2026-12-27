@@ -130,7 +130,7 @@ export async function archiveTaskFile({
       ...note(),
     })
   }
-  const committed = commitPaths(deskRoot, commitRelPaths, message, spawnGit, stateBranch)
+  const committed = commitPaths(deskRoot, commitRelPaths, message, spawnGit, stateBranch, { deletions: true })
   if (!committed.ok) {
     return withNext({
       status: "archived",
@@ -142,10 +142,9 @@ export async function archiveTaskFile({
     })
   }
 
-  // desk_commit is the committed id, never HEAD, which a branch switch could move; a commit whose id is unknown (the archive move keeps
-  // the plain route) quotes no hash. Recovery reads this operation's success from the HEAD move itself, not from desk_commit (#3460).
+  // desk_commit is the committed id, never HEAD, which a branch switch could move. Recovery proves the archive from it; without one it reads unknown (#3460).
   const published = committed.published === true
-  // A known id that cannot be shortened keeps its full form rather than being dropped (#3460); recovery still reads this operation's success from the HEAD move.
+  // A known id that cannot be shortened keeps its full form rather than being dropped (#3460).
   const deskCommit = committed.commit ? (headSha(deskRoot, spawnGit, committed.commit) ?? committed.commit) : null
   const answer = { status: "archived", from: relOld, to: relNew, path: relNew,
     ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: ARCHIVE_FILE_NOTE, published,

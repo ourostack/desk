@@ -18,6 +18,7 @@ import * as path from "node:path"
 import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines, splitEntry } from "./cas-commit.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
+import { isPathContained } from "./paths.js"
 import { recordToolCommit } from "./tool-commits.js"
 
 // A `git show` of a blob can exceed maxBuffer: Node then truncates stdout and sets `error` (ENOBUFS) while `status` can still be 0 (seen on
@@ -87,17 +88,30 @@ const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spaw
 const PATHSPEC_MAGIC = /[*?[\]\\]/u
 const literal = (relPaths) => relPaths.map((p) => (PATHSPEC_MAGIC.test(p) || p.startsWith(":") ? `:(literal)${p}` : p))
 
-// Replace only the typed glob paths (`notes/*.md`) with the real files they staged, root-relative, honored as patterns (never `:(literal)`),
-// so publication captures each match by name instead of a literal pattern that matches nothing on the remote. Plain file and folder paths
-// stay verbatim: a folder keeps publication's directory pathspec, which captures its deleted children too. The matches come from the staged
-// diff, not `ls-files`, so a match whose deletion is staged is named too and its removal reaches the remote. Falls back to the input when a
-// glob matched nothing or the read failed, so publication fails as it did before rather than publishing a different, emptier change (#3460).
-function stagedMatches(root, relPaths, spawnGit) {
-  const globs = relPaths.filter((p) => PATHSPEC_MAGIC.test(p))
-  if (globs.length === 0) return relPaths
-  const listed = run(spawnGit, root, ["diff", "--cached", "--name-only", "--no-renames", "--relative", "-z", "--", ...globs])
-  const matched = listed.status === 0 ? listed.stdout.split("\0").filter(Boolean) : []
-  return matched.length > 0 ? [...relPaths.filter((p) => !PATHSPEC_MAGIC.test(p)), ...matched] : relPaths
+/**
+ * What one typed desk_save path stages, as `[{ path, entry }]`: the real path relative to `root`, and its index entry as `mode sha`, or `""`
+ * for a staged deletion. A pattern stays a pattern, and a rename is its deletion and its addition. Null unless Git's whole answer arrived.
+ */
+export function capturedChanges(root, typed, spawnGit) {
+  const listed = cleanGitStdout(run(spawnGit, root, ["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "--relative", "-z", "--", typed]))
+  if (listed === null) return null
+  const fields = listed.split("\0")
+  return fields.slice(0, -1).flatMap((meta, i) => {
+    if (i % 2 === 1) return []
+    const [, mode, , sha, status] = meta.split(" ")
+    return [{ path: fields[i + 1], entry: status === "D" ? "" : `${mode} ${sha}` }]
+  })
+}
+
+// The paths a typed save publishes: a plain file or folder as typed (a folder carries its deleted children), and each pattern replaced by the
+// files it staged, since publication reads paths literally. Null when a pattern has nothing staged: nothing then shows what it meant (#3460).
+function publicationPaths(root, relPaths, captured) {
+  const patterns = relPaths.filter((p) => PATHSPEC_MAGIC.test(p))
+  if (patterns.some((p) => captured.get(p).length === 0)) return null
+  const plain = relPaths.filter((p) => !patterns.includes(p))
+  const named = plain.map((p) => path.resolve(root, p))
+  const matched = new Set(patterns.flatMap((p) => captured.get(p).map((change) => change.path)))
+  return [...plain, ...[...matched].filter((p) => !named.some((dir) => isPathContained(dir, path.resolve(root, p))))]
 }
 
 function run(spawnGit, root, args, extra = {}) {
@@ -171,6 +185,20 @@ export function hasUnstagedWork(root, relPaths, spawnGit, { pattern = false } = 
   return false
 }
 
+/** The files a typed save of `typed` would stage, relative to `root`, or null when Git could not list them all. A submodule's own dirty files are left out: this repository can't stage them. */
+export function unstagedFiles(root, typed, spawnGit) {
+  const files = []
+  for (const args of [
+    ["diff", "--name-only", "--relative", "-z", "--ignore-submodules=dirty", "--", ...typed],
+    ["ls-files", "--others", "--exclude-standard", "-z", "--", ...typed],
+  ]) {
+    const listed = cleanGitStdout(run(spawnGit, root, args))
+    if (listed === null) return null
+    files.push(...listed.split("\0").filter(Boolean))
+  }
+  return files
+}
+
 /**
  * `hasUnstagedWork`, looked at again for a moment while it says yes: another Desk call may be between writing the file and committing it, and a
  * call that gave up then would leave its own change uncommitted. Changes that stay belong to somebody else.
@@ -234,8 +262,9 @@ export function hasUnmergedPath(root, relPaths, spawnGit, { pattern = false } = 
  */
 export function stagedChanges(root, relPaths, spawnGit, { pattern = false } = {}) {
   const result = run(spawnGit, root, ["diff", "--cached", "-M", "--name-status", "-z", "--", ...(pattern ? relPaths : literal(relPaths))])
-  if (result.status !== 0) return null
-  const fields = result.stdout.split("\0")
+  const listed = cleanGitStdout(result)
+  if (listed === null) return null
+  const fields = listed.split("\0")
   const changes = []
   for (let i = 0; i < fields.length && fields[i] !== ""; ) {
     const status = fields[i]
@@ -681,16 +710,21 @@ function fastRoot(root, relPaths) {
  * commit. Returns `{ ok, stderr }`; never throws on a Git failure. A call
  * that runs past `GIT_TIMEOUT_MS` (a hung commit hook, most often) is killed
  * and reported as `{ ok: false, stderr: "timeout" }`. `keepNewer` names the cards whose newer published version is kept (`publishCardCommit`).
+ * `captured` (typed path to its `capturedChanges`) marks the paths as typed by someone, so a pattern stays a pattern, and publication sends exactly
+ * those staged files. `deletions` commits a path the index no longer holds on the private index too, so a move's commit returns its id.
  */
-export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0, pattern = false } = {}) {
+export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0, captured = null, deletions = false } = {}) {
+  const pattern = captured !== null
   // Index counts cannot distinguish deliberate deletions from damage. Publication builds from the target tree and
   // checks every change against relPaths; local commits also start from HEAD, not from unrelated index entries.
   // A checkout on another branch (a worktree) publishes the commit to the remote's default branch instead of committing on its own branch.
   if (typeof stateBranch !== "string") {
     const target = defaultBranchForPublication(root, spawnGit)
-    // A path someone typed into desk_save (`notes/*.md`) is still a glob here; publication reads staged entries with a literal pathspec, so
-    // expand it to the real files it staged first, or those files never reach the remote (#3460). A card route's own path is already literal.
-    if (target !== null) return publishCardCommit({ root, relPaths: pattern ? stagedMatches(root, relPaths, spawnGit) : relPaths, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
+    if (target !== null) {
+      const published = pattern ? publicationPaths(root, relPaths, captured) : relPaths
+      if (published === null) return { ok: false, stderr: "nothing the pattern matches is staged, so nothing was published: the files already match the last commit, or another Git process changed the index", readback: "absent" }
+      return publishCardCommit({ root, relPaths: published, message, defaultBranch: target, spawnGit, keepLocal, keepNewer, captured: pattern ? relPaths.flatMap((p) => captured.get(p)) : [] })
+    }
   }
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
   if (refusal !== null) return { ok: false, stderr: refusal, readback: "absent" }
@@ -705,10 +739,10 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   if (fast !== null) {
     const fastEntries = fast.root === root ? entries : indexEntries(fast.root, fast.relPaths, spawnGit)
     const fastExpected = fast.root === root ? expected : capturedPaths(fast.root, fast.relPaths, spawnGit, fastEntries, { pattern })
-    // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
-    if (fastExpected !== null && fastEntries !== null && fast.relPaths.every((p) => fastEntries.some((entry) => entry.path === p))) {
+    // Only when every path is one file the index holds, or a deletion the caller names: a folder keeps the commit it always had.
+    if (fastExpected !== null && fastEntries !== null && fast.relPaths.every((p) => fastEntries.some((entry) => entry.path === p) || (deletions && !fastEntries.some((entry) => entry.path.startsWith(`${p}/`))))) {
       const answer = commitIndexPaths(fast.root, fast.relPaths, fastEntries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
-      if (answer.overtaken && again < QUALIFY_AGAIN) return commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1, pattern })
+      if (answer.overtaken && again < QUALIFY_AGAIN) return commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1, captured, deletions })
       // commitIndexPaths carries the commit id it made; return it on success so task.js's desk_commit is that commit, not whatever HEAD
       // holds when task.js reads it (a branch switched in between would otherwise hand back another commit's id) (#3460). A failure strips it.
       const { commit, ...result } = answer

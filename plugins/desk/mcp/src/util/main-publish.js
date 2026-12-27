@@ -45,10 +45,11 @@ function runner(spawnGit, cwd, env) {
   return (args, timeout = GIT_TIMEOUT_MS, input = undefined) => {
     const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
     return {
-      status: result.status,
+      // Output cut short at maxBuffer can still carry status 0; it is no answer (#3460).
+      status: result.error ? null : result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",
       stderr: typeof result.stderr === "string" ? result.stderr : "",
-      timedOut: result.status === null,
+      timedOut: Boolean(result.error) || result.status === null,
     }
   }
 }
@@ -227,6 +228,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * Commits `relPaths` (staged in the checkout at `root`) with `message` on top of `defaultBranch` on the remote, and publishes
  * it there. Success returns `{ ok, stderr, published, commit, checkout?, checkout_note? }`, with the actual published target.
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
+ * `captured` pins only the staged changes it names (`capturedChanges` in `git-stage.js`): a path whose index entry has moved since is refused.
  * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
  * `merge_note` names it.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
@@ -234,7 +236,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [] }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, captured = [], keepNewer = [] }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   // These are paths, not refs: a checkout folder (or a card under it) whose name has a leading or trailing space is real, so strip
@@ -263,7 +265,11 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const git = runner(spawnGit, top, env)
   const linesOf = (files) => [...files].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   let wanted = linesOf(entries)
-  if (expectedEntries && !same(wanted, expectedEntries))
+  const moved = captured.some((change) => {
+    const now = entries.get(path.posix.join(prefix, change.path))
+    return change.entry !== (now ? `${now.mode} ${now.sha}` : "")
+  })
+  if (moved || (expectedEntries && !same(wanted, expectedEntries)))
     return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null

@@ -366,3 +366,76 @@ test("a typed desk_save pattern whose every match is deleted removes them on the
   assert.equal(result.status, "committed", JSON.stringify(result))
   assert.notEqual(onRemote(root, "notes/only.md").status, 0, "an all-deletion glob must remove the match on the remote")
 })
+
+const cardsHeld = (root, ref = "HEAD") => git(root, ["ls-tree", "-r", "--name-only", ref, "--", "notes"]).split("\n").filter(Boolean)
+const reads = (args) => args.includes("diff") && args.includes("--cached") && !args.includes("--quiet")
+
+// #3460, the Desk drain's read of ecc56b841: a second look at the pattern that failed, was cut short or saw another index still said "published".
+for (const [kind, broken] of [
+  ["fails", () => ({ status: 128, stdout: "", stderr: "boom" })],
+  ["is cut short", (run) => ({ ...run, stdout: run.stdout.slice(0, run.stdout.length / 2), error: Object.assign(new Error("maxBuffer"), { code: "ENOBUFS" }) })],
+]) for (const nth of [1, 2, 3]) test(`a pattern save whose staged read ${nth} ${kind} never reports a publication that left files out`, async () => {
+  const { root, worktree } = await remoteFixture({ "notes/a.md": "before\n", "notes/b.md": "before\n" })
+  const before = git(root, ["rev-parse", "origin/main"])
+  for (const name of ["a", "b"]) await fs.writeFile(path.join(worktree, `notes/${name}.md`), "after\n")
+  let seen = 0
+  const spawnGit = (command, args, options) => {
+    const run = spawnSync(command, args, options)
+    return reads(args) && ++seen === nth ? broken(run) : run
+  }
+  const result = await desk_save({ deskRoot: worktree, input: { paths: ["notes/*.md"], message: "Save notes" }, schedulePush() {}, spawnGit })
+  assert.ok(seen >= nth, "the read under test ran")
+  assert.notEqual(result.status, "committed", JSON.stringify(result))
+  assert.equal(git(root, ["ls-remote", "origin", "refs/heads/main"]).slice(0, 40), before)
+})
+
+for (const [when, pattern, at] of [
+  ["before Desk lists what is staged", /another Git process unstaged notes\/b\.md/u, (args) => reads(args)],
+  // Publication's own first read: every staged read desk_save makes has happened by then.
+  ["before publication", /staged files changed before publication/u, (args) => args.includes("--full-name")],
+]) for (const paths of [["notes/*.md"], ["notes/a.md", "notes/b.md"]]) test(`saving ${JSON.stringify(paths)} refuses when one file leaves the index ${when}`, async () => {
+  const { root, worktree } = await remoteFixture({ "notes/a.md": "before\n", "notes/b.md": "before\n" })
+  const before = git(root, ["rev-parse", "origin/main"])
+  for (const name of ["a", "b"]) await fs.writeFile(path.join(worktree, `notes/${name}.md`), "after\n")
+  let done = false
+  const spawnGit = (command, args, options) => {
+    if (!done && at(args)) {
+      done = true
+      git(worktree, ["reset", "-q", "--", "notes/b.md"])
+    }
+    return spawnSync(command, args, options)
+  }
+  const result = await desk_save({ deskRoot: worktree, input: { paths, message: "Save notes" }, schedulePush() {}, spawnGit })
+  assert.equal(done, true)
+  assert.match(result.commit?.reason ?? "", pattern, JSON.stringify(result))
+  assert.equal(git(root, ["ls-remote", "origin", "refs/heads/main"]).slice(0, 40), before)
+})
+
+for (const linked of [true, false]) for (const paths of [["notes/*.md"], ["notes/add.md", "notes/edit.md", "notes/gone.md"]]) for (const only of ["add", "edit", "gone", "all"])
+  test(`desk_save ${JSON.stringify(paths)} commits a change that was already staged (${only}${linked ? ", worktree" : ""})`, async () => {
+    const { root, worktree } = await remoteFixture({ "notes/edit.md": "before\n", "notes/gone.md": "doomed\n", "keep.md": "keep\n" })
+    const desk = linked ? worktree : root
+    const doing = (name) => only === name || only === "all"
+    if (doing("add")) await fs.writeFile(path.join(desk, "notes/add.md"), "new\n")
+    if (doing("edit")) await fs.writeFile(path.join(desk, "notes/edit.md"), "after\n")
+    if (doing("gone")) await fs.rm(path.join(desk, "notes/gone.md"))
+    git(desk, ["add", "-A"])
+    const result = await desk_save({ deskRoot: desk, input: { paths, message: "Save notes" }, schedulePush() {} })
+    assert.equal(result.status, "committed", JSON.stringify(result))
+    const ref = linked ? "origin/main" : "HEAD"
+    assert.deepEqual(cardsHeld(root, ref), [...(doing("add") ? ["notes/add.md"] : []), "notes/edit.md", ...(doing("gone") ? [] : ["notes/gone.md"])])
+    assert.equal(git(root, ["show", `${ref}:notes/edit.md`]), doing("edit") ? "after" : "before")
+    assert.equal(git(root, ["show", `${ref}:keep.md`]), "keep")
+  })
+
+test("a pattern that covers one side of a staged move is refused, and one that covers both saves it", async () => {
+  const { root, worktree } = await remoteFixture({ "notes/old.md": "moved text\n" })
+  await fs.mkdir(path.join(worktree, "other"))
+  git(worktree, ["mv", "notes/old.md", "other/new.md"])
+  const save = (paths) => desk_save({ deskRoot: worktree, input: { paths, message: "Move" }, schedulePush() {} })
+  await assert.rejects(save(["notes/*.md"]), /add other\/new\.md to `paths`/u)
+  const result = await save(["notes/*.md", "other/*.md"])
+  assert.equal(result.status, "committed", JSON.stringify(result))
+  assert.equal(git(root, ["show", "origin/main:other/new.md"]), "moved text")
+  assert.notEqual(onRemote(root, "notes/old.md").status, 0)
+})
