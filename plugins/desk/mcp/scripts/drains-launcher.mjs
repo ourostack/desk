@@ -33,10 +33,16 @@ const POLL_LIMIT = 10 * 1024 * 1024
 // Never infer non-delivery from a missing receipt or a dead launcher. Only the launcher that
 // discarded the entire poll before writing stdout can leave this positive proof.
 const withheldFile = (dir, runner, kind) => path.join(dir, `.${kind}-withheld-${runner}`)
-export function reservePoll(dir, runner) {
+export function pollMarker(dir, runner) {
   if (RUNNER.exec(runner)?.[1] !== String(process.ppid)) return
   const shown = path.join(dir, "runners", runner)
   if (!lstatSync(shown, { throwIfNoEntry: false })?.isFile()) return
+  return shown
+}
+
+export function reservePoll(dir, runner) {
+  const shown = pollMarker(dir, runner)
+  if (!shown) return
   writeFileSync(shown, "reserved", { flag: "r+" })
   return runner
 }
@@ -286,6 +292,39 @@ const blockedLegacyCopy = "another offer for this occurrence may already have ar
 const legacyHolds = new Set([blockedLegacyCopy, "the original schedule predates verified receipts; its wake key cannot prove delivery",
   "no current offer authorizes this receipt", "stale offer generation; the receipt was not accepted"])
 
+// Shepherd's inventory alone can't distinguish a misplaced file from the pin its runner will check.
+// Require the actual occurrence guard and UUID binding too. Only Shepherd may change them or run done.
+export function findingLanding(dir, shepherd, manifest, done, offer, now) {
+  const { occurrence, id, session, name } = manifest
+  const state = shepherd.stateDir()
+  const read = (folder, file) => {
+    const target = path.join(state, folder, `${file}.json`)
+    if (!lstatSync(target).isFile()) throw new Error("not a regular file")
+    return JSON.parse(readFileSync(target, "utf8"))
+  }
+  const slot = read("remote-wakes", digest(occurrence).slice(0, 32))
+  const { pin } = slot
+  const binding = read("schedule-occurrences", id)
+  const config = shepherd.wakesConfig()
+  const runner = config.runners.find(item => item.name === slot.owner)
+  const matches = shepherd.readRemoteWakes(state).filter(item =>
+    item.occurrence === occurrence || item.offerId === offer || item.manifest?.id === id || item.done?.includes(id))
+  if (shepherd.REMOTE_CONTRACT !== 1 || !config.enabled || !runner || runner.delivery !== pin.delivery ||
+      !pin.host || shepherd.remoteConfig().sessions.get(session)?.host !== pin.host ||
+      binding.id !== id || binding.occurrence !== occurrence || matches.length !== 1 || matches[0].wakeId !== pin.wakeId ||
+      !only(slot, ["version", "owner", "occurrence", "pin", "held", "claimed", "observation"]) ||
+      slot.version !== 2 || slot.occurrence !== occurrence || slot.claimed !== true || !Array.isArray(slot.held) || slot.held.length ||
+      !validOffer(pin, slot, occurrence) || pin.offerId !== offer || !UUID4.test(offer) || pin.generation !== 1 ||
+      pin.phase !== "landed" || pin.blocked || pin.rejected || pin.conflictingLanding || pin.ackedAt || pin.dispatched === false ||
+      pin.lastError !== "no current offer authorizes this receipt" ||
+      !Number.isSafeInteger(pin.attempts) || pin.attempts < 1 || ![pin.firstAt, pin.landedAt, pin.lastTriedAt].every(exactTime) ||
+      pin.firstAt > pin.landedAt || pin.landedAt > pin.lastTriedAt || Date.parse(pin.lastTriedAt) > now ||
+      pin.name !== name || pin.session !== session || JSON.stringify(pin.manifest) !== JSON.stringify(manifest) ||
+      !callbackCopy(dir, pin.done[1]) || !lstatSync(pin.done[1]).isFile() ||
+      commandKey(pin.done) !== commandKey(done.with(1, pin.done[1]))) throw new Error("unverified schedule landing")
+  return { wakeId: pin.wakeId, done: done.with(1, pin.done[1]) }
+}
+
 // The released legacy producer supplied only these fields and flags. Compare paths as data, never as commands.
 export function legacyCallback(dir, pin) {
   const { manifest, done, name, session, message, occurrence } = pin
@@ -512,7 +551,7 @@ export function launch({ argv, env = process.env, home = homedir(), spawn = spaw
 // Check the selected package, including cache and saved-path fallbacks, before giving it any state. An old
 // schedule poll can discard a UUID offer even when it never gets as far as refreshing run.mjs.
 function compatibleGuest(script, group, action, complain, pickup) {
-  const writesSchedule = group === "schedule" && ["poll", "ack", "retire"].includes(action)
+  const writesSchedule = group === "schedule" && ["poll", "ack", "confirm", "retire"].includes(action)
   const installs = ["poll", "status", "progress"].includes(group) ||
     (["schedule", "stalled", "hooks", "relays"].includes(group) && ["poll", "status"].includes(action)) ||
     (group === "keepers" && ["check", "identity", "poll"].includes(action)) || (group === "lanes" && action === "plan")

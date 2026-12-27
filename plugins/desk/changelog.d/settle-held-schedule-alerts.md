@@ -1,0 +1,1 @@
+[`schedule status`](docs/schedules.md#when-an-alert-is-held) now shows how to authorize a late finding's receipt with `schedule confirm` without sending it again. If a legacy record has no receipt field, `schedule retire --omitted-receipt` can give up that run without delivery credit, with the same landing and missing-release checks.

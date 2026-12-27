@@ -9,6 +9,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { offerRecord } from "./_remote_offer.js"
 import { launch } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
@@ -617,7 +618,7 @@ test("out-of-order follow-up callbacks cannot move a newer confirmation or its c
 })
 
 async function heldLauncher() {
-  const { paths, schedule, dir: home, row } = await legacyDebt()
+  const { paths, schedule, dir: home, row, run: retire } = await legacyDebt()
   const dir = path.join(home, "ouroboros-skills", "desk", "drains")
   const sha = "1".repeat(40)
   const root = path.join(dir, "releases", sha)
@@ -631,18 +632,19 @@ async function heldLauncher() {
   const cli = new URL("../../../../../plugins/desk/mcp/src/runtime/drains-cli.js", import.meta.url)
   writeFileSync(script, `import {runDrainsCli} from ${JSON.stringify(cli.href)}
 process.exitCode = await runDrainsCli({argv: process.argv.slice(2), script: process.argv[1], now: () => Number(process.env.TEST_TIME)})`)
-  const configure = edit => writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertSession: "owner", when: gateOf(0, { out: "B" }), ...edit }] }))
+  const when = [process.execPath, "-e", "process.stdout.write(process.env.TEST_REPORT || 'B')"]
+  const configure = edit => writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertSession: "owner", when, ...edit }] }))
   configure()
   writeFileSync(history, "not a directory")
   const env = { ...process.env, XDG_STATE_HOME: home }
   const polls = []
-  const run = (truncate = false, minute = 5) => {
+  const run = (truncate = false, minute = 5, extra = {}) => {
     const printed = [], errors = []
     const status = launch({
       argv: ["schedule", "poll", "--config", paths.config, "--state", paths.state], home, env,
       git: () => ({ status: 0, stdout: sha }),
       spawn(node, argv, options) {
-        const result = spawnSync(node, argv, { ...options, env: { ...options.env, XDG_STATE_HOME: home, TEST_TIME: String(NOW + minute * MIN) }, timeout: 15_000 })
+        const result = spawnSync(node, argv, { ...options, env: { ...options.env, XDG_STATE_HOME: home, TEST_TIME: String(NOW + minute * MIN), TEST_REPORT: "B", ...extra }, timeout: 15_000 })
         assert.equal(result.status, 0)
         polls.push(JSON.parse(String(result.stdout)).wakes)
         if (truncate) return { ...result, stdout: '{"wakes":[' }
@@ -659,8 +661,167 @@ process.exitCode = await runDrainsCli({argv: process.argv.slice(2), script: proc
   assert.equal(polls[0].length, 2)
   fs.unlinkSync(history)
   mkdirSync(history)
-  return { run, polls, paths, dir, row, configure }
+  return { run, polls, paths, dir, row, configure, home, script, retire }
 }
+
+async function lateFinding(minute = 7) {
+  const { paths, dir, home, script, run, configure, retire } = await heldLauncher()
+  const bin = path.join(home, "bin", "shepherd.mjs")
+  const env = { XDG_STATE_HOME: home, DESK_DRAINS_SHEPHERD: bin, SHEPHERD_HOME: process.env.HOME }
+  const records = path.join(home, "remote-wakes")
+  mkdirSync(path.dirname(bin))
+  writeFileSync(bin, "throw Error('never run the Shepherd CLI')")
+  mkdirSync(records)
+  mkdirSync(path.join(home, "src"))
+  mkdirSync(path.join(home, "schedule-occurrences"))
+  writeFileSync(path.join(home, "src", "index.mjs"), `
+    import fs from "node:fs"
+    import path from "node:path"
+    export const REMOTE_CONTRACT = 1
+    export const stateDir = () => ${JSON.stringify(home)}
+    export const readRemoteWakes = () => fs.readdirSync(${JSON.stringify(records)}).map(file =>
+      JSON.parse(fs.readFileSync(path.join(${JSON.stringify(records)}, file))).pin)
+    export const remoteConfig = () => ({sessions: new Map([["${SESSION}", {host: "far"}]])})
+    export const wakesConfig = () => ({enabled: true, runners: [{name: "test", delivery: "immediate"}]})
+  `)
+  const poll = (minute = 6, extra) => JSON.parse(run(false, minute, { ...env, ...extra }).printed[0])
+  const [owner, finding] = poll().wakes
+  const { done, ...manifest } = finding
+  const landedAt = new Date(NOW + 6 * MIN).toISOString()
+  const landed = { phase: "landed", session: SESSION, firstAt: manifest.seenAt, landedAt, lastTriedAt: landedAt, lastError: "no current offer authorizes this receipt" }
+  const pin = offerRecord(manifest, done, landed)
+  const file = path.join(records, `${createHash("sha256").update(pin.occurrence).digest("hex").slice(0, 32)}.json`)
+  const binding = path.join(home, "schedule-occurrences", `${manifest.id}.json`)
+  writeFileSync(binding, JSON.stringify({ id: manifest.id, occurrence: pin.occurrence }))
+  const save = (record = pin, extra) => writeFileSync(file, JSON.stringify({ version: 2, owner: pin.runner, occurrence: pin.occurrence, pin: record, held: [], claimed: true, observation: randomUUID(), ...extra }))
+  save()
+  const flags = ["--config", paths.config, "--state", paths.state]
+  const invoke = (args, extra) => cli(["schedule", ...args, ...flags], { script, env, now: () => NOW + minute * MIN, ...extra })
+  const confirm = (offer = pin.offerId, occurrence = pin.occurrence, extra) => invoke(["confirm", "--occurrence", occurrence, "--offer", offer], extra)
+  const status = async () => JSON.parse((await invoke(["status"])).out).status.at(-1)
+  return { paths, dir, owner, finding, pin, poll, save, status, confirm, landed, binding, file, configure, env, retire }
+}
+
+test("status leads from a late landing to one exact current offer, never a second dispatch or a manual receipt", async () => {
+  const { paths, finding, owner, pin, poll, status, confirm, file } = await lateFinding()
+  const original = readScheduleStates(paths.state)
+  const journal = readFileSync(file, "utf8")
+  assert.deepEqual(poll().wakes, [])
+  assert.ok((await status()).includes(`schedule confirm --occurrence ${pin.occurrence} --offer`))
+  const result = await confirm()
+  assert.equal(result.code, 0, result.err)
+  assert.match(JSON.parse(result.out).status, /authorized.*next.*poll/iu)
+  assert.doesNotMatch(result.out, /"wakes"|"id"|Condition: B|schedule ack/u)
+  assert.equal(JSON.parse((await confirm()).out).changed, false)
+  assert.match(await status(), /authorized/iu)
+  const checked = poll()
+  assert.deepEqual(checked.wakes, [finding])
+  assert.deepEqual(poll().wakes, [])
+  assert.deepEqual(readScheduleStates(paths.state), original)
+  assert.equal(readFileSync(file, "utf8"), journal)
+  // Stand in for Shepherd: only a fresh check of the same pinned offer can run its original callback.
+  assert.deepEqual(checked.wakes[0], { ...pin.manifest, done: pin.done })
+  const reported = await cli(pin.done.slice(2), { now: () => NOW + 8 * MIN })
+  assert.equal(JSON.parse(reported.out).id, finding.id)
+  assert.equal((await confirm()).code, 1)
+  assert.doesNotMatch(await status(), /schedule confirm/u)
+  const after = readScheduleStates(paths.state)
+  assert.deepEqual(after.watchdog, original.watchdog)
+  assert.equal(after[" held: watchdog"].hold.notice.offered, owner.id)
+  assert.deepEqual(poll().wakes, [])
+})
+
+test("after retirement, a late check uses only the chosen finding and keeps the other one pending", async () => {
+  const { paths, finding, poll, status, confirm, retire } = await lateFinding(20)
+  const [other] = poll(10, { TEST_REPORT: "C" }).wakes
+  assert.notEqual(other.id, finding.id)
+  const state = readScheduleStates(paths.state)
+  delete state.watchdog.receipt
+  writeFileSync(paths.state, JSON.stringify(state))
+  const at = NOW + 17 * MIN
+  assert.equal(retire({ omittedReceipt: true, now: () => at }).changed, true)
+  assert.match(await status(), /without delivery credit.*schedule confirm/u)
+  assert.equal((await confirm()).code, 0)
+  assert.deepEqual(poll(20).wakes, [finding])
+  assert.deepEqual(poll(21).wakes, [])
+  const before = readScheduleStates(paths.state)
+  assert.ok(before[" retired: watchdog"].hold.pending[finding.id])
+  assert.equal(before.watchdog.lastSentAt, state.watchdog.lastSentAt)
+  assert.equal(ackSchedule({ paths, name: finding.name, wake: finding.id, now: at + 5 * MIN }).id, finding.id)
+  const line = await status()
+  assert.ok(line.includes(other.occurrence) && !line.includes(finding.occurrence))
+  assert.deepEqual(readScheduleStates(paths.state)[" retired: watchdog"].hold.outbox[other.id], before[" retired: watchdog"].hold.outbox[other.id])
+  assert.deepEqual(poll(23).wakes, [])
+})
+
+test("confirmation refuses a different offer, stale callback, ambiguous ledger, or missing occurrence binding without changing Desk", async () => {
+  const { paths, pin, owner, confirm, save, binding, file, landed, env, configure } = await lateFinding()
+  const before = readFileSync(paths.state, "utf8")
+  const refused = async (...args) => {
+    const result = await confirm(...args)
+    assert.equal(result.code, 1, result.out)
+    assert.match(result.err, /schedule confirm/u)
+    assert.doesNotMatch(result.err, /Condition: B|schedule ack|Watchdog: check/u)
+    assert.equal(readFileSync(paths.state, "utf8"), before)
+  }
+  await refused(pin.offerId.slice(0, 8))
+  await refused(randomUUID())
+  await refused(pin.offerId, owner.occurrence)
+  await refused(undefined, undefined, { env: { ...env, SHEPHERD_HOME: "other-home" } })
+  configure({ session: "successor" })
+  await refused()
+  configure()
+  for (const edit of [{ phase: "pending" }, { phase: "acked" }, { rejected: true }, { wakeId: randomUUID() },
+    { lastError: "could not report this offer: lost response" }, { landedAt: "unknown" }, { dispatched: false }]) {
+    save({ ...pin, ...edit })
+    await refused()
+  }
+  for (const extra of [{ claimed: false }, { held: [pin] }, { scheduleReport: "attempted" }, { reporting: randomUUID() }]) {
+    save(pin, extra)
+    await refused()
+  }
+  for (const other of [
+    offerRecord({ ...pin.manifest, message: "wrong" }, pin.done, landed),
+    offerRecord(pin.manifest, [...pin.done, "--error", "not delivered"], landed),
+    offerRecord(pin.manifest, pin.done.with(-1, paths.config), landed),
+  ]) {
+    save(other)
+    await refused(other.offerId)
+  }
+  save()
+  writeFileSync(`${file}.duplicate`, readFileSync(file))
+  await refused()
+  fs.unlinkSync(`${file}.duplicate`)
+  writeFileSync(binding, JSON.stringify({ id: pin.manifest.id, occurrence: owner.occurrence }))
+  await refused()
+  fs.unlinkSync(binding)
+  await refused()
+})
+
+test("a lost or replaced pin and unavailable Shepherd cannot turn a receipt check into an ordinary send", async () => {
+  const { paths, pin, poll, confirm, save, file, env, status, landed } = await lateFinding()
+  const original = readScheduleStates(paths.state)
+  const other = pin.done[1].replace("1".repeat(40), "2".repeat(40))
+  mkdirSync(path.dirname(other), { recursive: true })
+  writeFileSync(other, "throw Error('never execute a replacement')")
+  for (const cause of ["unavailable", "missing", "replaced"]) {
+    save()
+    assert.equal((await confirm()).code, 0)
+    if (cause === "replaced") save(offerRecord(pin.manifest, pin.done.with(1, other), { ...landed, offerId: pin.offerId }))
+    else fs.unlinkSync(file)
+    const result = poll(8, cause === "unavailable" ? { DESK_DRAINS_SHEPHERD: paths.state } : {})
+    assert.deepEqual(result.wakes, [])
+    assert.ok(result.errors.some(({ error }) => /local Shepherd|original landing/u.test(error)))
+    assert.deepEqual(readScheduleStates(paths.state), original)
+    save()
+    assert.deepEqual(poll(8).wakes, [])
+  }
+  assert.equal((await confirm()).code, 0)
+  const direct = await cli(["schedule", "poll", "--config", paths.config, "--state", paths.state], { env, now: () => NOW + 8 * MIN })
+  assert.deepEqual(JSON.parse(direct.out).wakes, [])
+  assert.match(await status(), /authorized/iu)
+  assert.deepEqual(poll(8).wakes.map(w => w.id), [pin.manifest.id])
+})
 
 test("only the launcher withholding a complete poll permits reprinting a transient finding and owner notice", async () => {
   const { run, polls, paths, dir, row } = await heldLauncher()
@@ -735,15 +896,34 @@ test("retirement checks both IDs, exact scope, debt, gate and any newer receipt 
   assert.equal(readScheduleStates(paths.state).watchdog.offer.evidence, "new")
 })
 
-test("the old producer that omitted receipt cannot establish an outstanding missing receipt", async () => {
-  const { run, save, paths, poll } = await legacyDebt()
+test("status names the explicit no-credit retirement for an omitted receipt without weakening the original checks", async () => {
+  const { run, save, paths, poll, row, pin, ack } = await legacyDebt()
   save({ receipt: undefined })
   const before = readFileSync(paths.state, "utf8")
-  assert.throws(run, /omits receipt.*leave this run held/u)
+  assert.throws(run, /omits receipt.*--omitted-receipt/u)
   assert.equal(readFileSync(paths.state, "utf8"), before)
   const result = await poll(NOW)
   assert.deepEqual(result.wakes, [])
-  assert.match(result.status[0], /omits receipt and cannot be retired/u)
+  assert.match(result.status[0], /omits receipt.*schedule retire --omitted-receipt.*without delivery credit/u)
+  assert.ok(result.status[0].includes(pin.occurrence))
+  const retire = extra => run({ omittedReceipt: true, ...extra })
+  for (const edit of [{ receipt: null }, { receipt: "missing" }, { receipt: "pending" }, { receipt: undefined, offeredMessage: "changed" }]) {
+    save(edit)
+    assert.throws(() => retire(), /does not match/u)
+  }
+  save({ receipt: undefined })
+  assert.throws(() => retire({ retire: ({ inspect, advance }) => {
+    const proof = inspect(pin)
+    save()
+    return advance(pin, proof, false)
+  } }), /does not match/u)
+  save({ receipt: undefined })
+  assert.equal(retire().changed, true)
+  assert.equal(ack(pin.name, pin.manifest.id, NOW + MIN).changed, false)
+  const state = readScheduleStates(paths.state).watchdog
+  assert.equal(state.lastSentAt, row.lastSentAt)
+  assert.equal(state.nextAt, new Date(NOW + 5 * MIN).toISOString())
+  assert.equal(state.lastRetirement.reason, "missing-legacy-proof")
 })
 
 test("only a missing original release permits both preparation and advancement", async t => {

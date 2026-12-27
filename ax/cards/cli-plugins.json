@@ -210,9 +210,19 @@
       ]
     },
     {
+      "id": "cli:drains schedule confirm",
+      "group": "drains-schedule",
+      "when": "Authorizing Shepherd to check one landed follow-up on its next poll without another send, even after the original alert was retired",
+      "effect": "write",
+      "errors": [
+        { "code": "schedule-confirm-unavailable", "means": "The local Shepherd cannot verify the landing", "fix": "Use the updated Shepherd on the runner's home and repeat the command" },
+        { "code": "desk-schedule-confirm-held", "means": "The landing does not match one outstanding finding", "fix": "Compare schedule status and shepherd wakes status --json with the original poll paths and leave the finding held." }
+      ]
+    },
+    {
       "id": "cli:drains schedule retire",
       "group": "drains-schedule",
-      "when": "Abandoning a stuck gated alert whose original release is gone so the next interval can check the gate afresh",
+      "when": "Giving up a landed gated alert without credit when its release is gone. Add --omitted-receipt only if schedule status says the receipt field is absent.",
       "effect": "write",
       "errors": [
         { "code": "desk-schedule-retire-ids", "means": "The occurrence or original offer ID is incomplete", "fix": "Copy the full occurrence and the landed offerId from shepherd wakes status --json" },
