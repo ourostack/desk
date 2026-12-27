@@ -45,7 +45,7 @@ const REPLY = 60_000;
 const LONGEST = 1_000_000;
 /** The version of a note longer than that. It is listed with a line saying where to read it, and can only be forgotten here. */
 export const TOO_LONG = "too-long";
-// Bytes. A desk comes back to us from GitHub only when it is smaller, because at `FULL` it takes no more saves.
+// Bytes. A desk comes back to us from GitHub only when it is smaller, because at `FULL` it takes no more saves. One took 5 to 8 KB on a desk of 106 MB (measured 2026-12-27), so there is room for at least 1,200.
 const FITS = 40_000_000;
 const COPYING = 30 * RETRY;
 const DAY = 86_400_000;

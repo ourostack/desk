@@ -157,10 +157,15 @@ test("when GitHub can't be reached notes are still found and wait here, and the 
 test("a desk too big to be with us stays on GitHub, and a smaller one can come back and go there again", { timeout: 200_000 }, async (t) => {
   const { desk, web, page, repository } = await moved("sam/outgrown");
   const grow = (name, millions) => edit(t, repository, (copy) => { mkdirSync(join(copy, name)); for (let n = 0; n < millions; n += 2) writeFileSync(join(copy, name, `${n}.bin`), randomBytes(2_000_000)); add(`${name}.md`, `# ${name}\n`)(copy); });
-  const saves = async (title) => { const { text } = await desk.save({ title, text: "Nine." }); assert.match(text, /^Saved\./, title); };
+  const saves = async (title) => { const { text } = await desk.save({ title, text: "Aardwolf." }); assert.match(text, /^Saved\./, title); };
   grow("photos", 28);
   assert.match((await web.press(page, "Keep it with us again")).html, /We keep your desk again/);
   await saves("With us");
+  await service.stop();
+  service.damage("Aardwolf", (db) => { for (let n = 0; n < 20; n += 1) db.prepare("INSERT INTO files VALUES ('/full', ?, '', ?)").run(n, randomBytes(1_900_000)); });
+  await service.start();
+  const full = await desk.save({ title: "One more", text: "Aardwolf." });
+  assert.ok(full.isError && full.text.startsWith("Nothing was saved, because their desk is full.") && full.text.includes(`an empty repository of their own on GitHub. They do that themselves: ${service.url}/account`), full.text);
   const there = await web.press(await choose(web, "sam/outgrown"), "Move it");
   assert.match(there.html, /Your desk is on GitHub now/);
   await saves("There again");
@@ -179,7 +184,7 @@ test("a desk too big to be with us stays on GitHub, and a smaller one can come b
   const away = await web.press(there, "Keep it with us again");
   assert.match(away.html, /Nothing moved[\s\S]*can't reach its repository right now[\s\S]*new ones wait here[\s\S]*Choose it on GitHub/);
   assert.doesNotMatch(away.html, /Everything is safe/);
-  assert.match((await desk.search({ words: "nine" })).text, /Still there/);
+  assert.match((await desk.search({ words: "aardwolf" })).text, /Still there/);
 });
 
 test("a lost desk comes back from GitHub, and changes there turn up within a minute", { timeout: 200_000 }, async (t) => {
