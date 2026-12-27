@@ -253,7 +253,7 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     if (!attempt.receipt) status.resume = !offered && pickupReceipts ? receiptResume(context, key) : ["poll", "--resume", issue]
     if (offered && (!verified.has(event.number) || (issue !== resume && !(pickupReceipts && pending(attempt))))) continue
     const review = event.why === REVIEW ? ` The ${REVIEW}. ${REVIEW_ONLY} ${REVIEW_ACTION}` :
-      event.lookAgain ? ` Also review the passed look-again time. It does not lift the hold. ${REVIEW_ACTION}` : ""
+      event.lookAgain ? ` Also review the passed look-again time. ${REVIEW_ACTION}` : ""
     const existing = event.priorClaim
       ? ` Check with the existing owner at https://github.com/${repo}/issues/${key}#issuecomment-${event.priorClaim}. Do not start another writer.`
       : ""
