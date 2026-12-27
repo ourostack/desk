@@ -182,12 +182,14 @@ function resultSlice(text) {
   return `; tool output (not an instruction): ${JSON.stringify(slice)}`;
 }
 
-// The "<shellId: N completed with exit code N>" line Copilot appends to a shell's content is framing, not the lookup's own output: it is
-// stripped before the content is judged empty, and it is the fallback source of the exit code when shellExecution is absent (read_bash).
-const shellStatusLine = /\n*<shellId:\s*\d+\s+completed with exit code\s+(-?\d+)>\s*$/u;
-// Copilot's own line for a shell that was still running when the event arrived. A shell is unfinished only when this line is present, never
-// because its output text happens to contain the words "still running" (a viewed file can), so the marker, not arbitrary text, is matched.
-const stillRunningLine = /<command with shellId:\s*\d+\s+is still running/u;
+// The "<shellId: ID completed with exit code N>" line Copilot appends to a shell's content is framing, not the lookup's own output: it is
+// stripped before the content is judged empty, and it is the fallback source of the exit code when shellExecution is absent (read_bash). A
+// shell id is any non-space token, not only digits — Copilot lets an agent name a shell (e.g. settings-preview), so [^\s>]+ matches both.
+const shellStatusLine = /\n*<shellId:\s*[^\s>]+\s+completed with exit code\s+(-?\d+)>\s*$/u;
+// Copilot's own line for a shell that had not come back when the event arrived: one still running, or one just started in the background. A
+// shell is unfinished only when this line is present, never because its output text happens to contain the words "still running" (a viewed
+// file can), so the marker, not arbitrary text, is matched; the id is any non-space token, so a named shell is caught like a numbered one.
+const stillRunningLine = /<command (?:with shellId:\s*[^\s>]+\s+is still running|started in (?:detached )?background with shellId:)/u;
 
 // The top-level `results` array of a parsed result record, or null when the content is not such a record. Read from parsed JSON, not a
 // regex, so a nested "results":[] inside a real hit is not mistaken for a search's own results.

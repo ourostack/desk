@@ -1038,6 +1038,22 @@ try {
         { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "rb", name: "read_bash", arguments: { shellId: "0", delay: 0 } }] } },
         { type: "tool.execution_complete", data: { toolCallId: "rb", success: true, result: { content: "working\n<command with shellId: 0 is still running after 0 seconds. The command is still running.>" } } }]).tools[0];
       assert.match(stillReading, /read_bash.*result: did not finish/u);
+      // Copilot lets an agent name a shell, so a shell id is any non-space token, not only digits. A named shell reads like a numbered one.
+      // (1) A named read_bash still running did not finish.
+      const namedStillReading = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nrb", name: "read_bash", arguments: { shellId: "settings-preview", delay: 0 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nrb", success: true, result: { content: "building\n<command with shellId: settings-preview is still running after 2 seconds. The command is still running.>" } } }]).tools[0];
+      assert.match(namedStillReading, /read_bash.*result: did not finish/u);
+      // (2) A named read_bash that ended non-zero is a failure, not returned output: the completed status line carries its exit code.
+      const namedFailedReading = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nfb", name: "read_bash", arguments: { shellId: "settings-preview", delay: 0 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nfb", success: true, result: { content: "npm error build failed\n<shellId: settings-preview completed with exit code 1>" } } }]).tools[0];
+      assert.match(namedFailedReading, /read_bash.*result: failed, exit 1/u);
+      // (3) A bash just started in the background (named shell, nothing back yet) did not finish, like one still running.
+      const namedBackground = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nbg", name: "bash", arguments: { command: "npm run dev" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nbg", success: true, result: { content: "<command started in detached background with shellId: dev-server>" } } }]).tools[0];
+      assert.match(namedBackground, /bash.*result: did not finish/u);
       // A request whose execution_complete never arrived is the only "no completion observed", and its prefix cannot claim completion.
       const noEvent = parse(timed, [{ type: "assistant.message", data: { content: "answer", toolRequests: [{ toolCallId: "ne", name: "bash", arguments: { command: "grep z a.txt" } }] } }]).tools[0];
       assert.match(noEvent, /\[no completion before final reply\].*result: no completion observed/u);
