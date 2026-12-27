@@ -133,7 +133,7 @@ test("a thrown launch error keeps its code even when the program path breaks the
   const spawn = () => { throw Object.assign(new Error(`spawn /${folder}/EACCES/${folder}\nmore/node EACCES`), { code: "EACCES" }) }
   const result = startBoot({ key: "s:denied", env: {}, stateDir: stateDir(), spawn, hostOptions: { budgetMs: 0 } })
   const saved = readFileSync(result.paths.text, "utf8")
-  assert.match(saved, /\bEACCES\b/u)
+  assert.match(saved, /^Desk boot: it could not start \(EACCES: spawn /u)
   assert.doesNotMatch(saved, /more/u)
 })
 
