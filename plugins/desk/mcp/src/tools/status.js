@@ -6,10 +6,9 @@ import { activeTasks } from "../desk/active-tasks.js"
 import { frictionBacklogSummary } from "../desk/friction-rollup.js"
 import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
-import { staleCheckoutWarning } from "../runtime/sync-worker.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { rootStatus } from "../runtime/status-root.js"
 
@@ -47,6 +46,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
   const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded })
   const stale = checkoutWarning ? { checkout: recorded.checkout, checkout_warning: checkoutWarning } : {}
+  const overdue = await overdueSaveAsync({ root: deskRoot, env, signal })
+  const oldest = overdue ? { oldest_unpublished: overdue } : {}
   const delivery = recorded?.crew_delivery
   const countMatches = source => {
     if (!source) return false
@@ -71,6 +72,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...sloBreaches,
       ...stale,
       ...lastPull,
+      ...oldest,
     }
   }
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
@@ -87,6 +89,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ...sloBreaches,
     ...(counts?.behind === 0 && recorded?.checkout?.reason !== "index_unverified" ? {} : stale),
     ...lastPull,
+    ...oldest,
   }
 }
 

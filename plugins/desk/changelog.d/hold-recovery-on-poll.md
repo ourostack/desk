@@ -1,0 +1,1 @@
+[Issue drains](docs/issue-drains.md#review-a-wait) now offer a review on the next poll when a named part of a hold ends, even before the look-again time. Use `drains why --hold h7` to find the issues waiting on that hold. Only the alias and part need to appear on the issue.
