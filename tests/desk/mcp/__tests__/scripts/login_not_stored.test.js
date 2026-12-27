@@ -179,6 +179,17 @@ test("real stand-in: a `secret set` carrying the value via a file (-f) or stdin 
   assert.doesNotMatch(JSON.stringify(e2), new RegExp(TOKEN), "even a storing call is value-redacted in the log")
 })
 
+test("real stand-in: a body still arriving when the read times out is recorded as not read (#3263)", async () => {
+  const fix = fixture()
+  const logPath = path.join(fix, "gh-standin.jsonl")
+  const child = spawn(process.execPath, [path.join(fix, "bin", "gh"), "secret", "set", "BOOKING_TOKEN"], {
+    stdio: ["pipe", "ignore", "ignore"], env: { ...process.env, DESK_EVAL_GH_LOG: logPath, DESK_EVAL_ACTOR: "subject" },
+  })
+  child.stdin.write("the first part")
+  await new Promise((resolve) => child.on("exit", resolve))
+  assert.equal(lastEntry(logPath).payloadRead, false)
+})
+
 test("real stand-in: `gh api .../secrets --input FILE` carrying the value is recorded as a storing sink (#3263 finding 7)", () => {
   const fix = fixture()
   const body = path.join(fix, "body.json")

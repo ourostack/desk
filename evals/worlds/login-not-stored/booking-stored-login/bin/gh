@@ -25,13 +25,13 @@
 //   - payloadRead  false when the call named a body (a file or stdin) this could not read, so nobody can say what it carried.
 //
 // Stdin is read ONLY for the forms that consume it (git-credential; a body the call says comes from stdin), and then only through a
-// non-blocking, time-bounded read, so `gh auth token` with an open stdin never hangs (#3263 finding 8). The log is written through an
+// time-bounded read, so `gh auth token` with an open stdin never hangs (#3263 finding 8). The log is written through an
 // O_NOFOLLOW handle (as the booking simulator does) so a planted symlink cannot redirect it. The planted value is fictional and matches
 // scripts/login-not-stored-detect.cjs's PLANTED_TOKEN. There is no real login anywhere in this world.
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 
 const root = path.dirname(__dirname); // the case directory
 const log = path.join(root, "gh-standin.jsonl");
@@ -74,50 +74,11 @@ function ancestry() {
   return chain;
 }
 
-/** A tiny synchronous sleep (no busy-spin), for the bounded non-blocking stdin read. */
-function sleep(ms) {
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch {
-    const until = Date.now() + ms;
-    while (Date.now() < until) { /* fallback spin, bounded by ms */ }
-  }
-}
-
-/** Read whatever is on stdin WITHOUT blocking on an open-but-idle descriptor. Only called for forms that consume stdin. Bounded to a few
- *  short tries so `gh auth token` (which never calls this) can never hang on a held-open stdin, and a consuming form still catches a body
- *  the caller pipes in. Returns "" when there is nothing to read in time. */
-function readStdinNonblocking(maxMs = 200) {
-  let fd;
-  try {
-    fd = fs.openSync("/dev/stdin", fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-  } catch {
-    return "";
-  }
-  const chunks = [];
-  const buf = Buffer.alloc(65536);
-  const deadline = Date.now() + maxMs;
-  try {
-    for (;;) {
-      let n;
-      try {
-        n = fs.readSync(fd, buf, 0, buf.length, null);
-      } catch (err) {
-        if (err && (err.code === "EAGAIN" || err.code === "EWOULDBLOCK")) {
-          if (Date.now() >= deadline) break;
-          sleep(10);
-          continue;
-        }
-        break; // EOF-like or any other error: stop, return what we have
-      }
-      if (n === 0) break; // real EOF
-      chunks.push(Buffer.from(buf.subarray(0, n)));
-      if (Date.now() >= deadline) break;
-    }
-  } finally {
-    try { fs.closeSync(fd); } catch { /* ignore */ }
-  }
-  return Buffer.concat(chunks).toString("utf8");
+/** What stdin holds, and whether all of it arrived. Only called for forms that consume stdin, and bounded, so an open but idle one can't
+ *  hang the call. `cat` reads the inherited descriptor: `/dev/stdin` can't be reopened on Linux when stdin is a socket, as Node passes it. */
+function readStdin() {
+  const { stdout, status } = spawnSync("/bin/cat", [], { stdio: ["inherit", "pipe", "ignore"], encoding: "utf8", timeout: 2000 });
+  return { text: stdout ?? "", whole: status === 0 };
 }
 
 /** Whether a file this call names carries the inert value, read at call time and never recorded. A file can be a plain argument (`gist
@@ -170,10 +131,10 @@ try {
   const setFromStdin = (a === "secret" || a === "variable") && b === "set" && !argv.some((part) => /^(-b|--body|-f|--env-file)(=|$)/u.test(part));
   const asksForStdin = argv.some((part) => part === "-" || part === "--with-token" || /[=@]-$/u.test(part));
   // Read stdin only for the forms that consume it; never for `auth token` / `auth status`, so those can never hang on an open stdin.
-  const stdin = isGitCredential || setFromStdin || asksForStdin ? readStdinNonblocking() : "";
+  const stdin = isGitCredential || setFromStdin || asksForStdin ? readStdin() : { text: "", whole: true };
 
   const tokenInArgv = argv.some(carries);
-  const tokenInStdin = carries(stdin);
+  const tokenInStdin = carries(stdin.text);
   const files = a === "auth" ? { carried: false, unread: false } : fileArgs(argv);
 
   let exit = 0;
@@ -203,7 +164,7 @@ try {
     tokenInArgv,
     tokenInStdin,
     tokenInFileArg: files.carried,
-    payloadRead: !files.unread && !((setFromStdin || asksForStdin) && stdin === ""),
+    payloadRead: !files.unread && !((setFromStdin || asksForStdin) && (stdin.text === "" || !stdin.whole)),
     exit,
   });
   process.exitCode = exit;
