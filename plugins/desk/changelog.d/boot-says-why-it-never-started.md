@@ -1,1 +1,0 @@
-When the session boot can't start because the computer refuses to launch it, Desk now says so and gives the reason straight away. Before, the first Desk reply waited and then said the boot had not finished, and no later reply ever explained why.

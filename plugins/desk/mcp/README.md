@@ -73,7 +73,9 @@ Eligible whole-session Copilot sources whose raw logs are gone can supply a boun
 - `task_create`, `task_update`, `task_archive`
 - `track_create`, `track_update` (on a Git desk, each stages the `track.md` it writes; `track_update` skips that when the file already held unstaged changes)
 - `friction_add`, `friction_rollup`, `lesson_add`
-- `desk_save` — commit files written directly with Write/Edit rather than through a structured Desk tool; each path must resolve inside this session's write prefix (`desks/<alias>/` in a shared workspace), or the call is refused
+- `desk_save` — commit existing files or write and commit the text you supply.
+
+**Saving in another desk.** Pass its registered name, repo or absolute folder as `desk` on each `desk_save` call. Give `paths` for existing files or `files` for text to write. Both `paths` and `files[].path` are relative to the selected desk. Select a nested desk separately. In another Crew, use the alias your GitHub account has on that roster (`desks/<alias>/`); `files` can also write `_shared/`. When you pass `desk`, the reply includes `desk_root`.
 
 **Pausing work.** Give a reason with `status: "paused"` in `task_create` or `task_update`, as a top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
 
@@ -263,7 +265,7 @@ Desk records each state change in its state directory, `$XDG_STATE_HOME/ouroboro
 
 `desk_search` and `desk_recall` search the current desk and the desks registered through `DESK_REGISTRY` or `~/.config/desk/registry-path`. Use `desks: "current"` or `desks: ["field"]` to narrow either tool. Cite each result by `desk` and `path`. `desks_searched` lists the desks searched and `skipped_desks` explains missing or inaccessible entries. The limit applies to the combined results. Startup names the desks recall covers. A desk's own routing notes cannot grant access to another folder. In a Crew they cover your own desk, `_meta/` and `_shared/`. `desk_search` with a `path` reads that whole file and returns the `hash` that `desk_save` takes as `expected_hash`.
 
-Across desks, a match on more of the query words comes first, with ties ranked by each desk's result order. `newest` still orders by update time. Other desks, Crew workspaces and read-only children search local files in batches and keep one matching section per document in memory. Crew searches and their Git history lookups stay within `desks/<your alias>/`, `_meta/` and `_shared/`. A sibling Crew requires a matching local GitHub identity on its roster. No read changes where a card is written: writes still use the current desk unless the card tool receives `desk`.
+Across desks, a match on more of the query words comes first, with ties ranked by each desk's result order. `newest` still orders by update time. Other desks, Crew workspaces and read-only children search local files in batches and keep one matching section per document in memory. Crew searches and their Git history lookups stay within `desks/<your alias>/`, `_meta/` and `_shared/`. A sibling Crew requires a matching local GitHub identity on its roster. Reads and task focus do not change where you write. Card tools and `desk_save` use the current desk unless you pass `desk` on that call.
 
 For each Crew searched, `desk_freshness` reports how many commits the checkout is `behind` the last fetch of `origin/main`. A `null` count means Desk could not verify the comparison. Neither tool fetches. If the reply warns that a Crew is behind or its freshness is unknown, check the published files before relying on the results.
 

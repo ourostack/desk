@@ -331,14 +331,15 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     ack: text("To acknowledge a note instead of leaving one: its path as session start listed it, or its file name."),
   }),
   desk_save: schema({
+    desk: text("To save in another desk for this call, pass its registered name, repo or absolute folder from `desk_status` under `machine_desks`. A Crew requires membership there. When set, the reply includes `desk_root`. Omit to save in this session's desk."),
     content_home: CONTENT_HOME,
-    paths: list("The paths to commit, relative to the desk root. Required unless `files` is given."),
+    paths: list("The paths to commit, relative to the selected desk root. Required unless `files` is given."),
     files: {
       type: "array",
       items: {
         type: "object",
         properties: {
-          path: text("Where to write the file, relative to the desk root. To pass an artifact to another session, write it under the task's `handoffs/` folder: the reply gives the repository URL to hand over, never a path in a session or temp folder."),
+          path: text("Where to write the file, relative to the selected desk root. To pass an artifact to another session, write it under the task's `handoffs/` folder: the reply gives the repository URL to hand over, never a path in a session or temp folder."),
           content: text("The file's full content, as UTF-8 text (at most 1 MiB)."),
           ...REVISION_GUARD,
         },

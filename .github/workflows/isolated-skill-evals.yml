@@ -14,11 +14,15 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Commit or branch holding the wording under test (and any new suites): the second checkout."
+        description: "Commit (full or short SHA) or branch/tag holding the wording under test (and any new suites): the second checkout."
         required: true
       suites:
         description: "Suite files or ids to run, space-separated (e.g. evals/issue-drain-intake.json)."
         required: true
+      cases:
+        description: "Optional: run only these case ids (comma-separated, as `--case` takes). A partial run writes no receipt."
+        required: false
+        default: ""
       plugins_from:
         description: "Whose plugins (skills) the subject loads."
         type: choice
@@ -83,17 +87,31 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check out the wording under test
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
-          path: wording-under-test
-          persist-credentials: false
-
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "22.23.2"
+
+      # `actions/checkout` resolves a full SHA or a branch/tag name, but not an abbreviated (short) SHA (ourostack/desk#3460,
+      # run 51983002544). Expand a short SHA to its full one here, through the runner's checkout, so the ref input works as its
+      # description promises. The ref comes through an env var, never interpolated into the script.
+      - name: Resolve the ref (a short commit SHA becomes its full SHA)
+        id: resolveref
+        env:
+          REF: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu -o pipefail
+          full="$(node scripts/eval-ref.cjs "$REF")"
+          printf 'ref=%s\n' "$full" >> "$GITHUB_OUTPUT"
+          [ "$full" = "$REF" ] || echo "A short commit SHA was given; checking out $full."
+
+      - name: Check out the wording under test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolveref.outputs.ref }}
+          path: wording-under-test
+          persist-credentials: false
 
       - name: Install the Copilot CLI
         run: |
@@ -107,6 +125,7 @@ jobs:
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           REF: ${{ inputs.ref }}
           SUITES: ${{ inputs.suites }}
+          CASES: ${{ inputs.cases }}
           PLUGINS_FROM: ${{ inputs.plugins_from }}
           SUITES_FROM: ${{ inputs.suites_from }}
           ALLOW_STALE: ${{ inputs.allow_stale_sources }}
@@ -132,6 +151,8 @@ jobs:
           opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
           [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$second")
           [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$second")
+          # A partial run of chosen cases, so a single case can run hosted without hand-cutting a suite file. It writes no receipt.
+          [ -n "${CASES:-}" ] && opts+=(--case "$CASES")
           [ "$PRINT_REPLIES" = "true" ] && opts+=(--print-replies)
           [ "$ALLOW_STALE" = "true" ] && opts+=(--allow-stale-sources)
           echo "Wording under test: $REF (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
@@ -211,7 +232,7 @@ jobs:
             echo "No receipt was written (a receipt needs a passing full-suite run whose plugins and suite are one commit with a matching fingerprint)."
             # A same-commit run with verify_receipts on is meant to certify the branch; if its cases passed yet it wrote no receipt,
             # nothing can be verified, so that is a red. A comparison (mixed trees) or a stale run never writes one — don't red those.
-            if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$failed" = 0 ] && [ "$setup_failed" = 0 ] && [ "$SUITES_FROM" = "$PLUGINS_FROM" ] && [ "$ALLOW_STALE" != "true" ]; then
+            if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$failed" = 0 ] && [ "$setup_failed" = 0 ] && [ "$SUITES_FROM" = "$PLUGINS_FROM" ] && [ "$ALLOW_STALE" != "true" ] && [ -z "${CASES:-}" ]; then
               echo "::error title=No receipt to verify::verify_receipts was requested and the runs passed, but no receipt was written — nothing can certify this branch."
               verify_failed=1
             fi

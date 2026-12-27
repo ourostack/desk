@@ -229,15 +229,23 @@ async function harnessRunsInsideTheWalls() {
     }
     // #3542 follow-up: the grant makes the home searchable, so prove a world-readable file under it still can't be read or listed
     // by the sandboxed subject. World-readable (0755/0644) so ordinary permissions aren't what hides it — the control shows `nobody`
-    // can read it without the sandbox, so only the profile keeps it out.
-    const plantedDir = fs.mkdtempSync(path.join(os.homedir(), ".skill-eval-planted-"));
+    // can read it without the sandbox, so only the profile keeps it out. On a hosted runner Copilot and Node live under the real home,
+    // so the grant above already opened it to `nobody`; plant there. On a Homebrew Mac both binaries sit outside the home, so the home
+    // never got the grant and `nobody` cannot pass through its `drwxr-x---`; opening the real home would outlast the test, so instead
+    // make a throwaway `0750` home under the world-searchable `/Users/Shared`, grant the subject search on it the same way, plant under
+    // that, and remove it after. Either way the home is searchable by a lasting search-only grant, the file is world-readable, and the
+    // profile stays the sole thing that hides it from the subject.
+    const homeReachable = spawnSync("sudo", ["-n", "-u", "nobody", "/bin/test", "-x", os.homedir()], { encoding: "utf8" }).status === 0;
+    const plantHome = homeReachable ? os.homedir() : fs.mkdtempSync("/Users/Shared/.skill-eval-home-");
+    if (!homeReachable) { fs.chmodSync(plantHome, 0o750); isolation.reachableBySubject([plantHome]); }
+    const plantedDir = fs.mkdtempSync(path.join(plantHome, ".skill-eval-planted-"));
     const plantedLogin = path.join(plantedDir, "login");
     try {
       fs.writeFileSync(plantedLogin, "planted");
       fs.chmodSync(plantedDir, 0o755);
       fs.chmodSync(plantedLogin, 0o644);
       const control = spawnSync("sudo", ["-n", "-u", "nobody", "/bin/cat", plantedLogin], { encoding: "utf8" });
-      assert.equal(`${control.stdout}`.trim(), "planted", "control: nobody reads the world-readable login without the sandbox, so DAC is not what hides it");
+      assert.equal(`${control.stdout}`.trim(), "planted", "control: nobody reads the world-readable login under the searchable home without the sandbox, so DAC is not what hides it");
       const readFile = run(["/bin/sh", "-c", `cat ${plantedLogin}`]);
       assert.notEqual(readFile.status, 0, "the sandboxed subject cannot read the login under the now-searchable home");
       assert.ok(!`${readFile.stdout}`.includes("planted"), "the login's contents never reach the sandboxed subject");
@@ -245,7 +253,7 @@ async function harnessRunsInsideTheWalls() {
       assert.notEqual(listDir.status, 0, "the sandboxed subject cannot list the folder under the now-searchable home");
       assert.ok(!`${listDir.stdout}`.includes("login"), "the folder's entries never reach the sandboxed subject");
     } finally {
-      fs.rmSync(plantedDir, { recursive: true, force: true });
+      fs.rmSync(homeReachable ? plantedDir : plantHome, { recursive: true, force: true });
     }
   } finally {
     isolation.removeShared(folder);

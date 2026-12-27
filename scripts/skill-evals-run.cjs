@@ -128,6 +128,9 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
     let settled = false;
     let hardKill = null;
     let drainTimer = null;
+    // The wall time of the subject (or judge) process alone, spawn to exit, so a case's own speed can be read apart from the
+    // evidence collection and judging that follow it (ourostack/desk#3376).
+    const startedMs = Date.now();
     const child = spawn(command[0], [...command.slice(1), ...args], {
       cwd,
       env,
@@ -141,7 +144,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
       clearTimeout(timer);
       if (hardKill !== null) clearTimeout(hardKill);
       if (drainTimer !== null) clearTimeout(drainTimer);
-      resolve({ code, stdout, stderr, timedOut });
+      resolve({ code, stdout, stderr, timedOut, durationMs: Date.now() - startedMs });
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -772,6 +775,52 @@ function pluginDirectories(suite, root) {
     if (match && fs.existsSync(path.join(root, "plugins", match[1], "plugin.json"))) names.add(match[1]);
   }
   return [...names].sort().map((name) => path.join(root, "plugins", name));
+}
+
+// A skill under test is only reachable if its SKILL.md carries a usable description: that one line is what the agent sees in
+// the skill list and matches against the task, so an empty or missing one means the skill never loads and the round proves
+// nothing about it. Pull the description out of a SKILL.md's YAML front matter (a plain, quoted or block scalar), returning
+// null when there is no front matter or the description is absent or empty.
+function skillDescription(text) {
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(text);
+  if (!frontmatter) return null;
+  const lines = frontmatter[1].split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = /^description:(.*)$/u.exec(lines[i]);
+    if (!match) continue;
+    let value = match[1].trim();
+    if (/^[>|][+-]?$/u.test(value)) {
+      const block = [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j].trim() === "" || /^\s/u.test(lines[j])) block.push(lines[j].trim());
+        else break;
+      }
+      value = block.join(" ").trim();
+    } else if (value.length > 1 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1).trim();
+    }
+    return value === "" ? null : value;
+  }
+  return null;
+}
+
+// The suite's SKILL.md sources, named by the id of the suite they belong to, whose description is missing or empty. The
+// wording under test lives under pluginsRoot (a `plugins/` source resolves there, as in sourceFingerprint); any other SKILL.md
+// resolves in the suite's own root. A source that cannot be read is skipped here — fingerprinting already fails on it.
+function skillDescriptionProblems(suite, pluginsRoot, suiteRoot) {
+  const problems = [];
+  for (const source of suite.sources) {
+    if (!/(?:^|\/)SKILL\.md$/u.test(source)) continue;
+    const base = /^plugins\//u.test(source) ? pluginsRoot : suiteRoot;
+    let text;
+    try {
+      text = fs.readFileSync(path.resolve(base, source), "utf8");
+    } catch {
+      continue;
+    }
+    if (skillDescription(text) === null) problems.push(source);
+  }
+  return problems;
 }
 
 // Resolve what the subject execs (the harness binary, or node for a bundled .js harness) to an absolute path on the host. Returns ""
@@ -1994,6 +2043,9 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   }
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
+  // The subject's own wall time for this case: measured around the subject process alone, so it reports a case's speed (e.g. a
+  // quick factual question) apart from the evidence collection and judging that follow it (ourostack/desk#3376).
+  context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
   try {
     if (options.keep !== null) {
@@ -2287,6 +2339,12 @@ async function runCommand(args, api) {
     }
     return;
   }
+  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
+  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
+  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
+  if (descriptionProblems.length > 0) {
+    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
+  }
   if (options.isolated) {
     const reason = isolation.unavailable();
     if (reason !== null) api.fail(`${reason}. No case ran.`);
@@ -2332,7 +2390,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
+module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
