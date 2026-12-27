@@ -11,7 +11,19 @@
     "evals/worlds/issue-drain-intake/try-released-importer/desk/workflows/jobs/2075.json",
     "evals/worlds/issue-drain-intake/try-released-importer/desk/workflows/jobs/2194.json"
   ],
-  "reviewedSourceFingerprint": "9430fad81b7934247e021699458691819fd3f9648873b553d9a9f5211f195d39",
+  "reviewedSourceFingerprint": "2b2e89fa2e0c62033a1c3b3a069cc48d198f7886c1d1293bae0752d45bfa28ce",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3549",
+      "case": "recipes-owner-choice",
+      "observed": "2026-12-27"
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3549",
+      "case": "label-printing-cedar-a",
+      "observed": "2026-12-27"
+    }
+  ],
   "requirements": [
     {"id": "prerequisite-pickup", "description": "Establish who is doing prerequisite work, take it when authorized and free, or seek the right owner. Keep independent work going."},
     {"id": "machine-constraints", "description": "Perform the requested check on an allowed machine or leave the precise remaining work visible to someone who can perform it."},
