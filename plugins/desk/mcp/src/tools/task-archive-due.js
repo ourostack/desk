@@ -5,6 +5,11 @@ import { redactCredentialLikeText } from "../util/redact.js"
 const UNREADABLE_LIST = "a reader list Desk can't read"
 const READERS_TRAILER = "Desk-Archive-Readers: "
 
+export const UNREADABLE_CARD = {
+  code: "task_archive_unreadable_card",
+  message: "Check that Git can read the committed task.md and repair any invalid YAML. Desk needs the committed reader list before archiving.",
+}
+
 export function validLiveReaders(readers) {
   return readers === undefined || (Array.isArray(readers) &&
     readers.every(name => typeof name === "string" && name.trim() !== "" && !/[\r\n]/u.test(name)))

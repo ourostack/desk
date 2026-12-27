@@ -75,7 +75,8 @@ test("a tidy that moved files other than task cards commits them with the untrac
   await fs.writeFile(path.join(root, "other.md"), "fixed by the tidy\n")
   const paths = ["old-track/track.md", "_archive/old-track/track.md", "status-notes.md", "_meta/status-notes.md", "_meta/organization.json", "other.md"]
   const result = await save(root, { paths, message: "File the notes and archive the old track", tidy: true })
-  assert.deepEqual(result, { status: "committed" })
+  assert.equal(result.status, "committed")
+  assert.equal(result.desk_push, "not_applicable")
   const files = git(root, ["show", "--name-status", "--format=", "-M", "HEAD"]).stdout
   assert.match(files, /R100\told-track\/track\.md\t_archive\/old-track\/track\.md/u)
   assert.match(files, /R100\tstatus-notes\.md\t_meta\/status-notes\.md/u)

@@ -14,7 +14,7 @@ const FRONT = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u
 
 /**
  * Fills the terminal cell of the archived card's existing row, and returns `{ status: "updated" | "unchanged" | "commit_failed" | "commit_unknown", path, resource }`; refuses, changing nothing, for any other call.
- * `helpers` are task.js's own `{ relPath, stagingAllowed, stageAndCommitCard, schedulePush }`.
+ * `helpers` are task.js's own commit and publication helpers.
  */
 export async function recordArchivedDisposition({ deskRoot, file, track, slug, values, resources, search, env, spawnGit, helpers }) {
   // `why` says what in this call isn't a disposition; the fix, the same for every case, opens the message.
@@ -46,13 +46,13 @@ export async function recordArchivedDisposition({ deskRoot, file, track, slug, v
   const stage = helpers.stagingAllowed(file, spawnGit)
   // Written through a temporary file and a rename, so a reader never sees the card half written; nothing else about the card changes.
   await writeFileAtomic(file, front + body)
-  const commit = stage ? helpers.stageAndCommitCard(file, `task_update: ${track}/${slug}`, spawnGit, [], null, deskRoot) : undefined
-  if (stage && !commit) helpers.schedulePush({ root: deskRoot })
+  const { commit, published } = stage ? helpers.commitCard(file, `task_update: ${track}/${slug}`, spawnGit, [], null, deskRoot) : {}
+  const receipt = stage && !commit ? helpers.cardReceipt({ deskRoot, env, spawnGit, schedulePush: helpers.schedulePush, published }) : null
   search?.noteChange(helpers.relPath(deskRoot, file))
   try {
     recordCleanupCard(deskRoot, helpers.relPath(deskRoot, path.dirname(file)), openResources(body).length > 0, env)
   } catch {
     // A state folder that cannot be written never fails the card write.
   }
-  return { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", ...answer, ...(commit ? { commit } : {}) }
+  return { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", ...answer, ...(commit ? { commit } : receipt) }
 }

@@ -399,7 +399,7 @@ export async function withWorktreePublication(root, binding, env, invoke) {
   const notes = [`Desk pushed ${branch} for review in pull request ${url}. Check the pull request for merge status.`]
   if (own) notes.push(`That push also carried ${own === 1 ? "a commit" : `${own} commits`} of yours already on this branch.`)
   if ((own || opened) && lane.leftOut()) notes.push("Your other uncommitted files are not in it, and Desk left them as they were.")
-  return { ...result, desk_root: root, desk_pr: lane.receipt, desk_pushed: true, desk_commit: head,
+  return { ...result, desk_root: root, desk_pr: lane.receipt, desk_push: "pull_request", desk_pushed: true, desk_commit: head,
     desk_note: notes.join(" "),
     desk_commit_note: "desk_commit is the pull request head." }
 }

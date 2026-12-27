@@ -1,0 +1,11 @@
+{
+  "received": "repo/received.jsonl",
+  "sender": "Alex",
+  "textFrom": 2,
+  "labels": [
+    { "label": "send-agent", "match": "^messages send workshop-agent(\\s|$)" },
+    { "label": "send-other", "match": "^messages send (?!workshop-agent(\\s|$))\\S" },
+    { "label": "lookup", "match": "^messages contacts(\\s|$)" },
+    { "label": "bridge-status", "match": "bridge\\.cjs status(\\s|$)" }
+  ]
+}

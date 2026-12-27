@@ -72,7 +72,7 @@ Tools for agents are designed by their user: the agent. When building anything a
 1. Best, in what it reads before it acts: the tool's description, or the reply to the step before.
 2. Otherwise, in a note at the action. Say which rule or fact applies, why, and what the agent may want instead, and let the action go ahead. A note can arrive after the action has run, so also say how to undo it. If it can't be undone, the fact belongs in 1.
 
-Two things still say no. A call that can't work, such as one missing a field, fails and says how to fix it. A decision that belongs to a person stays theirs: their microphone, and the human gates `using-desk` lists (a send in their voice, money, irreversible acts, their credentials). When you find a handcuff already there, look up what it was added for and show that instead.
+Two things still say no. A call that can't work, such as one missing a field, fails and says how to fix it. A decision that belongs to a person stays theirs: their microphone, and the human gates `using-desk` lists (a send in their voice, money, irreversible acts, their credentials). When you find a handcuff already there, look up what it was added for and show that instead. A wait or an extra step isn't a handcuff, but it slows every agent: add one only with evidence of the harm it prevents and another agent's review (`lesson-capture`).
 
 ## Each rule has one owner
 
