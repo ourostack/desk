@@ -12,9 +12,9 @@
 //   4. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
 //      (2026-10-01 and 2026-11-29).
 //   5. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
-// Two notes come before the command, because their harm can't be undone: printing a credential file, and on macOS an inline
-// script that gives a browser a different HOME or calls the Keychain directly. The first try returns the note and the same
-// command sent again runs. That is tracked per agent, and when it can't be tracked the command runs.
+// Two notes come before the command, because their harm can't be undone: printing a credential file and risking a Mac
+// Keychain prompt (an inline native call or a browser HOME override in an inline or just-written script). The first try
+// returns the note and the same command sent again runs. That is tracked per agent, and when it can't be tracked the command runs.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
@@ -3278,7 +3278,7 @@ function printsCredentialFile(command, isPowerShell) {
   return false;
 }
 
-// Inspect only code supplied to the interpreter. Never open a script, run a command or look up a Keychain.
+// Inspect only source supplied in the tool call. Never open a script, run a command or look up a Keychain.
 function inlineSource(args, heredocs, python) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i].value;
@@ -3385,6 +3385,22 @@ function overridesBrowserHome(tokens, prefixOverride, home) {
   return false;
 }
 
+function browserScriptNote(file, source, home, prefixOverride = false) {
+  if (typeof file !== "string" || !/\.(?:[cm]?[jt]s|py)$/u.test(file)) return;
+  if (overridesBrowserHome(scriptTokens(source, file.endsWith(".py")), prefixOverride, home)) return BROWSER_HOME_NOTE;
+}
+
+// Only a simple stdout redirect copies the here-document to the named script. Keep it for the next statement only.
+function catScript(argv, heredocs) {
+  const doc = heredocs.at(-1);
+  const redirect = argv[1];
+  if (!doc?.terminated || !redirect?.outputRedirect || !/^1?>(?![>&|])/u.test(redirect.value)) return;
+  const attached = redirect.value.replace(/^1?>/u, "");
+  if (argv.length !== (attached ? 2 : 3)) return;
+  const literal = (doc.quoted || !/[$`\\]/u.test(doc.body)) && !redirect.dynamic && !argv[2]?.dynamic;
+  return { file: attached || argv[2].value, source: doc.body, literal };
+}
+
 function isPluginInspection(name, argv) {
   if (!/^plugins?$/u.test(argv[1]?.value) || SAFE_PATH_TOOL_NAMES.has(name) || EXEC_COMMANDS.has(name) || EXEC_COMMAND_RE.test(name)) return false;
   return ["check", "list"].includes(argv[2]?.value) || (argv[2]?.value === "cache" && argv[3]?.value === "info");
@@ -3393,9 +3409,17 @@ function isPluginInspection(name, argv) {
 function inspectMacKeychain(command, home) {
   let changedHome = false;
   let warn = false;
+  let written;
+  let draftNote;
   for (const { tokens, heredocs, separator } of tokenizeStatements(command, { markOutputRedirects: true }).statements) {
-    const { tokens: argv } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    const { tokens: argv, cwd, cwdUnknown } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
     const name = baseCommandName(argv[0]?.value);
+    const previous = written;
+    written = name === "cat" ? catScript(argv, heredocs) : undefined;
+    if (written) {
+      draftNote ??= browserScriptNote(written.file, written.source, home);
+      continue;
+    }
     const assignments = name === "export" ? argv.slice(1) : tokens.slice(0, tokens.length - argv.length);
     const assignment = assignments.findLast((t) => t.value.startsWith("HOME="));
     const inherits = !assignment || (assignment.dynamic && ["HOME=$HOME", "HOME=${HOME}"].includes(assignment.value));
@@ -3409,13 +3433,19 @@ function inspectMacKeychain(command, home) {
 
     const python = /^python(?:\d+(?:\.\d+)*)?$/u.test(name);
     if (!python && name !== "node") continue;
+    const script = argv[1];
+    if (previous?.literal && cwd === "." && !cwdUnknown && script && !script.dynamic && !script.value.startsWith("-") &&
+        previous.file.endsWith(".py") === python && previous.file.replace(/^\.\//u, "") === script.value.replace(/^\.\//u, "")) {
+      const noteFirst = browserScriptNote(previous.file, previous.source, home, override);
+      if (noteFirst) return { noteFirst };
+    }
     const source = inlineSource(argv.slice(1), heredocs, python);
     if (!source) continue;
     const code = scriptTokens(source, python);
     if (python && callsNativeKeychain(code)) return { noteFirst: KEYCHAIN_TEST_NOTE };
     if (overridesBrowserHome(code, override, home)) return { noteFirst: BROWSER_HOME_NOTE };
   }
-  return { warn };
+  return { warn, draftNote };
 }
 
 function postToolFailed(payload) {
@@ -3458,9 +3488,11 @@ function decide(payload, options = {}) {
       if (/rc|cred|\.env/iu.test(command) && printsCredentialFile(command, isPowerShell)) first.push(CREDENTIAL_PRINT_NOTE);
       if (!isPowerShell && platform === "darwin" &&
           (command.includes("SecItem") || (command.includes("HOME") && (command.includes("launch") || command.includes("plugin"))))) {
-        const { noteFirst, warn } = inspectMacKeychain(command, options.homeDir ?? env.HOME);
+        const { noteFirst, warn, draftNote } = inspectMacKeychain(command, options.homeDir ?? env.HOME);
         if (noteFirst) first.push(noteFirst);
-        if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
+        if (draftNote) notes.push(draftNote);
+        if (warn && draftNote) notes.push(PLUGIN_HOME_WARNING);
+        else if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
       }
       if (first.length > 0) {
         const seen = noteSeen(payload, command, { env, homeDir });
@@ -3542,6 +3574,7 @@ function main(argv = process.argv.slice(2), stdin = process.stdin, stdout = proc
 module.exports = {
   main,
   decide,
+  browserScriptNote,
   FORCE_PUSH_FIRST_SENTENCE,
   HELD_FIRST_TRY,
   SHOWN_LATE,

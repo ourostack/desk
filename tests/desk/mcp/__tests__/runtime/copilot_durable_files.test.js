@@ -5,6 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
+import { decide } from "../../../../../plugins/desk/hooks/lib/durable-files.cjs"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
 const SESSION = "11111111-2222-4333-8444-555555555555"
@@ -68,6 +69,42 @@ test("hooks.json and copilot-hooks.json register the durable-context hooks for f
   const claude = JSON.parse(readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"))
   assert.ok(copilot.hooks.preToolUse.some((h) => h.matcher === "create|edit|apply_patch|sql|[a-z_]*image[a-z_]*" && h.bash.includes("copilot-durable-files.cjs")))
   assert.ok(claude.hooks.PreToolUse.some((g) => g.matcher === "Write|Edit|MultiEdit" && g.hooks.some((h) => h.command.includes("claude-durable-files.cjs"))))
+})
+
+test("Mac file hooks warn about a standalone Playwright capture in the proposed source without granting edit permission", async () => {
+  const script = `await chromium.launch({args: ["--use-mock-keychain"], env: {HOME: "private-app-home"}})`
+  const file = "private-path.mjs"
+  const patch = `*** Begin Patch\n*** Add File: ${file}\n+${script}\n*** End Patch\n`
+  for (const payload of [
+    { toolName: "create", toolArgs: JSON.stringify({ path: file, file_text: script }) },
+    { toolName: "edit", toolArgs: { path: file, new_str: script } },
+    { toolName: "apply_patch", toolArgs: patch },
+    { toolName: "apply_patch", toolArgs: { patch: `*** Begin Patch\n*** Update File: ${file}\n@@\n chromium.launch({\n+  env: {HOME: scratch}\n })\n*** End Patch` } },
+    { tool_name: "Write", tool_input: { file_path: "private.py", content: `p.chromium.launch(env={"HOME": scratch})` } },
+    { tool_name: "Edit", tool_input: { file_path: file, new_string: script } },
+    { tool_name: "MultiEdit", tool_input: { file_path: file, edits: [{ new_string: "" }, { new_string: script }] } },
+  ]) {
+    const out = await decide(payload, { platform: "darwin" })
+    const note = payload.tool_name ? out.hookSpecificOutput : out
+    assert.equal(note.permissionDecision, undefined)
+    assert.match(note.additionalContext, /normal HOME.*temporary profile.*temporary HOME only to the app/u)
+    assert.doesNotMatch(note.additionalContext, /private|scratch|nothing ran/iu)
+    assert.deepEqual(await decide(payload, { platform: "linux" }), {})
+    const host = payload.tool_name ? "claude" : "copilot"
+    assert.deepEqual(invoke({ ...process.env, DESK_HOOKS_CURRENT: "0" }, payload, undefined, `hooks/${host}-durable-files.cjs`), process.platform === "darwin" ? out : {})
+  }
+})
+
+test("file hooks ignore documentation, removed launches, separate patch targets and safe browser environments", async () => {
+  const script = `chromium.launch({env: {HOME: scratch}})`
+  for (const payload of [
+    { toolName: "create", toolArgs: { path: "notes.md", file_text: script } },
+    { toolName: "edit", toolArgs: { path: "proof.js", old_str: script, new_str: `spawn("app", [], {env: {HOME: scratch}}); chromium.launch()` } },
+    { toolName: "apply_patch", toolArgs: `*** Begin Patch\n*** Update File: proof.js\n@@\n ${script}\n+// new comment\n*** End Patch` },
+    { toolName: "apply_patch", toolArgs: `*** Begin Patch\n*** Update File: proof.js\n@@\n-${script}\n+chromium.launch()\n*** Add File: notes.md\n+${script}\n*** End Patch` },
+    { tool_name: "Write", tool_input: { file_path: "proof.py", content: `p.chromium.launch(env={"HOME": os.environ["HOME"]})` } },
+    { tool_name: "Write", tool_input: { file_path: "proof.cjs", content: `const chromium = { launch() {} }; ${script}` } },
+  ]) assert.deepEqual(await decide(payload, { platform: "darwin" }), {})
 })
 
 test("a durable file or draft artifact in the session folder is allowed with shared-desk guidance naming the focused task's folder", async () => {

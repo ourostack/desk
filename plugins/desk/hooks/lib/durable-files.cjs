@@ -546,7 +546,35 @@ function formatAllow(host, additionalContext) {
   return { permissionDecision: "allow", additionalContext };
 }
 
-/** The hook's answer for one payload: `{}` to leave the call alone, or a non-blocking allow with surface guidance. */
+// The write may be the last time the host supplies the script's source. A later `node file` gives us only a path.
+function captureNote(toolName, args, home) {
+  const check = (file, source) => {
+    if (typeof source !== "string" || !source.includes("HOME") || !source.includes("launch")) return;
+    return require("./git-guard.cjs").browserScriptNote(file, source, home);
+  };
+  if (PATCH_TOOL.test(toolName)) {
+    const patch = args.patch ?? args.input;
+    if (typeof patch !== "string" || !patch.includes("HOME") || !patch.includes("launch")) return;
+    let file;
+    for (const chunk of patch.split(/^(?=\*\*\* |@@)/mu)) {
+      const [header, ...lines] = chunk.split(/\r?\n/u);
+      if (header.startsWith("*** ")) file = header.match(/^\*\*\* (?:Add File|Update File|Move to): (.+)$/u)?.[1];
+      if (!file || !lines.some((line) => line.startsWith("+"))) continue;
+      const side = (prefix) => lines.filter((line) => line.startsWith(prefix) || line.startsWith(" ")).map((line) => line.slice(1)).join("\n");
+      const note = check(file, side("+"));
+      if (note && !check(file, side("-"))) return note;
+    }
+  } else if (toolName === "MultiEdit" && Array.isArray(args.edits)) {
+    for (const edit of args.edits) {
+      const note = check(args.file_path, edit?.new_string);
+      if (note) return note;
+    }
+  } else if (/^(?:create|edit|Write|Edit)$/u.test(toolName)) {
+    return check(args.path ?? args.file_path, args.file_text ?? args.content ?? args.new_str ?? args.new_string);
+  }
+}
+
+/** Only existing durable-draft guidance grants an allow. Script advice leaves the host's edit decision alone. */
 async function decide(payload, options = {}) {
   try {
     if (!isRecord(payload)) return {};
@@ -579,9 +607,15 @@ async function decide(payload, options = {}) {
 
     const asks = !sensitive && writesAgentNotes(args, { toolName, cwd, env, homeDir });
     const files = durablePaths(args, { toolName, cwd, env, homeDir });
-    if (files.length === 0) return asks ? formatContext(host, EVERY_AGENT) : {};
-    const note = fileNoteFor(files, await folderFor(), { host, sensitive });
-    return formatAllow(host, asks ? `${note} ${EVERY_AGENT}` : note);
+    const notes = [];
+    if (files.length) notes.push(fileNoteFor(files, await folderFor(), { host, sensitive }));
+    if (asks) notes.push(EVERY_AGENT);
+    if ((options.platform ?? process.platform) === "darwin") {
+      const capture = captureNote(toolName, args, homeDir);
+      if (capture) notes.push(capture);
+    }
+    if (!notes.length) return {};
+    return files.length ? formatAllow(host, notes.join(" ")) : formatContext(host, notes.join(" "));
   } catch {
     return {};
   }
@@ -615,4 +649,4 @@ function main(hostArg, stdin = process.stdin, stdout = process.stdout, stderr = 
   });
 }
 
-module.exports = { main };
+module.exports = { main, decide };
