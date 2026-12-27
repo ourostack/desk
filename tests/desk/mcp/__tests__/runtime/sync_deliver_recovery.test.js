@@ -4,7 +4,7 @@ import { promises as fs, existsSync, mkdirSync, statSync, unlinkSync, writeFileS
 import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { removeTree } from "../_remove_tree.js"
-import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, intercept, mkDiverged, write, card } from "./_sync_delivery.js"
+import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, intercept, mkDiverged, requireLinear, write, card } from "./_sync_delivery.js"
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { catchUpBehind, deliver, deliveryPaths, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
@@ -1248,6 +1248,54 @@ test("#3802: a failed rollback of a resumed repair records the version it just w
   git(desk, ["update-ref", "refs/remotes/origin/main", reverted])
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "one\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
+for (const progress of ["before any write", "after one file", "after both files"]) test(`#3802: upstream reverts a resumed repair that timed out ${progress}`, async () => {
+  const { desk, elsewhere } = await behindBy(async root => {
+    await write(root, "old.txt", "two\n")
+    await write(root, "z.txt", "two\n")
+  })
+  dieAt(desk, ["read-tree"], "after")
+  await write(elsewhere, "old.txt", "three\n")
+  await write(elsewhere, "z.txt", "three\n")
+  git(elsewhere, ["commit", "-qam", "newer incoming files"])
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  await write(desk, "z.txt", "a draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["z.txt"])
+  await commit(desk, "saved.md", "saved\n", "an intervening save")
+  await write(desk, "z.txt", "two\n")
+  if (progress === "before any write") {
+    // The original Desk marker contained only the target, without a branch.
+    await write(desk, ".git/index.desk-unfinished", git(desk, ["rev-parse", "origin/main^"]))
+    requireLinear(git(desk, ["remote", "get-url", "origin"]).trim())
+  }
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("read-tree") && args.includes("-u") && args[1] === desk) {
+      if (progress === "after one file") writeFileSync(path.join(desk, "old.txt"), "three\n")
+      if (progress === "after both files") assert.equal(spawnSync(cmd, args, opts).status, 0)
+      return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const pushed = deliver({ root: desk, spawnGit })
+  assert.equal(pushed.state, "delivered")
+  assert.equal(pushed.checkout.state, "behind")
+  assert.equal(await fs.readFile(path.join(desk, "old.txt"), "utf8"), progress === "before any write" ? "two\n" : "three\n")
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), progress === "after both files" ? "three\n" : "two\n")
+  if (progress === "after one file") {
+    await write(desk, "z.txt", "another draft\n")
+    assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["z.txt"] })
+    assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "another draft\n")
+    await write(desk, "z.txt", "two\n")
+  }
+  const reverted = git(desk, ["commit-tree", "HEAD^{tree}", "-p", "origin/main", "-m", "revert both"]).trim()
+  git(desk, ["update-ref", "refs/remotes/origin/main", reverted])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "one\n")
+  assert.equal(await fs.readFile(path.join(desk, "old.txt"), "utf8"), git(desk, ["show", "HEAD:old.txt"]))
   assert.equal(git(desk, ["status", "--porcelain"]), "")
   assert.deepEqual(await indexFiles(desk), ["index"])
 })
