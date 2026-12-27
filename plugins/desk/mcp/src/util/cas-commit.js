@@ -25,11 +25,18 @@ const NO_HOOK_RUN = /'hook' is not a git command/u
 // Without `--missing-ok`, a partial clone downloads every file it lacks, which is the whole desk, before it writes the tree.
 const WRITE_TREE = ["write-tree", "--missing-ok"]
 
+// Only the first tab ends the metadata; a path can hold tabs of its own.
+export const splitEntry = (line) => [line.slice(0, line.indexOf("\t")), line.slice(line.indexOf("\t") + 1)]
+
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
 
 function git(spawnGit, root, args, { env, input, timeout } = {}) {
   const limit = timeout ?? (spawnGit.budgeted ? COMMIT_TIMEOUT_MS : GIT_TIMEOUT_MS)
-  const answer = (isRealGit(spawnGit) ? fastGitAnswer(root, args, input, env) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, timeout: limit, env, input })
+  // Every pathspec Desk passes names one file literally: `GIT_LITERAL_PATHSPECS` keeps a card whose track or task name holds a glob
+  // character (`[ab]`) or a leading space from matching another file, without inserting a flag that would shift the argv a caller or
+  // test reads by position (#3460). It is set in the environment rather than as `--literal-pathspecs`; the fast path reads named files
+  // literally already.
+  const answer = (isRealGit(spawnGit) ? fastGitAnswer(root, args, input, env) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, timeout: limit, env: { ...(env ?? process.env), GIT_LITERAL_PATHSPECS: "1" }, input })
   const ok = !answer.error && answer.status === 0
   const stderr = String(answer.stderr ?? "").trim() || (ok ? "" : answer.error
     ? `${answer.error.code ? `${answer.error.code}: ` : ""}${answer.error.message || "Git process failed"}`
@@ -52,7 +59,7 @@ function treeLines(spawnGit, root, commit, paths, failure = {}) {
     return null
   }
   const lines = tree.stdout.split("\0").filter(Boolean).map((record) => {
-    const [meta, entryPath] = record.split("\t")
+    const [meta, entryPath] = splitEntry(record)
     const [mode, , sha] = meta.split(" ")
     return `${mode} ${sha}\t${entryPath}`
   }).sort()
@@ -76,7 +83,7 @@ function singlePathAdvance(spawnGit, root, before, head, file) {
 function writeTree(run, from, changes, inside = false) {
   const listed = from === "" ? { ok: true, stdout: "" } : run(["ls-tree", "-z", "--full-tree", from])
   if (!listed.ok) return { failure: `git ls-tree failed: ${listed.stderr}` }
-  const entries = new Map(listed.stdout.split("\0").filter(Boolean).map((record) => record.split("\t")).map(([meta, name]) => [name, meta]))
+  const entries = new Map(listed.stdout.split("\0").filter(Boolean).map(splitEntry).map(([meta, name]) => [name, meta]))
   const folders = new Map()
   for (const [file, entry] of changes) {
     const [name, ...rest] = file.split("/")
@@ -180,21 +187,21 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
   const bound = deadline === null ? `the ${COMMIT_TIMEOUT_MS / 1000} s bound` : "the end of the commit's time budget"
   const prefixRead = git(spawnGit, root, ["rev-parse", "--show-prefix"])
   if (!prefixRead.ok) return { state: "unknown", reason: "Git could not place these paths in the repository" }
-  const prefix = prefixRead.stdout.trim()
+  const prefix = prefixRead.stdout.replace(/\r?\n$/u, "")
   const full = (p) => path.posix.join(prefix, p)
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-finish-"))
   try {
     const { [TOOL_COMMIT_ENV]: _dropped, ...rest } = env
     const own = { ...(toolCommit ? env : rest), GIT_INDEX_FILE: path.join(dir, "index") }
     const refEnv = toolCommit ? env : undefined
-    const kept = new Set(wanted.map((line) => line.split("\t")[1]))
+    const kept = new Set(wanted.map((line) => splitEntry(line)[1]))
     // A captured path can be a folder (a save or a move names folders): every leaf HEAD holds under it that the capture does
     // not keep is removed, so a deleted or renamed file does not survive from HEAD (0972 #1 on ae1395e4).
     const headLeaves = head === "" ? [] : treeLines(spawnGit, root, head, paths)
     if (headLeaves === null) return { state: "unknown", reason: "Git could not read HEAD's entries at these paths" }
-    const gone = [...new Set([...paths, ...headLeaves.map((line) => line.split("\t")[1])])].filter((p) => !kept.has(p))
+    const gone = [...new Set([...paths, ...headLeaves.map((line) => splitEntry(line)[1])])].filter((p) => !kept.has(p))
     const run = (args, input) => git(spawnGit, root, args, { env: own, input })
-    const change = { entries: wanted.map((line) => line.split("\t")).map(([meta, p]) => ({ path: full(p), meta, sha: meta.split(" ")[1], stage: 0 })), gone: gone.map(full) }
+    const change = { entries: wanted.map(splitEntry).map(([meta, p]) => ({ path: full(p), meta, sha: meta.split(" ")[1], stage: 0 })), gone: gone.map(full) }
     const written = writeTree(run, head, [...change.gone.map((p) => [p, null]), ...change.entries.map((entry) => [entry.path, entry.meta])])
     if (written.failure !== undefined) return held(`nothing was committed: ${written.failure}`)
     const { tree } = written

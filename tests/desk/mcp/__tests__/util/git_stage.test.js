@@ -128,6 +128,23 @@ test("stagePaths adds exactly the given paths, never -a or -A", async () => {
   assert.equal(untracked, "two.txt")
 })
 
+test("stage and commit keep a card path with a glob character literal, so a card named [ab] never sweeps in another card's change", async () => {
+  const root = await mkTempRepo()
+  // A tracked decoy whose directory name the glob pathspec `[ab]/task.md` matches (`[ab]` matches the single character `a`).
+  await fs.mkdir(path.join(root, "a"))
+  await fs.writeFile(path.join(root, "a", "task.md"), "decoy\n")
+  git(root, ["add", "--", "a/task.md"])
+  git(root, ["commit", "-q", "-m", "decoy"])
+  await fs.writeFile(path.join(root, "a", "task.md"), "decoy, edited\n") // dirty, so a glob match would stage it too
+  // The real card lives under a track whose name holds a glob character.
+  await fs.mkdir(path.join(root, "[ab]"))
+  await fs.writeFile(path.join(root, "[ab]", "task.md"), "the card\n")
+  assert.equal(stagePaths(root, ["[ab]/task.md"], spawnSync).ok, true)
+  assert.equal(commitPaths(root, ["[ab]/task.md"], "task_create: [ab]/task", spawnSync).ok, true)
+  assert.deepEqual(lastCommitFiles(root), ["[ab]/task.md"])
+  assert.equal(git(root, ["diff", "--name-only"]).trim(), "a/task.md", "the decoy's working-tree change is left alone")
+})
+
 test("stagePaths stages a new file a sparse checkout leaves out, and never stages a left-out file as deleted", async () => {
   const root = await mkTempRepo()
   await fs.writeFile(path.join(root, "old.png"), "png\n")
@@ -1959,7 +1976,7 @@ test("commitFileContent skips the index refresh when it cannot read the log's in
   git(root, ["add", "log.md"])
   git(root, ["commit", "-qm", "c0"])
   const unreadableEntry = (cmd, args, opts) => (args.includes("--literal-pathspecs") && args.includes("ls-files"))
-    ? { status: 128, stdout: "", stderr: "index unreadable" } // commitFileContent's own entry read fails; the commit's own reads are left to run
+    ? { status: 128, stdout: "", stderr: "index unreadable" } // commitFileContent's own entry read (indexEntryOf, the one call with the --literal-pathspecs flag) fails; the commit's own reads are left to run
     : spawnSync(cmd, args, opts)
   const answer = commitFileContent(root, "log.md", "v0\nentry\n", "task_update: log", unreadableEntry)
   assert.equal(answer.ok, true, JSON.stringify(answer))

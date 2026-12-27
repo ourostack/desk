@@ -2404,7 +2404,9 @@ test("a branch switched to one carrying its own card edit still reads not_observ
 // Through the real task_update (#3460): a git wrapper switches HEAD to a sibling branch with its own card edit exactly when task.js reads HEAD
 // for desk_commit. Because commitPaths now returns the id of the commit it made, task.js's desk_commit is that commit — not the switched HEAD's
 // foreign edit — so recovery reads the card as not saved on this checkout. Without the git-stage fix desk_commit is the foreign edit and this reads observed.
-test("through the real task_update, a branch switch to a foreign card edit at the desk_commit read reads not_observed (#3460)", async () => {
+// The switch is driven by a native `#!/bin/bash` `git` shim on a `:`-joined PATH, which Windows cannot run as `git`; the same branch-switch
+// logic is covered cross-platform by the in-process commitPaths/recovery tests above (cardCommitSampledAfterBranchSwitch and the real-id case).
+test("through the real task_update, a branch switch to a foreign card edit at the desk_commit read reads not_observed (#3460)", { skip: process.platform === "win32" ? "native /bin/bash git shim on a POSIX PATH; same logic covered cross-platform above" : false }, async () => {
   const root = fixture()
   const realGit = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
   const bin = path.join(root, ".slg-bin")

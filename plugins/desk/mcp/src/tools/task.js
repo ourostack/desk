@@ -1011,10 +1011,11 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     if (commit) result.commit = commit
     else {
       // desk_commit is the committed id (`ref`), never HEAD, which a branch switch could move; a commit whose id is unknown quotes no hash (#3460).
-      const hash = ref ? headSha(path.dirname(filePath), spawnGit, ref) : null
+      // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag.
+      const hash = ref ? (headSha(path.dirname(filePath), spawnGit, ref) ?? ref) : null
       Object.assign(result, cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }))
       if (hash !== null) Object.assign(result, commitHashAnswer({ env, hash, receipt: result }))
-      else if (!ref) result.desk_commit_unknown = true
+      else result.desk_commit_unknown = true
     }
   }
   search?.noteChange(relPath(deskRoot, filePath))
@@ -1560,7 +1561,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // move (#3460). A commit whose id is unknown (a plain-route folder/deletion) reports it unknown rather than reading HEAD.
   // For a synchronous publication, read the verified receipt even if the checkout has not caught up.
   const committedNoId = stage && !commit && !ref
-  const deskCommit = stage && !commit && ref ? headSha(path.dirname(filePath), spawnGit, ref) : null
+  // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag (#3460).
+  const deskCommit = stage && !commit && ref ? (headSha(path.dirname(filePath), spawnGit, ref) ?? ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, filePath))
   if (trackRow !== null) search?.noteChange(relPath(deskRoot, trackRow))

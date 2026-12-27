@@ -16,7 +16,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
-import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines } from "./cas-commit.js"
+import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines, splitEntry } from "./cas-commit.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 
@@ -81,6 +81,11 @@ const READ_ONLY = new Set(["symbolic-ref", "rev-parse", "diff", "ls-files", "che
 const LOCK_RETRY_READS = new Set(["symbolic-ref", "rev-parse", "diff", "ls-files"])
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
+
+// A card path Git would read as a pattern — a glob character (`[ab]`, `*`, `?`), a backslash, or a leading `:` (pathspec magic) — can
+// stage another card or none; `:(literal)` makes Git take it verbatim so the card still commits. A plain path is passed unchanged (#3460).
+const PATHSPEC_MAGIC = /[*?[\]\\]/u
+const literal = (relPaths) => relPaths.map((p) => (PATHSPEC_MAGIC.test(p) || p.startsWith(":") ? `:(literal)${p}` : p))
 
 function run(spawnGit, root, args, extra = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
@@ -229,10 +234,10 @@ export function stagedChanges(root, relPaths, spawnGit) {
 
 /** The index entries at exactly `relPaths`: `[{ mode, sha, stage, path }]`, or `null` when Git fails. A path the index does not hold has no entry. */
 export function indexEntries(root, relPaths, spawnGit) {
-  const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...relPaths])
+  const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...relPaths.map((p) => `:(literal)${p}`)])
   if (result.status !== 0) return null
   return result.stdout.split("\0").filter(Boolean).map((record) => {
-    const [meta, entryPath] = record.split("\t")
+    const [meta, entryPath] = splitEntry(record)
     const [mode, sha, stage] = meta.split(" ")
     return { mode, sha, stage, path: entryPath }
   })
@@ -263,7 +268,7 @@ function treeEntries(root, commit, relPaths, spawnGit) {
   const tree = run(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...relPaths])
   if (tree?.status !== 0) return null
   return nulList(tree).map((record) => {
-    const [meta, entryPath] = record.split("\t")
+    const [meta, entryPath] = splitEntry(record)
     const [mode, , sha] = meta.split(" ")
     return `${mode} ${sha}\t${entryPath}`
   }).sort()
@@ -541,7 +546,7 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   }
   // `--sparse` stages a path a sparse checkout leaves out, such as a screenshot added in a hosted desk that excludes media; on a full checkout it
   // changes nothing, and with `-A` it never stages a left-out file as deleted.
-  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths])
+  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...literal(relPaths)])
   let result = add()
   // A writer can take the lock between the check above and the add. `git add` takes the index lock before it reads or filters anything, so an
   // add refused for the lock did nothing: when nothing is staged at these paths it is run again, within the same wait. A refusal that may have
@@ -690,23 +695,24 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
   const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
-  let result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
+  let result = run(spawnGit, root, ["commit", "-m", message, "--", ...literal(relPaths)], { env })
   // Git takes the index lock before any hook runs, so a commit refused for it did nothing and is made again.
   const lockDeadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
   while (!result.error && result.status !== 0 && INDEX_LOCK_HELD.test(String(result.stderr)) && Date.now() < lockDeadline) {
     sleepSync(LOCK_RETRY_MS)
-    result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
+    result = run(spawnGit, root, ["commit", "-m", message, "--", ...literal(relPaths)], { env })
   }
   let retried = false
   // A commit cut off by the clock on a slow machine is read back, and when it did not land it is run once more with room to finish, rather than handed back as a failure.
   if (timedOut(result) && readBackCommit(root, relPaths, message, before, expected, spawnGit).readback === "absent" && !indexLockHeld(root, spawnGit)) {
-    result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env, timeout: COMMIT_RETRY_TIMEOUT_MS })
+    result = run(spawnGit, root, ["commit", "-m", message, "--", ...literal(relPaths)], { env, timeout: COMMIT_RETRY_TIMEOUT_MS })
     retried = true
   }
   if (!timedOut(result) && result.status === 0) {
     recordToolCommit(root)
     return { ok: true, stderr: result.stderr }
   }
-  const { commit, ...answer } = afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch)
-  return answer // a read-back-confirmed commit carries its id for an index refresh; commitPaths does not refresh and returns the result unchanged
+  // A read-back-confirmed commit (`readback: "committed"`, `ok: true`) carries its id; return the answer whole so the caller (task.js's
+  // `desk_commit`) names that commit rather than reading HEAD, which a branch switched in between would misreport (#3460). A failure carries no id.
+  return afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch)
 }

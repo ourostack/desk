@@ -197,7 +197,8 @@ async function writeCard({ deskRoot, track, slug, person, search, env, spawnGit,
   const { commit, published, ref } = stage ? commitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : {}
   // desk_commit is the committed id (`ref`), never HEAD, which a branch switch could move; a commit whose id is unknown reports none (#3460).
   const committedNoId = stage && !commit && !ref
-  const deskCommit = stage && !commit && ref ? headSha(path.dirname(file), spawnGit, ref) : null
+  // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag (#3460).
+  const deskCommit = stage && !commit && ref ? (headSha(path.dirname(file), spawnGit, ref) ?? ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, file))
   await finalize({ deskRoot, env, identity: await taskJobOrNull({ deskRoot, person, track, slug }) })

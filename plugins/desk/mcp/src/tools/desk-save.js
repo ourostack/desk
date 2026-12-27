@@ -442,7 +442,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // desk_commit is the committed id, never HEAD, which a concurrent branch switch could move; a commit whose id is unknown (a folder or
   // deletion keeps the plain route, which returns none) quotes no hash and reports the commit unknown rather than reading HEAD (#3460).
   const published = committed.published === true
-  const deskCommit = committed.commit ? headSha(deskRoot, spawnGit, committed.commit) : null
+  // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag (#3460).
+  const deskCommit = committed.commit ? (headSha(deskRoot, spawnGit, committed.commit) ?? committed.commit) : null
   const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE, published,
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
   Object.assign(answer, cards)
