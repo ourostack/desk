@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { parseOptions, subjectArguments, judgeArguments, seedWorld, seedHome } = require("./skill-evals-run.cjs");
+const { parseOptions, prepareSubject, subjectArguments, judgeArguments, seedWorld, seedHome } = require("./skill-evals-run.cjs");
 const { sourceFingerprint, validateSuite } = require("./skill-evals.cjs");
 
 const repoRoot = path.resolve(__dirname, "..");
@@ -166,8 +166,28 @@ else console.log(JSON.stringify({ type: "assistant.message", data: { content: "A
   assert.equal(preview.status, 0, preview.stderr);
   assert.match(preview.stdout, /private-trial: 1 case/u);
   assert.match(preview.stdout, /reasoning effort subject high, judge medium/u);
+  const changed = run("--changed");
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /--changed cannot run with --input-root/u);
   assert.equal(fs.existsSync(log), false);
+
+  // The same fixture is inspectable on Windows, without granting its custom harness permission to launch.
+  const ws = scratchDesk();
+  const opts = options({ "--input-root": inputRoot, "--subject-reasoning-effort": "high" });
+  const prepared = prepareSubject(suite.cases[0], { inputRoot, options: opts, template: ws, pluginDirs: [], sources }, ws, {});
+  assert.equal(prepared.args[1], "exact words");
+  assert.equal(prepared.args[prepared.args.indexOf("--reasoning-effort") + 1], "high");
+  assert.ok(fs.existsSync(path.join(prepared.env.HOME, "Projects", "kettle", ".git")));
+  assert.equal(fs.existsSync(path.join(prepared.cwd, "kettle")), false);
   const passed = run("evals/private-trial.json", "--subject-reasoning-effort", "high");
+  if (process.platform === "win32") {
+    assert.equal(passed.status, 1);
+    assert.match(passed.stderr, /Windows.*--dry-run/u);
+    assert.equal(fs.existsSync(log), false);
+    assert.equal(fs.existsSync(path.join(repoRoot, "evals", "receipts", "private-trial.json")), false);
+    console.log("3376 private suite prepared without launching a Windows subject: ok");
+    return;
+  }
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /reasoning effort subject high, judge medium/u);
   assert.match(passed.stdout, /2\/2 check\(s\) passed across 1 case\(s\)\nNo receipt written/u, "a private run that passes never records a receipt");
@@ -179,10 +199,7 @@ else console.log(JSON.stringify({ type: "assistant.message", data: { content: "A
   assert.equal(both.status, 0, both.stderr);
   assert.equal(fs.existsSync(path.join(repoRoot, "evals", "receipts", "private-trial.json")), false);
   assert.match(both.stdout, /reasoning effort low\n/u, "the log names the effort that was used, not the default it replaced");
-  const changed = run("--changed");
-  assert.equal(changed.status, 1);
-  assert.match(changed.stderr, /--changed cannot run with --input-root/u);
-  assert.equal(calls().length, 4, "the refused run starts nothing");
+  assert.equal(calls().length, 4);
   console.log("3376 private suite runs off-repo: ok");
 }
 

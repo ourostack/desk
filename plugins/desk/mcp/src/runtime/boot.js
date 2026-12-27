@@ -84,6 +84,7 @@ import { pendingMigrations, migrationLine, bashHint, runnableRoot } from "./pend
 import { runner } from "./deliver.js"
 import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
+import { staleCheckoutWarning } from "./sync-worker.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
@@ -1625,7 +1626,8 @@ export async function bootOnce({
     }
   }
 
-  const syncProblem = syncDegradation(sync)
+  const checkoutWarning = sync === null && !headless ? staleCheckoutWarning({ root: root.path, env }) : sync?.checkout_warning
+  const syncProblem = checkoutWarning ? `sync: ${checkoutWarning}` : syncDegradation(sync)
   if (syncProblem !== null) degraded.push(syncProblem)
   let lastSyncAt = null
   try {
@@ -1633,7 +1635,7 @@ export async function bootOnce({
   } catch {
     lastSyncAt = null
   }
-  const syncSummaryText = syncSummary({ sync, timedOut: syncTimedOut, lastSyncAt })
+  const syncSummaryText = syncSummary({ sync, timedOut: syncTimedOut, lastSyncAt, checkoutWarning })
   // The desk's own rules, read after the sync so a pull that changed them is already in. Never throws.
   let agentsMd = null
   try {
