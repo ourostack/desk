@@ -1,0 +1,1 @@
+**Recover a saved card on a reused branch.** An earlier pull request that merged before the save no longer blocks `--publish-saved` or `--recover-publication`. Desk checks the saved commit and its pull request so recovery never needs a second push.
