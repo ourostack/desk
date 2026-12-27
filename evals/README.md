@@ -28,7 +28,7 @@ Read the [evaluation owner's group table](https://github.com/ourostack/desk/issu
 gh api repos/ourostack/desk/issues/comments/8123254829 | node scripts/skill-evals.cjs queue
 ```
 
-`declaredGroups` shows what the comment says lands together, who puts it together, the listed suites and the stated progress. `declaredOrder` follows the numbered rows and the backticked commit IDs in **What lands together**, left to right. Use 7 to 40 hex digits in either case. The reader never guesses a commit from an issue number, a branch or the notes below the table. The owner keeps the table current. The comment URL and edit time identify a snapshot, not live status, authorization or a passing result.
+`declaredGroups` shows what the comment says lands together, who puts it together, the listed suites and the stated progress. `declaredOrder` follows the numbered rows and the backticked commit IDs in **What lands together**, left to right. Use 7 to 40 hex digits in either case. The reader never guesses a commit from an issue number, a branch or the notes below the table. Whoever adds or lands a change updates its row. The comment URL and edit time identify a snapshot, not live status, authorization or a passing result.
 
 `bySuite` shows possible overlap from each head's merge base with `refs/remotes/origin/main` (or an unambiguous `--base <ref>`) to that head. If B builds on A, B's paths can include A's changes. A path does not identify which commit or issue changed it, or which lines will land. The command uses suites declared on the base and in this and earlier groups. It does not fetch, check out code or start runs.
 
@@ -36,13 +36,13 @@ If a row has no commit, an ID has the wrong length, a commit is unavailable loca
 
 ### How groups land
 
-If no suite goes out of date, the change can merge when its checks pass. Otherwise, a change can join an open group once it is on a public branch and someone other than its writer has reviewed it. Record it in the same table before the group's runs start. Do not delay a group for unfinished work. Take the next open group instead.
+If no suite goes out of date, the change can merge when its checks pass. Otherwise, a change can join an open group once it is on a public branch and someone other than its writer has reviewed it. Add it to the [table](https://github.com/ourostack/desk/issues/3761#issuecomment-8123254829) yourself before the group's runs start, and link that on your issue. The table is the go for its runs, so nobody has to confirm your place. Pick the open group that already runs your suites. If none does, give the change a row of its own, which waits for nobody. Do not delay a group for unfinished work. Take the next open group instead.
 
-Once the previous group lands on `main`, the group's owner integrates the listed changes in order on one branch with current `main`. Preserve the original commits for whole changes. For part of a change, require explicit instructions from its owner identifying the exact edit and how to apply it. Never merge the whole branch to pick up one line. If the instructions are missing, leave that change for a later group.
+Once the previous group lands on `main`, or at once for a row that says it doesn't wait, the group's owner integrates the listed changes in order on one branch with current `main`. Preserve the original commits for whole changes. For part of a change, require explicit instructions from its owner identifying the exact edit and how to apply it. Never merge the whole branch to pick up one line. If the instructions are missing, leave that change for a later group.
 
-Check the exact integration against the suites. With authority to run them, run each out-of-date suite once in parallel on [GitHub's macOS runners](#running-hosted-on-githubs-macos-runners). Commit the matching receipts, open one pull request with auto-merge and update the table when it lands.
+Check the exact integration against the suites. Run each out-of-date suite once in parallel on [GitHub's macOS runners](#running-hosted-on-githubs-macos-runners). Commit the matching receipts, open one pull request with auto-merge and update the table when it lands.
 
-Keep any failure. If a check misses outside a recorded `knownFailure`, report it on the affected issue and remove the responsible change. Run only the suites it affected, once on the remaining source. If the cause is unclear, take the first change in the row on its own. A shared result covers only the source it measured. Never repeat a failed run to get a pass.
+Keep any failure, and report it on the affected issue. If a check misses outside a recorded `knownFailure`, measure that case on `main` and on the change before taking anything out, because one miss doesn't show that the change caused it. The steps and the counts that decide are under "If a check misses" in the [same comment](https://github.com/ourostack/desk/issues/3761#issuecomment-8123254829). A shared result covers only the source it measured. Never repeat a failed run to get a pass. The one full run those steps allow after a case is measured and listed is there to write the receipt.
 
 ## Running a suite
 
@@ -106,6 +106,15 @@ Add scenarios from observed regressions, not to inflate counts.
 ```
 gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
   -f ref=<commit-or-branch> -f suites="evals/<suite>.json"
+```
+
+**The agent that has the change starts its comparison and posts the counts.** A group's full run is started by whoever puts the group together. Neither needs anyone to authorize it, and asking the evaluation owner in a comment starts nothing. When an answer on your issue sets the rounds or the base, it's telling you what to run. A run still waits if its issue says what has to be fixed or settled first.
+
+A comparison is the same command once for each side, with the same cases, the same rounds and the same suite file on both commits. For example, 12 rounds:
+
+```
+gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
+  -f ref=<commit> -f suites="evals/<suite>.json" -f cases=<case>,<case> -f rounds=12 -f allow_stale_sources=true
 ```
 
 `ref` takes a full or short commit SHA, or a branch or tag name. `suites` is space-separated files or ids. The other inputs match the runner's flags: `plugins_from` / `suites_from` (`candidate`, the ref, or `main`), `allow_stale_sources` for a cross-version comparison, `subject_model` / `judge_model` / `reasoning_effort`, `concurrency`, `rounds`, the two timeouts, and `verify_receipts` to check a same-commit receipt before the runner is gone. `cases` runs only the case ids you list (comma-separated, as `--case` takes), so a single case runs hosted without hand-cutting a suite file; like any partial run it writes no receipt. The workflow runs only from `main` (any other dispatch ref is skipped and can't reach the model login), and the public log prints every failed check, so a red reads from the log alone.
