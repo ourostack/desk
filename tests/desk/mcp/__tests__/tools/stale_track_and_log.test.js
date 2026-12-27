@@ -804,6 +804,14 @@ test("a branch with no commit yet can save a track", async () => {
   assert.equal(main("fresh/track.md"), TABLE)
 })
 
+test("a branch with no commit yet that writes a log main already has keeps both sessions' entries", async () => {
+  const { mine, main } = await fixture()
+  git(mine, "switch", "-q", "--orphan", "fresh")
+  const answer = await saveFile(mine, { [LOG]: HEADER + entry(2, "My entry") })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  for (const text of ["Seed entry", "My entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+})
+
 test("a renamed task takes along a log only main has", async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(LOG, () => HEADER + entry(1, "Their entry"))
