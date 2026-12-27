@@ -1099,6 +1099,15 @@ for (const [operation, value, expected] of [
   })
 }
 
+test("a desk_save that only names paths is credited with the commit holding those files", async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "report.txt"), "Written before the call\n")
+  const { report, exitCode } = await recover(root, { paths: ["report.txt"], message: "Save report" }, [], launch, "desk_save")
+  assert.equal(exitCode, 0, JSON.stringify(report))
+  assert.equal(report.effects.commit, "observed", JSON.stringify(report))
+  assert.equal(git(root, "show", "HEAD:report.txt"), "Written before the call")
+})
+
 // R4.1 for a full archive: when the archive returns no commit id of its own, a HEAD
 // that moved cannot be told apart from an unrelated writer's commit, so the commit effect is unknown, never a HEAD-derived observe (#3460).
 test("a full archive with no commit id is not observed just because HEAD moved", async () => {

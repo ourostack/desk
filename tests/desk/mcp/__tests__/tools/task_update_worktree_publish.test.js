@@ -690,8 +690,7 @@ test("a branch with its own commits publishes one update after another, and name
 })
 
 // #3460: a full archive published to the default branch names the commit it made even when Git cannot shorten its id. `headSha`
-// returns null when `rev-parse --short <id>` fails, but the published id is already known, so the reply keeps the full form rather
-// than dropping both the id and the unknown flag — as every other save route already does. The mock fails `--short` only for a
+// answers the full id when `rev-parse --short <id>` fails, so the reply never drops both the id and the unknown flag. The mock fails `--short` only for a
 // full 40-hex sha (the published commit), leaving ref lookups untouched.
 test("#3460: a published full archive keeps the full commit id when rev-parse --short fails", async () => {
   const { origin, worktree } = await fixture()

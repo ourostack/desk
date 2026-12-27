@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { browser, CLAUDE, client, connect, HERE, person, rpc, startService } fro
 
 let service;
 before(async () => { service = await startService(); });
+beforeEach(() => service.renew());
 after(() => service?.close());
 
 const counts = async (ours = 0) => Object.fromEntries((await service.rows(`SELECT name, sum(count) AS n FROM counts WHERE ours = ${ours} GROUP BY name`)).map(({ name, n }) => [name, n]));
@@ -221,6 +222,7 @@ test("saying no goes back to Claude with nothing connected", async () => {
 });
 
 test("news is a number, once each, sent again until it arrives, and never about our own people", async () => {
+  for (let one = 0; one < 2; one += 1) await (await connect(service, person())).save(key);
   const quiet = await connect(service, person("tester@ours.example"));
   await quiet.save(key);
   assert.equal((await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 1"))[0].n, 1);
@@ -344,13 +346,13 @@ test("a desk indexed by an earlier version of Desk is indexed again", async () =
 
 test("a desk made before notes could have a status or top lines opens, finds its notes and saves", async () => {
   const sam = await connect(service, person());
-  const { note } = await sam.save({ title: "Tide", text: "The quokka crosses at noon." });
+  const { note } = await sam.save({ title: "Tide", text: "The kinkajou crosses at noon." });
   await service.stop();
-  service.damage("quokka", (db) => db.exec(`DELETE FROM facts WHERE name IN ('index', 'credited', 'ours'); DROP TABLE words; DROP TABLE notes; DROP TABLE changes; DROP TABLE saved;
+  service.damage("kinkajou", (db) => db.exec(`DELETE FROM facts WHERE name IN ('index', 'credited', 'ours'); DROP TABLE words; DROP TABLE notes; DROP TABLE changes; DROP TABLE saved;
     CREATE TABLE notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL);
     CREATE VIRTUAL TABLE words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')`));
   await service.start();
-  assert.match((await sam.search({ words: "quokka" })).text, /crosses at noon/);
+  assert.match((await sam.search({ words: "kinkajou" })).text, /crosses at noon/);
   assert.match((await sam.save({ note, add: "Not on Sundays.", status: "open" })).text, /^Saved\./);
   assert.match((await sam.search({ status: "open" })).text, /Tide/);
 });
@@ -380,7 +382,7 @@ test("a desk put back to an earlier day takes what its repository has, and keeps
 
 test("a desk put back to an earlier day finds what was saved since, before it answers", async () => {
   const sam = await connect(service, person());
-  const gone = await sam.save({ title: "Gone", text: "Forget the numbat." });
+  const gone = await sam.save({ title: "Gone", text: "Forget the dugong." });
   await service.stop();
   const putBack = service.keepStores();
   await service.start();
@@ -391,7 +393,7 @@ test("a desk put back to an earlier day finds what was saved since, before it an
   service.damage("Saved later.", (db) => { newer = db.prepare("SELECT * FROM files WHERE path LIKE '/git/objects/%'").all(); });
   putBack();
   // Taking the repository's again was stopped after its commits arrived, and before the desk was changed to them.
-  service.damage("numbat", (db) => { for (const { path, part, folder, data } of newer) db.prepare("INSERT OR IGNORE INTO files VALUES (?, ?, ?, ?)").run(path, part, folder, data); });
+  service.damage("dugong", (db) => { for (const { path, part, folder, data } of newer) db.prepare("INSERT OR IGNORE INTO files VALUES (?, ?, ?, ?)").run(path, part, folder, data); });
   await service.start();
   assert.match((await sam.search()).text, /one note:\n- \S+: Newer/);
 });

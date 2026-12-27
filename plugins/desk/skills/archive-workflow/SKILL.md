@@ -114,6 +114,8 @@ cat <desk path>/<track>/_archive/<task>/task.md
 
 search reaches every surface — the active desk and the back-of-the-room shelves both. nothing falls off the index when it gets archived.
 
-## The archive is read-only
+## Changing an archived task
 
-don't edit archived tasks in place. if a cancelled task needs to be restarted, create a new task instead of un-archiving it. the only reopening is for delivered work that needs a sign-off or a refusal handled, which goes through `task_update` with `unarchive: true` (see "Archiving a delivered task"). the archive is the historical record; resurrecting a directory in place loses the "this was abandoned then restarted" signal that a fresh task preserves.
+the archive is the historical record. to add something it lacks, such as evidence, a pointer or a correction, call `task_update` on the archived task: the card is changed where it is and stays archived.
+
+if a cancelled task needs to be restarted, create a new task instead of un-archiving it. the only reopening is for delivered work that needs a sign-off or a refusal handled, which goes through `task_update` with `unarchive: true` (see "Archiving a delivered task"). resurrecting a directory in place loses the "this was abandoned then restarted" signal that a fresh task preserves.

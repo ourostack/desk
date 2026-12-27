@@ -8,7 +8,7 @@
 // The answer carries the slug, codes and the desk-relative card path only: no title, no body text, no absolute path.
 
 import * as path from "node:path"
-import { existsSync, promises as fs } from "node:fs"
+import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { readMarkdown, patchMarkdownFrontmatter, writeFileAtomic } from "../util/fm.js"
 import { validateWriteSegment } from "../util/paths.js"
@@ -16,7 +16,7 @@ import { explainRefusal, refusalGaps, NO_RETURN_REASON, readRecord, toFrontmatte
 import { deskFailure } from "../runtime/desk-failure.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
-import { findCard } from "./task-focus.js"
+import { findCard, trackBackCommand, trackCardOf } from "./task-card-file.js"
 import { readSteps } from "../desk/steps.js"
 import { refreshSignoffStatus } from "../desk/unsigned-deliveries.js"
 import { moveTask } from "./move.js"
@@ -143,14 +143,7 @@ async function recordSignoff({
   let file = found.file
   // A refusal reopens the task, and a task cannot be worked in an archived track. No tool brings a track back yet, so say the one command.
   if (refused && found.trackArchived) {
-    const taskDir = path.dirname(found.file)
-    const archivedTrack = path.basename(path.dirname(taskDir)) === "_archive" ? path.dirname(path.dirname(taskDir)) : path.dirname(taskDir)
-    const liveTrack = path.join(path.dirname(path.dirname(archivedTrack)), track)
-    // With a live track of the same name, moving the archived track would nest it inside: only the task moves.
-    const how = existsSync(liveTrack)
-      ? `A live track ${track} exists too: from the desk root, move the task into it with \`git mv ${relPath(deskRoot, taskDir)} ${relPath(deskRoot, path.join(liveTrack, slug))}\``
-      : `From the desk root, bring the track back with \`git mv ${relPath(deskRoot, archivedTrack)} ${relPath(deskRoot, liveTrack)}\``
-    throw Object.assign(new Error(`task_signoff: Move the track back out of the archive, commit that, then call task_signoff again: the task's track is archived, so the task cannot go back to processing there; nothing was recorded. ${how}, commit that, then call task_signoff again.`), { code: "task_signoff_the_task_s_track_is" })
+    throw Object.assign(new Error(`task_signoff: Move the track back out of the archive, then call task_signoff again: the task's track is archived, so the task cannot go back to processing there; nothing was recorded. ${trackBackCommand({ deskRoot, file: found.file, track, slug })}, then call task_signoff again.`), { code: "task_signoff_the_task_s_track_is" })
   }
   if (refused && found.archived) {
     try {
@@ -193,7 +186,7 @@ async function writeCard({ deskRoot, track, slug, person, search, env, spawnGit,
     const reopened = reopenNextStep(text)
     if (reopened !== text) await writeFileAtomic(file, reopened)
   }
-  const trackRow = reopen ? await updateTrackRow({ filePath: file, slug, status: "processing", spawnGit }) : null
+  const trackRow = reopen ? await updateTrackRow({ trackFile: trackCardOf(file), slug, status: "processing", spawnGit }) : null
   const { commit, published, ref } = stage ? commitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : {}
   // desk_commit is the committed id (`ref`), never HEAD, which a branch switch could move; a commit whose id is unknown reports none (#3460).
   const committedNoId = stage && !commit && !ref

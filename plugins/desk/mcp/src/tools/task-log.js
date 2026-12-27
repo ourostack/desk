@@ -7,9 +7,9 @@ import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs
 import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
-import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
-import { pathExists } from "../util/fm.js"
-import { commitFileContent, cleanGitStdout } from "../util/git-stage.js"
+import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
+import { archivedAnswer, findCard, noSuchTask } from "./task-card-file.js"
+import { commitFileContent, cleanGitStdout, stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
@@ -96,6 +96,17 @@ const logHeadProof = (bytes) => {
 const pad = (value) => String(value).padStart(2, "0")
 const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 
+/** Commits the task's log when it is still as this process last wrote it and the worker hasn't committed it yet, so a move that follows isn't told another session is working there. */
+export function commitOwnLog(root, taskDir, spawnGit) {
+  const file = path.join(taskDir, LOG_FILE)
+  if (!written.has(file) || !existsSync(file) || written.get(file) !== digest(file)) return
+  const rel = deskRelativePath(root, file)
+  // A log that is already staged goes out in one commit with the move that follows.
+  if (!hasUnstagedWork(root, [rel], spawnGit)) return
+  // The file on disk is what this process wrote, so it is committed as it stands, not built from HEAD like a deferred entry.
+  if (stagePaths(root, [rel], spawnGit).ok) commitPaths(root, [rel], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit)
+}
+
 /**
  * Prepare the log entry without writing it. The caller checks the card again before applying the returned append.
  */
@@ -103,11 +114,10 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
     throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
   }
-  const card = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, "task.md"] })
-  if (!(await pathExists(card))) {
-    throw Object.assign(new Error(`task_update: Check the track and slug, then try again: task does not exist at ${deskRelativePath(deskRoot, card)}`), { code: "task_update_task_does_not_exist_at" })
-  }
-  const file = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, LOG_FILE] })
+  const found = await findCard({ deskRoot, person, track, slug })
+  if (found === null) throw noSuchTask({ deskRoot, person, track, slug })
+  const card = found.file
+  const file = await resolveWriteTarget({ deskRoot, person, segments: [...path.relative(personPrefix(deskRoot, person), path.dirname(card)).split(path.sep), LOG_FILE] })
   const rel = deskRelativePath(deskRoot, file)
   assertCleanContentTarget(deskRoot, rel, admission, "task_update", written.get(file))
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
@@ -147,7 +157,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // A linked worktree publishes the log synchronously; carry the proof of what Desk meant it to hold so recovery can confirm it reached
     // HEAD from HEAD's own blob, never from disk, which a clean filter dropping the entry plus a stale resave could forge (#3460 R6.1).
     const worktreeProof = worktreePublication() ? logHeadProof(intendedBytes) : {}
-    const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel, ...worktreeProof }
+    const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel, ...archivedAnswer({ deskRoot, found, track, slug }), ...worktreeProof }
     // Deferred publication runs no push worker, so commit this one log now or a same-session task_archive would refuse it.
     // Commit HEAD's log plus this entry (or the header plus entry for a new log), never the working-tree bytes: another
     // writer's edit to log.md around this commit then stays on disk, out of the commit, and archive refuses it. `commit:
