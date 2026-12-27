@@ -7,7 +7,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 
 import { isCredentialLike as deskIsCredentialLike } from "../../../../../plugins/desk/mcp/src/desk/naming.js"
-import { isCredentialLike } from "../../../../../plugins/desk/mcp/src/factory/credential.js"
+import { credentialShapeInText, isCredentialLike } from "../../../../../plugins/desk/mcp/src/factory/credential.js"
 
 const DESK_CASES = [
   "please-use-pw-hunter2",
@@ -42,7 +42,10 @@ const DESK_CASES = [
 ]
 
 test("the factory check agrees with Desk's isCredentialLike on Desk's case table", () => {
-  for (const value of DESK_CASES) assert.equal(isCredentialLike(value), deskIsCredentialLike(value), value)
+  for (const value of DESK_CASES) {
+    assert.equal(isCredentialLike(value), deskIsCredentialLike(value), value)
+    assert.equal(credentialShapeInText(value) !== null, deskIsCredentialLike(value), value)
+  }
   // The table exercises both answers.
   assert.ok(DESK_CASES.some((value) => isCredentialLike(value)))
   assert.ok(DESK_CASES.some((value) => !isCredentialLike(value)))
