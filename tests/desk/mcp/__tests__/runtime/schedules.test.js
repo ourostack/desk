@@ -631,6 +631,8 @@ async function heldLauncher() {
   writeFileSync(path.join(mcp, "scripts", "drains-launcher.mjs"), "// synthetic release")
   const cli = new URL("../../../../../plugins/desk/mcp/src/runtime/drains-cli.js", import.meta.url)
   writeFileSync(script, `import {runDrainsCli} from ${JSON.stringify(cli.href)}
+import {appendFileSync} from "node:fs"
+if (process.argv[3] === "ack") appendFileSync(${JSON.stringify(path.join(home, "callbacks"))}, JSON.stringify(process.argv.slice(2)) + "\\n")
 process.exitCode = await runDrainsCli({argv: process.argv.slice(2), script: process.argv[1], now: () => Number(process.env.TEST_TIME)})`)
   const when = [process.execPath, "-e", "process.stdout.write(process.env.TEST_REPORT || 'B')"]
   const configure = edit => writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertSession: "owner", when, ...edit }] }))
@@ -828,6 +830,114 @@ test("authorizing an older landing during a gate preserves its one-poll finding 
   assert.equal(result.wakes.length, 1)
   assert.match(result.wakes[0].message, /one poll only/u)
   assert.deepEqual(Object.keys(readScheduleStates(paths.state)[" held: watchdog"].hold.pending), [result.wakes[0].id])
+})
+
+// Set DESK_TEST_SHEPHERD to the paired checkout's bin/shepherd.mjs. The only program on
+// PATH is a local check-only stand-in; neither a host nor a real session is involved.
+test("paired Shepherd confirms four retired findings without replay, even with a newer offer", {
+  skip: !process.env.DESK_TEST_SHEPHERD || process.platform === "win32",
+}, async () => {
+  const { home, dir, script, paths, run, retire } = await heldLauncher()
+  const config = path.join(home, ".config", "shepherd")
+  const state = path.join(home, "Library", "Caches", "shepherd")
+  const records = path.join(state, "remote-wakes"), bindings = path.join(state, "schedule-occurrences")
+  const bin = path.join(home, "bin")
+  for (const folder of [config, records, bindings, bin]) mkdirSync(folder, { recursive: true })
+  const write = (file, value) => writeFileSync(file, JSON.stringify(value))
+  const flags = ["--config", paths.config, "--state", paths.state]
+  writeFileSync(path.join(dir, "run.mjs"), "throw Error('a receipt check cannot launch a poll')")
+  const runner = name => write(path.join(config, "wakes.json"), { enabled: true, runners: [
+    { name, command: [process.execPath, path.join(dir, "run.mjs"), "schedule", "poll", ...flags], delivery: "immediate" },
+  ] })
+  write(path.join(config, "remote.json"), { sessions: { [SESSION]: { host: "far" } } })
+  const poll = (minute, report) => JSON.parse(run(false, minute, { TEST_REPORT: report }).printed[0]).wakes
+  const at = minute => new Date(NOW + minute * MIN).toISOString()
+  const ledger = pin => path.join(records, createHash("sha256").update(pin.occurrence).digest("hex").slice(0, 32) + ".json")
+  const slot = pin => ({ version: 2, owner: pin.runner, occurrence: pin.occurrence, claimed: true, held: [], observation: randomUUID(), pin })
+  const landing = ({ done, ...manifest }, minute) => offerRecord(manifest, done, {
+    session: SESSION, phase: "landed", dispatched: true, attempts: 2, firstAt: manifest.seenAt,
+    landedAt: at(minute + 1), lastTriedAt: at(minute + 1), lastError: "no current offer authorizes this receipt",
+  })
+  const pins = [5, 10, 15, 20].map(minute => {
+    const [finding] = poll(minute, `finding ${minute}`).filter(wake => wake.session === SESSION)
+    const pin = landing(finding, minute)
+    write(ledger(pin), slot(pin))
+    write(path.join(bindings, `${finding.id}.json`), { id: finding.id, occurrence: pin.occurrence })
+    return pin
+  })
+  assert.equal(retire({ now: () => NOW + 22 * MIN }).changed, true)
+  const [fresh] = poll(27, "independent")
+  assert.match(fresh.message, /Condition: independent/u)
+  const current = () => readScheduleStates(paths.state)
+  const pending = () => Object.keys(current()[" retired: watchdog"].hold.pending)
+  const original = current()
+  assert.deepEqual(pending(), pins.map(pin => pin.manifest.id))
+  const log = file => readFileSync(path.join(home, file), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
+  for (const file of ["checks", "callbacks"]) writeFileSync(path.join(home, file), "")
+  write(path.join(home, "arrivals"), pins)
+  writeFileSync(path.join(bin, "ssh"), `#!/bin/sh
+exec ${shellQuote(process.execPath)} ${shellQuote(path.join(home, "check.mjs"))} "$@"
+`, { mode: 0o700 })
+  writeFileSync(path.join(home, "check.mjs"), `
+    import fs from "node:fs"
+    import path from "node:path"
+    import {createHash} from "node:crypto"
+    const file = name => path.join(process.env.HOME, name)
+    const request = JSON.parse(fs.readFileSync(0, "utf8"))
+    const check = process.argv.at(-2) === "far" && process.argv.at(-1).includes("'--check'")
+    fs.appendFileSync(file("checks"), JSON.stringify({ check, id: request.wake_id }) + "\\n")
+    if (!check) process.exit(2)
+    const pin = JSON.parse(fs.readFileSync(file("arrivals"))).find(item => item.wakeId === request.wake_id)
+    if (!pin || pin.session !== request.session_id || pin.digest !== request.payload_digest || pin.message !== request.message) process.exit(3)
+    const wire = [pin.occurrence, pin.runner, pin.offerId, pin.generation, pin.manifest, pin.session, pin.host, pin.delivery, pin.done]
+    if (request.occurrence !== "offer:" + createHash("sha256").update(JSON.stringify(wire)).digest("hex")) process.exit(4)
+    if (process.env.REPLACE_PIN) fs.renameSync(file("replacement"), process.env.REPLACE_PIN)
+    if (process.env.WITHDRAW) fs.writeFileSync(file("schedules.json"), '{"schedules":[]}')
+    console.log(JSON.stringify({ contract: 1, state: "present", session_id: pin.session, occurrence: request.occurrence, wake_id: pin.wakeId, payload_digest: pin.digest }))
+  `)
+  const confirm = (pin, extra = {}) => spawnSync(process.execPath, [script, "schedule", "confirm", "--occurrence", pin.occurrence, "--offer", pin.offerId, ...flags], {
+    encoding: "utf8", timeout: 15_000, cwd: home,
+    env: { HOME: home, XDG_STATE_HOME: home, TMPDIR: home, PATH: bin, TEST_TIME: String(NOW + 28 * MIN),
+      DESK_DRAINS_SHEPHERD: process.env.DESK_TEST_SHEPHERD, ...extra },
+  })
+  const [first, second] = pins
+  runner("different")
+  assert.equal(confirm(first).status, 1)
+  assert.deepEqual(log("checks"), [])
+  runner(first.runner)
+  renameSync(ledger(first), path.join(home, "missing"))
+  assert.equal(confirm(first).status, 1)
+  assert.deepEqual(log("checks"), [])
+  assert.equal(fs.existsSync(ledger(first)), false, "a missing landing cannot reserve a new send")
+  renameSync(path.join(home, "missing"), ledger(first))
+  const replacement = landing({ ...first.manifest, done: first.done }, 5)
+  write(path.join(home, "replacement"), slot(replacement))
+  assert.equal(confirm(first, { REPLACE_PIN: ledger(first) }).status, 1)
+  assert.deepEqual(log("checks"), [{ check: true, id: first.wakeId }])
+  assert.equal(JSON.parse(readFileSync(ledger(first))).pin.offerId, replacement.offerId)
+  assert.deepEqual(log("callbacks"), [])
+  assert.deepEqual(current(), original)
+  write(ledger(first), slot(first))
+  const schedules = readFileSync(paths.config)
+  assert.equal(confirm(second, { WITHDRAW: "1" }).status, 1, "Desk must authorize again after the remote check")
+  assert.deepEqual(log("callbacks"), [])
+  assert.deepEqual(current(), original)
+  writeFileSync(paths.config, schedules)
+  for (const pin of pins.toReversed()) {
+    const result = confirm(pin)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(JSON.parse(result.stdout).offerId, pin.offerId)
+    const saved = JSON.parse(readFileSync(ledger(pin)))
+    assert.equal(saved.pin.phase, "acked")
+    assert.equal(saved.scheduleSettlement.id, pin.manifest.id)
+    assert.deepEqual(pending(), pins.slice(0, pins.indexOf(pin)).map(item => item.manifest.id))
+    assert.equal(confirm(pin).status, 1, "a duplicate must not repeat the callback")
+    assert.equal(current().watchdog.owedKey, fresh.id)
+  }
+  assert.deepEqual(log("callbacks"), pins.toReversed().map(pin => pin.done.slice(2)))
+  assert.deepEqual(log("checks"), [first, second, ...pins.toReversed()].map(pin => ({ check: true, id: pin.wakeId })))
+  assert.equal(ackSchedule({ paths, name: fresh.name, wake: fresh.id, now: NOW + 29 * MIN }).id, fresh.id)
+  assert.deepEqual(poll(90, "finding 20"), [])
 })
 
 test("only the launcher withholding a complete poll permits reprinting a transient finding and owner notice", async () => {
