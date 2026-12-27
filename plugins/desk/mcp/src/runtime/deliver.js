@@ -2925,15 +2925,8 @@ function readMove(index) {
   return { file, text, branch, targets: [first, ...later].filter(id => OBJECT_ID.test(id)) }
 }
 
-function recordUnfinished(index, { target, branch }) {
-  const file = unfinishedFile(index)
+function writeMove(file, text) {
   const written = `${file}-${process.pid}`
-  // A legacy note has only the first target, without a branch.
-  const previous = readMove(index)
-  const targets = new Set(previous && (!previous.branch || previous.branch === branch) ? previous.targets : [])
-  targets.add(target)
-  const [first, ...later] = targets
-  const text = branch ? [first, branch, ...later, ""].join("\n") : `${target}\n`
   try {
     writeFileSync(written, text)
     renameWithRetry(written, file)
@@ -2941,13 +2934,26 @@ function recordUnfinished(index, { target, branch }) {
     removeWithRetry(written, { force: true })
     throw error
   }
-  return { file, text }
 }
 
-function forgetMove({ file, text }) {
+function recordUnfinished(index, { target, branch }) {
+  const file = unfinishedFile(index)
+  // A legacy note has only the first target, without a branch.
+  const previous = readMove(index)
+  const targets = new Set(previous && (!previous.branch || previous.branch === branch) ? previous.targets : [])
+  targets.add(target)
+  const [first, ...later] = targets
+  const text = branch ? [first, branch, ...later, ""].join("\n") : `${target}\n`
+  writeMove(file, text)
+  return { file, text, previous }
+}
+
+function forgetMove({ file, text }, restore) {
   try {
-    if (readFileSync(file, "utf8") === text) removeWithRetry(file, { force: true })
-  } catch { /* The next sync removes it. */ }
+    if (readFileSync(file, "utf8") !== text) return
+    if (restore) writeMove(file, restore.text)
+    else removeWithRetry(file, { force: true })
+  } catch { /* Leave the evidence for the next sync. */ }
 }
 
 function unfinishedMove(git, index, upstream, head, fetched) {
@@ -3243,11 +3249,10 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   const uncertain = why => unverifiedIndex(`${why}, so the checkout's index may not match its branch`)
   const switched = () => uncertain("The checkout changed branch during the update")
   const attempt = obstacles => installCheckout({ git, index, head, target, branch: upstream.branch, obstacles, stillAtHead }, (run, rollbackTree, publish, ordinary, base) => {
-    // The ordinary move unlocks the installed index before moving the branch.
-    // Record its target before changing even the working files. Only a known
-    // refusal, confirmed installation or successful rollback retires it.
+    // Even a clean retry can write a newer version than the one on record.
+    // Until the branch moves, either version may be left on disk.
     let installing
-    if (ordinary && !existsSync(unfinishedFile(index))) {
+    if (ordinary && (earlier.length || !existsSync(unfinishedFile(index)))) {
       try {
         installing = recordUnfinished(index, { target, branch: upstream.branch })
       } catch (error) {
@@ -3255,7 +3260,8 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
       }
     }
     const settled = result => {
-      if (installing) forgetMove(installing)
+      // A refusal or successful rollback undoes only this attempt.
+      if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? null : installing.previous)
       return result
     }
     // A repair still holds the lock naming its target. If it cannot put the
