@@ -434,6 +434,28 @@ test("a log under a folder with accents keeps its history", async (t) => {
   assert.equal(git(root, ["status", "--porcelain"]), "")
 })
 
+test("a log under a folder with tabs in its name keeps its history, on the default branch and on another one", { skip: process.platform === "win32" && "Windows allows no tab in a name" }, async (t) => {
+  const { root, origin } = await desk(t)
+  const rel = "track/a\tb\tc/log.md"
+  await fs.mkdir(path.join(root, path.dirname(rel)))
+  await fs.writeFile(path.join(root, path.dirname(rel), "task.md"), CARD)
+  await fs.writeFile(path.join(root, rel), "Earlier.\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Tabs"])
+  git(root, ["push", "-q", "origin", "HEAD:main"])
+  await deskWrites(root, entry("Ours."), rel)
+  await append(root, DRAFT, rel)
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(git(root, ["show", `HEAD:${rel}`]), `Earlier.\n${entry("Ours.")}`)
+  git(root, ["push", "-q", "origin", "HEAD:main"])
+  git(root, ["remote", "set-head", "origin", "main"])
+  git(root, ["switch", "-qc", "other"])
+  await deskWrites(root, entry("Later."), rel)
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(git(origin, ["show", `main:${rel}`]), `Earlier.\n${entry("Ours.")}${entry("Later.")}`)
+  assert.equal(await read(root, rel), `Earlier.\n${entry("Ours.")}${DRAFT}${entry("Later.")}`)
+})
+
 test("a log an ignore rule covers stays local, and its replies do not call its entries somebody else's", async (t) => {
   const { root, origin } = await desk(t, { tracked: false })
   await fs.writeFile(path.join(root, ".gitignore"), "log.md\n")

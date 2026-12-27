@@ -8,6 +8,7 @@
 import { randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { logMadeFrom } from "../util/newer-text.js"
 
@@ -295,7 +296,7 @@ function headEntries(git, head, paths) {
   if (head === "" || paths.length === 0) return new Map()
   const listed = git(["ls-tree", "-z", head, "--", ...paths])
   return listed === null ? null : new Map(listed.split("\0").filter(Boolean).map((record) => {
-    const [meta, file] = record.split("\t")
+    const [meta, file] = detailsAndPath(record)
     const [mode, , sha] = meta.split(" ")
     return [Buffer.from(file, "latin1").toString("utf8"), { mode, sha }]
   }))

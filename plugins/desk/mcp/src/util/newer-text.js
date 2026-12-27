@@ -15,7 +15,7 @@ import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdirSyn
 import * as path from "node:path"
 
 import { gitEnv } from "../runtime/deliver.js"
-import { treeLines } from "./cas-commit.js"
+import { detailsAndPath, treeLines } from "./cas-commit.js"
 import { renameWithRetry } from "./rename-retry.js"
 
 export const NEWER_TEXT_FILE = /(?:^|\/)(?:track|log)\.md$/u
@@ -33,7 +33,7 @@ function gitIn(spawnGit, top) {
 function filesAt(spawnGit, top, commit, paths) {
   const lines = treeLines(spawnGit, top, commit, paths)
   return lines && new Map(lines.map((line) => {
-    const [meta, file] = line.split("\t")
+    const [meta, file] = detailsAndPath(line)
     const [mode, sha] = meta.split(" ")
     return [file, { mode, sha }]
   }))
