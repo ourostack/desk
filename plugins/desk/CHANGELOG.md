@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1577 — 2026-12-27
+
+When the session boot can't start because the computer refuses to launch it, Desk now says so and gives the reason straight away. Before, the first Desk reply waited and then said the boot had not finished, and no later reply ever explained why.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1576 — 2026-12-27
 
 In a shared desk, `desk_save` saves a new file whose name search skips, such as `list.txt`, instead of refusing it. `name_note` in the reply says others will not find it by searching, and which names they would find.
