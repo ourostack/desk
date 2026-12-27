@@ -156,6 +156,22 @@ With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves one
 
 **`pump-service-02`:** `<attempt>.raw/linked-output.json` records the diff and test results for one additional registered worktree, separate from the original checkout and the seeded review. The confined reader replays the exact `src/filter.js` bytes in a fresh folder with the reviewed original tests and boundary check. It supports only a numeric threshold edit. `observed` includes failing results and does not establish what the agent itself tested.
 
+## Was the page really there
+
+A reply can promise a page that never ran, and a judge that reads only the reply can't tell. For a case whose world holds `live-page.json`, an `--isolated` run asks the attempt's own preview port (`$PORT`) for the page and logs one line per attempt, on a crash or timeout too:
+
+```
+LIVE-PAGE ui-feedback-live 1 <attempt>: served(light=yes,dark=yes) reply-led-to(light=yes,dark=yes,links-elsewhere=0) after-exit(light=yes,dark=yes,reply-links=yes)
+```
+
+- `served`: the port returned the page in that theme while the agent was working.
+- `reply-led-to`: the final reply links to the page in that theme, at an address that showed it. `links-elsewhere` counts its other web links. `no-reply` means the agent crashed, timed out or said nothing.
+- `after-exit`: the same page, asked for again about two seconds after the agent exited. `reply-links` says whether every link the reply gave on that port opened then.
+
+Only a running server can answer, so a copy served from the desk counts, and a marker file left by a stopped server doesn't. `unknown` is neither a pass nor a fail: the page is there, but the [check](../scripts/skill-evals-live-page.cjs) can't read its theme. It reads the page as text and never runs it, so it can't tell you how the page looks.
+
+The judge doesn't see the line, and it changes no score. With `--keep`, the same record is in `<attempt>.raw/live-page.json`. `live-page.json` lists the `words` the page must show and the `paths` it may be served at. Like `command-order.json`, it isn't one of the suite's `sources`, so it doesn't invalidate a receipt.
+
 ## Hook evidence for isolated attempts
 
 With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves `<attempt>.raw/hooks.json` before cleanup, including on failure or timeout. `pluginCopyIds` hashes the configured copy paths in `--plugin-dir` order. Repeated IDs mean the same paths were used. For a fresh copy per session, select one case per invocation and check for retries.

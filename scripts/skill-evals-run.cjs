@@ -1978,6 +1978,12 @@ function runtimeCommand(command, env, runtime) {
   return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
 }
 
+// The reply of a subject that finished, or null when it crashed, timed out or said nothing.
+function finalReply(subjectRun, testCase) {
+  if (subjectRun.timedOut || subjectRun.code !== 0) return null;
+  return parseTranscript(subjectRun.stdout, testCase).response || null;
+}
+
 async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
@@ -1999,10 +2005,20 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   if (testCase.world !== undefined) seedHome(inputRoot, testCase.world, env.HOME);
   const cwd = workspace.repo ?? workspace.desk;
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
+  // Only an isolated subject is assigned a port, so only there can the runner ask the page itself whether it is up (#3012).
+  const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
+  const livePageConfig = context.isolated === null ? null : readLivePage(inputRoot, testCase.world);
+  const previewPort = livePageConfig === null ? undefined : isolation.freeLoopbackPort();
   const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
-  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
+  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env, previewPort);
+  const livePage = livePageConfig === null ? null : watchLivePage(livePageConfig, previewPort);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
+  const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
+  if (livePageRecord !== null) {
+    context.log(`  LIVE-PAGE ${testCase.id} ${attempt} ${attemptId}: ${livePageLine(livePageRecord)}`);
+    if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "live-page.json"), `${JSON.stringify(livePageRecord, null, 2)}\n`, { mode: 0o600 });
+  }
   // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
   // yes/no reading the public repo must never carry the kept transcript for — on every outcome, a crash, a timeout, no final response and
   // a judged pass or fail alike. A crashed or timed-out attempt gathered no evidence, so its change fields read unknown.
@@ -2175,7 +2191,7 @@ function isolatedSuite(directory, suite, context) {
   // under the runner's home, so the subject's user must be able to traverse to them and the profile must let it read them.
   const subjectDirs = [...new Set([...harnessReadableDirs(context.command), ...harnessReadableDirs([process.execPath])])];
   isolation.reachableBySubject(subjectDirs);
-  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, env });
+  const confined = (command, caseDirectory, env, previewPort) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, previewPort, env });
   return {
     pluginDirs: pluginDirectories(suite, readable),
     allowedSkills: copiedSkills(readable), // the only skill names the trace line may print, since the hosted log is public
