@@ -37,6 +37,22 @@ test("archive owner lookup spans more than SQLite's bind limit without losing th
   assert.deepEqual([...logs.keys()], [last])
 })
 
+test("a hit finds its archived task when the task, its whole track or a crew member's track was archived, and no other archive counts", async () => {
+  const root = await mkTempDeskRoot()
+  const archived = ["garden/_archive/plan", "_archive/orchard/plan", "_archive/orchard/_archive/older-plan", "desks/sam/garden/_archive/plan", "desks/sam/_archive/orchard/plan"]
+  const notTasks = ["garden/live/_archive/draft.md", "_archive/_friction/log.md"]
+  for (const dir of [...archived, "garden/live"]) {
+    await writeFile(root, `${dir}/task.md`, "Irrigation")
+    await writeFile(root, `${dir}/log.md`, "Sam's decision")
+  }
+  for (const file of notTasks) await writeFile(root, file, "Irrigation")
+  await buildFixtureIndex(root)
+  const rows = [...archived.map((dir) => `${dir}/plans/part-four.md`), ...notTasks].map((doc_path) => ({ is_archived: 1, doc_path }))
+  const { tasks, logs } = loadTaskContext(fixtureDb(root), rows)
+  assert.deepEqual([...tasks.keys()].sort(), [...archived].sort())
+  assert.deepEqual([...logs.keys()].sort(), [...archived].sort())
+})
+
 test("before the search engine starts, search and timeline read the files and carry no meaning-search fields", async () => {
   const root = await mkTempDeskRoot()
   await writeFile(root, "track/work/task.md", "immediatequartz")
