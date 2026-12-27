@@ -193,7 +193,7 @@ async function writeCard({ deskRoot, track, slug, person, search, env, spawnGit,
     const reopened = reopenNextStep(text)
     if (reopened !== text) await writeFileAtomic(file, reopened)
   }
-  const trackRow = reopen ? await updateTrackRow({ filePath: file, slug, status: "processing", spawnGit }) : null
+  const trackRow = reopen ? await updateTrackRow({ trackFile: path.join(path.dirname(path.dirname(file)), "track.md"), slug, status: "processing", spawnGit }) : null
   const { commit, published, ref } = stage ? commitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : {}
   const deskCommit = stage && !commit ? headSha(path.dirname(file), spawnGit, ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null

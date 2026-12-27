@@ -45,6 +45,14 @@ const digest = (file) => createHash("sha256").update(readFileSync(file)).digest(
 const pad = (value) => String(value).padStart(2, "0")
 const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 
+/** The file of the task's card, live or archived, and whether it is archived. A missing card is the caller's to report: `file` is then where the live one would be. */
+export async function taskCard({ deskRoot, person, track, slug }) {
+  const file = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, "task.md"] })
+  if (await pathExists(file)) return { file, exists: true, archived: false }
+  const kept = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] })
+  return await pathExists(kept) ? { file: kept, exists: true, archived: true } : { file, exists: false, archived: false }
+}
+
 /**
  * Prepare the log entry without writing it. The caller checks the card again before applying the returned append.
  */
@@ -52,11 +60,11 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
     throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
   }
-  const card = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, "task.md"] })
-  if (!(await pathExists(card))) {
+  const { file: card, exists: found, archived } = await taskCard({ deskRoot, person, track, slug })
+  if (!found) {
     throw Object.assign(new Error(`task_update: Check the track and slug, then try again: task does not exist at ${deskRelativePath(deskRoot, card)}`), { code: "task_update_task_does_not_exist_at" })
   }
-  const file = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, LOG_FILE] })
+  const file = await resolveWriteTarget({ deskRoot, person, segments: [track, ...(archived ? ["_archive"] : []), slug, LOG_FILE] })
   const rel = deskRelativePath(deskRoot, file)
   assertCleanContentTarget(deskRoot, rel, admission, "task_update", written.get(file))
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`

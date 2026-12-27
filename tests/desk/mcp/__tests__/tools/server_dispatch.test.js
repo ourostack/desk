@@ -197,9 +197,12 @@ test("a move with an update checks what was read before it moves, and a call tha
   assert.equal((await call("track_update", { slug: "trips", allow_dirty: true, body_append: "More." })).path, "trips/track.md")
 
   await call("task_archive", { ...same, outcome: "cancelled" })
-  const held = await call("task_update", { ...same, to_slug: "book-boats", note: "Boats." })
+  // Live work on an archived card is said before the card moves; any other change goes with the move.
+  const held = await call("task_update", { ...same, to_slug: "book-boats", status: "processing" })
   assert.equal(held.code, "task_update_move_archived_with_update")
-  const back = await call("task_update", { ...same, to_slug: "book-boats", unarchive: true, note: "Boats." })
+  const kept = await call("task_update", { ...same, to_slug: "book-ferries", note: "Ferries." })
+  assert.equal(kept.update.path, "trips/_archive/book-ferries/task.md")
+  const back = await call("task_update", { ...same, slug: "book-ferries", to_slug: "book-boats", unarchive: true, note: "Boats." })
   assert.equal(back.update.path, "trips/book-boats/task.md")
 })
 
