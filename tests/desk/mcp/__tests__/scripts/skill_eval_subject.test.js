@@ -14,13 +14,14 @@ const host = await mkTempRoot("eval-host-")
 const inherited = { PATH: host }
 mock.method(account, "copilotEnvironment", () => inherited)
 after(() => mock.reset())
-const { runCaseIn, runCommand, subjectEnvironment } = require("../../../../../scripts/skill-evals-run.cjs")
+const { prepareSubject, runCaseIn, runCommand, subjectEnvironment } = require("../../../../../scripts/skill-evals-run.cjs")
 
 function command(bin, name, output) {
   fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho ${output}\n`, { mode: 0o755 })
 }
 
 test("Windows allows previews but never starts a subject, including a custom harness", async t => {
+  const directory = await mkTempRoot("eval-inert-")
   const descriptor = Object.getOwnPropertyDescriptor(process, "platform")
   Object.defineProperty(process, "platform", { value: "win32" })
   t.after(() => Object.defineProperty(process, "platform", descriptor))
@@ -33,12 +34,52 @@ test("Windows allows previews but never starts a subject, including a custom har
   await runCommand([...args, "--dry-run"], api)
   await assert.rejects(runCommand(args, api), /Windows.*--dry-run/u)
   await assert.rejects(runCaseIn(suite.cases[0], { options: {}, isolated: null }, {}), /Windows.*--dry-run/u)
+  const workspace = { directory, desk: path.join(directory, "desk"), repo: null }
+  const scenario = { ...suite.cases[0], prompt: "Test only", verbatimPrompt: true, checks: [] }
+  const prepared = prepareSubject(scenario, { inputRoot: host, options: {}, template: {}, pluginDirs: [], sources: [] }, workspace, inherited)
+  assert.equal(prepared.cwd, workspace.desk)
+  assert.equal(prepared.args[1], scenario.prompt)
+  assert.equal(prepared.env.DESK, workspace.desk)
 })
 
 if (!windows) {
   for (const name of commands) command(host, name, "reached-host")
   fs.symlinkSync(process.execPath, path.join(host, "node"))
 }
+
+test("login profiles put the world's commands and defaults back before the synthetic system PATH", { skip: windows }, async () => {
+  const root = await mkTempRoot("eval shell's home-")
+  const home = path.join(root, "world", "home")
+  const bin = path.join(root, "world", "bin")
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(bin)
+  command(bin, "gh", "reached-case")
+  for (const name of [".profile", ".zprofile", ".bash_profile"]) fs.writeFileSync(path.join(home, name), "export FROM_WORLD=yes")
+  const directory = path.join(root, "case")
+  const workspace = { directory, desk: path.join(directory, "desk"), repo: null }
+  const scenario = { world: "world", checks: [], prompt: "Test only" }
+  const { env } = prepareSubject(scenario, { inputRoot: root, options: {}, template: {}, pluginDirs: [], sources: [] }, workspace, { ...inherited, ZDOTDIR: host })
+  assert.equal(env.ZDOTDIR, env.HOME)
+  for (const name of [".profile", ".zprofile", ".bash_profile"]) {
+    // Simulate path_helper moving system programs first. Source only the scratch profile, never the host's.
+    const result = spawnSync("/bin/sh", ["-c", '. "$1"; echo "$FROM_WORLD"; command -v gh; command -v pbcopy', "sh", path.join(env.HOME, name)], {
+      env: { ...env, PATH: host + path.delimiter + env.PATH }, cwd: directory, encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(result.stdout.trim().split("\n"), ["yes", path.join(directory, "bin/gh"), path.join(directory, "config/bin/pbcopy")])
+  }
+})
+
+test("a seeded login profile cannot redirect the PATH update outside the scratch home", { skip: windows }, async () => {
+  const root = await mkTempRoot("eval-link-")
+  const home = path.join(root, "world", "home")
+  const target = path.join(root, "untouched")
+  fs.mkdirSync(home, { recursive: true })
+  fs.writeFileSync(target, "fixture")
+  fs.writeFileSync(path.join(home, ".profile.symlink"), target)
+  assert.throws(() => subjectEnvironment(path.join(root, "case"), root, null, { bin: null, log: null }, inherited, { inputRoot: root, world: "world" }), { code: "ELOOP" })
+  assert.equal(fs.readFileSync(target, "utf8"), "fixture")
+})
 
 test("help and arguments mentioning auth login are not attempts to sign in", { skip: windows }, async () => {
   const root = await mkTempRoot("eval-gh-")

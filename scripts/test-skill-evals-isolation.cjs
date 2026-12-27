@@ -240,6 +240,11 @@ async function harnessRunsInsideTheWalls() {
       assert.match(result.stderr, name === "gh" ? /sign-in is unavailable/u : /clipboard is unavailable/u);
     }
     assert.deepEqual(JSON.parse(fs.readFileSync(log, "utf8")), { command: "gh", args: ["auth", "login"] });
+    for (const [shell, flags] of [["zsh", "-lc"], ["zsh", "-lic"], ["bash", "-lc"], ["sh", "-lc"]]) {
+      const result = run([`/bin/${shell}`, flags, "command -v gh; command -v pbcopy; command -v pbpaste"], subject);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.stdout.trim().split("\n"), ["gh", "pbcopy", "pbpaste"].map(name => path.join(caseDirectory, "config/bin", name)), `${shell} ${flags} after path_helper`);
+    }
     // #3542 follow-up: the grant makes the home searchable, so prove a world-readable file under it still can't be read or listed
     // by the sandboxed subject. World-readable (0755/0644) so ordinary permissions aren't what hides it — the control shows `nobody`
     // can read it without the sandbox, so only the profile keeps it out. On a hosted runner Copilot and Node live under the real home,
