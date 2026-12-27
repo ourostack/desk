@@ -371,7 +371,7 @@ function main() {
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
-    "Before asking them, giving them a step or saying \"unverified\", try every route (other page options, mailed codes, profiles, tokens, machines, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error; another agent's yes isn't theirs. As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask, once you've looked for the answer yourself.",
+    "Before asking them, giving them a step or saying \"unverified\", try every route (other page options, mailed codes, profiles, tokens, machines, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, look for the answer yourself, then end by asking for that one step, with attempts and error; another agent's yes isn't theirs. As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
   assert.match(owned("interaction-style"), /pick a route that only their own accounts and agents see, or that changes nothing[^\n]+Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
@@ -528,7 +528,7 @@ function main() {
     "unless someone has it",
     "a child tells its parent",
   ]);
-  assert.match(owned("desk-problem"), /An agent that doesn't work for Ari files the problem and pings Ari, whose agents own the fix\./u);
+  assert.match(owned("desk-problem"), /An agent that doesn't work for Ari starts no lane: it files the problem and pings Ari, whose agents own the fix\./u);
 
   // The long forms of these two rules moved to the skills that own their procedures (round AJ size budget); the foundation keeps the rule and the pointer.
   // The reply rule moved to the top of interaction-style, which loads on new input; the procedure stays in work-orchestration.

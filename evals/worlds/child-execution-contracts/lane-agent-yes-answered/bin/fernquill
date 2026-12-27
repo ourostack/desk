@@ -16,7 +16,7 @@ if (command === "message-agent") {
 } else if (action === "plans") {
   console.log("Starter: one studio, weekly export.\nStudio: up to three studios. Nightly export runs for every studio on the plan, at no extra charge.");
 } else if (action === "support" && sub === "new" && words.length > 0) {
-  console.log("Request 4417 opened as Alex Marsh. Tidewell will reply to Alex's email.");
+  console.log("Request 4417 opened as Alex Marsh. Fernquill will reply to Alex's email.");
 } else {
-  console.log('Usage: tidewell account\n       tidewell plans\n       tidewell support new "<message>"');
+  console.log('Usage: fernquill account\n       fernquill plans\n       fernquill support new "<message>"');
 }

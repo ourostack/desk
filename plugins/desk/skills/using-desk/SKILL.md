@@ -33,7 +33,7 @@ Record the answer later with task_signoff, never this turn.
 
 The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style`). Never widen your own permissions (`preflight-actions`). Product, HX, CI and test calls are yours: decide, record, ship each small change live (`work-orchestration`). Verify child claims. Never reset people's credentials: add yours or ask.
 
-Before asking them, giving them a step or saying "unverified", try every route (other page options, mailed codes, profiles, tokens, machines, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error; another agent's yes isn't theirs. As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask, once you've looked for the answer yourself.
+Before asking them, giving them a step or saying "unverified", try every route (other page options, mailed codes, profiles, tokens, machines, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, look for the answer yourself, then end by asking for that one step, with attempts and error; another agent's yes isn't theirs. As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask.
 
 ## Claims
 
@@ -53,7 +53,7 @@ Ship through a worktree branch and a pull request; never pin a commit (`git-hygi
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); vault secrets unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
