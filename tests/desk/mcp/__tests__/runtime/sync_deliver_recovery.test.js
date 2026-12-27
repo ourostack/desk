@@ -2,7 +2,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { promises as fs, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, intercept, mkDiverged, write, card } from "./_sync_delivery.js"
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { catchUpBehind, deliver, deliveryPaths, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
@@ -1054,7 +1054,7 @@ test("#3745: a dead Desk's lock goes even after a save has moved the branch", as
   const saved = git(desk, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a save that needs no index"]).trim()
   git(desk, ["update-ref", "refs/heads/main", saved])
   catchUpBehind({ root: desk })
-  assert.deepEqual(await indexFiles(desk), ["index"])
+  assert.ok(!(await indexFiles(desk)).includes("index.lock"))
   await commit(desk, "saved.md", "saved\n", "a later save")
 })
 
@@ -1183,4 +1183,65 @@ test("#3745: while another Desk moves the checkout, no file is blamed", async ()
   }
   assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "caught_up")
   assert.deepEqual(sibling, { state: "behind", reason: "moved" })
+})
+
+// A Desk died after writing z.txt for one commit, and upstream has changed z.txt again since.
+async function passedByUpstream() {
+  const { desk, elsewhere } = await behindBy(reshape)
+  dieAt(desk, ["read-tree"], "after")
+  await commit(elsewhere, "z.txt", "three\n", "a newer edit")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  return desk
+}
+
+test("#3745: finishing a dead Desk's move leaves main alone once another branch is checked out", async () => {
+  const desk = await passedByUpstream()
+  const main = git(desk, ["rev-parse", "main"])
+  git(desk, ["symbolic-ref", "HEAD", "refs/heads/feature"])
+  git(desk, ["update-ref", "refs/heads/feature", main.trim()])
+  git(desk, ["branch", "-q", "-u", "origin/main"])
+  assert.equal(catchUpBehind({ root: desk }).state, "other_branch")
+  assert.equal(git(desk, ["rev-parse", "main"]), main)
+  assert.equal(git(desk, ["diff", "--cached", "--name-only"]), "")
+})
+
+test("#3745: sessions that sync at once finish a dead Desk's move, even when upstream has moved on", async () => {
+  const desk = await passedByUpstream()
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
+  const code = `import { catchUpBehind } from ${JSON.stringify(module.href)}; catchUpBehind({ root: process.cwd() })`
+  const ends = await Promise.all([1, 2, 3, 4, 5].map(() => new Promise(resolve => {
+    spawn(process.execPath, ["--input-type=module", "-e", code], { cwd: desk, stdio: "ignore" }).on("close", resolve)
+  })))
+  assert.deepEqual(ends, [0, 0, 0, 0, 0])
+  assert.match(catchUpBehind({ root: desk }).state, /^(?:caught_up|current)$/u)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "three\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  catchUpBehind({ root: desk })
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
+test("#3745: a draft that stops a dead Desk's move from finishing does not leave its files stuck afterwards", async () => {
+  const desk = await passedByUpstream()
+  await write(desk, "new file.md", "a draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["new file.md"] })
+  unlinkSync(path.join(desk, "new file.md"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#3731: a file where the target changes a folder's file is named, and kept", async () => {
+  const { desk, elsewhere } = await behindBy(elsewhere => write(elsewhere, "d/x.md", "one\n"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  await write(elsewhere, "d/x.md", "two\n")
+  await write(elsewhere, "same.md", "same\n")
+  git(elsewhere, ["add", "-A"])
+  git(elsewhere, ["commit", "-qm", "more"])
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  await write(desk, "same.md", "same\n")
+  await fs.rm(path.join(desk, "d"), { recursive: true })
+  await write(desk, "d", "a draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["d"] })
+  assert.equal(await fs.readFile(path.join(desk, "d"), "utf8"), "a draft\n")
 })

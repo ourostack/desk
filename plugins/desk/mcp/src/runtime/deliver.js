@@ -1041,7 +1041,8 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
     : { state: "diverged" }
   const pair = `${head}:${target}`
   const index = inspectOnly || recovery ? null : indexFile(git)
-  const unfinished = index ? clearDeadLock(git, index) : null
+  if (index) clearDeadLock(git, index)
+  const unfinished = index ? unfinishedMove(git, index, head) : null
   if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
   if (head === target) return currentCheckout(git)
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
@@ -1055,11 +1056,14 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   // Files a dead Desk wrote match the commit it was moving to, which upstream may have passed since.
   const between = (from, to) => git(["merge-base", "--is-ancestor", from, to], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status === 0
   if (unfinished && unfinished !== target && between(head, unfinished) && between(unfinished, target)) {
-    const finished = catchUp({ git, upstream, head, target: unfinished })
+    const finished = followsUpstream({ git, upstream, head, target: unfinished })
     if (finished.state !== "caught_up") return finished
+    unfinishedMove(git, index, unfinished)
     return followsUpstream({ git, upstream, head: unfinished, target })
   }
-  return followsUpstream({ git, upstream, head, target })
+  const followed = followsUpstream({ git, upstream, head, target })
+  if (unfinished && followed.state === "caught_up") unfinishedMove(git, index, target)
+  return followed
 }
 
 /** True when the checkout is on the branch its upstream names and already holds the upstream's last fetched commit, so it is not behind. Local only. */
@@ -2660,6 +2664,16 @@ function incomingEntries(git, head, target) {
   return entries
 }
 
+// A path under what is now a file is missing too.
+function onDisk(file) {
+  try {
+    return lstatSync(file, { throwIfNoEntry: false })
+  } catch (error) {
+    if (error.code === "ENOTDIR") return undefined
+    throw error
+  }
+}
+
 // Which of these paths already are on disk what the target holds. A file matches by
 // its bytes or as Git would store them, so line endings and LFS content count too. A
 // path the target deletes matches once it is gone. Cut-short moves can leave hundreds.
@@ -2668,12 +2682,7 @@ function finishedPaths(git, top, files, incoming) {
   let regular = []
   for (const file of files) {
     const { mode, sha } = incoming.get(file)
-    let stat
-    try {
-      stat = lstatSync(path.join(top, file), { throwIfNoEntry: false })
-    } catch (error) {
-      if (error.code !== "ENOTDIR") throw error
-    }
+    const stat = onDisk(path.join(top, file))
     if (mode === "0") {
       // A folder can already be where the deleted file was.
       if (!stat || stat.isDirectory()) finished.add(file)
@@ -2724,7 +2733,7 @@ function checkoutObstacles(git, head, target) {
   // Those are finished, not drafts.
   // A file that is only missing has nothing to lose: Git writes the incoming one.
   const missing = file => !staged.has(file) && incomingPaths.has(file) && incoming.get(file).mode !== "0" &&
-    !lstatSync(path.join(top, file), { throwIfNoEntry: false })
+    !onDisk(path.join(top, file))
   const touched = new Set([...staged, ...work].filter(file => !missing(file)))
   const finished = finishedPaths(git, top, [...touched].filter(file => incomingPaths.has(file)), incoming)
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
@@ -2785,6 +2794,27 @@ function deskLock(index) {
   }
 }
 
+// Files a dead Desk wrote match the commit it was moving to, not a newer one. Any
+// session may be the one to finish that move, so its target stays on disk until the
+// branch holds it.
+const unfinishedFile = index => `${index}.desk-unfinished`
+
+function recordUnfinished(index, target) {
+  const written = `${unfinishedFile(index)}-${process.pid}`
+  writeFileSync(written, `${target}\n`)
+  renameWithRetry(written, unfinishedFile(index))
+}
+
+function unfinishedMove(git, index, head) {
+  let target
+  try { target = readFileSync(unfinishedFile(index), "utf8").trim() } catch { return null }
+  const reached = OBJECT_ID.test(target) ? git(["merge-base", "--is-ancestor", target, head], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status : 0
+  // Git gives 1 for a commit the branch does not hold yet, and no status when it was stopped.
+  if (reached === 1 || reached === null) return target
+  try { removeWithRetry(unfinishedFile(index), { force: true }) } catch { /* The next sync removes it. */ }
+  return null
+}
+
 function bootedAt() {
   try { return Date.now() - uptime() * 1000 } catch { return 0 }
 }
@@ -2814,34 +2844,30 @@ function lockIndex(index, target, kind) {
 // in place is the right one and files already written match what is coming in. Once a
 // repair's branch did move, its prepared index is the right one, and nobody could
 // change the old one under the lock, so finish installing it.
-// Returns the commit an ordinary move was going to, so the caller can finish it first.
 function clearDeadLock(git, index) {
   const lock = `${index}.lock`
-  if (!existsSync(lock)) return null
+  if (!existsSync(lock)) return
   const held = deskLock(index)
-  if (!held) return null
+  if (!held) return
   const started = bootedAt()
   // After a restart another process can have the same ID.
-  if (held.at > started && processIsAlive(held.pid)) return null
+  if (held.at > started && processIsAlive(held.pid)) return
   // Its Git call can outlive it and still be writing files.
   const writing = lstatSync(`${held.prepared}.lock`, { throwIfNoEntry: false })
-  if (writing && writing.mtimeMs > started && Date.now() - writing.mtimeMs < 5 * CHECKOUT_TIMEOUT_MS) return null
+  if (writing && writing.mtimeMs > started && Date.now() - writing.mtimeMs < 5 * CHECKOUT_TIMEOUT_MS) return
   const reached = held.kind === "repairing" ? git(["merge-base", "--is-ancestor", held.target, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status : 1
-  if (reached !== 0 && reached !== 1) return null
+  if (reached !== 0 && reached !== 1) return
   // Take the lock away in one step. If another session had already replaced it, give that one back.
   const taken = `${index}.desk-${process.pid}-dead`
   try {
-    if (deskLock(index)?.text !== held.text) return null
-    if (reached === 0 && existsSync(held.prepared)) renameWithRetry(held.prepared, index)
+    if (deskLock(index)?.text !== held.text) return
+    if (reached === 1) recordUnfinished(index, held.target)
+    else if (existsSync(held.prepared)) renameWithRetry(held.prepared, index)
     renameWithRetry(lock, taken)
     if (readFileSync(taken, "utf8") !== held.text) linkSync(taken, lock)
     else for (const file of [`${held.prepared}.lock`, `${held.prepared}-before`, held.prepared]) removeWithRetry(file, { force: true })
     removeWithRetry(taken, { force: true })
-    return reached === 1 ? held.target : null
-  } catch {
-    // Another session cleared it first.
-    return null
-  }
+  } catch { /* Another session cleared it first. */ }
 }
 
 // The tree to put back when the branch refused to move: what the branch holds now,
