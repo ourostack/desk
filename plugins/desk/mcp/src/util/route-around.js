@@ -39,7 +39,7 @@ function publishedWhen(root, paths) {
 
 /** The local proof for a change finished from Desk's record: the record is gone once the commit lands, so the finish command cannot be asked again. */
 function recordedCommittedWhen(root, paths, message) {
-  return { argv: [["git", "-C", root, "diff", "--exit-code", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%s", "--", ...paths]], expect: `the first exits 0 (nothing at these paths differs from HEAD) and the second prints "${message}"` }
+  return { argv: [["git", "-C", root, "diff", "--exit-code", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%s", "--", ...paths]], expect: `the first exits 0 (nothing at these paths differs from HEAD) and the second prints "${message.split("\n")[0]}"` }
 }
 
 /** The finish-commit argv for a captured change; `commit` adds the one dispatch. */
@@ -148,7 +148,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * it, never a nested `root`, because the push worker's delivery state is keyed by it (R6), and Desk tool steps name
  * paths relative to it.
  */
-export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null }) {
+export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null, unstagedArchive = null }) {
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
   if (archiveRetry) {
@@ -174,9 +174,20 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
   if (capture) {
     const argvFor = (commit) => captureId === null ? finishArgv(root, paths, message, capture, commit) : recordedArgv(root, paths, message, captureId, commit)
     const check = argvFor(false)
+    const checkArchive = unstagedArchive && !publicationDeferred()
+    if (checkArchive) check.push("--check-archive")
     const newer = [["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...paths]]
-    const proof = captureId === null ? { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" } : recordedCommittedWhen(root, paths, message)
+    const proof = captureId === null || checkArchive ? { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" } : recordedCommittedWhen(root, paths, message)
     if (publicationDeferred()) return localFinish(check, argvFor(true), proof, newer)
+    if (checkArchive) return {
+      summary: "Git refused to stage the archive. Check whether another commit saved just the matching log.",
+      steps: [
+        { step: `Check the captured move on ${capture.branch}. ${READS_ONLY} Exit 0: the move is already committed. Exit 3: go on. ${STOP}`, argv: check },
+        { step: `Only on exit 3, run task_archive in this checkout on ${capture.branch}. It checks the moved files before staging them. If it reports archive_pending, preserve the files and report its reason.`, tool: "task_archive", arguments: unstagedArchive },
+      ],
+      committed_locally_when: proof,
+      published_when,
+    }
     const finish = [{ step: "Only if step 1 exited 3 (ready): commit exactly the captured change, once. Git runs the repository's hooks on a private index. If an unrelated commit wins the race, Desk checks again automatically before moving the branch. The shared index and working tree stay untouched. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.", argv: argvFor(true) }]
     return {
       summary: readback === "absent"
@@ -226,7 +237,7 @@ function beforePushRoute({ root, paths, committed }) {
     publication: head, push_attempted: false,
     summary: `Desk saved ${head} locally but stopped before pushing ${branch}. Keep the staged files and do not repeat the write.`,
     steps: [
-      { step: "Compare the staged files with the saved commit. If they differ or a check fails, preserve the files and stop.", argv: [...git, "diff", "--cached", "--exit-code", head] },
+      { step: "Compare the staged files with the saved commit. If they differ or a check fails, preserve the files and stop.", argv: ["git", "-C", root, "diff", "--cached", "--exit-code", head, "--", ...paths] },
       { step: `Check the remote default and ${branch}. Stop if the default is not ${base} or another writer changed the branch.`, argv: [...git, "ls-remote", "--symref", "origin", "HEAD", `refs/heads/${branch}`] },
       { step: "Check open, closed and merged pull requests. If one already contains this commit, inspect it instead of pushing again.", argv: ["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "url,state,headRefOid,baseRefName,isCrossRepository"] },
       { step: `Fetch the current ${base} for comparison.`, argv: fetch },
@@ -247,6 +258,21 @@ export function commitFailure({ root, paths, message, committed, card = null, de
       : { status: "unknown", reason: `Desk can't tell whether ${committed.publication} reached the remote: ${committed.stderr}`, route_around: localHold() }
   }
   if (committed.beforePush) return { status: "failed", reason: committed.stderr, route_around: beforePushRoute({ root, paths, committed }) }
+  if (committed.newer) {
+    const { top, files, remoteRef, again } = committed.newer
+    const compare = ["git", "-C", top, "diff", "--exit-code", remoteRef, "--", ...files]
+    return {
+      status: "failed", reason: committed.stderr,
+      route_around: {
+        summary: "Another session changed this card on the default branch first. Take that change in, then make yours again on top of it.",
+        steps: [
+          { step: "Read how your version differs from the one on the default branch.", argv: compare },
+          { step: `${again}.` },
+        ],
+        committed_locally_when: { argv: compare, expect: "exits 0 once the default branch holds this file as it is here" },
+      },
+    }
+  }
   if (committed.publication) {
     const head = committed.publication
     const check = ["git", "-C", root, "diff", "--cached", "--exit-code", head, "--", ...paths]

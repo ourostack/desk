@@ -39,8 +39,8 @@ function json(value, isError = false) {
 }
 
 /**
- * Without `name`: lists every skill as { name, description }, and on a hosted Desk marks the ones that need a shell with `hosted_unavailable`.
- * With `name`: returns that skill's SKILL.md without its frontmatter, as plain text. A hosted Desk refuses a skill that needs a shell, with the reason.
+ * Without `name`: lists every skill as { name, description }, and on a hosted Desk says with `hosted_note` what the ones that need a shell can't do there.
+ * With `name`: returns that skill's SKILL.md without its frontmatter, as plain text. On a hosted Desk, a skill that needs a shell opens with what can't run there.
  */
 export function deskSkill(input = {}, { env = process.env, skillsRoot = SKILLS_ROOT } = {}) {
   const hosted = isHosted(env)
@@ -57,7 +57,7 @@ export function deskSkill(input = {}, { env = process.env, skillsRoot = SKILLS_R
       const text = readSkillFile(skillsRoot, entry)
       if (text === null) continue
       const row = { name: entry, description: description(text) }
-      if (hosted && Object.hasOwn(HOSTED_SHELL_SKILLS, entry)) row.hosted_unavailable = HOSTED_SHELL_SKILLS[entry]
+      if (hosted && Object.hasOwn(HOSTED_SHELL_SKILLS, entry)) row.hosted_note = HOSTED_SHELL_SKILLS[entry]
       skills.push(row)
     }
     return json({ status: "listed", skills, next: "Call desk_skill with a name to read that skill, then follow it." })
@@ -65,12 +65,10 @@ export function deskSkill(input = {}, { env = process.env, skillsRoot = SKILLS_R
   if (typeof name !== "string" || !NAME.test(name)) {
     return json({ status: "refused", code: "invalid_name", fix: "Pass a skill name from desk_skill's list: lowercase letters, digits and hyphens." }, true)
   }
-  if (hosted && Object.hasOwn(HOSTED_SHELL_SKILLS, name)) {
-    return json({ status: "refused", code: "hosted_unavailable", skill: name, reason: HOSTED_SHELL_SKILLS[name] }, true)
-  }
   const text = readSkillFile(skillsRoot, name)
   if (text === null) {
     return json({ status: "refused", code: "unknown_skill", fix: "Call desk_skill with no name for the list of skills." }, true)
   }
-  return { content: [{ type: "text", text: `# Desk skill: ${name}\n\n${text.replace(FRONTMATTER, "").trim()}\n` }] }
+  const note = hosted && Object.hasOwn(HOSTED_SHELL_SKILLS, name) ? `Leave out the steps that need a shell. ${HOSTED_SHELL_SKILLS[name]}\n\n` : ""
+  return { content: [{ type: "text", text: `# Desk skill: ${name}\n\n${note}${text.replace(FRONTMATTER, "").trim()}\n` }] }
 }

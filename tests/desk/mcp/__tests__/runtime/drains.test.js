@@ -2990,6 +2990,197 @@ test("unread claims cannot become assignments or starve siblings, and a new owne
   assert.deepEqual((await w.run("poll", 60)).wakes, [])
 })
 
+test("a partial hold end reaches every matching issue on the next unchanged poll, once", async () => {
+  const at = time => Date.parse(`2026-12-27T${time}:00Z`)
+  const rows = Array.from({ length: 22 }, (_, i) => ({ ...issue(i + 1, "2026-12-27T00:03:00Z"), comments: 1 }))
+  const w = await deltaWorld(rows)
+  const wait = (key, hour) => `Look again by: 2026-12-27T${hour}:00Z\nHold: ${key}`
+  w.comments = async (_, n) => [{
+    ...statusComment(n, rows[n - 1].updated_at),
+    body: [wait("h7:build", 17 + n % 5), n === 1 ? wait("h7:delete", 18) : "", DRAIN_STATUS_MARKER].join("\n"),
+  }]
+  rows.push(issue(23, rows[0].updated_at, "Keep", wait("h7:delete", 19)))
+  rows[1].body = `${wait("h8:build", 18)}\nLook again by: 2026-12-27T09:00Z\nWaiting on an answer.`
+  assert.deepEqual((await w.poll(at("00:03"))).wakes, [])
+  assert.deepEqual((await w.poll(at("06:24"))).wakes, [])
+  const end = (...endedHolds) => writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN], endedHolds }))
+  end("h7:build")
+  const result = await w.poll(at("06:25"))
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.wakes.flatMap(wake => wake.events.map(e => e.number)), Array.from({ length: 22 }, (_, i) => i + 1))
+  const [batch] = result.wakes
+  for (const event of batch.events) {
+    assert.deepEqual(event.endedHolds, ["h7:build"])
+    assert.equal(event.lookAgain, undefined)
+    assert.match(batch.message, new RegExp(`#${event.number}\\b`, "u"))
+  }
+  assert.match(batch.message, /h7:build/u)
+  assert.doesNotMatch(batch.message, /time passed|h7:delete|h8:build/u)
+  assert.equal(w.opened, 2)
+  const arrival = issue(24, "2026-12-27T06:50:00Z")
+  rows.push(arrival)
+  w.delta = async () => ({ issues: [arrival] })
+  assert.deepEqual((await w.poll(at("06:50"))).wakes[0].events.map(e => e.number), [24])
+  w.delta = async () => ({ notModified: true })
+  for (const time of ["08:11", "08:15"]) assert.deepEqual((await w.poll(at(time))).wakes, [])
+  end("h7:build", "h7:delete")
+  const next = await w.poll(at("08:16"))
+  assert.deepEqual(next.wakes[0].events.map(e => [e.number, e.endedHolds]), [[1, ["h7:delete"]], [23, ["h7:delete"]]])
+  assert.deepEqual((await w.poll(at("09:00"))).wakes[0].events.map(e => [e.number, e.lookAgain]), [[2, ["2026-12-27T09:00Z"]]])
+})
+
+test("why --hold lists only live, scoped waits across repositories without revealing their source", async () => {
+  const time = "2026-11-13T17:00Z"
+  const wait = key => `Look again by: ${time}\nHold: ${key}`
+  const w = await world([issue(1, T(0), "Private title", wait("h7:build")), issue(2, T(0), "Closed", wait("h7:build"))])
+  const other = { ...DRAIN, repo: "acme/other" }
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN, other] }))
+  w.api.openIssues = async repo => repo === DRAIN.repo ? w.issues : [{ ...issue(3, T(0)), comments: 2 }, issue(4, T(0), "Untagged", "Waiting for h7:build")]
+  w.comments = async () => [
+    { ...statusComment(1, T(0)), body: [wait("h7:delete"), wait("h7:delete"), wait("h70:build"), wait("private/file"), "```", wait("h7:example"), "```"].join("\n") },
+    { ...statusComment(2, T(0), "someone"), body: wait("h7:untrusted") },
+  ]
+  await w.poll()
+  w.issues.pop()
+  const report = await w.poll()
+  assert.match(report.status.join(" "), /#3: invalid hold/u)
+  const before = readFileSync(w.paths.state, "utf8")
+  const result = await cli(["why", "--hold", "h7", "--config", w.paths.config, "--state", w.paths.state])
+  assert.equal(result.code, 0, result.err)
+  assert.deepEqual(JSON.parse(result.out).waits, [
+    { issue: "acme/widgets#1", key: "h7:build", time, offered: false },
+    { issue: "acme/other#3", key: "h7:delete", time, offered: false },
+  ])
+  assert.doesNotMatch(before + result.out + JSON.stringify(report), /private\/file/u)
+  assert.doesNotMatch(result.out, /Private title/u)
+  assert.equal(readFileSync(w.paths.state, "utf8"), before)
+  assert.equal((await cli(["why", "acme/widgets#1", "--config", w.paths.config])).code, 2)
+  for (const invalid of ["private/file", "h7:build", "h7*"]) assert.equal((await cli(["why", "--hold", invalid])).code, 2)
+  for (const invalid of ["h7", [null], ["h7"], ["h7:*"], ["private/file"]]) {
+    assert.throws(() => parseDrainConfig(JSON.stringify({ drains: [DRAIN], endedHolds: invalid })), /endedHolds/u)
+  }
+  for (const broken of ["{", '{"acme/widgets":{}}']) {
+    writeFileSync(w.paths.state, broken)
+    const unreadable = await cli(["why", "--hold", "h7", "--state", w.paths.state])
+    assert.equal(unreadable.code, 1)
+    assert.match(unreadable.err, /inventory is unreadable/u)
+  }
+})
+
+test("why --hold distinguishes a complete empty inventory from absent, partial and time-only reads", async () => {
+  const w = await world([])
+  const lookup = () => cli(["why", "--hold", "h7", "--config", w.paths.config, "--state", w.paths.state])
+  const incomplete = async () => {
+    const result = await lookup()
+    assert.equal(result.code, 1)
+    assert.equal(result.out, "")
+    assert.match(result.err, /inventory.*drains poll/iu)
+    assert.doesNotMatch(result.err, /private read failure/u)
+  }
+  await incomplete()
+  await w.poll()
+  assert.deepEqual(JSON.parse((await lookup()).out).waits, [])
+  const complete = w.state()
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN, { ...DRAIN, repo: "acme/other" }] }))
+  writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: complete, "acme/removed": complete }))
+  await incomplete()
+  for (const partial of [
+    { seeded: false }, { refresh: { page: 2 } }, { seedRemaining: { 7: {} } }, { reviewChecks: [7] }, { openCount: 1 },
+    { seen: { 7: { lookAgain: { times: ["2026-12-01T01:02Z"] } } } }, { seen: { 7: {} } },
+    { seen: { 7: null } }, { seen: { 7: { lookAgain: { times: ["bad time"], holds: [] } } } },
+    { lastPollAt: T(17) }, { hold: "quota" }, { syncedAt: undefined },
+    { lastError: "private read failure", lastErrorCode: "drains_comments_incomplete" },
+  ]) {
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: complete, "acme/other": { ...complete, ...partial } }))
+    await incomplete()
+  }
+})
+
+test("why --hold does not certify a first poll that ran out of time before a configured repository", async () => {
+  const w = await world([])
+  const other = { ...DRAIN, repo: "acme/other" }
+  const env = { XDG_STATE_HOME: path.dirname(w.paths.state) }
+  Object.assign(w.paths, drainPaths({ env }))
+  mkdirSync(path.dirname(w.paths.state), { recursive: true })
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN, other] }))
+  let elapsed = 0
+  w.api.openIssues = async repo => {
+    elapsed = 89_000
+    return repo === DRAIN.repo ? [] : [issue(7, T(0), "Wait", "Look again by: 2026-11-13T19:00Z\nHold: h7:build")]
+  }
+  await pollDrains({ paths: w.paths, connect: w.connect, now: NOW, clock: () => elapsed, ackCommand: [] })
+  assert.deepEqual(Object.keys(readDrainStates(w.paths.state)), [DRAIN.repo])
+  const lookup = () => cli(["why", "--hold", "h7"], { env })
+  const partial = await lookup()
+  assert.equal(partial.code, 1)
+  assert.match(partial.err, /incomplete.*drains poll/iu)
+  await w.poll(NOW + 120_000)
+  assert.deepEqual(JSON.parse((await lookup()).out).waits.map(item => item.issue), ["acme/other#7"])
+})
+
+test("a claim drain verifies an ended hold before a retry and keeps a second wait with the same time", async () => {
+  const time = "2026-11-13T17:00Z"
+  const row = { ...issue(7, T(0)), comments: 1, state: "open", labels: [] }
+  const w = await world([row], { drain: owner })
+  const wait = part => `Look again by: ${time}\nHold: h7:${part}`
+  let body = [wait("build"), wait("delete")].join("\n")
+  w.comments = async () => [claim(1, body)]
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.api.get = async () => ({ body: row })
+  await w.poll()
+  const end = (...endedHolds) => writeFileSync(w.paths.config, JSON.stringify({ drains: [owner], endedHolds }))
+  end("h7:build")
+  w.refuse = "not sent"
+  const [first] = (await w.poll(NOW + 60_000)).wakes
+  assert.deepEqual(first?.events[0].endedHolds, ["h7:build"])
+  w.refuse = "not sent"
+  assert.deepEqual((await w.poll(NOW + 120_000)).wakes, [first])
+  body = wait("delete")
+  assert.deepEqual((await w.poll(NOW + 180_000)).wakes, [])
+  end("h7:build", "h7:delete")
+  assert.deepEqual((await w.poll(NOW + 240_000)).wakes[0].events[0].endedHolds, ["h7:delete"])
+})
+
+test("a time-only inventory discovers hold keys on upgrade and combines endings with a clock and news", async () => {
+  const time = "2026-11-13T06:02Z"
+  const wait = "Look again by: 2026-11-13T19:00Z\nHold: h7:build"
+  const row = issue(1, T(0), "First title", `${wait}\n${wait}\nLook again by: ${time}\nHold: h7:delete`)
+  const w = await deltaWorld([row])
+  await w.poll()
+  const legacy = w.state()
+  delete legacy.seen[1].lookAgain.holds
+  writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: legacy }))
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN], endedHolds: ["h7:build", "h7:delete"] }))
+  row.title = "Second title"
+  row.updated_at = T(1)
+  const [wake] = (await w.poll(NOW + 120_000)).wakes
+  assert.deepEqual(wake?.events.map(event => [event.why, event.lookAgain, event.endedHolds]), [
+    ["title or body edited", [time], ["h7:build", "h7:delete"]],
+  ])
+  row.body = wait.replace("19:00", "20:00")
+  w.delta = async () => ({ issues: [row] })
+  assert.deepEqual((await w.poll(NOW + 180_000)).wakes, [])
+  const result = await cli(["why", "--hold", "h7", "--config", w.paths.config, "--state", w.paths.state])
+  assert.deepEqual(JSON.parse(result.out).waits, [{ issue: "acme/widgets#1", key: "h7:build", time: "2026-11-13T20:00Z", offered: true }])
+})
+
+test("an inventory checkpoint cannot spend a hold ending while another claim check times out", async t => {
+  const rows = [issue(1, T(0), "Wait", "Look again by: 2026-11-13T17:00Z\nHold: h7:build"), { ...issue(2, T(0)), comments: 1 }]
+  const w = await world(rows, { drain: owner, comments: { 2: [claim(2, "Working.")] } })
+  await w.poll()
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [owner], endedHolds: ["h7:build"] }))
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW + HOUR })
+  w.api.claimChecks = async () => new Promise(() => {})
+  const stalled = w.poll(Date.now())
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  assert.equal((await stalled).errors[0]?.code, "drains_poll_timeout")
+  w.api.claimChecks = async () => new Map([[2, false]])
+  const retry = await w.poll(Date.now())
+  assert.deepEqual(retry.wakes.flatMap(wake => wake.events.filter(event => event.endedHolds).map(event => event.number)), [1])
+  assert.deepEqual((await w.poll(Date.now())).wakes, [])
+})
+
 test("an untouched issue wakes for review on a 304 once per look-again time, without another GitHub call", async t => {
   const w = await deltaWorld([{ ...issue(12, T(0), "Review the hold", "Look again by: 2026-11-13T06:02Z"), comments: 0 }])
   const calls = []

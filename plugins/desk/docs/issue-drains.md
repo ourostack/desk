@@ -7,6 +7,7 @@ node <desk>/plugins/desk/mcp/scripts/drains.js poll      # record changes, print
 node <desk>/plugins/desk/mcp/scripts/drains.js ack ...   # report a wake's delivery (each wake carries the exact command)
 node <desk>/plugins/desk/mcp/scripts/drains.js status    # one health line per drain, no poll
 node <desk>/plugins/desk/mcp/scripts/drains.js why owner/name#123   # why each wake for that issue was made
+node <desk>/plugins/desk/mcp/scripts/drains.js why --hold h7        # open issue waits for every part of h7
 ```
 
 ## Start an agent on whatever nobody is on
@@ -181,7 +182,20 @@ An independent backlog check must reconcile its own full list of claims and dura
 
 Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the wait and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. The wake names every issue due for review, including those beyond the first 20 titles.
 
-**The time is a reminder, not an answer.** If what the issue waited for has happened, or the wait names no issue, event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)), link what shows it, remove the line and carry on. Otherwise write what you found and edit that line in place to set a new time. A later comment leaves every older line active. Quotes and code blocks do not count.
+**To hear when a hold ends sooner**, put its public alias and the part you need directly below the time. Give each independently restricted action or machine its own pair, even if the times match:
+
+```text
+Look again by: 2026-12-27T17:00Z
+Hold: h7:build
+Look again by: 2026-12-27T17:00Z
+Hold: h7:delete-a
+```
+
+Choose a fresh alias for each hold. Both names start with a lowercase letter and take up to 40 lowercase letters, digits or hyphens each. Keep the source and the meaning of sensitive names private. `drains why --hold h7` lists each matching issue, key, UTC time and whether Desk has offered the early review, across the last poll's inventory. An offer is not a receipt. The command reads the repository list and state without polling. Use the same `--config` and `--state` as `drains poll`. If any configured repository is missing or incomplete, the lookup exits 1. Let the poll finish before treating an empty list as evidence. Desk cannot infer holds from prose.
+
+When you confirm that building can resume, add `"endedHolds": ["h7:build"]` alongside `"drains"` in the runner's private `config.json`. Keep prior entries and add each part as it ends. Use the same keys on shared observers. A missing entry, a change in wording or a public comment cannot end a hold. The next successful poll offers each matching issue once for that part, even on an unchanged listing. One event groups parts that ended together in `endedHolds`. A failed send keeps its receipt for retry. The review asks the owner to check current instructions, remove only the pair that ended and keep every other wait. It does not authorize work or change the issue. Until removed, each UTC time still has its usual review below.
+
+**The time is a reminder, not an answer.** If what the issue waited for has happened, or the wait names no issue, event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)), link what shows it if public, remove the time and its matching `Hold:` line if present, and carry on. Otherwise write what you found and edit that time in place. A later comment leaves every older line active. Quotes and code blocks do not count.
 
 `ack` confirms delivery. If the same time remains on the open issue 90 minutes after delivery, the next successful poll offers it again. Each delivery starts a new 90-minute turn for just the times it included. A failed send keeps the original wake pending. Multiple times due together share an event (`lookAgain` lists them). Ordinary issue changes can still wake the drain independently.
 
@@ -192,6 +206,10 @@ The first inventory after upgrade reads existing waits, including older comments
 A named drain without `claimAs` can normally report a review straight from an unchanged listing (HTTP 304) without more GitHub calls. After an interrupted inventory, named drains with or without `claimAs` recheck due and undelivered reviews in small batches, even on a 304. New arrivals need not wait for the last batch. A failed read holds the retry until Desk can check the issue again.
 
 Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains.
+
+A later deadline, hold ending or issue change can carry an unanswered deadline forward. It does not repeat a manually offered or saved hold ending. Until the runner saves a hold pickup, the winning observer retries its original receipt on an unchanged issue. If news arrives or one wait disappears, the replacement carries the remaining parts still awaiting a manual offer or a runner save.
+
+The journal can accept a pickup before the winner gets the reply. A peer cannot tell whether the winner offered it manually or saved it. While the hold pickup is unconfirmed and a part remains, the peer leaves changes to that issue for the winning observer. Run `drains poll` there. A marked claim or answer lets peers verify the outcome. Other issues continue independently.
 
 While a pickup is unconfirmed, only its winning observer can renew the review. Its 90 minutes start when the runner saves the pickup, or when Desk prints it for manual pickup. Until the runner saves, the same offer keeps its ID. A marked claim or answer settles that pickup. If the time remains, any observer can offer a fresh review 90 minutes after the marked comment, with the usual ownership checks.
 

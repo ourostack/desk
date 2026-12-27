@@ -14,6 +14,8 @@
 //     selection, or a later edit staged over this one) is `held`: the index is someone's, and nothing here resets it.
 // When all of that passes the answer is `ready`.
 //
+// With --check-archive, ready instead means task_archive can recheck an unstaged move. The check never commits.
+//
 // With `commit: true` and a `ready` answer it builds a private temporary index (the HEAD it read plus exactly the captured
 // entries, with every leaf HEAD holds under a captured folder that the capture does not keep removed), checks the whole tree
 // it built against the capture, reads the branch and HEAD again, and makes the commit the way git commit does, with every step Git's own: the
@@ -35,7 +37,7 @@ import { spawnSync } from "node:child_process"
 import { indexEntries, QUALIFY_AGAIN, readBackCommit } from "./git-stage.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
-import { commitCaptured, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
+import { commitCaptured, git, headOf, held, operationAnswer, readCurrentBranch, same, singlePathAdvance, treeLines } from "./cas-commit.js"
 import { readCaptureRecord, removeCaptureRecord } from "./capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { defineExitCodes, BASE_EXIT_CODES } from "../lib/ouro-ui/registry/ouro/ax/exit-codes.ts"
@@ -49,12 +51,13 @@ import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
  * it dispatched (`""` for unborn), `branch` the branch it committed on. Returns `{ state, reason, ... }`, `state` one of
  * `committed`, `ready`, `finished` (this call made the commit), `held` or `unknown`. Never throws on a Git failure.
  */
-export function finishCommit({ root, paths, expected, before, branch, message, commit = false, recorded = false, spawnGit = spawnSync, env = process.env }) {
+export function finishCommit({ root, paths, expected, before, branch, message, commit = false, checkArchive = false, recorded = false, spawnGit = spawnSync, env = process.env }) {
   if (env[TOOL_COMMIT_ENV]) return held("the card guard's own override is set in this environment; this check runs only without it, so the card guard keeps its say")
+  if (checkArchive && commit) return held("The archive check only reads. Follow the task_archive step if the check reports ready.")
   if (!Array.isArray(paths) || paths.length === 0 || !Array.isArray(expected) || typeof before !== "string" || !branch || !message)
     return held("the route does not carry the captured change (paths, entries, HEAD, branch and message), so nothing can be checked")
   const wanted = [...expected].sort()
-  const capture = { root, paths, wanted, before, branch, message, spawnGit }
+  const capture = { root, paths, wanted, before, branch, message, spawnGit, checkArchive }
   let checked = qualify(capture, before)
   if (!commit || checked.state !== "ready") return checked
   // Keep the original capture for every read-back, including the shared index check. Only the private index gets a new parent.
@@ -69,7 +72,36 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   }
 }
 
-function qualify({ root, paths, wanted, before, branch, message, spawnGit }, parent) {
+const committed = head => ({ state: "committed", reason: "HEAD holds exactly the captured change at these paths", head })
+
+// Validate the whole move before accepting even an exact match: a capture of the log alone can match HEAD.
+function checkArchiveRetry({ root, paths, wanted, before, spawnGit }, head, now) {
+  const [source, destination] = paths
+  const log = `${destination}/log.md`
+  const saved = wanted.find(line => line.endsWith(`\t${log}`))
+  const split = source.lastIndexOf("/")
+  if (!before || !head || paths.length !== 2 || split < 1 || destination !== `${source.slice(0, split)}/_archive${source.slice(split)}` ||
+      !saved || !wanted.some(line => line.endsWith(`\t${destination}/task.md`)))
+    return held("The capture does not identify a task and log to move. Keep the files and inspect the archive.")
+  const failure = {}
+  const was = treeLines(spawnGit, root, before, paths, failure)
+  if (was === null) return { state: "unknown", reason: `Keep the files and repeat the check. Git did not return the original entries: ${failure.stderr}` }
+  const moved = was.map(line => line.replace(`\t${source}/`, () => `\t${destination}/`)).sort()
+  if (!was.every(line => line.includes(`\t${source}/`)) || !same(moved, wanted))
+    return held("The captured move differs from the original files. Keep the files and inspect the archive.")
+  if (same(now, wanted)) return committed(head)
+  const onlyLog = singlePathAdvance(spawnGit, root, before, head, log)
+  if (onlyLog === null) return { state: "unknown", reason: "Git did not return the parent or changed paths for the log commit. Keep the files and repeat the check." }
+  if (!onlyLog || !same([...was, saved].sort(), now))
+    return held("The branch did not advance by just one commit adding the matching log. Keep the files and inspect the new commits.")
+  const staged = git(spawnGit, root, ["diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=none", head, "--", ...paths])
+  if (!staged.cut && staged.status === 1) return held("The archive paths have staged changes. Keep them and inspect the index.")
+  if (!staged.ok || staged.cut) return { state: "unknown", reason: `Keep the files and repeat the index check. git diff --cached reported: ${staged.stderr}` }
+  return { state: "ready", reason: "Only the matching archived log is committed. Run task_archive to check the unstaged move and finish it.", head }
+}
+
+function qualify(capture, parent) {
+  const { root, paths, wanted, before, branch, message, spawnGit, checkArchive } = capture
   const operation = operationAnswer(spawnGit, root)
   if (operation) return operation
   const onBranch = readCurrentBranch(spawnGit, root)
@@ -80,7 +112,8 @@ function qualify({ root, paths, wanted, before, branch, message, spawnGit }, par
   if (head === null) return { state: "unknown", reason: "Git could not read HEAD" }
   const now = head === "" ? [] : treeLines(spawnGit, root, head, paths)
   if (now === null) return { state: "unknown", reason: "Git could not read HEAD's entries at these paths" }
-  if (same(now, wanted)) return { state: "committed", reason: "HEAD holds exactly the captured change at these paths", head }
+  if (checkArchive) return checkArchiveRetry(capture, head, now)
+  if (same(now, wanted)) return committed(head)
   if (head !== before) {
     const back = readBackCommit(root, paths, message, before, wanted, spawnGit)
     if (back.landed) return held("the change was committed, but HEAD no longer holds it there; only a person can say what these paths should hold now", { landed: back.landed })
@@ -131,9 +164,10 @@ const finishCli = ({ spawnGit, env }) => defineCli({
       path: { type: "string", repeat: true, description: "A path of the change." },
       entry: { type: "string", repeat: true, placeholder: "<mode sha<TAB>path>", description: "A captured index entry, as `mode sha<TAB>path`." },
       commit: { type: "boolean", description: "Commit the change; without it nothing is changed." },
+      "check-archive": { type: "boolean", description: "Check whether task_archive can retry an unstaged move after another commit saved the log. Read only." },
     },
     run: (input) => {
-      const options = { root: input.root, branch: input.branch, before: input.before, message: input.message, captureId: input["capture-id"], paths: input.path ?? [], expected: input.entry ?? [], commit: input.commit === true }
+      const options = { root: input.root, branch: input.branch, before: input.before, message: input.message, captureId: input["capture-id"], paths: input.path ?? [], expected: input.entry ?? [], commit: input.commit === true, checkArchive: input["check-archive"] === true }
       try {
         return options.captureId === undefined ? finishCommit({ ...options, spawnGit, env }) : finishRecorded(options, { spawnGit, env })
       } catch (error) {
@@ -151,7 +185,7 @@ export function runFinishCommitCli(argv = process.argv.slice(2), { spawnGit = sp
 
 /**
  * A finish that names Desk's record by its id: the record supplies the change, and the command line must name the same checkout,
- * paths and message as the record, or the finish is held. The record is removed once its commit is proven landed.
+ * paths and message as the record, or the finish is held. The archive check keeps the record for repeat verification.
  */
 function finishRecorded(options, { spawnGit, env }) {
   const stateDir = resolveDeskStateDir({ env })
@@ -161,7 +195,7 @@ function finishRecorded(options, { spawnGit, env }) {
   if (record.root !== options.root) return held("Desk's record of this change is for another checkout, so it is not finished from here")
   if (JSON.stringify([...record.paths].sort()) !== JSON.stringify([...options.paths].sort())) return held("the paths named are not the paths Desk recorded for this change")
   if (record.message !== options.message) return held("the message named is not the one Desk recorded for this change")
-  const answer = finishCommit({ root: record.root, paths: record.paths, expected: record.expected, before: record.before, branch: record.branch, message: record.message, commit: options.commit, recorded: true, spawnGit, env })
-  if (answer.state === "committed" || answer.state === "finished") removeCaptureRecord({ stateDir, id: record.id })
+  const answer = finishCommit({ root: record.root, paths: record.paths, expected: record.expected, before: record.before, branch: record.branch, message: record.message, commit: options.commit, checkArchive: options.checkArchive, recorded: true, spawnGit, env })
+  if (!options.checkArchive && (answer.state === "committed" || answer.state === "finished")) removeCaptureRecord({ stateDir, id: record.id })
   return answer
 }

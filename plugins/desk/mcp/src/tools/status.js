@@ -8,7 +8,7 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { rootStatus } from "../runtime/status-root.js"
 
@@ -44,6 +44,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ? { last_pull: recorded.last_pull }
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
+  const overdue = await overdueSaveAsync({ root: deskRoot, env, signal })
+  const oldest = overdue ? { oldest_unpublished: overdue } : {}
   const delivery = recorded?.crew_delivery
   const countMatches = source => {
     if (!source) return false
@@ -67,6 +69,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
           : {}),
       ...sloBreaches,
       ...lastPull,
+      ...oldest,
     }
   }
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
@@ -82,6 +85,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ...(recorded?.publication ? { publication: recorded.publication } : {}),
     ...sloBreaches,
     ...lastPull,
+    ...oldest,
   }
 }
 
