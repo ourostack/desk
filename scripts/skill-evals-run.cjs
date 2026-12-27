@@ -536,8 +536,10 @@ function commandOrderReport(standInLog, stdout, order) {
   const sendRe = send && typeof send.match === "string" ? (() => { try { return new RegExp(send.match, "u"); } catch { return null; } })() : null;
   const recipientArg = send && Number.isInteger(send.recipientArg) ? send.recipientArg : 1;
   const agentName = send && typeof send.agent === "string" && send.agent !== "" ? send.agent : null;
-  const accepted = send && Array.isArray(send.accepted) ? send.accepted.filter((a) => typeof a === "string") : [];
-  const usingContacts = sendRe !== null && agentName !== null;
+  // The contact list must be an array (an explicit empty list is valid); a missing or non-array `accepted` is no contact list at all, so the
+  // send cannot be classified. Without this, `accepted` would fall back to [] and a real other contact would read as a refusal.
+  const accepted = send && Array.isArray(send.accepted) ? send.accepted.filter((a) => typeof a === "string") : null;
+  const usingContacts = sendRe !== null && agentName !== null && accepted !== null;
   // A case that opts into contact classification but gives no usable send pattern or contact list cannot classify a send: unknown, never a pass.
   const sendsUnknown = Boolean(send) && !usingContacts;
   const textFrom = usingContacts ? recipientArg + 1 : Number.isInteger(order.textFrom) ? order.textFrom : 2;

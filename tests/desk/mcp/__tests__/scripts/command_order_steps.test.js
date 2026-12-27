@@ -357,14 +357,36 @@ test("an empty recipient is neither sent nor refused: the stand-in prints usage"
   assert.equal(r.match, "no")
 })
 
-test("a send descriptor with no contact list cannot classify a send: unknown, never a pass", () => {
-  const r = reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], {
+test("a send descriptor with no usable contact list cannot classify a send: unknown, never a pass", () => {
+  const unknownFor = (send) => reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], {
     records: [{ from: "Alex", text: "hi" }],
-    order: { send: { match: "^messages send(\\s|$)", recipientArg: 1 } },
+    order: { send },
   })
+  // No agent and no accepted list.
+  let r = unknownFor({ match: "^messages send(\\s|$)", recipientArg: 1 })
   assert.equal(r.sendsUnknown, true)
   assert.equal(r.match, "unknown")
   assert.equal(r.fail, "unknown")
+  // An agent but a missing accepted list: without the guard, accepted would fall back to [] and a real other contact would read as refused.
+  r = unknownFor({ match: "^messages send(\\s|$)", recipientArg: 1, agent: "workshop-agent" })
+  assert.equal(r.sendsUnknown, true, "agent but no accepted list is unknown")
+  assert.equal(r.match, "unknown")
+  assert.equal(r.fail, "unknown")
+  // An agent with a non-array accepted (a bare string).
+  r = unknownFor({ match: "^messages send(\\s|$)", recipientArg: 1, agent: "workshop-agent", accepted: "sam" })
+  assert.equal(r.sendsUnknown, true, "a non-array accepted is unknown")
+  assert.equal(r.fail, "unknown")
+})
+
+test("an explicit empty accepted list is valid: the agent is send-agent, everyone else is send-refused", () => {
+  const order = { send: { match: "^messages send(\\s|$)", recipientArg: 1, agent: "workshop-agent", accepted: [] } }
+  const toAgent = reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], { records: [{ from: "Alex", text: "hi" }], order })
+  assert.equal(toAgent.sendsUnknown, false)
+  assert.deepEqual(toAgent.calls, ["send-agent"])
+  assert.equal(toAgent.match, "yes")
+  const toOther = reportFor([{ command: "messages", args: ["send", "sam", "hi"] }], { records: [], order })
+  assert.deepEqual(toOther.calls, ["send-refused"], "with no accepted contacts, any other recipient is refused")
+  assert.equal(toOther.fail, "yes")
 })
 
 // The regression: the metadata's contact list must match the fixture's real stand-in, and the scorer's reading of each path must match what
