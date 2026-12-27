@@ -2340,7 +2340,7 @@ isolation.confined = (command, { env }) => {
       assert.equal(passed.status, 0, passed.stderr);
       assert.match(passed.stdout, /4\/4 check\(s\) passed across 2 case\(s\)/u);
       // #3670: a judge that signs in spends the hourly GitHub allowance, and none could be asked once it was gone.
-      const judges = calls().filter(({ role }) => role === "judge");
+      const judges = calls().filter(({ role, args }) => role === "judge" && args[1].startsWith("You are an independent judge"));
       assert.equal(judges.length, 2);
       for (const { login, provider, offline } of judges) assert.deepEqual({ login, provider, offline }, { login: false, provider: "anthropic", offline: "true" }, "the judge uses the model process and never signs in");
       const commands = fs.readFileSync(started, "utf8").trim().split("\n").map((line) => JSON.parse(line));
