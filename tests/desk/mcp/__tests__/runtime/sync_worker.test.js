@@ -502,6 +502,16 @@ test("one server has one push worker at work: a save made while it runs waits fo
   assert.equal(children.length, 4, "the worker before it ended and its own debounce is over")
 })
 
+test("a checkout whose HEAD cannot be read gets a worker of its own, which checks before it waits", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  await fs.rm(path.join(root, ".git", "HEAD"))
+  let started
+  const spawnImpl = (cmd, args) => { started = { cmd, args }; return Object.assign(new EventEmitter(), { pid: 1000, exitCode: null, signalCode: null, killed: false, unref() {} }) }
+  defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null })
+  assert.equal(started.cmd, process.execPath)
+  assert.deepEqual(started.args.slice(1), ["--root", root, "--debounce-ms", String(DEFAULT_DEBOUNCE_MS)])
+})
+
 test("the waiting shell waits for a slow worker however long it takes, but not for one that waits for a pull request's checks", { skip: process.platform === "win32" }, async () => {
   const { cloneA: root } = await mkOriginWithClone()
   let shell
