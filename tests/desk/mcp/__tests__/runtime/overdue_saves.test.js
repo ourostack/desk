@@ -1,0 +1,190 @@
+// #3551: task_update and desk_status say how old the oldest unpublished save is once it is over 30 minutes old.
+// Every repository here is a throwaway one. Saves are given old dates rather than waited for.
+
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
+import { mkTempRoot } from "../_temp_roots.js"
+import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
+import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { oldestMissingSave, overdueWords } from "../../../../../plugins/desk/mcp/src/runtime/overdue-saves.js"
+import { deskPushReceipt, runPushWorker, syncStatusPath } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+
+const MINUTE = 60_000
+const CARD = "track/existing/task.md"
+const LOG = "track/existing/log.md"
+const card = (next) => `---\nschema_version: 1\ntitle: Existing work\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Existing work\n\n**Next step:** ${next}\n`
+
+function git(root, args, env = {}) {
+  const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env: { ...process.env, ...env } })
+  assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`)
+  return result.stdout.trim()
+}
+
+// One save of `files` (a null body deletes the file), made `minutesAgo`. Returns when Git says it was made.
+function save(root, minutesAgo, files) {
+  for (const [name, body] of Object.entries(files)) {
+    const file = path.join(root, name)
+    mkdirSync(path.dirname(file), { recursive: true })
+    if (body === null) rmSync(file)
+    else writeFileSync(file, body)
+    git(root, ["add", "-A", "--", name])
+  }
+  const date = new Date(Date.now() - minutesAgo * MINUTE).toISOString()
+  git(root, ["commit", "-q", "-m", "save"], { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
+  return new Date(Number(git(root, ["log", "-1", "--format=%at"])) * 1000).toISOString()
+}
+
+async function desk() {
+  const outer = await mkTempRoot("desk-overdue-")
+  const origin = path.join(outer, "origin.git")
+  const root = path.join(outer, "desk")
+  const elsewhere = path.join(outer, "elsewhere")
+  spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin])
+  spawnSync("git", ["init", "-q", "-b", "main", root])
+  const identify = (at) => { git(at, ["config", "user.email", "test@example.com"]); git(at, ["config", "user.name", "Test"]) }
+  identify(root)
+  save(root, 600, { [CARD]: card("First wording."), [LOG]: "- Started the work\n", "track/existing/old.md": "An old note\n" })
+  git(root, ["remote", "add", "origin", origin])
+  git(root, ["push", "-q", "-u", "origin", "main"])
+  git(root, ["remote", "set-head", "origin", "main"])
+  spawnSync("git", ["clone", "-q", origin, elsewhere])
+  identify(elsewhere)
+  const hook = path.join(origin, "hooks", "pre-receive")
+  mkdirSync(path.dirname(hook), { recursive: true })
+  return {
+    root,
+    publishElsewhere(files) { save(elsewhere, 0, files); git(elsewhere, ["push", "-q", "origin", "main"]) },
+    refusePushes() { writeFileSync(hook, "#!/bin/sh\necho no >&2\nexit 1\n", { mode: 0o755 }) },
+    allowPushes() { rmSync(hook) },
+  }
+}
+
+const work = (root, extra = {}) => runPushWorker({ root, debounceMs: 0, quietMs: 0, maxWaitMs: 0, retryDelaysMs: [], clock: { sleep: async () => {} }, fileProblem() {}, stderr: { write() {} }, ...extra })
+const receipt = (root) => deskPushReceipt({ root, schedulePush: () => "pending", note: "Pushing." })
+const sync = async (root) => (await desk_status({ deskRoot: root })).sync
+
+async function assertOverdue(root, savedAt) {
+  const reply = receipt(root)
+  assert.equal(reply.desk_oldest_unpublished?.saved_at, savedAt)
+  const status = await desk_status({ deskRoot: root })
+  assert.equal(status.sync.oldest_unpublished?.saved_at, savedAt)
+  assert.ok(compactStatus(status).notes.some((note) => note.includes(overdueWords(status.sync.oldest_unpublished))), "the compact answer says it too")
+  assert.ok(reply.desk_note.includes(savedAt.slice(0, 16)))
+}
+
+async function assertQuiet(root) {
+  assert.equal("desk_oldest_unpublished" in receipt(root), false)
+  assert.equal("oldest_unpublished" in await sync(root), false)
+}
+
+test("a save that can't be published is reported with its age by task_update and desk_status, and no longer once it lands", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  const savedAt = save(shared.root, 125, { [LOG]: "- Started the work\n- Found the cause\n" })
+  save(shared.root, 5, { "track/existing/new.md": "A newer note\n" })
+  await work(shared.root)
+  await assertOverdue(shared.root, savedAt)
+
+  const reply = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", note: "Still going." }, schedulePush: () => "pending" })
+  assert.equal(reply.desk_oldest_unpublished.saved_at, savedAt)
+  assert.ok(reply.desk_oldest_unpublished.age_minutes >= 125)
+  assert.match(reply.desk_note, /oldest save still only on this machine is 2 hours old/u)
+
+  shared.allowPushes()
+  await work(shared.root)
+  await assertQuiet(shared.root)
+})
+
+test("a save under 30 minutes old is not reported", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  save(shared.root, 25, { [LOG]: "- Started the work\n- Found the cause\n" })
+  await work(shared.root)
+  await assertQuiet(shared.root)
+})
+
+test("text replaced before it could land is not a missing save, but a log entry from the same save is", async () => {
+  const replaced = await desk()
+  save(replaced.root, 120, { [CARD]: card("Old wording.") })
+  save(replaced.root, 1, { [CARD]: card("New wording.") })
+  replaced.publishElsewhere({ [CARD]: card("New wording.") })
+  replaced.refusePushes()
+  await work(replaced.root)
+  await assertQuiet(replaced.root)
+
+  const shared = await desk()
+  const savedAt = save(shared.root, 120, { [CARD]: card("Old wording."), [LOG]: "- Started the work\n- Found the cause\n" })
+  save(shared.root, 1, { [CARD]: card("New wording.") })
+  shared.publishElsewhere({ [CARD]: card("New wording.") })
+  shared.refusePushes()
+  await work(shared.root)
+  await assertOverdue(shared.root, savedAt)
+})
+
+test("the same words elsewhere on the remote don't count as the missing entry", async () => {
+  const shared = await desk()
+  const savedAt = save(shared.root, 90, { [LOG]: "- Started the work\n- Found the cause\n" })
+  shared.publishElsewhere({ "track/existing/other.md": "- Found the cause\n" })
+  shared.refusePushes()
+  await work(shared.root)
+  await assertOverdue(shared.root, savedAt)
+})
+
+test("a deletion, a binary file and a file with an odd name each count as a change", async () => {
+  for (const files of [{ "track/existing/old.md": null }, { "track/existing/shot.png": Buffer.from([0, 1, 2, 0]) }, { "track/existing/é \"q\" [1].md": "Odd name\n" }]) {
+    const shared = await desk()
+    shared.refusePushes()
+    const savedAt = save(shared.root, 90, files)
+    await work(shared.root)
+    await assertOverdue(shared.root, savedAt)
+  }
+})
+
+test("when the same line was saved twice and one copy landed, the later save is the one waiting", async () => {
+  const shared = await desk()
+  const { root } = shared
+  save(root, 120, { [LOG]: "- Started the work\n- Checked again\n" })
+  const first = git(root, ["rev-parse", "HEAD"])
+  save(root, 40, { [LOG]: "- Started the work\n- Checked again\n- Checked again\n" })
+  const second = git(root, ["rev-parse", "HEAD"])
+  const later = Number(git(root, ["log", "-1", "--format=%at"])) * 1000
+  assert.equal(oldestMissingSave({ root, commits: [first, second], head: second, upstream: first }), later)
+  assert.equal(oldestMissingSave({ root, commits: [], head: second, upstream: first }), null)
+})
+
+test("saves nobody has compared are reported as unknown, never as published or as overdue", async () => {
+  // No worker has ever run here, as in a session that leaves publishing to another one.
+  const shared = await desk()
+  save(shared.root, 10, { [LOG]: "- Started the work\n- Found the cause\n" })
+  await assertQuiet(shared.root)
+  save(shared.root, 45, { "track/existing/new.md": "A note\n" })
+  assert.deepEqual((await sync(shared.root)).oldest_unpublished, { unknown: true })
+  const reply = receipt(shared.root)
+  assert.deepEqual(reply.desk_oldest_unpublished, { unknown: true })
+  assert.match(reply.desk_note, /hasn't been able to check/u)
+})
+
+test("a comparison Git can't finish is recorded as unknown", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  save(shared.root, 45, { [LOG]: "- Started the work\n- Found the cause\n" })
+  const spawnGit = (cmd, args, options) => args.includes("--name-only") && args.includes("--no-walk=unsorted") ? { status: 128, stdout: "", stderr: "fatal: bad object" } : spawnSync(cmd, args, options)
+  await work(shared.root, { spawnGit })
+  assert.deepEqual((await sync(shared.root)).oldest_unpublished, { unknown: true })
+  await work(shared.root)
+  assert.ok((await sync(shared.root)).oldest_unpublished.saved_at)
+})
+
+test("a damaged record reads as no comparison", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  save(shared.root, 45, { [LOG]: "- Started the work\n- Found the cause\n" })
+  await work(shared.root)
+  const dir = path.dirname(syncStatusPath({ root: shared.root, env: process.env }))
+  for (const name of readdirSync(dir).filter((file) => file.endsWith(".oldest-save.json"))) writeFileSync(path.join(dir, name), "{")
+  assert.deepEqual((await sync(shared.root)).oldest_unpublished, { unknown: true })
+})
