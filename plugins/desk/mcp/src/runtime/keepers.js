@@ -8,10 +8,9 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { scrubPublicGitText } from "./argv-safe-reason.js"
-import { drainsHome } from "./drains.js"
 import { canonicalKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
 import { progressOf } from "./outcomes.js"
-import { readStates, writeStates } from "./poll-state.js"
+import { drainsHome, readStates, writeStates } from "./poll-state.js"
 import { reconcileConfig, reconcileKeeperWork } from "./keeper-reconcile.js"
 import { checkDeliveryConfig, deliverFindings, waitIdentity } from "./keeper-delivery.js"
 
@@ -399,6 +398,41 @@ function ambiguous(host, peers, ownKey = null) {
 export function keeperPaths(options) {
   const home = drainsHome(options)
   return { config: path.join(home, "keepers.json"), state: path.join(home, "keepers-state.json") }
+}
+
+// Shepherd accepts a full id or an unambiguous prefix of at least eight characters.
+export function sameSession(a, b) {
+  const left = a.toLowerCase()
+  const right = b.toLowerCase()
+  return left === right || (Math.min(left.length, right.length) >= 8 && (left.startsWith(right) || right.startsWith(left)))
+}
+
+// Shepherd's "archived or missing" can also mean a live session absent from the sidebar.
+export function goneReason(error, session) {
+  // Shepherd reports a short id, sometimes as `"title" (id, project-session alias)` or `id (project-session alias)`.
+  const refusal = error.split("; fallback ", 1)[0].replace(/^the prompt was not delivered: /u, "")
+    .replace(/^Failed to send message: (?:invalid argument: )?/iu, "")
+    .replace(/^no such session:? ([\w-]+)\.?$/iu, "session $1 does not exist")
+    .replace(/^session ".+" \(([^)]+)\) /iu, "session $1 ")
+    .replace(/^session \S+ \(?project-session ([^ )]+)\)? /iu, "session $1 ")
+  const match = /^session ([\w-]+) (?:is |was |has been )?(archived|deleted|does not exist|no longer exists)[.!]?$/iu.exec(refusal)
+  return match && sameSession(match[1], session) ? match[2] : null
+}
+
+// An unfamiliar error can be a refused receipt for a successful send, not a refused send.
+export function refusedBeforeDelivery(error, session) {
+  if (error.includes("; fallback ")) return false
+  return /^(?:not delivered|busy|session is busy|the app is closed)$/iu.test(error) ||
+    /^[\w.-]+ refused it, nothing was sent: /u.test(error) || goneReason(error, session)
+}
+
+export function alertDestination(home, alertSession) {
+  try {
+    return alertSession ?? readKeeperConfig(path.join(home, "keepers.json")).session
+  } catch {
+    // An unreadable keeper config leaves the caller to request an explicit alertSession.
+    return null
+  }
 }
 
 /** `keepers.json` can name one session or a shared delivery queue. A peer with an `ssh` alias is read over ssh instead of Git. */

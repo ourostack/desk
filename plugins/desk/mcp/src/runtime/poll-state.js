@@ -1,5 +1,6 @@
 // The state files the drains, schedules, stalled, keepers, relays and hooks polls keep: one JSON object, one entry per id.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { updateFileSync } from "../util/update-file.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -7,6 +8,13 @@ import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 const textOf = (states) => `${JSON.stringify(states, null, 2)}\n`
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Where the drain config and state live: Desk's state folder (`$XDG_STATE_HOME`, else `~/.local/state`). */
+export function drainsHome({ env = process.env, homeDir = os.homedir() } = {}) {
+  const configured = typeof env.XDG_STATE_HOME === "string" ? env.XDG_STATE_HOME.trim() : ""
+  const stateHome = path.isAbsolute(configured) ? configured : path.join(homeDir, ".local", "state")
+  return path.join(stateHome, "ouroboros-skills", "desk", "drains")
+}
 
 function parse(text, invalid) {
   try {
