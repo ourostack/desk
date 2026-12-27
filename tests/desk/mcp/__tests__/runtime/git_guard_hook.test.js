@@ -1,4 +1,4 @@
-import { test } from "node:test"
+import { mock, test } from "node:test"
 import assert from "node:assert/strict"
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
@@ -1980,6 +1980,9 @@ test("merging the base into a PR whose merge queue rebases shows the fresh-branc
     "git checkout README.md && git merge origin/main",
     "git checkout -- README.md && git merge origin/main",
     "git merge origin/main || (git merge --abort; git merge -X theirs origin/main)",
+    "git merge fix-other && git merge origin/main",
+    "git checkout origin/main README.md && git merge origin/main",
+    "git checkout main && git pull && git checkout - && git merge main",
     "git pull origin main",
     "git pull --rebase=false origin main",
     "git pull --no-rebase origin main 2>/dev/null",
@@ -1994,6 +1997,8 @@ test("merging the base into a PR whose merge queue rebases shows the fresh-branc
       assert.equal(askedBranch(calls[0]), "fix-1")
     }
   }
+
+  assert.equal(askedBranch(run("git switch fix-9 && git merge x && git switch fix-1 && git merge origin/main").calls[0]), "fix-9", "one request, for the first branch")
 
   // The branch the command moves to first is the one that gets the merge.
   okGit(dir, ["branch", "fix-9"])
@@ -2019,7 +2024,7 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
   for (const command of [
     "git merge --abort", "git merge --continue", "git merge --squash origin/main", "git merge --ff-only origin/main",
     "git merge", "git merge a b", "git merge FETCH_HEAD", "git fetch origin && git merge FETCH_HEAD",
-    "gh pr checkout 12 && git merge origin/main", 'git checkout "$B" && git merge origin/main', 'git merge "$BASE"', "git merge fix-1", "git pull", "git pull --rebase origin main",
+    "gh pr checkout 12 && git merge origin/main", "gh -R acme/app pr checkout 12 && git merge origin/main", 'git checkout "$B" && git merge origin/main', 'git merge "$BASE"', "git merge fix-1", "git pull", "git pull --rebase origin main",
     "git pull -r origin main", "git switch main && git merge origin/main", "git log origin/main", 'cd "$REPO" && git merge origin/main',
   ]) {
     const { out, calls } = ask(command)
@@ -2043,10 +2048,21 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
   // A failed lookup leaves the guard's other notes alone.
   assert.match(noteOf(ask("git merge origin/main && gh run watch 1", "<html>").out), /--interval 120/u)
 
-  // A force push is looked up first, and the merge isn't then looked up as well.
-  const both = ask("git merge origin/main && git push --force origin main")
-  assert.ok(noteOf(both.out).startsWith(FORCE_PUSH_FIRST_SENTENCE))
-  assert.equal(both.calls.length, 0)
+  // When GitHub is slow to answer about a force push, the hook has no time left to ask about the merge.
+  let now = 0
+  const clock = mock.method(Date, "now", () => now)
+  try {
+    const { spawnGh, calls } = fakeGh({ graphql: baseMergeReply([basePr()]) })
+    const slowGh = (...args) => {
+      now += 3000
+      return spawnGh(...args)
+    }
+    assert.deepEqual(decide(claudeCall("git merge origin/main && git push --force origin fix-1", dir), { phase: "pre", env: {}, spawnGh: slowGh }), {})
+    assert.ok(calls.length > 0)
+    assert.ok(calls.every((args) => args[1] !== "graphql"))
+  } finally {
+    clock.mock.restore()
+  }
 
   okGit(dir, ["config", "pull.rebase", "true"])
   assert.deepEqual(ask("git pull origin main").out, {}, "pull.rebase makes a pull a rebase")
