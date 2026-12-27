@@ -903,7 +903,7 @@ function dueReviews(drain, state, key, now, pickups) {
     const offeredAt = state.reviewOffers?.[key]?.[time] ?? Date.parse(pickup?.offeredAt ?? state.lastWakeAt)
     return offeredAt <= cutoff && !state.pending.some(event => event.number === Number(key) && event.lookAgain?.includes(time))
   })
-  for (const part of marker.lookAgain.holds ?? []) {
+  for (const part of marker.lookAgain.holds) {
     if (!part.offered && drain.endedHolds?.includes(part.key) && !due.includes(part.key)) due.push(part.key)
   }
   return due
