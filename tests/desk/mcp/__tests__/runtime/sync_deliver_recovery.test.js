@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs"
+import { promises as fs, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, intercept, mkDiverged, write, card } from "./_sync_delivery.js"
@@ -797,6 +797,7 @@ test("#3731: a switch to another branch at the same commit during comparison lea
   assert.equal(git(desk, ["show", `:${file}`]), "staged draft\n")
   assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "incoming\n")
   assert.equal(checkout.reason, "moved")
+  assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
 })
 
 for (const tracked of [false, true]) test(`#3745: a later refusal or interruption preserves a matching ${tracked ? "tracked" : "untracked"} attributes file`, async () => {
@@ -920,4 +921,89 @@ test("#3745: interruption between branch and index installation cannot report cu
   assert.equal(git(desk, ["show", `:${file}`]), "only in original index\n")
   assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "incoming\n")
   assert.deepEqual(await fs.readFile(lock), prepared)
+})
+
+test("#3745: a matching file arriving after the rollback snapshot survives a rejected branch update", async () => {
+  const { desk, elsewhere } = await mkShared()
+  const file = "friends/.gitattributes"
+  const absolute = path.join(desk, file)
+  await commit(elsewhere, file, "attr\n", "new attributes")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  await fs.mkdir(path.dirname(absolute))
+  let mode
+  const head = git(desk, ["rev-parse", "HEAD"])
+  let writer
+  let expectedIndex
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("update-ref") && args.includes("-m")) return { status: 1, stderr: "branch busy" }
+    const result = spawnSync(cmd, args, opts)
+    if (!writer && args.includes("write-tree") && result.status === 0) {
+      writeFileSync(absolute, "attr\n", { mode: 0o641, flag: "wx" })
+      mode = statSync(absolute).mode
+      writer = spawnSync("git", ["-C", desk, "add", "--", file], { encoding: "utf8" })
+      expectedIndex = git(desk, ["ls-files", "--stage", "-z"])
+    }
+    return result
+  }
+  const result = catchUpBehind({ root: desk, spawnGit })
+  assert.ok(writer)
+  if (writer.status === 0) assert.equal(result.reason, "moved")
+  else {
+    assert.match(writer.stderr, /index\.lock/u)
+    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: [file] })
+  }
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
+  assert.equal(await fs.readFile(absolute, "utf8"), "attr\n")
+  assert.equal((await fs.stat(absolute)).mode, mode)
+  assert.equal(git(desk, ["ls-files", "--stage", "-z"]), expectedIndex)
+  assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
+})
+
+for (const unreadable of [false, true]) test(`#3745: a timed-out branch update that landed leaves a ${unreadable ? "recoverable" : "consistent"} index`, async () => {
+  const { desk, elsewhere } = await mkShared()
+  const file = "notes/shared.md"
+  const absolute = path.join(desk, file)
+  await commit(elsewhere, file, "incoming\n", "new notes")
+  await commit(elsewhere, "z.txt", "arrived\n", "another change")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  await write(desk, file, "staged only\n")
+  await write(desk, "keep.md", "unrelated\n")
+  git(desk, ["add", "--", file, "keep.md"])
+  await write(desk, file, "incoming\n")
+  await fs.chmod(absolute, 0o751)
+  const mode = (await fs.stat(absolute)).mode
+  let landed = false
+  const timeout = { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }
+  const spawnGit = (cmd, args, opts) => {
+    if (landed && unreadable && (args.includes("rev-parse") || args.includes("status"))) return timeout
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("update-ref") && args.includes("-m") && result.status === 0) {
+      landed = true
+      return timeout
+    }
+    return result
+  }
+  const result = catchUpBehind({ root: desk, spawnGit })
+  assert.ok(landed)
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "@{u}"]))
+  assert.equal(await fs.readFile(absolute, "utf8"), "incoming\n")
+  assert.equal((await fs.stat(absolute)).mode, mode)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "arrived\n")
+  assert.equal(git(desk, ["show", ":keep.md"]), "unrelated\n")
+  const backup = git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim()
+  assert.equal(git(desk, ["show", `${backup}:${file}`]), "staged only\n")
+  if (unreadable) {
+    assert.equal(result.reason, "index_unverified")
+    assert.equal(git(desk, ["show", `:${file}`]), "staged only\n")
+    assert.equal(catchUpBehind({ root: desk }).reason, "index_unverified")
+    assert.ok(existsSync(path.join(desk, ".git/index.lock")))
+  } else {
+    assert.equal(result.state, "caught_up")
+    assert.equal(git(desk, ["show", `:${file}`]), "incoming\n")
+    assert.equal(git(desk, ["show", ":z.txt"]), "arrived\n")
+    assert.equal(catchUpBehind({ root: desk }).state, "current")
+    assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
+  }
 })
