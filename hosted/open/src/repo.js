@@ -38,10 +38,14 @@ const UNDO = 15_000;
 export const BATCH = 400;
 const text = new TextEncoder();
 // A stalled request must fail, because everything else on the desk waits behind it.
-const within = (seconds) => ({ request: (options) => web.request({ ...options, signal: AbortSignal.timeout(seconds * 1000) }) });
-async function ask({ url, authorization }, service, seconds, body) {
+const deadline = (seconds, signal) => {
+  const timeout = AbortSignal.timeout(Math.ceil(seconds * 1000));
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+};
+const within = (seconds, signal) => ({ request: (options) => web.request({ ...options, signal: deadline(seconds, signal) }) });
+async function ask({ url, authorization, signal }, service, seconds, body) {
   const type = `application/x-git-${service}`;
-  const response = await fetch(`${url}/git-${service}`, { method: "POST", signal: AbortSignal.timeout(Math.ceil(seconds * 1000)), body, headers: { authorization, "content-type": `${type}-request`, accept: `${type}-result`, "user-agent": "git/desk", ...(service === "upload-pack" && { "git-protocol": "version=2" }) } });
+  const response = await fetch(`${url}/git-${service}`, { method: "POST", signal: deadline(seconds, signal), body, headers: { authorization, "content-type": `${type}-request`, accept: `${type}-result`, "user-agent": "git/desk", ...(service === "upload-pack" && { "git-protocol": "version=2" }) } });
   if (!response.ok) throw new Error(`The repository answered ${response.status}`);
   return response.body;
 }
@@ -330,8 +334,8 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
     return news;
   }
 
-  const refs = async ({ url, authorization }) => {
-    const all = await git.listServerRefs({ http: within(20), url, protocolVersion: 1, headers: { authorization } });
+  const refs = async ({ url, authorization, signal }) => {
+    const all = await git.listServerRefs({ http: within(20, signal), url, protocolVersion: 1, headers: { authorization } });
     return new Map(all.filter(({ ref }) => ref.startsWith("refs/")).map(({ ref, oid }) => [ref, oid]));
   };
 
@@ -550,7 +554,10 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       const there = (await refs(remote)).get(MAIN) ?? null;
       const objects = new Set();
       let { part, most } = remote;
-      const download = async (from) => unpack(await packOf(remote, [there], { part, from }), async (...one) => objects.add(await keep(...one)), part ? Infinity : most, remote.big);
+      const download = async (from) => unpack(await packOf(remote, [there], { part, from }), async (...one) => {
+        remote.signal?.throwIfAborted();
+        objects.add(await keep(...one));
+      }, part ? Infinity : most, remote.big);
       const all = async () => {
         objects.clear();
         this.rest();

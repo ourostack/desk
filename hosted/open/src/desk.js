@@ -19,8 +19,8 @@ const HERE = "substr(notes.name, 1, length(?1)) = ?1";
 const WANTED = "(?2 = '' OR notes.status = ?2 OR (?2 = 'open' AND notes.status = 'waiting'))";
 // Two files in one of these can stand for each other. In different ones they can't, because different people see them.
 const placeOf = (path) => /^(desks\/[^/]*|[^/]*)\//.exec(path)?.[1];
-// Raised when what `#reindex` makes of a repository changes, so that every desk is indexed again.
-const INDEX = "4";
+// Raised when what `#reindex` makes of a repository changes.
+const INDEX = "5";
 const RETRY = 60_000;
 const TRIES = 8;
 // Someone else needs one to two seconds to fetch, put their change on top and push. This leaves them that, whichever part of it they are in.
@@ -54,9 +54,11 @@ const PORTION = 40_000_000;
 const STEP = 2_000_000;
 // A desk held in part gathers old folder listings with every commit. This many more than it needs, about 2,000 commits, and it takes them afresh.
 const OLD = 20_000;
-// Cloudflare stops a desk that has used five minutes of processor time or all of its memory. When that has cut this many tries at taking a repository short, it is too big, and one try a day is enough. After `HALF` of them it is taken in part. Only a try with more in it than we hold counts, because a deploy stops small ones too.
+// After two stops past 50 MB take only part, and after three more try once a day. A deploy can stop even a small desk, so it takes many more stops to do the same without evidence of its size.
 const STOPS = 5;
 const HALF = 2;
+const EARLY = 20;
+const LAST = EARLY + STOPS - HALF;
 /** What a desk whose repository can't be taken in fails with. */
 export const TOO_BIG = "This desk's repository is too big to open here";
 /** What anything about a note that couldn't be fetched just now fails with, so that it isn't taken for missing. */
@@ -88,6 +90,7 @@ export class Desk extends DurableObject {
   #saved = 0;
   #run = 0;
   #hurry = null;
+  #history = null;
 
   constructor(ctx, env) {
     super(ctx, env);
@@ -98,11 +101,16 @@ export class Desk extends DurableObject {
 
   #start() {
     this.sql.exec("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT)");
-    if (this.#fact("index") !== INDEX) {
-      this.sql.exec("DROP TABLE IF EXISTS words");
-      this.sql.exec("DROP TABLE IF EXISTS notes");
-      this.sql.exec("DROP TABLE IF EXISTS due");
-      this.sql.exec("UPDATE facts SET value = '' WHERE name = 'indexed'");
+    const index = this.#fact("index");
+    if (index !== INDEX) {
+      // A repair on a whole GitHub desk could advance `indexed` past another note's change.
+      // Version 4 has the same rows, so compare versions once and keep the matching notes.
+      if (index !== "4") {
+        this.sql.exec("DROP TABLE IF EXISTS words");
+        this.sql.exec("DROP TABLE IF EXISTS notes");
+        this.sql.exec("DROP TABLE IF EXISTS due");
+      }
+      if (index !== "4" || (this.#fact("github") && !this.#fact("part"))) this.sql.exec("UPDATE facts SET value = '' WHERE name = 'indexed'");
       this.#fact("index", INDEX);
     }
     this.sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL, status TEXT, marks TEXT NOT NULL DEFAULT '{}')");
@@ -135,6 +143,7 @@ export class Desk extends DurableObject {
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */
   save(change) {
     return new Promise((resolve, reject) => {
+      this.#history?.abort();
       this.#waiting.push({ change, resolve, reject });
       if (this.#waiting.length === 1) this.#next(() => this.#together(), () => true).catch(() => {});
     });
@@ -244,9 +253,22 @@ export class Desk extends DurableObject {
     return true;
   }
 
-  /** Whether its repository can be `reached`, which is read and sent what it doesn't have yet, and whether only `part` of it is here. */
-  reachable() {
+  // A repository can allow reads but not writes. Never reuse this key for the next save.
+  async #canRead() {
+    const github = this.#fact("github");
+    if (!github || this.#fact("erased")) return undefined;
+    try {
+      await this.repo.refs(await githubRemote(this.env, JSON.parse(github), { readOnly: true }));
+      return true;
+    } catch (error) {
+      return this.#failed("look", error);
+    }
+  }
+
+  /** The repository picker only checks for read access. The account page also sends what is waiting. */
+  reachable({ readOnly = false } = {}) {
     return this.#next(async () => {
+      if (readOnly) return { read: await this.#canRead() };
       await this.#ready();
       return { reached: (await this.#look()) && (await this.#send()), part: Boolean(this.#fact("part")), outgrown: this.#outgrown() };
     });
@@ -258,6 +280,10 @@ export class Desk extends DurableObject {
       await this.#ready();
       // Desk was taken off their repository and put back on it.
       const same = github && this.#isIn(github);
+      // A stale page can offer a move we already know we can't make. Only check read access then.
+      if (!same && this.#fact("github") && (github ? this.#fact("part") : this.#outgrown())) {
+        return { stays: this.#fact("part") ? "part" : "whole", read: await this.#canRead() };
+      }
       // Anything only the old repository has comes too. Ours is erased afterwards, so it has to be read; theirs stays, so it may be out of reach.
       const read = same || (await this.#look());
       if (!same && this.#fact("part")) return { stays: "part", read };
@@ -272,7 +298,7 @@ export class Desk extends DurableObject {
         if (!read && !this.#fact("github")) throw new Error("Our repository can't be read");
         // Whichever way this ends, the alarm reads where the desk is, and erases ours if it is on GitHub.
         this.#fact("left", "1");
-        await this.ctx.storage.setAlarm(Date.now() + RETRY);
+        await this.#wakeBy(Date.now() + RETRY);
         const remote = github ? await githubRemote(this.env, github) : await this.#artifacts();
         if (github && !(await this.#fits(github, remote))) return false;
         const head = await this.repo.push(remote);
@@ -319,9 +345,10 @@ export class Desk extends DurableObject {
       const began = Date.now();
       let sent = false;
       try {
-        // What is due can be gone from the repository by now.
+        // Catching up with GitHub already fills one batch if it advances the index.
+        const indexed = this.#fact("indexed");
         if (this.#fact("part") && this.#due()) await this.#look();
-        await this.#ready(null, true);
+        await this.#ready(null, indexed === this.#fact("indexed"));
         if (this.#fact("left")) {
           await this.#remote();
           if (this.#fact("github")) await this.#drop();
@@ -335,7 +362,7 @@ export class Desk extends DurableObject {
   }
 
   // One at a time: two chats saving together would otherwise build on the same commit and lose one of them. `hurry` says whether what isn't needed yet can wait.
-  #next(work, hurry = () => false) {
+  #next(work, hurry = () => this.#waiting.length > 0) {
     this.#behind += 1;
     const turn = this.#line.then(() => ((this.#behind -= 1), (this.#hurry = hurry), work())).finally(() => this.repo.rest());
     this.#line = turn.catch(() => {});
@@ -392,7 +419,7 @@ export class Desk extends DurableObject {
     if (end !== ".md") content = cardOf(content, { track: folder, at: Date.now() });
     else if (content) content = dated(content, Date.now());
     // Set before the commit, so a restart at any point after it still sends it. One that is sooner stays, because it goes on filling search.
-    await this.ctx.storage.setAlarm(Math.min((await this.ctx.storage.getAlarm()) ?? Infinity, Date.now() + RETRY));
+    await this.#wakeBy(Date.now() + RETRY);
     const head = await this.repo.commit([{ path, content }], `${forget ? "Forget" : old ? "Change" : "Save"} ${nameOf(path)}`, { name: by });
     const saved = content && { title: titleOf(content), body: content, version: await versionOf(content) };
     const id = this.ctx.storage.transactionSync(() => {
@@ -441,6 +468,12 @@ export class Desk extends DurableObject {
   // Whether the alarm comes to put the rest in search.
   #goesOn = async () => this.#ringing || (await this.ctx.storage.getAlarm()) !== null;
 
+  // A lookup, a save and the remaining batches share one alarm. None may delay the others.
+  async #wakeBy(at) {
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || at < alarm) await this.ctx.storage.setAlarm(at);
+  }
+
   // `rest` says this is that alarm. Nobody else waits for more than what is new, and a save for no more than a first step of that.
   async #ready(known, rest = false) {
     if (this.#fact("erased")) throw new Error("This desk was erased");
@@ -484,15 +517,21 @@ export class Desk extends DurableObject {
   async #look() {
     this.#looked = Date.now();
     try {
-      const there = (await this.repo.refs(await this.#remote())).get(MAIN) ?? null;
+      const remote = await this.#remote();
+      const there = (await this.repo.refs(remote)).get(MAIN) ?? null;
       if (there === null && this.#fact("part")) throw new Error("The repository was emptied, and only part of it is here");
       if (there === null) {
         // Emptied, so all of it goes there again.
         this.#fact("sent", null);
-        if (await this.repo.head()) await this.ctx.storage.setAlarm(Date.now() + RETRY);
+        if (await this.repo.head()) await this.#wakeBy(Date.now() + RETRY);
       } else if (there !== this.#fact("sent")) await this.#rejoin();
-      // Not in the same request as a long catch-up.
-      else if (this.#fact("part") && this.#fact("sent") === (await this.repo.head()) && this.repo.count() > Number(this.#fact("part")) + OLD) await this.#restore();
+      // Only replace a settled copy. A save, an unfinished download or a long catch-up takes priority.
+      else if (this.#fact("part") && there === (await this.repo.head()) && this.#fact("open") === "1") {
+        const last = this.#fact("whole_tried") ?? this.#fact("tried");
+        if (!remote.part && Date.now() - last >= DAY && !this.#hurry() && !this.#copies && !this.#due()) {
+          await this.#tryWhole(remote);
+        } else if (this.repo.count() > Number(this.#fact("part")) + OLD) await this.#restore();
+      }
       return true;
     } catch (error) {
       return this.#failed("look", error);
@@ -513,7 +552,7 @@ export class Desk extends DurableObject {
         for (const { name } of this.sql.exec("SELECT name FROM notes").toArray()) if (!news.has(name)) news.set(name, []);
       }
       for (const [path, [, oid]] of news) {
-        const had = this.#note(path)?.version;
+        const had = this.sql.exec("SELECT version FROM notes WHERE name = ?", path).toArray()[0]?.version;
         this.sql.exec("DELETE FROM due WHERE path = ?", path);
         // Who changed it since isn't known when that commit isn't here.
         if ((due.get(path) ?? had) !== oid?.slice(0, 12)) this.sql.exec("DELETE FROM saved WHERE path = ?", path);
@@ -536,36 +575,36 @@ export class Desk extends DurableObject {
     const some = () => this.sql.exec("SELECT path, oid FROM due WHERE ?1 IN (path, oid) OR (?1 IS NULL AND oid NOT IN (SELECT oid FROM refused WHERE next > ?3)) ORDER BY path LIKE '%AGENTS.md' DESC LIMIT ?2", one, BATCH, Date.now()).toArray().map(({ path, oid }) => [path, oid]);
     const part = this.#fact("part");
     let next = some();
-    if (!next.length) return;
-    await this.ctx.storage.setAlarm(Date.now() + RETRY);
+    if (!next.length) {
+      if (!one && this.#due()) await this.#nextBatch();
+      return;
+    }
+    await this.#wakeBy(Date.now() + RETRY);
     try {
       // A desk held in part asks GitHub for these, so it takes one lot.
       let step = STEP;
       let few = 5;
-      for (let room = part ? 0 : PORTION; next.length; next = room > 0 ? some() : []) for await (const [path, oid, body] of this.#bodies(next, true)) {
-        // To learn of each of these it had to be asked again, so a few are enough at a time, and one that someone waits for is asked for only once.
-        if (body === null && this.#maybe(oid)) {
-          if (!one && (few -= 1) && !this.#hurry()) continue;
-          room = 0;
-          break;
+      filling: for (let room = part ? 0 : PORTION; next.length; next = room > 0 ? some() : []) for await (const [files, oid, body] of this.#byBlob(next, true)) {
+        // One refusal covers every path with the same text. Finish those paths before yielding.
+        if (body !== null || !this.#maybe(oid)) for (const [path] of files) {
+          const [title, long] = body === null ? [nameOf(path), true] : [titleOf(body), body.length > LONGEST];
+          this.ctx.storage.transactionSync(() => {
+            this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here, or damaged. All that there is of it is in the desk's repository${this.#fact("github") ? "" : ", and in a copy downloaded from the account page"}.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
+            this.sql.exec("DELETE FROM due WHERE path = ?", path);
+            this.sql.exec("DELETE FROM refused WHERE oid NOT IN (SELECT oid FROM due)");
+          });
+          const size = (body?.length ?? 0) + 4000;
+          room -= size;
+          if ((step -= size) > 0) continue;
+          step = STEP;
+          await this.ctx.storage.sync();
+          if (this.#hurry()) room = 0;
+          if (room <= 0 && !part) break filling;
         }
-        const [title, long] = body === null ? [nameOf(path), true] : [titleOf(body), body.length > LONGEST];
-        this.ctx.storage.transactionSync(() => {
-          this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here, or damaged. All that there is of it is in the desk's repository${this.#fact("github") ? "" : ", and in a copy downloaded from the account page"}.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
-          this.sql.exec("DELETE FROM due WHERE path = ?", path);
-          this.sql.exec("DELETE FROM refused WHERE oid NOT IN (SELECT oid FROM due)");
-        });
-        const size = (body?.length ?? 0) + 4000;
-        room -= size;
-        if ((step -= size) > 0) continue;
-        step = STEP;
-        await this.ctx.storage.sync();
-        if (this.#hurry()) room = 0;
-        if (room <= 0 && !part) break;
+        if (body === null && (one || !(few -= 1) || this.#hurry())) break filling;
       }
       if (one && some().length) throw new Error("The repository says it doesn't have that note");
-      const { next: soon } = this.sql.exec("SELECT min(coalesce(next, 0)) AS next FROM due LEFT JOIN refused USING (oid)").one();
-      if (soon !== null) await this.ctx.storage.setAlarm(Math.min(Math.max(soon, Date.now()), Date.now() + 10 * RETRY));
+      await this.#nextBatch();
     } catch (error) {
       // Search still works without them, and the alarm asks again.
       console.error(error);
@@ -573,20 +612,30 @@ export class Desk extends DurableObject {
     }
   }
 
+  // An earlier alarm can ring while all remaining notes are still waiting for their retry.
+  async #nextBatch() {
+    const { next: soon } = this.sql.exec("SELECT min(coalesce(next, 0)) AS next FROM due LEFT JOIN refused USING (oid)").one();
+    if (soon !== null) await this.#wakeBy(Math.min(Math.max(soon, Date.now()), Date.now() + 10 * RETRY));
+  }
+
   // Whether the repository may still have what it just said it doesn't: a copy of it that is behind says so too. It is asked again after a minute, and then each time after as long as it has been. After a day it is so.
   #maybe(oid) {
     const now = Date.now();
     const { since = now } = this.sql.exec("SELECT since FROM refused WHERE oid = ?", oid).toArray()[0] ?? {};
-    this.sql.exec("INSERT OR REPLACE INTO refused VALUES (?, ?, ?)", oid, since, now + Math.max(RETRY, now - since));
+    this.sql.exec("INSERT OR REPLACE INTO refused VALUES (?, ?, ?)", oid, since, Math.min(since + DAY, now + Math.max(RETRY, now - since)));
     return now - since < DAY;
   }
 
-  // Each of `files`, `[path, oid]`, with what is in it. `some` is for search: what is damaged here comes from the repository again, what isn't there is null, and of one that is too long only the beginning comes.
-  async *#bodies(files, some = false) {
+  async *#bodies(files) {
+    for await (const [same, oid, body] of this.#byBlob(files, false)) for (const [path] of same) yield [path, oid, body];
+  }
+
+  // `some` is for search: what is damaged here comes from the repository again, what isn't there is null, and of one that is too long only the beginning comes.
+  async *#byBlob(files, some) {
     const [paths, part] = [Map.groupBy(files, ([, oid]) => oid), this.#fact("part")];
     for await (const [oid, body] of this.repo.read(paths.keys(), (part || some) && (() => this.#remote()), some ? { most: 3 * LONGEST + 4, keeps: !part } : {})) {
       if (body === null && !some) throw new Error("A note is damaged");
-      for (const [path] of paths.get(oid)) yield [path, oid, body];
+      yield [paths.get(oid), oid, body];
     }
   }
 
@@ -601,38 +650,82 @@ export class Desk extends DurableObject {
     await this.#rejoin();
   }
 
+  // An interrupted attempt leaves objects to clear away, but must never count against loading the working partial copy.
+  async #tryWhole(remote) {
+    const { signal } = (this.#history = new AbortController());
+    this.#fact("whole_tried", String(Date.now()));
+    this.#fact("taking", this.#fact("taking") ?? "0");
+    try {
+      await this.ctx.storage.sync();
+      signal.throwIfAborted();
+      await this.#load({ ...remote, most: UNPACKED, signal }, null, null);
+    } catch (error) {
+      if (signal.aborted) return;
+      // We just read the same head. Failing to download the history doesn't mean we can't save.
+      return this.#failed("look", error);
+    } finally {
+      this.#history = null;
+    }
+    await this.#settle();
+  }
+
   // Takes everything from the repository, then puts what is in `again` on top, which `gather` fills. Until all of it is here nothing changes, so a download that fails costs nothing.
   async #restore(from = null, gather = null) {
-    // How many big tries in a row were stopped, or null when the last one ended well. One that didn't can have left what is no longer there, so the next one takes everything and clears it away.
+    // A stopped try can have left what is no longer there, so the next one takes everything and clears it away.
     const taking = this.#fact("taking");
     const stops = Number(taking);
+    const loads = Number(this.#fact("loading"));
     if (taking !== null) from = null;
-    if (stops >= STOPS && Date.now() - this.#fact("tried") < DAY) throw new Error(TOO_BIG);
+    if ((stops >= STOPS || loads >= LAST) && Date.now() - this.#fact("tried") < DAY) throw new Error(TOO_BIG);
+    this.#fact("tried", String(Date.now()));
     const remote = await this.#remote();
+    const github = this.#fact("github");
     this.#fact("taking", String(stops));
     const big = async () => { this.#fact("taking", String(stops + 1)); await this.ctx.storage.sync(); };
-    this.#fact("tried", String(Date.now()));
-    // Once held in part, it stays so. Nobody can stop halfway in our own store, which is full long before that.
-    const github = this.#fact("github");
-    const got = this.repo.restore({ ...remote, part: remote.part || this.#fact("part") || (github && stops >= HALF), most: github ? UNPACKED : Infinity, big }, from).then(async (all) => {
-      if (!all.head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
-      await this.repo.init();
-      // What `gather` needs can be damaged here, and not in the part that came.
-      this.#parting = all.part;
-      await gather?.();
-      return all;
-    }).finally(() => (this.#parting = false));
-    const { head, take, whole, part } = await got.catch((error) => {
+    const partial = github && (remote.part || this.#fact("part") || stops >= HALF || loads >= EARLY);
+    try {
+      // Count the attempt before the first download. Only a stop leaves the increment behind.
+      if (github) {
+        this.#fact("loading", String(loads + 1));
+        await this.ctx.storage.sync();
+      }
+      await this.#load({ ...remote, part: partial, most: github ? UNPACKED : Infinity, big: github && big }, from, gather);
+    } catch (error) {
       // It failed without being stopped, so it says nothing about how big it is.
-      this.#fact("taking", String(Math.min(stops, STOPS - 1)));
+      this.#fact("taking", String(stops));
+      if (github) this.#fact("loading", String(loads));
       throw error;
-    });
+    }
+    await this.#carry();
+  }
+
+  async #load(remote, from, gather) {
+    const { head, take, whole, part } = await this.repo.restore(remote, from);
+    if (!head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
+    await this.repo.init();
+    // What `gather` needs can be damaged here, and not in the part that came.
+    this.#parting = part;
+    try {
+      await gather?.();
+    } finally {
+      this.#parting = false;
+    }
     // With only its newest commit here, the repository itself says which of ours it has.
     const landed = part && whole && head ? await this.repo.landed(remote, head, this.sql.exec("SELECT DISTINCT oid FROM again WHERE oid IS NOT NULL").toArray().map(({ oid }) => oid)) : [];
+    remote.signal?.throwIfAborted();
     this.ctx.storage.transactionSync(() => {
       take();
       for (const oid of landed) this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
       this.#fact("taking", null);
+      if (this.#fact("github")) this.#fact("loading", null);
+      if (part && !this.#fact("whole_tried")) this.#fact("whole_tried", this.#fact("tried"));
+      if (!part && whole && this.#fact("part")) {
+        this.#fact("part", null);
+        this.#fact("whole_tried", null);
+        // Even with the same head, the history can now say who changed each note.
+        this.#fact("credited", null);
+        this.#fact("indexed", "");
+      }
       // How much there is of it when nothing is old.
       if (part && (whole || !this.#fact("part"))) this.#fact("part", String(this.repo.count()));
       if (head) this.#fact("sent", head);
@@ -642,7 +735,6 @@ export class Desk extends DurableObject {
       if (!gather && this.#fact("open") !== "carry") this.sql.exec("DELETE FROM again WHERE oid IS NOT NULL");
       this.#fact("open", "carry");
     });
-    await this.#carry();
   }
 
   // The repository has commits this store doesn't, as after the store was put back to an earlier day. Takes the repository's, with the commits only this store has on top.
