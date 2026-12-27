@@ -2609,7 +2609,17 @@ function keepIndex(git, head) {
   if (kept.status !== 0 || kept.error || !OBJECT_ID.test(id)) return false
   const ref = `refs/desk/abandoned-index/${Date.now()}-${randomBytes(6).toString("hex")}`
   const saved = git(["update-ref", "--no-deref", ref, id, "0".repeat(id.length)])
-  return saved.status === 0 && !saved.error && !saved.signal
+  if (saved.status !== 0 || saved.error || saved.signal) return false
+  const verified = git(["rev-parse", "--verify", "--quiet", ref])
+  return verified.status === 0 && !verified.error && verified.stdout.trim() === id
+}
+
+function parentFile(file, files) {
+  for (let end = file.indexOf("/"); end !== -1; end = file.indexOf("/", end + 1)) {
+    const parent = file.slice(0, end)
+    if (files.has(parent)) return parent
+  }
+  return null
 }
 
 // read-tree names only its first refusal. Look at both sides of the index: a staged
@@ -2631,10 +2641,16 @@ function checkoutObstacles(git, head, target) {
   const different = cached(target)
   const work = paths(["ls-files", "--modified", "--others", "-z"])
   if (!changed || !staged || !different || !work) return null
-  const blocked = []
+  const incomingPaths = new Set(changed.filter(file => different.has(file)))
+  const drafts = new Set([...staged, ...work])
+  const blocked = new Set()
   const matches = []
-  for (const file of changed) {
-    if (!different.has(file) || (!staged.has(file) && !work.has(file))) continue
+  // A file can also be in the way of a folder, in either direction.
+  for (const file of drafts) if (parentFile(file, incomingPaths)) blocked.add(file)
+  for (const file of incomingPaths) {
+    const parent = parentFile(file, drafts)
+    if (parent) blocked.add(parent)
+    if (parent || !drafts.has(file)) continue
     const absolute = path.join(top, file)
     const incoming = treeEntryOf(args => git(["--literal-pathspecs", ...args]), target, file).entry
     if (incoming?.type === "blob" && incoming.mode.startsWith("100") && lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) {
@@ -2644,17 +2660,16 @@ function checkoutObstacles(git, head, target) {
         continue
       }
     }
-    blocked.push(file)
+    blocked.add(file)
   }
-  return { index, blocked, matches }
+  return { index, blocked: [...blocked].sort(), matches, staged: staged.size > 0 }
 }
 
-// Install only the verified target entries, never `git add` a file that could have
-// changed since the comparison. Hold Git's index lock from the snapshot through
-// the rename so a concurrent staged edit cannot slip past the backup.
-function stageMatchingFiles(git, head, { index, matches }) {
+// Hold Git's index lock from the snapshot through the rename so a concurrent
+// staged edit cannot slip past either kind of backup.
+function repairIndex(git, head, { index, blocked, matches }, stillAtHead) {
   const lock = `${index}.lock`
-  const run = (args, input) => git(args, GIT_TIMEOUT_MS, { GIT_INDEX_FILE: lock }, input)
+  const run = (args, timeout, env, input) => git(args, timeout, { ...env, GIT_INDEX_FILE: lock }, input)
   try {
     writeFileSync(lock, "", { flag: "wx" })
   } catch (error) {
@@ -2664,20 +2679,27 @@ function stageMatchingFiles(git, head, { index, matches }) {
   let installed = false
   try {
     copyFileSync(index, lock)
-    if (git(["rev-parse", "HEAD"]).stdout.trim() !== head) return false
-    const staged = run(["diff-index", "--cached", "--name-only", "--no-renames", "-z", head, "--"])
-    if (staged.status !== 0 || staged.error || staged.signal) return false
-    const dirty = new Set(staged.stdout.split("\0"))
-    if (matches.some(({ file }) => dirty.has(file)) && !keepIndex(run, head)) return false
-    const entries = matches.map(({ mode, sha, file }) => `${mode} ${sha}\t${file}\0`).join("")
-    const updated = run(["update-index", "-z", "--index-info"], entries)
-    if (updated.status !== 0 || updated.error || updated.signal) return false
+    if (!stillAtHead()) return false
+    const repaired = blocked.length ? clearAbandonedMoves(run, head) : stageMatchingFiles(run, head, matches)
+    if (!repaired || !stillAtHead()) return false
     renameSync(lock, index)
     installed = true
     return true
   } finally {
     if (!installed) unlinkSync(lock)
   }
+}
+
+// Never `git add` a file that could have changed since the comparison.
+function stageMatchingFiles(git, head, matches) {
+  const staged = git(["diff-index", "--cached", "--name-only", "--no-relative", "--no-renames", "-z", head, "--"])
+  if (staged.status !== 0 || staged.error || staged.signal || staged.stdout.includes("\uFFFD") ||
+      (staged.stdout && !staged.stdout.endsWith("\0"))) return false
+  const dirty = new Set(staged.stdout.split("\0"))
+  if (matches.some(({ file }) => dirty.has(file)) && !keepIndex(git, head)) return false
+  const entries = matches.map(({ mode, sha, file }) => `${mode} ${sha}\t${file}\0`).join("")
+  const updated = git(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, {}, entries)
+  return updated.status === 0 && !updated.error && !updated.signal
 }
 
 /**
@@ -2734,35 +2756,49 @@ function alreadyInstalled(git, upstream, target) {
 function catchUp({ git, upstream, head, target }) {
   // Moving the checkout writes its files, so Git LFS must smudge them: with the skip on, a changed LFS file would land as its pointer.
   const smudge = { GIT_LFS_SKIP_SMUDGE: "0" }
+  const changed = { state: "behind", reason: "moved" }
+  const onBranch = () => {
+    const branch = git(["symbolic-ref", "--short", "-q", "HEAD"])
+    return branch.status === 0 && !branch.error && branch.stdout.trim() === upstream.branch
+  }
+  const stillAtHead = () => onBranch() && git(["rev-parse", "HEAD"]).stdout.trim() === head
   const now = git(["rev-parse", "HEAD"]).stdout.trim()
   if (now === target && (head === target || alreadyInstalled(git, upstream, target))) return { state: "current" }
-  if (now !== head) return { state: "behind", reason: "moved" }
+  if (now !== head || !onBranch()) return changed
   // Git's index may hold stale file stamps, and refreshing them stats every file; do it only when the move is refused for them.
   let moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
   if (moved.status !== 0 && /not uptodate/u.test(moved.stderr)) {
     git(["update-index", "-q", "--refresh"])
+    if (!stillAtHead()) return changed
     moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
   }
-  if (moved.status !== 0 && clearAbandonedMoves(git, head) > 0) {
-    moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
-  }
-  if (moved.status !== 0) {
+  // A match alone never authorizes clearing staged renames. Try each repair at
+  // most once, and rescan after a rename so the report reflects what remains.
+  for (let cleared = false; moved.status !== 0;) {
     const obstacles = checkoutObstacles(git, head, target)
-    if (obstacles?.blocked.length) return { state: "behind", reason: "local_changes", paths: obstacles.blocked }
-    if (obstacles?.matches.length) {
-      if (!stageMatchingFiles(git, head, obstacles)) return { state: "behind", reason: "local_changes", paths: obstacles.matches.map(match => match.file) }
-      moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+    if (!obstacles || (!obstacles.blocked.length && !obstacles.matches.length)) break
+    const { blocked, matches, staged } = obstacles
+    if ((blocked.length && (cleared || !staged)) || !repairIndex(git, head, obstacles, stillAtHead)) {
+      if (!stillAtHead()) return changed
+      return { state: "behind", reason: "local_changes", paths: blocked.length ? blocked : matches.map(match => match.file) }
     }
+    moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+    if (!blocked.length) break
+    cleared = true
   }
   if (moved.status !== 0) {
     if (alreadyInstalled(git, upstream, target)) return { state: "current" }
     const named = [...moved.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])
     return { state: "behind", reason: "local_changes", paths: [...new Set([...named, ...namedUntrackedPaths(moved.stderr)])] }
   }
-  // Through HEAD, so the move is in HEAD's reflog as well as the branch's; the old value makes it a compare-and-swap.
-  if (git(["update-ref", "-m", "desk: catch up with delivered commits", "HEAD", target, head]).status === 0) return { state: "caught_up" }
+  // Address the original branch directly. A switch at the same commit would
+  // also pass an object-ID comparison through HEAD and advance the wrong branch.
+  if (!onBranch()) return changed
+  const advanced = git(["update-ref", "--no-deref", "-m", "desk: catch up with delivered commits", upstream.merge, target, head])
+  if (!onBranch()) return changed
+  if (advanced.status === 0 && !advanced.error) return { state: "caught_up" }
   if (alreadyInstalled(git, upstream, target)) return { state: "current" }
   // Another commit landed in the moment between: put the files back to match the branch as it now is.
   git(["read-tree", "-m", "-u", target, "HEAD"], CHECKOUT_TIMEOUT_MS, smudge)
-  return { state: "behind", reason: "moved" }
+  return changed
 }

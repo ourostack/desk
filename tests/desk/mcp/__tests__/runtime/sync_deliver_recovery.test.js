@@ -753,3 +753,46 @@ test("#3731: refusing the index backup leaves the unique staged version in place
   assert.equal(git(desk, ["show", `:${file}`]), "only in the index\n")
   assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "incoming\n")
 })
+
+test("#3731: name drafts that obstruct incoming folders and files, even after the first refusal", async () => {
+  const { desk, elsewhere } = await mkShared()
+  for (const file of ["a.md", "folder/child.md", "notes.txt"]) await write(elsewhere, file, "incoming\n")
+  git(elsewhere, ["add", "."])
+  git(elsewhere, ["commit", "-qm", "new files"])
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q", "origin"])
+  const drafts = ["a.md", "folder", "notes.txt/x.md", "notes.txt/y.md"]
+  for (const file of drafts) await write(desk, file, "draft\n")
+  const result = catchUpBehind({ root: desk })
+  assert.deepEqual(result.paths, drafts)
+  for (const file of drafts) assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "draft\n")
+})
+
+test("#3731: a switch to another branch at the same commit during comparison leaves both branches alone", async () => {
+  const { desk, elsewhere } = await mkShared()
+  const file = "notes/shared.md"
+  await commit(elsewhere, file, "incoming\n", "incoming")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q", "origin"])
+  const head = git(desk, ["rev-parse", "HEAD"])
+  git(desk, ["branch", "other"])
+  await write(desk, file, "staged draft\n")
+  git(desk, ["add", file])
+  await write(desk, file, "incoming\n")
+  let switched = false
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (!switched && args.includes("hash-object")) {
+      switched = true
+      git(desk, ["symbolic-ref", "HEAD", "refs/heads/other"])
+    }
+    return result
+  }
+  const checkout = catchUpBehind({ root: desk, spawnGit })
+  assert.ok(switched)
+  assert.equal(git(desk, ["rev-parse", "other"]), head)
+  assert.equal(git(desk, ["rev-parse", "main"]), head)
+  assert.equal(git(desk, ["show", `:${file}`]), "staged draft\n")
+  assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "incoming\n")
+  assert.equal(checkout.reason, "moved")
+})

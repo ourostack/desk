@@ -175,12 +175,15 @@ export function compactStatus(payload) {
   const statusError = state === "ready" && typeof payload.status_error === "string" ? errorLine(payload.status_error) : null
   const noDetail = state === "ready" && !detailPending && statusError === null && !payload.root?.path
   const readySummary = detailPending ? (payload.root?.path ? DETAIL_PENDING_ROOTED_SUMMARY : DETAIL_PENDING_SUMMARY) : statusError !== null ? statusErrorSummary(statusError) : noDetail ? NO_DETAIL_SUMMARY : "Desk is ready."
+  const syncSummary = stale ? "This checkout is out of date." : "Desk works, but the last sync failed."
+  const git = `git -C ${shellQuote(payload.root?.path ?? "<desk>")}`
+  const syncFix = stale ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`
   const compact = {
     state,
-    summary: state === "ready" ? readySummary : starting ? startingSummary(payload.admission) : (base === "ready" ? (stale ? "This checkout is out of date." : "Desk works, but the last sync failed.") : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
+    summary: state === "ready" ? readySummary : starting ? startingSummary(payload.admission) : (base === "ready" ? syncSummary : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
     degraded: state === "ready" ? [] : whyNotReady(payload, syncProblem, base === "ready"),
     ...(state === "ready" || !payload.code ? {} : { code: payload.code }),
-    ...(state === "ready" ? {} : starting ? { fix: STARTING_FIX } : base === "ready" ? { fix: stale ? `Review local edits with git -C ${shellQuote(payload.root?.path ?? "<desk>")} status. Preserve them before retrying sync.` : `Retry the sync: git -C ${shellQuote(payload.root?.path ?? "<desk>")} fetch --no-tags origin. Work continues on local state until it succeeds.` } : (payload.fix ? { fix: payload.fix } : {})),
+    ...(state === "ready" ? {} : starting ? { fix: STARTING_FIX } : base === "ready" ? { fix: syncFix } : (payload.fix ? { fix: payload.fix } : {})),
     ...(typeof payload.onboarding_skill === "string" ? { onboarding_skill: payload.onboarding_skill } : {}),
     ...(state === "ready" ? {} : Object.fromEntries(DIAGNOSTIC_KEYS.filter((key) => payload[key] !== undefined).map((key) => [key, payload[key]]))),
     ...(payload.activation?.selected_id ? { activation: { selected_id: payload.activation.selected_id, chain: payload.activation.chain ?? [] } } : {}),

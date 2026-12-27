@@ -362,6 +362,9 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
       const previous = localChanges(current.checkout) ? current.checkout.since : null
       const since = changes.checkout.since ?? previous
       next.checkout = { ...changes.checkout, since: Number.isFinite(Date.parse(since)) ? since : new Date().toISOString() }
+    } else if (localChanges(current.checkout) && changes.checkout?.reason === "moved") {
+      // A writer won the race. We have no new observation of the blocked files.
+      next.checkout = current.checkout
     }
     recordsDelivery = Object.hasOwn(changes, "delivered")
     if (recordsDelivery && key === null) {
@@ -508,7 +511,7 @@ export function recordPullOutcome({ root, env, result, checkout }) {
     return updateSyncStatus(root, env, current => ({
       ...(localChanges(checkout) || (checkout?.state === "current" && localChanges(current.checkout)) ? { checkout } : {}),
       last_pull: failed ? { state: "unresolved", reason: result.reason ?? null, cause: result.cause ?? null, at } : null,
-      ...(failed || result?.nothingToSync || (!checkout && localChanges(current.checkout)) ? {} : { last_success_at: at }),
+      ...(failed || result?.nothingToSync || (checkout?.state !== "current" && localChanges(current.checkout)) ? {} : { last_success_at: at }),
     }))
   } catch {
     // The record is a convenience for the next reader, never a reason to fail a sync.
@@ -976,7 +979,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     // Retire ONLY explicitly confirmed candidates inside the same atomic status write that persists `delivered`, `quarantine`, and partial attribution (Rules 3 & 7).
     const deliveryPatch = (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
-      checkout: outcome.checkout ?? null,
+      // An early push failure says nothing about whether the checkout caught up.
+      checkout: outcome.checkout ?? (localChanges(current.checkout) ? current.checkout : null),
       publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
       ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
       ...sloBreachPatch(current, breachReceipt),

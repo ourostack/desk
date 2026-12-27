@@ -136,7 +136,11 @@ test("#3731: boot and status name every draft and keep the first blocked time ac
   assert.equal((await status()).sync.checkout_warning, undefined)
   const since = new Date(Date.now() - 3_601_000).toISOString()
   updateSyncStatus(root, env, current => ({ checkout: { ...current.checkout, since } }))
+  updateSyncStatus(root, env, { checkout: { state: "behind", reason: "moved" }, last_push_at: new Date().toISOString() })
   const retried = await sync()
+  assert.equal(readSyncStatus({ root, env }).checkout.since, since)
+  const worker = await runPushWorker({ root, env, clock: instantClock, fileProblem: () => assert.fail("no filing") })
+  assert.equal(worker.result, "ok")
   assert.equal(readSyncStatus({ root, env }).checkout.since, since)
   updateSyncStatus(root, env, { blocked: false, unpushed: 0, last_push_at: new Date().toISOString(), last_pull: null })
   const full = await status()
@@ -158,6 +162,26 @@ test("#3731: boot and status name every draft and keep the first blocked time ac
   assert.equal((await sync()).state, "synced")
   assert.equal((await status()).sync.checkout_warning, undefined)
   assert.notEqual(readSyncStatus({ root, env }).checkout.state, "behind")
+})
+
+test("#3731: a failed push cannot clear or restart the timer for stale reads", async () => {
+  const { desk: root, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/shared.md", "incoming\n", "upstream notes")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await write(root, "notes/shared.md", "draft\n")
+  await syncWorkspace({ root, env, scheduleDelivery: noDelivery })
+  const since = new Date(Date.now() - 3_601_000).toISOString()
+  updateSyncStatus(root, env, current => ({ checkout: { ...current.checkout, since } }))
+  await commit(root, "separate.md", "local\n", "unsent")
+  const offline = (cmd, args, opts) => args.includes("fetch")
+    ? { status: 128, stderr: "fatal: Could not read from remote repository.\n" }
+    : spawnSync(cmd, args, opts)
+  const worker = await runPushWorker({ root, env, clock: instantClock, spawnGit: offline, retryDelaysMs: [], fileProblem: () => assert.fail("no filing") })
+  assert.equal(worker.reason, "unreachable")
+  const sync = (await desk_status({ deskRoot: root, env })).sync
+  assert.equal(sync.blocked, true)
+  assert.equal(sync.checkout?.since, since)
+  assert.match(sync.checkout_warning, /notes\/shared\.md/u)
 })
 
 test("compact desk_status says degraded for a failed sync, the same line and word as boot", () => {

@@ -272,6 +272,41 @@ async function archivedElsewhere({ elsewhere }) {
 
 const kept = (desk) => git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim()
 
+test("#3731: an identical incoming file does not clear an unrelated staged rename", async () => {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/shared.md", "incoming\n", "incoming notes")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await write(desk, "notes/shared.md", "incoming\n")
+  await putBack(desk, "tasks/ship.md", "tasks/_archive/ship.md")
+  const before = git(desk, ["status", "--porcelain", "--", "tasks"])
+  assert.equal(deliver({ root: desk }).checkout.state, "caught_up")
+  assert.equal(git(desk, ["status", "--porcelain", "--", "tasks"]), before)
+})
+
+test("#3731: a concurrent save cannot get between the abandoned move backup and index repair", async () => {
+  const shared = await mkShared()
+  const { desk } = shared
+  await archivedElsewhere(shared)
+  await putBack(desk, "tasks/ship.md", "tasks/_archive/ship.md")
+  const file = "tasks/ship.md"
+  const late = git(desk, ["rev-parse", "HEAD:notes/shared.md"]).trim()
+  let writer
+  const spawnGit = (cmd, args, opts) => {
+    const answer = spawnSync(cmd, args, opts)
+    if (args.includes("update-ref") && args.some(arg => arg.startsWith("refs/desk/abandoned-index/"))) {
+      writer = spawnSync("git", ["-C", desk, "update-index", "--add", "--cacheinfo", `100644,${late},${file}`], { encoding: "utf8" })
+    }
+    return answer
+  }
+  const { checkout } = deliver({ root: desk, spawnGit })
+  assert.ok(writer)
+  if (writer.status === 0) assert.equal(git(desk, ["rev-parse", `:${file}`]).trim(), late)
+  else {
+    assert.match(writer.stderr, /index\.lock/u)
+    assert.equal(checkout.state, "caught_up")
+  }
+})
+
 test("a staged move whose files were put back does not hold the checkout behind, and the old index is kept under a ref", async () => {
   const shared = await mkShared()
   const { origin, desk } = shared
