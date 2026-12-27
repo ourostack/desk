@@ -223,15 +223,16 @@ function joinEdits({ base, main, mine, git, scratch }) {
 /**
  * `made`, the text a file here was made from, with what this branch has committed in it and the default branch has already had. A squash merge takes
  * a branch's text without its commits, so Git still counts that text as new here, and a save would put back what was removed there since (#3794).
- * `onto`'s own history says what it has had. `read` gives the file's text in a commit. Undefined when Git could not say.
+ * `onto`'s own history says what it has had. `read` gives the file's text in a commit. Returns `{ text }`, or `{ said }` with Git's reason when it could not say.
  */
 function withTaken({ git, gitDir, file, onto, made, read }) {
   const shared = git(["merge-base", "HEAD", onto]).out.trim()
-  if (shared === "") return made
+  if (shared === "") return { text: made }
   const commits = git(["--literal-pathspecs", "rev-list", `${shared}..HEAD`, "--", file])
-  if (commits.status === 0 && commits.out === "") return made
+  if (commits.status === 0 && commits.out === "") return { text: made }
   const history = git(["--literal-pathspecs", "log", "-m", "-p", "-U0", "--text", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", `${shared}..${onto}`, "--", file])
-  if (history.status !== 0 || commits.status !== 0) return undefined
+  const unread = [commits, history].find((answer) => answer.status !== 0)
+  if (unread) return { said: unread.said }
   const [gained, lost] = ["+", "-"].map((sign) => new Set(history.out.split("\n").filter((line) => line.startsWith(sign)).map((line) => line.slice(1))))
   const stored = (commit) => linesIn(git(["cat-file", "blob", `${commit}:${file}`]).out)
   const before = stored(shared)
@@ -239,11 +240,11 @@ function withTaken({ git, gitDir, file, onto, made, read }) {
     const { added, removed } = changes(before, stored(commit))
     return added.length + removed.length > 0 && added.every((line) => gained.has(line)) && removed.every((line) => lost.has(line))
   })
-  if (taken === undefined) return made
+  if (taken === undefined) return { text: made }
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
   const joined = joinEdits({ base: read(shared), main: read(taken), mine: made ?? "", git, scratch })
   rmSync(scratch, { recursive: true, force: true })
-  return joined.text ?? made
+  return { text: joined.text ?? made }
 }
 
 // Desk dates every entry, so a `## ` line quoted inside one doesn't start another.
@@ -381,8 +382,9 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
       // A file made from no version, because it was deleted here, starts from none.
-      const old = from !== "" && base === null ? null : withTaken({ git, gitDir, file, onto, made: texts[0].out, read: (commit) => git(["cat-file", "blob", `${commit}:${file}`]).out })
-      if (old === undefined) return { failed: `Git could not read what the default branch has had in ${file}` }
+      const started = from !== "" && base === null ? { text: null } : withTaken({ git, gitDir, file, onto, made: texts[0].out, read: (commit) => git(["cat-file", "blob", `${commit}:${file}`]).out })
+      if (started.said) return { failed: `Git could not read the default branch's history of ${file}: ${started.said}` }
+      const old = started.text
       if (same && old === texts[0].out) continue
       const sides = { base: old, main: texts[1].out, mine: texts[2].out, git, scratch }
       const answer = path.posix.basename(file) === "log.md" ? joinLog(sides) : joinEdits(sides)
@@ -447,9 +449,9 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   const plain = (text) => (converts ? text.replaceAll("\r\n", "\n") : text)
   const now = readFileSync(live, "latin1")
   const [main, mine] = [there.out, now].map(plain)
-  const taken = mine === main ? "" : withTaken({ git, gitDir, file, onto, made: made.out, read: (commit) => git(["cat-file", "--filters", `${commit}:${file}`]).out })
-  if (taken === undefined) return null
-  const old = plain(taken)
+  const taken = mine === main ? { text: "" } : withTaken({ git, gitDir, file, onto, made: made.out, read: (commit) => git(["cat-file", "--filters", `${commit}:${file}`]).out })
+  if (taken.said) return null
+  const old = plain(taken.text)
   // What both sides have added is no change of either, wherever each of them put it.
   const times = (text, part) => `\n${text}`.replaceAll("\n", "\n\n").split(part.replaceAll("\n", "\n\n")).length - 1
   const met = new Map()

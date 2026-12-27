@@ -68,12 +68,10 @@ const saveTrack = async (mine, change, spawnGit) => {
 for (const [what, start, corrected] of [
   ["removed", {}, ""],
   ["reworded", {}, "\nRedacted.\n"],
-  ["removed, on a branch that has saved the file before,", { savedBefore: true }, ""],
   ["removed, in a file the branch itself added,", { track: null }, ""],
 ]) test(`a track line main ${what} after a squash merge doesn't come back`, async () => {
   const fixed = await fixture({ diverged: true, ...(start.track === null ? { track: "" } : {}) })
   const { mine, theirs, main } = fixed
-  if (start.savedBefore) assert.equal((await saveTrack(mine, (text) => text.replace("First note.", "My first note."))).status, "committed")
   await fs.writeFile(path.join(mine, TRACK), (start.track === null ? TABLE : await fs.readFile(path.join(mine, TRACK), "utf8")) + PRIVATE)
   git(mine, "commit", "-qam", "Own line")
   git(fixed.other, "pull", "-q", "--ff-only", "origin", "main")
@@ -89,6 +87,21 @@ for (const [what, start, corrected] of [
   }
 })
 
+test("a line main removed after a squash merge is shown, not put back, on a branch that had saved the file before it committed", async () => {
+  const fixed = await fixture({ diverged: true })
+  const { mine, theirs, main } = fixed
+  assert.equal((await saveTrack(mine, (text) => text.replace("First note.", "My first note."))).status, "committed")
+  await fs.appendFile(path.join(mine, TRACK), PRIVATE)
+  git(mine, "commit", "-qam", "Own line")
+  git(fixed.other, "pull", "-q", "--ff-only", "origin", "main")
+  squash(fixed)
+  await theirs(TRACK, (text) => text.replace(PRIVATE, ""))
+  const answer = await saveTrack(mine, (text) => text.replace("Why it exists.", "My later ruling."))
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /can't tell whether/u)
+  assert.doesNotMatch(main(TRACK), /My private line/u)
+})
+
 test("a line saved over the branch's own committed one is where the next save starts from", async () => {
   const { mine, theirs, main } = await fixture({ diverged: true })
   await fs.writeFile(path.join(mine, TRACK), TABLE.replace("First note.", "Draft note."))
@@ -102,6 +115,10 @@ test("a line saved over the branch's own committed one is where the next save st
 test("nothing is saved over newer text, and no log is changed here, while Git can't say what main has had", async () => {
   const { mine, theirs, main } = await fixture({ diverged: true })
   const cutOff = (command, args, options) => args.includes("--no-textconv") ? { status: null, stdout: "", stderr: "", error: new Error("cut off") } : spawnSync(command, args, options)
+  // Git only has to say it for files this branch has committed.
+  await fs.appendFile(path.join(mine, TRACK), PRIVATE)
+  await log(mine, "Own entry")
+  git(mine, "commit", "-qam", "Own work")
   await theirs(TRACK, (text) => text.replace("First note.", "Their note."))
   const before = main(TRACK)
   assert.notEqual((await saveTrack(mine, (text) => text.replace("Why it exists.", "My ruling."), cutOff)).status, "committed")
