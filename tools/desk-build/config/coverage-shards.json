@@ -509,6 +509,7 @@
   "tests/desk/mcp/__tests__/runtime/status_observation.test.js": 1.5,
   "tests/desk/mcp/__tests__/runtime/status_process_latency.test.js": 3.5,
   "tests/desk/mcp/__tests__/runtime/sync_budget.test.js": 35.4,
+  "tests/desk/mcp/__tests__/runtime/sync_deliver_interrupted.test.js": 30,
   "tests/desk/mcp/__tests__/runtime/sync_deliver_publication.test.js": 14.5,
   "tests/desk/mcp/__tests__/runtime/sync_deliver_recovery.test.js": 14.5,
   "tests/desk/mcp/__tests__/runtime/sync_deliver_replay.test.js": 17.3,

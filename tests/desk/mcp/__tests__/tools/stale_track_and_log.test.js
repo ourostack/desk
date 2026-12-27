@@ -188,6 +188,14 @@ test("a log saved with desk_save keeps bytes that aren't UTF-8, and an entry wit
   assert.deepEqual(landed, Buffer.concat([odd, Buffer.from(`\n${entry(2, "Mine")}`)]))
 })
 
+test("two sessions that each start a log with desk_save share one header", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  const answer = await saveFile(mine, { [LOG]: HEADER + entry(2, "Mine") })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(LOG), `${HEADER}${entry(1, "Their entry")}${entry(2, "Mine")}`)
+})
+
 test("a folder saved whole keeps a log only main has", async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(LOG, () => HEADER + entry(1, "Their entry"))
@@ -1016,6 +1024,19 @@ test("a full disk publishes nothing, changes nothing here and is named as the re
   assert.match(answer.commit.reason, /track\/track\.md does not have the text from the default branch: ENOSPC/u)
   assert.equal(main(TRACK), before)
   assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), `${TABLE}\nMine\n`)
+})
+
+test("words added to a file while Desk joins it stay in it, unpublished", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  const racing = (command, args, options) => {
+    if (args.includes("merge-file")) appendFileSync(path.join(mine, TRACK), "Added meanwhile\n")
+    return spawnSync(command, args, options)
+  }
+  const answer = await saveFile(mine, { [TRACK]: `${TABLE}\nMine\n` }, { spawnGit: racing })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(main(TRACK), /Their ruling\.[\s\S]*\nMine\n$/u)
+  assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), `${main(TRACK)}Added meanwhile\n`)
 })
 
 test("a file deleted while Desk joins it stays deleted, and nothing is published", async () => {
