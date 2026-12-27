@@ -3460,9 +3460,14 @@ test("on a quiet queue only a posted correction review wakes the drain, not a pe
   scheduled.body = `Correction verified.\n${DRAIN_STATUS_MARKER}`
   w.issues[0].updated_at = scheduled.updated_at = T(3)
   w.delta = async () => ({ issues: [w.issues[0]] })
-  assert.deepEqual((await w.poll(NOW + 3 * MINUTE)).wakes, [])
+  const edited = await w.poll(NOW + 3 * MINUTE)
+  assert.deepEqual(edited.errors, [])
+  assert.deepEqual(edited.wakes, [])
+  assert.equal(w.state().seen[12].lookAgain.times, undefined)
   w.delta = async () => ({ notModified: true })
-  assert.deepEqual((await w.poll(NOW + 92 * MINUTE)).wakes, [])
+  const later = await w.poll(NOW + 92 * MINUTE)
+  assert.deepEqual(later.errors, [])
+  assert.deepEqual(later.wakes, [])
 })
 
 test("an unanswered look-again wake retries one turn after delivery, with a new receipt and no extra reads on a 304", async () => {
