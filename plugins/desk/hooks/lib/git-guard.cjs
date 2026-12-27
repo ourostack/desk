@@ -3279,20 +3279,22 @@ function printsCredentialFile(command, isPowerShell) {
 }
 
 // Inspect only source supplied in the tool call. Never open a script, run a command or look up a Keychain.
-function inlineSource(args, heredocs, python) {
+function interpreterInput(args, heredocs, python) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i].value;
     if (args[i].outputRedirect) {
       if (OUTPUT_REDIR_STANDALONE_RE.test(arg)) i++;
       continue;
     }
-    if (python ? arg === "-c" : arg === "-e" || arg === "--eval") return args[i + 1]?.value;
-    if (!python && arg.startsWith("--eval=")) return arg.slice(7);
+    if (python ? arg === "-c" : arg === "-e" || arg === "--eval") return { source: args[i + 1]?.value };
+    if (!python && arg.startsWith("--eval=")) return { source: arg.slice(7) };
     if (!python && arg === "--input-type") { i++; continue; }
     if (arg === "-") break;
-    if (python ? !/^-[BIOSsEu]+$/u.test(arg) : !/^--input-type=(?:module|commonjs)$/u.test(arg)) return;
+    if (arg === "--") return { script: args[i + 1] };
+    if (python ? /^-[BIOSsEu]+$/u.test(arg) : /^--(?:no-warnings|input-type=(?:module|commonjs))$/u.test(arg)) continue;
+    return arg.startsWith("-") ? {} : { script: args[i] };
   }
-  return heredocs.at(-1)?.body;
+  return { source: heredocs.at(-1)?.body };
 }
 
 // Keep quoted literals as single tokens so examples, strings and comments cannot become calls.
@@ -3354,11 +3356,20 @@ function browserHomeOverride(tokens, start, prefixOverride, home) {
   const value = tokens[start];
   if (home && (value === `"${home}"` || value === `'${home}'`) && [",", "}"].includes(tokens[start + 1])) return false;
   const inherited = (tokens.slice(start, start + 5).join("") === "process.env.HOME" && [",", "}"].includes(tokens[start + 5])) ||
-    (/^os\.environ\[(?:"HOME"|'HOME')\]$/u.test(tokens.slice(start, start + 6).join("")) && [",", "}"].includes(tokens[start + 6]));
+    (/^os\.environ\[(?:"HOME"|'HOME')\]$/u.test(tokens.slice(start, start + 6).join("")) && [",", "}"].includes(tokens[start + 6])) ||
+    (/^os\.environ\.get\((?:"HOME"|'HOME')\)$/u.test(tokens.slice(start, start + 8).join("")) && [",", "}"].includes(tokens[start + 8]));
   return !inherited || prefixOverride;
 }
 
-function overridesBrowserHome(tokens, prefixOverride, home) {
+function overridesBrowserHome(tokens, prefixOverride, home, before = []) {
+  // Ignore unchanged tokens on either side of an edit. A second copy of an existing launch is still a new call.
+  let start = 0;
+  let end = tokens.length;
+  while (start < end && tokens[start] === before[start]) start++;
+  if (start === end) return false;
+  let oldEnd = before.length;
+  while (oldEnd > start && end > start && tokens[end - 1] === before[oldEnd - 1]) { end--; oldEnd--; }
+
   // Follow launch → options → env, so an app's spawn options in the same script don't count.
   const scopes = [];
   const launches = [];
@@ -3370,24 +3381,31 @@ function overridesBrowserHome(tokens, prefixOverride, home) {
     if (word === "(" && /^(?:launch|launchPersistentContext|launch_persistent_context)$/u.test(tokens[i - 1]) &&
         tokens[i - 2] === "." && /^(?:chromium|firefox|webkit)$/u.test(tokens[i - 3]) && !doubles.has(tokens[i - 3])) {
       scopes.push("launch");
-      launches.push(prefixOverride);
+      launches.push({ start: i - 3, override: prefixOverride });
     } else if (word === "{" && (scope === "options" || scope === "launch") &&
         /^(?:env|"env"|'env')$/u.test(tokens[i - 2]) && [":", "="].includes(tokens[i - 1])) {
       scopes.push("env");
     } else if (word === "{" || word === "[" || word === "(") {
       scopes.push(scope === "launch" && word === "{" ? "options" : "other");
     } else if (word === "}" || word === "]" || word === ")") {
-      if (scopes.pop() === "launch" && launches.pop()) return true;
+      if (scopes.pop() === "launch") {
+        const launch = launches.pop();
+        if (launch.override && launch.start < end && i >= start) return true;
+      }
     } else if (scope === "env" && /^(?:HOME|"HOME"|'HOME')$/u.test(word) && tokens[i + 1] === ":") {
-      launches[launches.length - 1] = browserHomeOverride(tokens, i + 2, prefixOverride, home);
+      launches.at(-1).override = browserHomeOverride(tokens, i + 2, prefixOverride, home);
+    } else if (scope === "env" && word === "HOME" && ["{", ","].includes(tokens[i - 1]) && [",", "}"].includes(tokens[i + 1])) {
+      launches.at(-1).override = true;
     }
   }
   return false;
 }
 
-function browserScriptNote(file, source, home, prefixOverride = false) {
+function browserScriptNote(file, source, home, { prefixOverride = false, before } = {}) {
   if (typeof file !== "string" || !/\.(?:[cm]?[jt]s|py)$/u.test(file)) return;
-  if (overridesBrowserHome(scriptTokens(source, file.endsWith(".py")), prefixOverride, home)) return BROWSER_HOME_NOTE;
+  const python = file.endsWith(".py");
+  const previous = typeof before === "string" ? scriptTokens(before, python) : [];
+  if (overridesBrowserHome(scriptTokens(source, python), prefixOverride, home, previous)) return BROWSER_HOME_NOTE;
 }
 
 // Only a simple stdout redirect copies the here-document to the named script. Keep it for the next statement only.
@@ -3433,13 +3451,12 @@ function inspectMacKeychain(command, home) {
 
     const python = /^python(?:\d+(?:\.\d+)*)?$/u.test(name);
     if (!python && name !== "node") continue;
-    const script = argv[1];
+    const { script, source } = interpreterInput(argv.slice(1), heredocs, python);
     if (previous?.literal && cwd === "." && !cwdUnknown && script && !script.dynamic && !script.value.startsWith("-") &&
         previous.file.endsWith(".py") === python && previous.file.replace(/^\.\//u, "") === script.value.replace(/^\.\//u, "")) {
-      const noteFirst = browserScriptNote(previous.file, previous.source, home, override);
+      const noteFirst = browserScriptNote(previous.file, previous.source, home, { prefixOverride: override });
       if (noteFirst) return { noteFirst };
     }
-    const source = inlineSource(argv.slice(1), heredocs, python);
     if (!source) continue;
     const code = scriptTokens(source, python);
     if (python && callsNativeKeychain(code)) return { noteFirst: KEYCHAIN_TEST_NOTE };

@@ -107,6 +107,28 @@ test("file hooks ignore documentation, removed launches, separate patch targets 
   ]) assert.deepEqual(await decide(payload, { platform: "darwin" }), {})
 })
 
+test("Mac edits warn for a new risky launch beside or in place of an existing one", async () => {
+  const script = `chromium.launch({env: {HOME: scratch}})`
+  for (const hunk of [` ${script}\n+${script}`, `-${script}\n+firefox.launch({env: {...process.env, HOME}})`]) {
+    const added = { toolName: "apply_patch", toolArgs: `*** Begin Patch\n*** Update File: proof.mjs\n@@\n${hunk}\n*** End Patch` }
+    const note = await decide(added, { platform: "darwin" })
+    assert.equal(note.permissionDecision, undefined)
+    assert.match(note.additionalContext, /normal HOME/u)
+  }
+})
+
+test("Mac edit advice stays quiet on comment-only replacements and inherited Python HOME", async () => {
+  const script = `chromium.launch({env: {HOME: scratch}})`
+  const edit = { old_string: script, new_string: `// new comment\n${script}` }
+  for (const payload of [
+    { toolName: "edit", toolArgs: { path: "proof.js", old_str: script, new_str: `${script} // comment` } },
+    { tool_name: "Edit", tool_input: { file_path: "proof.mjs", ...edit } },
+    { tool_name: "MultiEdit", tool_input: { file_path: "proof.mjs", edits: [edit] } },
+    { toolName: "apply_patch", toolArgs: `*** Begin Patch\n*** Update File: proof.js\n@@\n+ * ${script}\n*** End Patch` },
+    { tool_name: "Write", tool_input: { file_path: "proof.py", content: `p.chromium.launch(env={"HOME": os.environ.get('HOME')})` } },
+  ]) assert.deepEqual(await decide(payload, { platform: "darwin" }), {})
+})
+
 test("a durable file or draft artifact in the session folder is allowed with shared-desk guidance naming the focused task's folder", async () => {
   const { env, copilot, desk } = await machine({ focus: true })
   const expectedFolder = path.join(desk, "tooling", "ship-it")

@@ -548,9 +548,11 @@ function formatAllow(host, additionalContext) {
 
 // The write may be the last time the host supplies the script's source. A later `node file` gives us only a path.
 function captureNote(toolName, args, home) {
-  const check = (file, source) => {
+  const check = (file, source, before) => {
     if (typeof source !== "string" || !source.includes("HOME") || !source.includes("launch")) return;
-    return require("./git-guard.cjs").browserScriptNote(file, source, home);
+    // A hunk entirely inside a doc comment may omit its opening delimiter.
+    if (source.split("\n").every((line) => /^\s*(?:\*|$)/u.test(line))) return;
+    return require("./git-guard.cjs").browserScriptNote(file, source, home, { before });
   };
   if (PATCH_TOOL.test(toolName)) {
     const patch = args.patch ?? args.input;
@@ -561,16 +563,16 @@ function captureNote(toolName, args, home) {
       if (header.startsWith("*** ")) file = header.match(/^\*\*\* (?:Add File|Update File|Move to): (.+)$/u)?.[1];
       if (!file || !lines.some((line) => line.startsWith("+"))) continue;
       const side = (prefix) => lines.filter((line) => line.startsWith(prefix) || line.startsWith(" ")).map((line) => line.slice(1)).join("\n");
-      const note = check(file, side("+"));
-      if (note && !check(file, side("-"))) return note;
+      const note = check(file, side("+"), side("-"));
+      if (note) return note;
     }
   } else if (toolName === "MultiEdit" && Array.isArray(args.edits)) {
     for (const edit of args.edits) {
-      const note = check(args.file_path, edit?.new_string);
+      const note = check(args.file_path, edit?.new_string, edit?.old_string);
       if (note) return note;
     }
   } else if (/^(?:create|edit|Write|Edit)$/u.test(toolName)) {
-    return check(args.path ?? args.file_path, args.file_text ?? args.content ?? args.new_str ?? args.new_string);
+    return check(args.path ?? args.file_path, args.file_text ?? args.content ?? args.new_str ?? args.new_string, args.old_str ?? args.old_string);
   }
 }
 
