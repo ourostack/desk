@@ -20,6 +20,20 @@ A suite whose eval was rerun and still fails may carry `"knownFailure": {"issue"
 
 A suite's fingerprint may move only with evidence of a real run. `validate` fails a suite whose `contractFingerprint` differs from the one in `evals/receipts/_baseline.json` (today's frozen state; never add to it) unless `evals/receipts/<suite id>.json` is a current receipt whose every check passes, apart from checks in a case the suite's `knownFailure` names. A `knownFailure` never stands in for the receipt. Run the eval and write its receipt with one command, `node scripts/skill-evals.cjs run <suite>` for one suite or `node scripts/skill-evals.cjs run --changed` for every suite whose contract or reviewed sources differ from where your branch left main (see below). To record a result from some other harness instead, use `node scripts/skill-evals.cjs record evals/<suite>.json --result <harness-result.json>` (`-` reads stdin, so `<harness> | node scripts/skill-evals.cjs record evals/<suite>.json --result -` runs and records in one step). The harness result carries `run` (`actor`, `model`, `runtimeRevision`, `startedAt`, `completedAt`) and per-check `cases`; `record` adds the suite id and both fingerprints, applies `verify`'s checks and writes the receipt only if they pass. Commit the receipt with the fingerprint change.
 
+## Which ready changes share a suite?
+
+Read the evaluation owner's latest handoff from a checkout that has the named commits:
+
+```sh
+gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue
+```
+
+Use the number after `#issuecomment-` for `ID`. The owner gives the order once, on the first line of that same comment, for example `Ready for evals: #12@abcdef123 then #34@def123456 + #56@abc789012`. Use commit IDs of at least seven hex digits. `then` starts the next group. `+` puts changes in one group. Only `Ready for evals: none` declares an empty queue. A missing or ambiguous declaration or an unavailable commit stops the report.
+
+`declaredOrder` records the supplied order and exact commits. `bySuite` shows the changes in that order, their group numbers and the paths they touched. The command compares each head with its merge base against `refs/remotes/origin/main`. To choose another base, pass `--base` with an unambiguous ref or commit. Each group can touch suites declared on the base, in earlier groups or in its own group. This shows possible overlap, even before source review. The command reads no working files and starts no runs. The comment URL and edit time identify the snapshot; the command cannot confirm that the owner still considers it current.
+
+Check the exact integrated source before measuring each affected suite once. A shared result covers only the integration it measured. If a suite fails, keep the failure. For a suite touched by one change, investigate that change first. For a shared suite, split the group to isolate the cause. Never repeat a failed run to get a pass.
+
 ## Running a suite
 
 To see what your changes affect, run `node scripts/skill-evals.cjs run --changed --dry-run`. To preview one suite, use `node scripts/skill-evals.cjs run <suite-file|suite-id> --dry-run`. Both list the selected suites, case counts and models without calling the harness, checking your login or writing files, even with `--keep` or `--isolated`. A preview flags suites whose sources changed since review. Review those cases and update `reviewedSourceFingerprint` before running them.
