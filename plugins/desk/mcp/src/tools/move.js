@@ -20,8 +20,10 @@ import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import {
   nowIso,
   readMarkdown,
+  serializeMarkdown,
   writeMarkdown,
   assertFrontmatterPatchable,
+  patchFrontmatterFields,
   patchMarkdownFrontmatter,
   pathExists,
 } from "../util/fm.js"
@@ -32,8 +34,7 @@ import { defaultBranchForPublication, publishCardCommit } from "../util/main-pub
 import { git } from "../util/cas-commit.js"
 import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
-import { PUBLICATION_ENV, withPublicationMode } from "../runtime/publication-mode.js"
-import { worktreePublication } from "../runtime/worktree-publication.js"
+import { prepareMoveEdit, worktreePublication } from "../runtime/worktree-publication.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
@@ -127,18 +128,17 @@ export async function moveTaskWith(update, args) {
     const spawnGit = args.spawnGit ?? spawnSync
     const root = personPrefix(deskRoot, person)
     const edit = { ...args, input: { ...rest, track, slug } }
-    // A feature checkout publishes synchronously. Keep the edit local until the move checks the destination,
-    // even if another writer takes it on a push retry. Compare against the source from before that local edit.
-    if (!worktreePublication() && defaultBranchForPublication(root, spawnGit) !== null) {
+    const base = defaultBranchForPublication(root, spawnGit)
+    move.cardBase = worktreePublication()?.head
+    if (base !== null && !move.cardBase) {
       const head = git(spawnGit, root, ["rev-parse", "--verify", "HEAD^{commit}"])
       if (!head.ok || !head.stdout.trim()) throw gitStepFailed("rev-parse", "reading HEAD before the merge", head.stderr || "HEAD has no commit")
       move.cardBase = head.stdout.trim()
-      edit.env = { ...(args.env ?? process.env), [PUBLICATION_ENV]: "deferred" }
-      edit.schedulePush = () => "deferred"
     }
-    const updated = hide(await (move.cardBase ? withPublicationMode(edit.env, () => update(edit)) : update(edit)))
+    const updated = hide(await (base === null ? update(edit) : prepareMoveEdit({ head: move.cardBase, base },
+      () => update({ ...edit, schedulePush: () => "deferred" }))))
     if (updated.commit?.status) return { ...updated, next: `${updated.next} The merge has not run.` }
-    const moved = await secondHalf(() => moveTask(move), "task_update: Send only the merge again: the update is saved.", hide)
+    const moved = await secondHalf(() => moveTask(move), `task_update: Send only the merge again: the update is ${base === null ? "saved" : "staged locally"}.`, hide)
     return { ...moved, update: updated }
   }
   if (planned.staysArchived && Object.keys(rest).some((key) => key !== "resource" && key !== "resources")) {
@@ -328,9 +328,9 @@ function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot
   const target = defaultBranchForPublication(root, spawnGit)
   if (target !== null) {
     const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit,
-      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, keepLocal: Boolean(cardBase) })
+      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase })
     if (!published.ok) return { commit: commitFailure({ root, paths: relPaths, message, committed: published, deskRoot }) }
-    return { published: published.published === true, checkout: published.checkout, checkout_note: published.checkout_note }
+    return { published: published.published === true }
   }
   // Commits what the index holds at those paths, through a private index: `git commit -- <paths>` leaves out a file a sparse checkout leaves out
   // (a hosted desk leaves media out), so a moved screenshot would be committed as deleted and never added at its new path.
@@ -540,7 +540,9 @@ async function editTasksTable(trackMdPath, mutate) {
   if (!result.changed) return { changed: false }
 
   const merged = { ...existing.data, updated: nowIso() }
-  await writeMarkdown(trackMdPath, merged, lines.join("\n"))
+  const body = lines.join("\n")
+  worktreePublication()?.moveCapture(trackMdPath, trackMdPath, () => serializeMarkdown(merged, body))
+  await writeMarkdown(trackMdPath, merged, body)
   return result
 }
 
@@ -804,7 +806,12 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   // intact; patch only the fields this move actually changes so every other
   // byte — quoting, date formats, block scalars, key order — survives.
   const patchFields = { track: toTrack, updated: nowIso() }
-  if (intoTask !== undefined) patchFields.merged_into = intoTask
+  if (intoTask !== undefined) {
+    patchFields.merged_into = intoTask
+    const lane = worktreePublication()
+    lane?.moveCapture(path.join(srcDir, "task.md"), destFile, text => patchFrontmatterFields(text, patchFields))
+    lane?.moveCapture(path.join(srcDir, "log.md"), path.join(destDir, "log.md"))
+  }
   await patchMarkdownFrontmatter(destFile, patchFields)
 
   const updatedFiles = [relPath(deskRoot, destFile)]
@@ -872,7 +879,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     files: writtenFiles,
     spawnGit,
   })
-  const { commit, published, checkout, checkout_note } = commitMove({
+  const { commit, published } = commitMove({
     root: effectiveRoot,
     movedDirs: restore ? restore.moves.flatMap(({ file, dest }) => [path.join(effectiveRoot, file), path.join(effectiveRoot, dest)]) : [srcDir, destDir],
     unarchive,
@@ -897,7 +904,6 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const result = {
     status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated",
     ...receipt,
-    ...(checkout ? { checkout, checkout_note } : {}),
     from: shownRelPath(deskRoot, srcDir),
     to: shownRelPath(deskRoot, destDir),
     updated_files: updatedFiles.map(shownPath),

@@ -18,6 +18,26 @@ import { claimSavedCheckout, clearCheckout, recordedPublication, rememberCheckou
 const calls = new AsyncLocalStorage()
 export const worktreePublication = () => calls.getStore()
 
+// A task about to become merge history gets its edit first. Build that edit against the same HEAD,
+// leaving it staged: only the enclosing move can publish it or advance the checkout.
+export async function prepareMoveEdit({ head, base }, invoke) {
+  const outer = worktreePublication()
+  const edits = new Map()
+  const prepared = await calls.run({
+    head, base, prepareOnly: true,
+    capture(file, text) {
+      outer?.capture(file, text)
+      edits.set(file, text)
+    },
+    beforeStage(files) { outer?.beforeStage(files) },
+    holdsStaged(files) { return outer?.holdsStaged(files) ?? false },
+  }, invoke)
+  if (prepared.commit?.status) return prepared
+  for (const [file, text] of edits) requireSafe(readFileSync(file, "utf8") === text, changed)
+  // The temporary commit has no branch or delivery of its own. The move supplies the receipt.
+  return Object.fromEntries(Object.entries(prepared).filter(([key]) => !key.startsWith("desk_")))
+}
+
 function requireSafe(ok, message) {
   if (!ok) throw Object.assign(new Error(message), { code: "desk_worktree_blocked" })
 }
@@ -212,11 +232,22 @@ function prepare(root, binding, env) {
     checkLocal()
     expected.set(file, text)
   }
+  // A merge moves the edited card and log and can rewrite the track row. Check the original capture
+  // before advancing it to the exact bytes the move intends to publish.
+  function moveCapture(file, target, revise = text => text) {
+    if (!expected.has(file)) return
+    const before = expected.get(file)
+    requireSafe(readFileSync(target, "utf8") === before, changed)
+    const after = revise(before)
+    requireSafe(typeof after === "string", changed)
+    expected.delete(file)
+    expected.set(target, after)
+  }
   const holdsStaged = files => git(["--literal-pathspecs", "diff", "--cached", "--quiet", head, "--", ...files.map(relative)]).status !== 0
   function beforeStage(files) {
     requireSafe(!holdsStaged(files), "Commit or restore the staged changes to this card first: this call didn't make them.")
   }
-  const lane = { head, base, publish, capture, beforeStage, holdsStaged, listing, own, opened: prior === null,
+  const lane = { head, base, publish, capture, moveCapture, beforeStage, holdsStaged, listing, own, opened: prior === null,
     leftOut: () => git(["status", "--porcelain"]).stdout.trim() !== "" }
   function publish(top, commit) {
     const publication = { kind: "linked", head: commit, parent: head, base, baseHead, branch, remoteHead, own, repo: repo.full, url: prior }

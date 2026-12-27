@@ -184,6 +184,31 @@ test("a merge keeps the source edit local when main has a newer source", async (
   assert.match(git(worktree, ["show", `:${history}`]), /Our note/u)
 })
 
+for (const changed of [false, true]) test(`a merge-only retry after git mv failed keeps the note once (main changed: ${changed})`, async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  const initial = git(worktree, ["rev-parse", "HEAD"])
+  const spawnGit = (command, args, options) => args[2] === "mv"
+    ? { status: 1, stderr: "busy" } : spawnSync(command, args, options)
+  const merge = (extra = {}) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, schedulePush() {}, ...extra })
+  await assert.rejects(merge({ spawnGit, input: { ...mergeInput, note: "Once only." } }), /Send only the merge again/u)
+  assert.equal(remoteCard(origin), CARD)
+  assert.equal(git(worktree, ["rev-parse", "HEAD"]), initial)
+  assert.match(git(worktree, ["show", ":track/existing/task.md"]), /Once only/u)
+  if (changed) {
+    await fs.appendFile(path.join(root, "track/existing/task.md"), "\nLater edit.\n")
+    git(root, ["commit", "-qam", "Edit between attempts"])
+    git(root, ["push", "-q", "origin", "main"])
+  }
+  const result = await merge()
+  if (changed) {
+    assert.match(remoteCard(origin), /Later edit/u)
+    assert.match(result.commit.reason, /Later edit.*Once only/su)
+  } else {
+    assert.equal(result.desk_push, "published", JSON.stringify(result))
+    assert.equal(git(origin, ["show", `main:${history}`]).match(/Once only\./gu)?.length, 1)
+  }
+})
+
 test("a staged deletion does not release a task name still occupied on main", async () => {
   const { origin, worktree } = await fixture({ policy: false, track: true })
   const before = git(origin, ["rev-parse", "main"])

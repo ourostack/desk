@@ -332,6 +332,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
+      if (lane?.prepareOnly) return { ok: true, stderr: "", commit, published: false }
       if (lane) return { ...lane.publish(top, commit), ...readers }
       let policy
       try {

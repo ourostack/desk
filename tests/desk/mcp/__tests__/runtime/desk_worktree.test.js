@@ -294,6 +294,39 @@ test("boot and fresh MCP sessions use the sparse desk worktree and one PR from i
   assert.match(text, /worktree.*pull request/iu)
 })
 
+for (const race of [false, true]) test(`a linked task merge sends the edit and move in one PR head or neither (racing edit: ${race})`, async t => {
+  const { lane, origin, provider, call } = fixture(t)
+  git(lane, "sparse-checkout", "add", "/track/keeper/")
+  mkdirSync(join(lane, "track/keeper"), { recursive: true })
+  writeFileSync(join(lane, "track/keeper/task.md"), readFileSync(join(lane, card)))
+  git(lane, "add", "track/keeper/task.md")
+  git(lane, "commit", "-qm", "Keeper")
+  const parent = git(lane, "rev-parse", "HEAD")
+  const merged = "track/keeper/_iterations/2026-01-01-existing/merged-task.md"
+  if (race) {
+    const write = fs.writeFile
+    t.mock.method(fs, "writeFile", async (file, ...args) => {
+      await write(file, ...args)
+      if (file === join(lane, merged)) fsSync.appendFileSync(file, "Another writer.\n")
+    })
+  }
+  const result = await call("task_update", { ...task, into_task: "keeper", note: "One change.", log: "A log entry.", status: "cancelled" })
+  if (race) {
+    assert.match(readFileSync(join(lane, merged), "utf8"), /Another writer/u)
+    assert.equal(provider.pushes.length, 0)
+    assert.equal(result.desk_pr, undefined)
+    return
+  }
+  assert.equal(result.desk_push, "pull_request", JSON.stringify(result))
+  assert.equal(result.update.desk_commit, undefined)
+  assert.deepEqual(provider.pushes, [`${result.desk_pr.head}:refs/heads/${branch}`])
+  assert.equal(git(origin, "rev-parse", `${branch}^`), parent)
+  assert.match(git(origin, "show", `${branch}:${merged}`), /One change\./u)
+  assert.match(git(origin, "show", `${branch}:track/keeper/_iterations/2026-01-01-existing/log.md`), /A log entry/u)
+  assert.equal(git(origin, "ls-tree", branch, "--", card), "")
+  assert.equal(git(lane, "status", "--porcelain"), "")
+})
+
 async function interruptedArchive(t, companions) {
   const f = fixture(t, companions)
   const { options: { env }, lane, origin, provider, call } = f
