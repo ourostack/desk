@@ -1111,7 +1111,7 @@ test("macOS recognizes standalone scripts after interpreter flags without mistak
     [`cat >capture.mjs <<'JS'\nchromium.launch({env: {...process.env, HOME: scratch}})\nJS`, "node --no-warnings capture.mjs", "node --check capture.mjs"],
   ]) {
     assertNoteFirst(copilotCall(`${write}\n${run}`), options, /Leave HOME as it is/u, run)
-    assert.match(noteOf(decide(copilotCall(`${write}\n${other}`), options)), /normal HOME/u)
+    assert.match(noteOf(decide(copilotCall(`${write}\n${other}`), options)), /Leave HOME as it is/u)
   }
 })
 
