@@ -145,30 +145,59 @@ test("verify_receipts stays green for a comparison run that writes no receipt", 
   }
 })
 
-for (const [name, env, planted, status, says = ""] of [
-  ["a comparison with failed cases ends green with a warning", { PLUGINS_FROM: "candidate" }, true, 0],
-  ["a stale-source trial with failed cases ends green with a warning", { ALLOW_STALE: "true" }, true, 0],
-  ["a same-commit run with failed cases ends red", {}, true, 1],
-  ["a trial where no case ran ends red", { ALLOW_STALE: "true" }, false, 1],
-  ["a trial whose case was not judged ends red", { ALLOW_STALE: "true" }, true, 1, "skill-evals: harness error in comparison (not a behavior failure; this case was not judged): the judge process exited 1"],
-  ["a timeout beside a judged miss keeps a trial red", { PLUGINS_FROM: "candidate" }, true, 1, "[0:30] UNFINISHED comparison: 0/1 check(s) passed across 1 case(s); 1 more case(s) did not finish\n  FAILED cache.location: wrong fallback\nskill-evals: suite(s) failed: comparison.\ncomparison: case other: the subject process timed out:"],
+for (const [name, env, artifact, status, says = "", exit = 1] of [
+  ["a comparison with failed cases ends green with a warning", { PLUGINS_FROM: "candidate" }, ".judged-failure", 0],
+  ["a stale-source trial with failed cases ends green with a warning", { ALLOW_STALE: "true" }, ".judged-failure", 0],
+  ["a same-commit run with failed cases ends red", {}, ".judged-failure", 1],
+  ["a trial where no case ran ends red", { ALLOW_STALE: "true" }, "", 1],
+  ["a trial whose case was not judged ends red", { ALLOW_STALE: "true" }, "artifact", 1, "skill-evals: harness error in comparison (not a behavior failure; this case was not judged): the judge process exited 1"],
+  ["a timeout beside a judged miss keeps a trial red", { PLUGINS_FROM: "candidate" }, "artifact", 1, "[0:30] UNFINISHED comparison: 0/1 check(s) passed across 1 case(s); 1 more case(s) did not finish\n  FAILED cache.location: wrong fallback\nskill-evals: suite(s) failed: comparison.\ncomparison: case other: the subject process timed out:"],
+  ["raw output alone cannot turn a crashed trial green", { ALLOW_STALE: "true" }, "attempt.raw", 1],
+  ["a partial verdict and failure text cannot stand in for a complete round", { PLUGINS_FROM: "candidate" }, "one.json", 1, "  FAILED cache.location: wrong fallback\nNo receipt written: a check failed outside the cases knownFailure names."],
+  ["an interrupted runner stays red even after marking a judged miss", { ALLOW_STALE: "true" }, ".judged-failure", 1, "", 137],
 ]) {
   test(name, skipOffShell, () => {
     const main = mkdtempSync(path.join(realpathSync(tmpdir()), "trial-end-"))
     try {
-      // A failed case leaves something in the keep folder; a suite that stopped in setup leaves it empty.
-      const stub = `node() { k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; ${planted ? '[ -n "$k" ] && : > "$k/artifact"; ' : ""}echo "${says}" >&2; return 1; }`
+      const stub = `node() {
+        k=""; prev=""
+        for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done
+        [ -d "$k" ] && [ "\${DESK_EVAL_HOSTED_ROUND:-}" = 1 ] || return 2
+        ${artifact ? `: > "$k/${artifact}"` : ""}
+        echo "${says}" >&2
+        return ${exit}
+      }`
       const result = stepResult(main, { stub, env: { VERIFY_RECEIPTS: "false", ROUNDS: "2", ...env } })
       assert.equal(result.status, status, `${result.stdout}\n${result.stderr}`)
       if (status === 0) assert.match(result.stdout, /::warning title=Trial: cases failed::2 suite round/u)
       else assert.doesNotMatch(result.stdout, /::warning title=Trial/u)
       if (says.includes("harness error")) assert.match(result.stdout, /round 2 — .*: a case was not judged/u)
       if (says.includes("UNFINISHED")) assert.match(result.stdout, /round 2 — .*: a case did not finish/u)
+      if (["attempt.raw", "one.json"].includes(artifact) || exit === 137) assert.match(result.stdout, /round 2 — .*: incomplete result \(runner exit \d+, log exit 0\)/u)
     } finally {
       removeTreeSync(main)
     }
   })
 }
+
+test("a second invocation of the same suite cannot reuse an earlier failure marker", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "trial-repeat-"))
+  try {
+    const stub = `node() {
+      k=""; prev=""
+      for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done
+      [ -d "$k" ] || return 2
+      if [ ! -f first ]; then : > first; : > "$k/.judged-failure"; else : > "$k/attempt.raw"; fi
+      return 1
+    }`
+    const result = stepResult(main, { stub, env: { SUITES: `${file} ${file}`, ALLOW_STALE: "true", VERIFY_RECEIPTS: "false" } })
+    assert.equal(result.status, 1, result.stdout)
+    assert.match(result.stdout, /one or more cases failed[\s\S]+incomplete result/u)
+    assert.doesNotMatch(result.stdout, /::warning title=Trial/u)
+  } finally {
+    removeTreeSync(main)
+  }
+})
 
 test("a failed suite's receipt is disqualified while a sibling suite that passed every round keeps its commit wording", skipOffShell, () => {
   const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-per-suite-"))

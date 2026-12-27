@@ -36,7 +36,7 @@ before(async () => {
         console.log(JSON.stringify({ checks: [{ id: "tool-state-standard-locations", passed: false, evidence: "Only the Linux fallback was shown." }] }))
         return
       }
-      console.log(JSON.stringify({ checks: [{ id: "ok", passed: true, evidence: "Synthetic answer." }] }))
+      console.log(JSON.stringify({ checks: [{ id: "ok", passed: mode !== "judged-miss", evidence: "Synthetic answer." }] }))
     } else {
       if (mode === "mixed" && args[args.lastIndexOf("-p") + 1].endsWith("fictional sign-in")) return
       if (mode === "subject-error") { console.error("interrupted"); process.exitCode = 7; return }
@@ -89,7 +89,7 @@ before(async () => {
 })
 after(() => mock.reset())
 
-function exercise(t, mode, platform = "linux") {
+function exercise(t, mode, platform = "linux", keep = null) {
   const trace = { extractions: [], subjects: [], judges: 0 }
   active = { mode, trace }
   t.after(() => {
@@ -123,6 +123,7 @@ function exercise(t, mode, platform = "linux") {
     validateReasoningEffort() {}, contractFingerprint: () => "test", fail: message => { throw new Error(message) },
   }
   const target = mode === "concurrent" ? ["--changed", "--base", "HEAD", "--case", "one", "--concurrency", "1"] : ["fixture"]
+  if (keep) target.push("--keep", keep)
   const run = runCommand([...target, "--harness", "copilot", "--no-receipt", "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
   return { run, trace }
 }
@@ -214,6 +215,19 @@ test("a subject that exits before answering produces no behavior verdict", async
     return true
   })
   assert.equal(trace.judges, 0)
+})
+
+for (const mode of ["mixed", "judged-miss"]) test(`hosted round: ${mode} reports whether all cases were judged`, async t => {
+  const previous = process.env.DESK_EVAL_HOSTED_ROUND
+  process.env.DESK_EVAL_HOSTED_ROUND = "1"
+  t.after(() => {
+    if (previous === undefined) delete process.env.DESK_EVAL_HOSTED_ROUND
+    else process.env.DESK_EVAL_HOSTED_ROUND = previous
+  })
+  const keep = await mkTempRoot("round-status-")
+  const { run } = exercise(t, mode, "darwin", keep)
+  await assert.rejects(run, /suite\(s\) failed: fixture/u)
+  assert.equal(fs.existsSync(path.join(keep, ".judged-failure")), mode === "judged-miss")
 })
 
 test("the suite deadline still applies if work runs out of time before cloning a case", async t => {

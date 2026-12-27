@@ -2201,7 +2201,7 @@ async function runSuite(entry, context, api) {
   }
   if (unexpected.length > 0) {
     log(`${summary}\n${detail}\nNo receipt written: a check failed outside the cases knownFailure names.`);
-    return { suite: suite.id, outcome: "failed" };
+    return { suite: suite.id, outcome: "failed", judgedFailure: true };
   }
   const judge = options.subjectModel === options.judgeModel ? "self-judged" : "independent";
   const run = {
@@ -2319,6 +2319,10 @@ async function runCommand(args, api) {
     ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill, or add "knownFailure" with an issue URL if it fails for an unrelated reason.`] : []),
     ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; rerun the suite.`] : []),
   ];
+  // The hosted step runs one suite per fresh keep directory. Only the runner can attest that every case was judged.
+  if (process.env.DESK_EVAL_HOSTED_ROUND === "1" && options.keep !== null && outcomes.length === 1 && outcomes[0].judgedFailure) {
+    fs.writeFileSync(path.join(options.keep, ".judged-failure"), "", { flag: "wx" });
+  }
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
