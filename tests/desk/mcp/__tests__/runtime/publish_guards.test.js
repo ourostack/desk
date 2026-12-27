@@ -46,7 +46,7 @@ async function fixture(t, otherFiles = 30) {
 
 // What `task_update`'s `log` does: record the entry, then append it.
 async function deskWrites(checkout, text) {
-  assert.equal(recordLogEntry(checkout, "t/card/log.md", [text]), true)
+  assert.ok(recordLogEntry(checkout, "t/card/log.md", [text]))
   await fs.appendFile(path.join(checkout, "t/card/log.md"), text)
 }
 

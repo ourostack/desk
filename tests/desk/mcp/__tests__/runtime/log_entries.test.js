@@ -55,7 +55,7 @@ const log = (root, text, extra = {}) => task_update({ deskRoot: root, input: { t
 const worker = (root) => runPushWorker({ root, clock: { sleep: () => Promise.resolve() }, quietMs: 0 })
 const entry = (text, stamp = "2026-01-02 03:04") => `\n## ${stamp}\n\n${text}\n`
 async function deskWrites(root, text, rel = LOG) {
-  assert.equal(recordLogEntry(root, rel, [text]), true)
+  assert.ok(recordLogEntry(root, rel, [text]))
   await append(root, text, rel)
 }
 // A Git whose named command gives `answer` instead of running.
@@ -152,7 +152,7 @@ test("a record whose entry is already in HEAD goes only once its own text has ha
   await deskWrites(root, entry("Same."))
   assert.equal(commitWaitingLogs(root), "committed")
   // The same text again in the same minute: recorded, and not yet appended when a worker looks.
-  assert.equal(recordLogEntry(root, LOG, [entry("Same.")]), true)
+  assert.ok(recordLogEntry(root, LOG, [entry("Same.")]))
   assert.equal(commitWaitingLogs(root), "empty")
   assert.equal(records(root).length, 1)
   await append(root, entry("Same."))
@@ -296,7 +296,7 @@ test("a first commit, a desk below the checkout's top and a folder outside Git",
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "desk-log-entries-bare-"))
   t.after(() => removeTree(base))
   await fs.mkdir(path.join(base, "sub/work"), { recursive: true })
-  assert.deepEqual([waitingLogs(base), commitWaitingLogs(base), recordLogEntry(base, "log.md", ["x"]), holdsOtherText(base, "log.md", spawnSync)], [[], "empty", false, false])
+  assert.deepEqual([waitingLogs(base), commitWaitingLogs(base), recordLogEntry(base, "log.md", ["x"]), holdsOtherText(base, "log.md", spawnSync)], [[], "empty", null, false])
   assert.equal(adoptOlderEntries(base, spawnSync), false)
   await settleLogs(base, { sleep: () => assert.fail("nothing waits") })
   git(base, ["init", "-q", "-b", "main"])

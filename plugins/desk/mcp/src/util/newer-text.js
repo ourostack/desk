@@ -58,10 +58,10 @@ function remembered(git, file) {
 }
 
 /**
- * The commit whose version of the log `file` the text here was made from: the remembered one, or else the last commit this branch shares with the
- * default branch at `onto`. Never plainly HEAD: what this branch committed in the log itself is not on the default branch, and is not missing there.
+ * The commit whose version of `file` the text here was made from: the remembered one, or else the last commit this branch shares with the
+ * default branch at `onto`. Never plainly HEAD unless they share none: what this branch committed in the file itself is not on the default branch, and is not missing there.
  */
-export function logMadeFrom({ top, file, onto, spawnGit }) {
+export function textMadeFrom({ top, file, onto, spawnGit }) {
   const git = gitIn(spawnGit, top)
   return remembered(git, file) || git(["merge-base", "HEAD", onto]).out.trim() || "HEAD"
 }
@@ -237,10 +237,11 @@ function joinLog(sides) {
     const under = base + added.shift()
     if (!main.startsWith(under)) text = `${under.replace(/[\r\n]+$/u, "")}\n${main.slice(base.length)}`
   }
-  // What main already has from here comes first.
-  const there = new Set(entriesOf(main).map(bare))
-  while (added.length > 0 && there.has(bare(added[0]))) added.shift()
-  return { text: added.reduce((all, part) => `${bare(all)}\n\n${withNewline(part.replace(/^[\r\n]+/u, ""))}`, text) }
+  // What main has gained from here already, as often as it has it, isn't added again.
+  const gained = entriesOf(main).map(bare)
+  const take = (part) => gained.includes(bare(part)) && gained.splice(gained.indexOf(bare(part)), 1)
+  entriesOf(base).forEach(take)
+  return { text: added.filter((part) => !take(part)).reduce((all, part) => `${bare(all)}\n\n${withNewline(part.replace(/^[\r\n]+/u, ""))}`, text) }
 }
 
 /** Where the staged change moves files, as Git pairs them by their text: a map of old path to new path. */
@@ -316,6 +317,8 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   if (theirs === null || held === null) return { failed: "git ls-tree gave no list of the files on the default branch or in this checkout" }
   const next = new Map(entries)
   const moved = moves(git, full)
+  // The last commit this branch shares with the default branch: text it has committed since then is not published yet.
+  const shared = git(["merge-base", "HEAD", onto]).out.trim() || "HEAD"
   // Only a path this save was asked to publish may be added to it.
   const asked = (file) => full.some((name) => name === "." || file === name || file.startsWith(`${name}/`))
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
@@ -329,7 +332,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const target = entries.has(file) ? file : moved.get(file)
       const mine = entries.get(target)
       const from = remembered(git, file)
-      const base = (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
+      const base = (unborn ? undefined : filesAt(spawnGit, top, from || shared, [file])?.get(file)) ?? null
       const lost = from !== "" && mine && !rewritten.has(keyOf(top, file)) && wasPutBack({ git, head, made: base, mine })
       if (main.sha === base?.sha && !lost) continue
       if (!mine && !base) {
@@ -403,7 +406,7 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   const read = (entry) => git(["cat-file", "--filters", `--path=${file}`, entry.sha])
   const inHead = entryIn("HEAD")
   const version = entryIn(onto)
-  const from = entryIn(logMadeFrom({ top, file, onto, spawnGit }))
+  const from = entryIn(textMadeFrom({ top, file, onto, spawnGit }))
   const [there, made] = [version, from].map((entry) => (entry && REGULAR.test(entry.mode) ? read(entry) : { status: entry ? null : 0, out: "" }))
   if (!version || there.status !== 0 || made.status !== 0 || !lstatSync(live, { throwIfNoEntry: false })?.isFile()) return null
   // Where Git writes every line with a carriage return, Desk's own lines have none until the next checkout.
@@ -412,7 +415,12 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   const now = readFileSync(live, "latin1")
   const [main, mine, old] = [there.out, now, made.out].map(plain)
   // What both sides have added is no change of either, wherever each of them put it.
-  const shared = entriesOf(main).flatMap((part) => part.split(/^(?=# Log: )/mu)).map((part) => `\n${bare(part)}\n`).filter((part) => !`\n${old}`.includes(part) && `\n${mine}`.includes(part))
+  const times = (text, part) => `\n${text}`.replaceAll("\n", "\n\n").split(part.replaceAll("\n", "\n\n")).length - 1
+  const met = new Map()
+  const shared = entriesOf(main).flatMap((part) => part.split(/^(?=# Log: )/mu)).map((part) => `\n${bare(part)}\n`).filter((part) => {
+    met.set(part, (met.get(part) ?? 0) + 1)
+    return met.get(part) > times(old, part) && met.get(part) <= times(mine, part)
+  })
   const base = old === "" ? shared.join("").slice(1) : old + shared.join("")
   let text = mine
   if (mine !== main && base !== main) {

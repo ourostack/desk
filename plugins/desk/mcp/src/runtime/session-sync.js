@@ -19,7 +19,7 @@ import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } fr
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode, publicationDeferred, withPublicationMode } from "./publication-mode.js"
-import { commitWaitingLogs } from "./append-lane.js"
+import { commitWaitingLogs, waitingLogs } from "./append-lane.js"
 import { axCli } from "./ax-cli.js"
 import { isHosted } from "./hosted.js"
 
@@ -199,7 +199,7 @@ async function syncCheckout(options) {
   if (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env })) {
     logsChecked.add(options.root)
     adoptMarkedEntries({ root: options.root, env: options.env })
-    if (["committed", "empty"].includes(commitWaitingLogs(options.root))) clearLogsPending({ root: options.root, env: options.env })
+    if (["committed", "empty"].includes(commitWaitingLogs(options.root)) && waitingLogs(options.root).length === 0) clearLogsPending({ root: options.root, env: options.env })
   }
   const { checkout, ...result } = await runSync(options)
   // `desk_status` reads this back, so its health word carries a failed sync the way boot's does.
