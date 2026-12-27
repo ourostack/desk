@@ -130,7 +130,7 @@ const RESOURCE = {
     intended: text("What you intend to do with it, in a few words."),
     disposition: text("Record once the resource is dealt with: `removed-and-absent`, `named transfer`, `retained-with-trigger`, or your own words. Desk removes nothing."),
     details: text("With `disposition`: the readback that it is gone; who took it and acknowledged; or why it stays, who owns it and what triggers its cleanup."),
-    migrate: { type: "object", additionalProperties: true, description: "Legacy Resources table recovery with this row write: map owner, writers, intended, evidence and terminal to existing column names (case-insensitive) or null; task-card-format has the rules. Live cards only." },
+    migrate: { type: "object", additionalProperties: true, description: "Legacy Resources table recovery with this row write: map owner, writers, intended, evidence and terminal to existing column names (case-insensitive) or null; task-card-format has the rules." },
   },
   required: ["identity"],
   additionalProperties: false,

@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { adoptMarkedEntries, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -244,15 +244,17 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
   const scheduled = canDeliver && (left === null || left.length > 0 || waiting())
     ? start() : "skipped"
   if (left === null || left.length === 0) return result
-  const reason = recorded?.blocked === true ? recorded.reason ?? null : offline ? result.cause : null
-  const paths = recorded?.blocked === true && Array.isArray(recorded.paths) ? recorded.paths : []
-  const blocking = recorded?.blocked === true ? blockingEntriesFor(recorded) : []
-  const partial = recorded?.blocked === true && recorded.partial_delivery === true
+  const blocked = recorded?.blocked === true && !blockDelivered({ root, spawnGit, recorded, pending: left })
+  const reason = blocked ? recorded.reason ?? null : offline ? result.cause : null
+  const paths = blocked && Array.isArray(recorded.paths) ? [...new Set(recorded.paths)] : []
+  const blocking = blocked ? blockingEntriesFor(recorded) : []
+  const partial = blocked && recorded.partial_delivery === true
   return {
     ...result,
     unpushed: {
       count: left.length, delivering: !["skipped", "blocked", "deferred"].includes(scheduled), reason, paths,
       ...(blocking.length > 0 ? { blocking } : {}),
+      ...(blocked && typeof recorded.at === "string" ? { failed_at: recorded.at } : {}),
       ...(partial ? { partial_delivery: true } : {}),
     },
   }

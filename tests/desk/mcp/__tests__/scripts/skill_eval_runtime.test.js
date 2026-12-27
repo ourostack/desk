@@ -135,7 +135,10 @@ function exercise(t, mode, platform = "linux", keep = null) {
       suite.cases[index].checks = ["check", "limit"].map(suffix => ({ id: `${prefix}-${suffix}`, evidenceType: "response" }))
     }
   }
-  if (mode === "known-failure" || mode === "listed-pass") suite.knownFailure = ids.map(id => ({ case: id, issue: "https://example.invalid/1" }))
+  const listedPass = ["listed-pass", "counted-pass", "mixed-pass"].includes(mode)
+  if (mode === "known-failure" || listedPass) suite.knownFailure = ids.map(id => ({ case: id, issue: "https://example.invalid/1" }))
+  if (mode === "counted-pass" || mode === "mixed-pass") suite.knownFailure[0].counts = {}
+  if (mode === "counted-pass") suite.knownFailure[1].counts = {}
   if (mode === "unchanged") suite.reviewedSourceFingerprint = "changed"
   const suites = mode === "concurrent" ? [suite, { ...suite, id: "peer" }] : [suite]
   const api = {
@@ -151,7 +154,7 @@ function exercise(t, mode, platform = "linux", keep = null) {
     t.mock.method(Date, "now", () => now)
     target.push("--keep", keep)
   }
-  if (mode !== "listed-pass") target.push("--no-receipt")
+  if (!listedPass) target.push("--no-receipt")
   const harness = mode === "unversioned" ? "unversioned" : "copilot"
   const run = runCommand([...target, "--harness", harness, "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
   return { run, trace }
@@ -255,6 +258,8 @@ for (const [mode, marker] of [
   ["judged-miss", ".judged-failure"],
   ["ready", ".judged-pass"],
   ["listed-pass", ".judged-pass"],
+  ["counted-pass", ".judged-pass"],
+  ["mixed-pass", ".judged-pass"],
   ["known-failure", ".known-failure"],
   ["unchanged", ".no-suites"],
 ]) test(`hosted round: ${mode} reports whether all cases were judged`, async t => {
@@ -283,6 +288,15 @@ for (const [mode, marker] of [
   if (mode === "listed-pass") {
     assert.match(lines.join("\n"), /passed this round.*evaluator must decide/u)
     assert.doesNotMatch(lines.join("\n"), /commit it with the fingerprint change/u)
+  }
+  if (mode === "counted-pass") {
+    assert.doesNotMatch(lines.join("\n"), /delete|clear|remove/u)
+    assert.match(lines.join("\n"), /commit it with the fingerprint change/u)
+  }
+  if (mode === "mixed-pass") {
+    const advice = lines.find(line => line.includes("Recorded "))
+    assert.match(advice, /without counts: two/u)
+    assert.doesNotMatch(advice, /without counts: one|delete its knownFailure/u)
   }
   assert.deepEqual(fs.readdirSync(keep).filter(name => name.startsWith(".")), marker ? [marker] : [])
 })
