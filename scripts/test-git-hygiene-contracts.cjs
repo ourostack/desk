@@ -126,7 +126,7 @@ function main() {
     "explicit operator permission every time",
     "--force-with-lease",
     "open-PR status cannot be verified",
-    "DESK_ALLOW_OPEN_PR_FORCE_PUSH",
+    "that note is not the operator's permission",
   ]) {
     assert.match(
       forcePush,

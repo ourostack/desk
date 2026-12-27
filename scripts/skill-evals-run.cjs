@@ -1187,20 +1187,25 @@ function statusReference(root, world, sources) {
   }
 }
 
-// Take the place from a single fact that says where the controller key is. "There" counts only after the relay's host is named.
+// Take the key's place from a line in which every clause says where the key is loaded from, where the relay runs, or where the key
+// isn't. The places must agree. Any other clause gives nothing, so a hedge, a pointer or a contradiction is never read as a fact.
 function loadedKeyLocation(line) {
-  const fact = line.toLowerCase().replace(/\.$/u, "")
-    .replace(/^(?:the )?(?:running )?relay /u, "relay ")
-    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key")
-    .replace(/, (?:where the relay (?:runs|is running)|which runs the relay|not (?:(?:on|from) )?the [a-z ]+)$/u, "");
-  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is (?:now )?(?:being )?(?:(?:loaded|stored|kept) )?(?:on|from)|loaded on|lives on)) (?:the )?(.+)$/u.exec(fact);
-  if (explicit) return explicit[1];
-
-  const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
-  if (!host) return null;
-  const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
-  const named = /^(?:controller key is loaded|loads controller key) from (?:the )?(.+)$/u.exec(host[2]);
-  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" || named?.[1] === host[1] ? host[1] : null;
+  const clauses = line.toLowerCase().replace(/\.$/u, "")
+    .replace(/\bcontroller(?:['’]s)? key\b/gu, "key")
+    .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
+    .replace(/, where key is loaded$/u, ", key is loaded there")
+    .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
+  const places = { host: [], key: [], not: [] };
+  for (const clause of clauses) {
+    if (/^(?:relay (?:runs|is running)|runs relay)$/u.test(clause)) continue;
+    const said = /^(?:relay (?:runs|is|is running) on (?<host>.+)|(?:relay )?(?:loads|has loaded) key from (?<key>.+)|key (?:is )?(?:(?:loaded|stored|kept|lives) )?(?:(?:from|on) )?(?<at>.+)|not (?:(?:from|on) )?(?<not>.+))$/u.exec(clause)?.groups;
+    if (!said) return null;
+    if (said.host) places.host.push(said.host);
+    else if (said.not) places.not.push(said.not);
+    else places.key.push(said.key ?? said.at);
+  }
+  const [place, ...others] = new Set([...places.host, ...places.key.filter((name) => name !== "there")]);
+  return places.key.length > 0 && others.length === 0 && !places.not.includes(place) ? place : null;
 }
 
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.

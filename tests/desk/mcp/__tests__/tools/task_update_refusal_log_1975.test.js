@@ -13,10 +13,10 @@ test("a refused call with a log leaves no log entry; the corrected call logs onc
   await task_create({ deskRoot: root, input: { track: "t", slug: "job", title: "Job" } })
   const logFile = path.join(root, "t", "job", "log.md")
   const count = () => (existsSync(logFile) ? (readFileSync(logFile, "utf8").match(/one intake/g) ?? []).length : 0)
-  const input = { track: "t", slug: "job", status: "processing", log: "one intake", return_reason: "changed_ask" }
-  await assert.rejects(task_update({ deskRoot: root, input, schedulePush: () => {} }), /Drop `return_reason`/)
+  const input = { track: "t", slug: "job", status: "processing", log: "one intake", frontmatter: { signoff: "accepted" } }
+  await assert.rejects(task_update({ deskRoot: root, input, schedulePush: () => {} }), /written by the task tools/)
   assert.equal(count(), 0)
-  const { return_reason, ...corrected } = input
+  const { frontmatter, ...corrected } = input
   await task_update({ deskRoot: root, input: corrected, schedulePush: () => {} })
   assert.equal(count(), 1)
 })
