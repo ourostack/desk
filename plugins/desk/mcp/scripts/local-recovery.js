@@ -312,11 +312,6 @@ export function logEntryUnchangedInHead(root, env, rel, headBefore, headAfter, s
   return logBlobChangedInHead(root, env, rel, headBefore, headAfter, spawnGit) === "unchanged" ? "clear" : "unknown"
 }
 
-// R6.1 (#3460): positive proof of whether HEAD's own copy of this log changed across the session, three-way so a real change is not confused
-// with a read failure. Compares the tracked entry (mode and blob id) at headBefore and headAfter with ls-tree: "changed" when both reads
-// succeed and they differ (a new entry landed, or the log appeared); "unchanged" when both hold the same blob or both lack the path (an older
-// log still matching, e.g. only the card committed); "unknown" when either read fails. Only "changed" proves the requested log landed — an
-// unchanged or unreadable log must never read as observed just because disk matches HEAD's old blob. Reads the tracked blob id only.
 // R6.1 (#3460): logCommitState hashes the disk file through the path's clean filter, so a filter that maps a different working file (one that
 // keeps the heading but drops the entry text, say) to HEAD's blob reads "committed" though the requested text never reached HEAD. Compare the
 // RAW bytes on disk with HEAD's blob, each with CRLF normalised to LF, so the actual content must match — while an ordinary eol=crlf log that
@@ -333,6 +328,11 @@ export function diskLogMatchesHeadRaw(root, env, rel, head, spawnGit = spawnSync
   return norm(disk) === norm(blob.stdout)
 }
 
+// R6.1 (#3460): positive proof of whether HEAD's own copy of this log changed across the session, three-way so a real change is not confused
+// with a read failure. Compares the tracked blob id at headBefore and headAfter with ls-tree: "changed" when both reads succeed and the blob
+// ids differ (a new entry landed, or the log appeared); "unchanged" when both hold the same blob or both lack the path (an older log still
+// matching, e.g. only the card committed, or only its mode changed); "unknown" when either read fails. Only "changed" proves the requested log
+// landed — an unchanged or unreadable log must never read as observed just because disk matches HEAD's old blob.
 export function logBlobChangedInHead(root, env, rel, headBefore, headAfter, spawnGit = spawnSync) {
   const at = (head) => {
     if (typeof head !== "string" || head === "") return null
@@ -340,8 +340,10 @@ export function logBlobChangedInHead(root, env, rel, headBefore, headAfter, spaw
     if (r.status !== 0) return null
     const line = String(r.stdout).split("\n").filter(Boolean)[0]
     if (line === undefined) return "absent"
-    const [mode, , sha] = line.split("\t")[0].split(" ")
-    return `${mode} ${sha}`
+    // R6.3 (#3460): the blob id ONLY, never the mode — a mode-only change (e.g. `chmod +x` on an old log) changes no content, so it must not
+    // read as the entry landing.
+    const [, , sha] = line.split("\t")[0].split(" ")
+    return sha
   }
   const before = at(headBefore)
   const after = at(headAfter)

@@ -1595,6 +1595,30 @@ test("a verified worktree card+log update reads unknown when a clean filter drop
   assert.equal(result.exitCode, 2)
 })
 
+// R6.3 (#3460): a mode-only change (chmod) to an older log changes no content, so the requested entry did not land. logBlobChangedInHead compares
+// the blob id only, so it reads "unchanged" though the tree entry's mode moved; the log reads unknown, not observed. (Red on 256730954, which
+// compared mode and blob, so a mode change alone read "changed" and the lost entry read observed.)
+test("a verified worktree card+log update reads unknown when only the old log's mode changed in HEAD", async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("old entry"))
+  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "old log") // the old entry is committed at mode 100644 before the session
+  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "second entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        git(root, "add", "--chmod=+x", "work/one/log.md"); git(root, "commit", "-m", "chmod") // only the mode changes; the blob is identical, the new entry is lost
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.equal(result.exitCode, 2)
+})
+
 // R6.1 (#3460) control: an ordinary eol=crlf log that truly landed still reads observed — diskLogMatchesHeadRaw normalises CRLF on both sides,
 // so disk's CRLF and HEAD's LF blob match. The raw-bytes check must not false-negative a real landing.
 test("a verified worktree card+log update under eol=crlf reads observed when the entry truly landed", async () => {
