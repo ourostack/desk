@@ -515,6 +515,8 @@ export function retireSchedule({ paths, dir, occurrence, offer, now, retire, omi
         return { result: { changed: false, at: previous.at, nextAt: previous.nextAt } }
       }
       if (finished) held()
+      const follow = readHold(states, name)
+      if (!follow && Object.hasOwn(states, holdKey(name))) held(HOLD_DAMAGED)
       if (!omittedReceipt && state?.owedKey === manifest.id && !Object.hasOwn(state, "receipt")) held(omitted)
       const schedule = readScheduleConfig(paths.config, { forPoll: true }).find(item => item.name === name)
       const time = now()
@@ -528,7 +530,6 @@ export function retireSchedule({ paths, dir, occurrence, offer, now, retire, omi
       if (proof === undefined) return { result: snapshot }
       if (proof !== snapshot) held()
       const at = new Date(time).toISOString()
-      const follow = readHold(states, name)
       clearOffer(state)
       delete state.lastGate
       state.nextAt = nextAt
@@ -554,12 +555,12 @@ export function retireSchedule({ paths, dir, occurrence, offer, now, retire, omi
     const status = result.changed ? `Retired without delivery credit. Next check set for ${result.nextAt}.` : "Already retired without delivery credit. The next check did not move."
     return { ok: true, ...result, occurrence, offerId: offer, reason, status: `${status} Shepherd recorded a landing but the legacy offer has no verified receipt.` }
   } catch (error) {
-    const detail = [mismatch, omitted, available].includes(error.message) ? error.message : error.code ?? "Desk and Shepherd did not confirm retirement of the same legacy offer"
+    const detail = [mismatch, omitted, available, HOLD_DAMAGED].includes(error.message) ? error.message : error.code ?? "Desk and Shepherd did not confirm retirement of the same legacy offer"
     throw new Error(deskFailure({
       code: "desk_schedule_retire_held", thing: "schedule retire",
       probably: `could not finish retirement (${detail})`, look,
       keepWorking: advanced ? "Desk recorded the retirement; Shepherd may still need to finish" : "retirement is unconfirmed; no delivery credit was requested",
-      fix: [available, mismatch].includes(detail) ? "leave this run held; do not resend or acknowledge it" : `retry ${command} retire${omittedReceipt || detail === omitted ? " --omitted-receipt" : ""} --occurrence ${occurrence} --offer ${offer}${scopeFlags}`,
+      fix: [available, mismatch, HOLD_DAMAGED].includes(detail) ? "leave this run held; do not resend or acknowledge it" : `retry ${command} retire${omittedReceipt || detail === omitted ? " --omitted-receipt" : ""} --occurrence ${occurrence} --offer ${offer}${scopeFlags}`,
     }))
   }
 }
@@ -661,9 +662,8 @@ function gateStatus(schedule, state, now) {
 const lastSend = hold => `Last confirmed send: ${hold.lastSentAt ?? "none recorded"}.`
 const HOLD_DAMAGED = "Desk cannot verify the follow-up record. Check the delivery history and restore the schedule state."
 
-function holdStatus(schedule, states) {
-  const hold = readHold(states, schedule.name)
-  if (!hold) return hold === null ? ` ${HOLD_DAMAGED}` : ""
+function holdStatus(schedule, hold) {
+  if (!hold) return ""
   const check = hold.checkedAt ? ` Last check: ${hold.checkedAt}.` : ""
   const count = Object.keys(hold.pending).length
   const pending = count ? ` Follow-up deliveries unconfirmed: ${count}.` : ""
@@ -679,9 +679,11 @@ export function scheduleStatusLines(schedules, states, now) {
     if (state.lastError === HELD) {
       const omitted = /^[0-9a-f]{16}$/u.test(state.owedKey) && !Object.hasOwn(state, "receipt")
       const legacy = omitted ? " The legacy record omits receipt." : ""
+      const hold = readHold(states, schedule.name)
+      if (!hold && Object.hasOwn(states, holdKey(schedule.name))) return `schedule ${schedule.name}: ${HELD}${legacy} ${HOLD_DAMAGED}${recovery}`
       const retire = legacyDebt(schedule, states, now, omitted)
         ? ` If shepherd wakes status --json shows the original landing and its release is gone, use schedule retire${omitted ? " --omitted-receipt" : ""} --occurrence ${scheduleOccurrence(schedule, state.nextAt)} --offer <original-offerId> to give it up without delivery credit.` : ""
-      return `schedule ${schedule.name}: ${HELD}${legacy}${retire}${holdStatus(schedule, states)}${recovery}`
+      return `schedule ${schedule.name}: ${HELD}${legacy}${retire}${holdStatus(schedule, hold)}${recovery}`
     }
     const gate = gateStatus(schedule, state, now)
     if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state.targetGone, state.offered, schedule.source)}${gate ? ` ${gate}.` : ""}${recovery}`

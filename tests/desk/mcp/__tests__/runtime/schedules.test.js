@@ -933,6 +933,34 @@ test("status names the explicit no-credit retirement for an omitted receipt with
   assert.equal(state.lastRetirement.reason, "missing-legacy-proof")
 })
 
+test("retirement cannot lose a landed finding when the follow-up record is damaged before or after preparation", async () => {
+  for (const omittedReceipt of [false, true]) {
+    const { paths, save, run, pin, ack } = await legacyDebt()
+    if (omittedReceipt) save({ receipt: undefined })
+    const [finding] = (await checkHeld(paths, 5, "B")).wakes
+    assert.equal(ack(finding.name, finding.id, NOW + 6 * MIN).id, finding.id)
+    const states = readScheduleStates(paths.state)
+    const intact = JSON.stringify(states)
+    states[" held: watchdog"].hold.seen = {}
+    const damaged = JSON.stringify(states)
+    const retire = extra => run({ omittedReceipt, now: () => NOW + 7 * MIN, ...extra })
+    assert.throws(() => retire({ retire: ({ inspect, advance }) => {
+      const proof = inspect(pin)
+      writeFileSync(paths.state, damaged)
+      return advance(pin, proof, false)
+    } }), /follow-up record/u)
+    assert.equal(readFileSync(paths.state, "utf8"), damaged)
+    assert.throws(() => retire({ retire: ({ inspect }) => inspect(pin) }), /follow-up record/u)
+    const held = await checkHeld(paths, 70, "B")
+    assert.deepEqual(held.wakes, [])
+    assert.match(held.status[0], /cannot verify the follow-up record/u)
+    assert.doesNotMatch(held.status[0], /schedule retire/u)
+    writeFileSync(paths.state, intact)
+    assert.equal(retire().changed, true)
+    assert.deepEqual((await checkHeld(paths, 70, "B")).wakes, [])
+  }
+})
+
 test("only a missing original release permits both preparation and advancement", async t => {
   const { run, pin, paths } = await legacyDebt()
   const release = path.resolve(path.dirname(pin.done[1]), "../../../..")
