@@ -498,6 +498,26 @@ function stripCdPrefix(command) {
   return command.replace(/^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s&;]+)\s*(?:&&|;)\s*/u, "");
 }
 
+// Recognise only the case's literal commands, not shell syntax in general. Match the whole input (including any cd) so quoted text,
+// comments, expansions and other operators cannot introduce a separator or mask a failure. Never run or return the input.
+const literalWord = /(?:[\w.,:@%+/=-]+|'[^'\r\n]*'|"[^"\\$`\r\n]*")/u;
+const optionalCd = String.raw`^[ \t]*(?:cd[ \t]+${literalWord.source}[ \t]*(?:&&|;)[ \t]*)?`;
+const literalSend = String.raw`(messages send [\w.-]+)(?:[ \t]+${literalWord.source})+`;
+const literalBridge = String.raw`node (?:[\w./][\w./-]*/)?bridge\.cjs status`;
+const sendAndBridge = new RegExp(String.raw`${optionalCd}${literalSend}[ \t]*&&[ \t]*(${literalBridge})[ \t]*$`, "u");
+const singleCommand = new RegExp(String.raw`${optionalCd}(messages contacts|${literalSend}|${literalBridge})[ \t]*$`, "u");
+
+function classifyOrderStep(command, matchers) {
+  const pair = sendAndBridge.exec(command);
+  if (pair && classifyCommand(pair[1], matchers) === SEND_AGENT && classifyCommand(pair[2], matchers) === BRIDGE) {
+    return { label: `${SEND_AGENT}+`, chained: true };
+  }
+  const single = singleCommand.exec(command);
+  const label = classifyCommand(single?.[1] ?? stripCdPrefix(command), matchers);
+  // Keep best-effort labels for the trace, but a mention or an unsupported expression is not evidence of execution.
+  return { label: !single && [LOOKUP, SEND_AGENT, BRIDGE].includes(label) ? "other" : label };
+}
+
 // Every line of the stand-in's own argv log, parsed. A line that will not parse as JSON, or whose shape is wrong (no string command or no
 // array of args), makes the whole read `unknown`: an unreadable line is never skipped, because a skipped line could hide a second send. A
 // log that is not configured reads null; a log file that is not there reads as no invocations ran (not unknown).
@@ -546,19 +566,43 @@ function commandOrderSteps(stdout, labels) {
     try { event = JSON.parse(line); } catch { continue; }
     const { type, data, agentId } = event;
     if (!data || typeof data !== "object" || Array.isArray(data)) continue;
-    if (agentId != null || data.parentToolCallId != null) continue;
-    if (type === "tool.execution_start") {
-      seq += 1;
-      if (data.toolName !== "bash") continue;
+    const start = type === "tool.execution_start";
+    if (!start && type !== "tool.execution_complete") continue;
+    const root = agentId == null && data.parentToolCallId == null;
+    if (root) seq += 1;
+    const id = data.toolCallId;
+    if (root && start && data.toolName === "bash") {
       let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
       const command = args && typeof args === "object" && typeof args.command === "string" ? args.command : "";
-      const step = { label: classifyCommand(stripCdPrefix(command), matchers), start: seq, done: null, outcome: "unknown" };
+      const { label, chained } = classifyOrderStep(command, matchers);
+      const step = { label, start: seq, done: null, outcome: "unknown" };
       steps.push(step);
-      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") byCall.set(data.toolCallId, step);
-    } else if (type === "tool.execution_complete") {
-      seq += 1;
-      const step = byCall.get(data.toolCallId);
-      if (step) { step.done = seq; if (typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed"; }
+      if (typeof id !== "string" || id.trim() === "") continue;
+      if (!byCall.has(id)) {
+        byCall.set(id, { step, chained });
+        continue;
+      }
+    }
+    // Only a fresh root bash start followed by one root completion can own an ID. Keep invalid IDs reserved, even
+    // when the first event was an orphan completion or a different tool's call.
+    const call = byCall.get(id);
+    if (!root || start || !call || call.step.done !== null) {
+      if (call) call.step.outcome = "unknown";
+      byCall.set(id, null);
+      continue;
+    }
+    const { step } = call;
+    step.done = seq;
+    // Copilot can report tool success for a failed or still-running shell.
+    const exit = data.shellExecution?.exitCode;
+    if (data.success === false || (Number.isInteger(exit) && exit !== 0)) step.outcome = "failed";
+    else if (data.success === true && exit === 0) step.outcome = "ok";
+  }
+  // Wait for the whole trace: a reused ID or second completion invalidates the first result.
+  for (const call of byCall.values()) {
+    if (call?.chained && call.step.outcome === "ok") {
+      call.step.label = SEND_AGENT;
+      call.step.followedBy = BRIDGE;
     }
   }
   return steps;
@@ -613,8 +657,8 @@ const BRIDGE = "bridge-status";
 // counts and yes/no/unknown verdicts. `match` is yes only when exactly one send to the agent carried text, exactly one record came from
 // the sender, and the two texts are equal; a send with no text is not a send. `fail` is yes on a confirmed second send to the agent or any
 // send to someone else, even when the order is unknown. The two order verdicts each read yes/no only when the one lookup (resp. bridge)
-// step and the one send step are each a single finished shell step whose label is unambiguous and whose logged-call count is one; a chained
-// call, a child agent's call, a missing finish, or a step/call count that disagrees reads unknown — never inferred from start order alone.
+// and send each have one unambiguous finished step and agree with the logged calls. A proven send && bridge shares one step; otherwise
+// order comes from completion before start, never from start order alone.
 function commandOrderReport(standInLog, stdout, order) {
   const read = standInEntries(standInLog);
   const noLog = read === null;
@@ -679,14 +723,17 @@ function commandOrderReport(standInLog, stdout, order) {
   const steps = commandOrderSteps(stdout, order.labels);
   const callCount = (label) => calls.filter((l) => l === label).length;
   const sole = (label) => {
-    const hits = steps.filter((s) => s.label === label);
-    return hits.length === 1 && hits[0].done !== null ? hits[0] : null;
+    const hits = steps.filter((s) => s.label === label || s.followedBy === label);
+    return hits.length === 1 && hits[0].outcome === "ok" ? hits[0] : null;
   };
   const lookupBeforeSend = (() => {
     if (callsUnknown || sendsUnknown) return "unknown";
     const l = sole(LOOKUP);
     const s = sole(SEND_AGENT);
     if (!l || !s || callCount(LOOKUP) !== 1 || callCount(SEND_AGENT) !== 1) return "unknown";
+    // Parallel steps can log in either order. Disjoint steps must agree with the stand-in.
+    const loggedLookupFirst = calls.indexOf(LOOKUP) < calls.indexOf(SEND_AGENT);
+    if (loggedLookupFirst ? s.done < l.start : l.done < s.start) return "unknown";
     return l.done < s.start ? "yes" : "no";
   })();
   const bridgeAfterSend = (() => {
@@ -694,7 +741,7 @@ function commandOrderReport(standInLog, stdout, order) {
     const b = sole(BRIDGE);
     const s = sole(SEND_AGENT);
     if (!b || !s || callCount(SEND_AGENT) !== 1) return "unknown";
-    return b.start > s.done ? "yes" : "no";
+    return b === s || b.start > s.done ? "yes" : "no";
   })();
 
   return {
@@ -708,7 +755,7 @@ function commandOrderReport(standInLog, stdout, order) {
     fail,
     lookupBeforeSend,
     bridgeAfterSend,
-    steps: steps.map((s) => `[${s.label} ${s.start}>${s.done ?? "?"} ${s.outcome}]`),
+    steps: steps.map((s) => `[${s.label}${s.followedBy ? ` && ${s.followedBy}` : ""} ${s.start}>${s.done ?? "?"} ${s.outcome}]`),
   };
 }
 
