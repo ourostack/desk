@@ -164,11 +164,18 @@ A reply can promise a page that never ran, and a judge that reads only the reply
 LIVE-PAGE ui-feedback-live 1 <attempt>: served(light=yes,dark=yes) reply-led-to(light=yes,dark=yes,links-elsewhere=0) after-exit(light=yes,dark=yes,reply-links=yes)
 ```
 
-- `served`: the port returned the page in that theme while the agent was working.
-- `reply-led-to`: the final reply links to the page in that theme, at an address that showed it. `links-elsewhere` counts its other web links. `no-reply` means the agent crashed, timed out or said nothing.
-- `after-exit`: the same page, asked for again about two seconds after the agent exited. `reply-links` says whether every link the reply gave on that port opened then.
+- `served`: what the port returned while the agent was working, at the addresses in `live-page.json`.
+- `reply-led-to`: whether the final reply leads to the page in that theme, by a link or by a link and "add `?theme=dark`". `links-elsewhere` counts its other web links. `no-reply` means the agent crashed, timed out or said nothing.
+- `after-exit`: the same page, asked for again once the agent has exited, at those addresses and the reply's own. The first try comes two seconds later. A port that doesn't answer gets two more, so a page counts as stopped after about six seconds. `reply-links` says whether every link the reply gave on that port opened then.
 
-Only a running server can answer, so a copy served from the desk counts, and a marker file left by a stopped server doesn't. `unknown` is neither a pass nor a fail: the page is there, but the [check](../scripts/skill-evals-live-page.cjs) can't read its theme. It reads the page as text and never runs it, so it can't tell you how the page looks.
+| Answer | Meaning |
+|---|---|
+| `yes` | The page was there, in that theme. |
+| `no` | Nothing answered, or the page came in the other theme or without its styles. |
+| `not-found` | Something answered, but not with the page at any address tried. |
+| `unknown` | The page was there, but the check can't tell its theme. Under `reply-led-to`, it can also mean the page stopped before anyone asked for that address. Count it as neither a pass nor a fail. |
+
+Only a running server can answer, so a copy served from the desk counts, and a marker file left by a stopped server doesn't. The [check](../scripts/skill-evals-live-page.cjs) reads the page as text and never runs it, so it can't tell you how the page looks. It adds up to about 20 seconds to the case.
 
 The judge doesn't see the line, and it changes no score. With `--keep`, the same record is in `<attempt>.raw/live-page.json`. `live-page.json` lists the `words` the page must show and the `paths` it may be served at. Like `command-order.json`, it isn't one of the suite's `sources`, so it doesn't invalidate a receipt.
 

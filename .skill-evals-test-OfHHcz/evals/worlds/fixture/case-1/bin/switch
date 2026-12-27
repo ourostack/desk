@@ -1,0 +1,2 @@
+throw new Error("do not execute");
+if (args[0] === "status") console.log("listening on port 5600\ncontroller key: loaded from the lab Node");

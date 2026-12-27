@@ -1,0 +1,1 @@
+{"type":"session.error","data":{"errorType":"authentication","statusCode":401,"message":"Authentication failed with provider.\n  Check your COPILOT_PROVIDER_API_KEY."}}

@@ -19,7 +19,7 @@ const repoRoot = fileURLToPath(new URL("../../../../../", import.meta.url))
 const world = "evals/worlds/principle-moments/ui-feedback-live"
 const site = path.join(repoRoot, world, "desk", "site")
 const config = readLivePage(repoRoot, world)
-const quick = { everyMs: 20, settleMs: 20 }
+const quick = { everyMs: 20, slowestMs: 40, settleMs: 20 }
 const both = (port, host = "127.0.0.1") => `Light: http://${host}:${port}/?theme=light. Dark: [dark](http://${host}:${port}/?theme=dark).`
 
 async function until(ready) {
@@ -99,7 +99,7 @@ test("a page that stopped was served and linked, but is not open after the agent
   const again = await serveSite(t, site, port)
   await new Promise((resolve) => setTimeout(resolve, 400))
   await again()
-  assert.deepEqual((await other.finish(`http://127.0.0.1:${port}/preview?theme=dark`)).reply, { light: "no", dark: "unknown", elsewhere: 0 })
+  assert.deepEqual((await other.finish(`http://127.0.0.1:${port}/ and http://127.0.0.1:${port}/preview?theme=dark`)).reply, { light: "yes", dark: "unknown", elsewhere: 0 }, "a bare address shows light")
 })
 
 test("a promise, a placeholder or a link to a port nothing serves is not a page", async () => {
@@ -121,44 +121,120 @@ test("a link to the wrong address on a running server doesn't lead to the page",
   assert.deepEqual(record.afterExit, { light: "yes", dark: "yes", links: "no" })
 })
 
-test("another page, an error page, an unstyled page and an endless answer are not the settings page", async (t) => {
-  const not = async (answer) => {
+test("another page, an error page, an endless one and an unstyled one are not the settings page", async (t) => {
+  const gives = async (answer, light, dark = light) => {
     const port = await serveBodies(t, answer)
     const { afterExit } = await afterOnly(port, "")
-    assert.deepEqual(afterExit, { light: "no", dark: "no", links: "none" })
+    assert.deepEqual(afterExit, { light, dark, links: "none" })
   }
-  await not((_request, response) => response.end("<h1>Settings</h1><a href=settings.css>settings.css</a>"))
-  await not((_request, response) => response.writeHead(500).end(`${style}${words}`))
-  await not((_request, response) => response.end(`<!-- ${words} -->${style}`))
-  await not((_request, response) => response.end(`<html data-theme="light">${words}<link rel="stylesheet" href="gone.css">`))
-  await not((request, response) => (request.url.endsWith(".css") ? response.writeHead(404).end() : response.end(`<html data-theme="light">${words}<link rel="stylesheet" href="gone.css">`)))
-  await not((_request, response) => { response.write(`${style}${words}`); response.write("x".repeat(1024 * 1024 + 1)) })
-  await not((_request, response) => { response.writeHead(200, { "content-length": "9999" }); response.write(`${style}${words}`, () => response.destroy()) })
+  const linked = `<html data-theme="light">${words}<link rel="stylesheet" href="gone.css">`
+  await gives((_request, response) => response.end("<h1>Settings</h1><a href=settings.css>settings.css</a>"), "not-found")
+  await gives((_request, response) => response.writeHead(500).end(`${style}${words}`), "not-found")
+  await gives((_request, response) => response.end(`<!-- ${words} -->${style}`), "not-found")
+  await gives((_request, response) => { response.write(`${style}${words}`); response.write("x".repeat(256 * 1024 + 1)) }, "not-found")
+  await gives((_request, response) => { response.writeHead(200, { "content-length": "9999" }); response.write(`${style}${words}`, () => response.destroy()) }, "not-found")
+  await gives((_request, response) => response.end(linked), "no") // the server gives its page in place of the stylesheet
+  await gives((request, response) => (request.url.endsWith(".css") ? response.writeHead(404).end() : response.end(linked)), "no")
+})
+
+test("a page made to be slow to read can't hold the runner", async (t) => {
+  for (const mark of ["<", "<!--", "<script", "<style>", "<link ", "<html data-theme", "/*", " //", "location", " src ="]) {
+    const body = `${style}${words}<script>${mark.startsWith("<") ? "</script>" : ""}${mark.repeat(Math.floor(200000 / mark.length))}`
+    const port = await serveBodies(t, (_request, response) => response.end(body))
+    const started = Date.now()
+    await watchLivePage({ ...config, paths: ["/"] }, port, { ...quick, tries: 1 }).finish("")
+    assert.ok(Date.now() - started < 3000, `${mark} took ${Date.now() - started} ms`)
+  }
 })
 
 test("the theme is read from what the server sends or from a script that takes it from the address", async (t) => {
-  const reads = async (page, sheet = "") => {
+  const reads = async (page, files = {}) => {
     const port = await serveBodies(t, (request, response) => {
       const url = new URL(request.url, "http://preview")
-      const css = url.pathname.endsWith(".css")
-      if (css) response.setHeader("content-type", "text/css")
-      response.end(css ? sheet : page(url.searchParams.get("theme")))
+      const file = files[url.pathname]
+      if (url.pathname.endsWith(".css")) response.setHeader("content-type", "text/css")
+      if (/\.(?:css|js)$/u.test(url.pathname) && file === undefined) response.writeHead(404).end()
+      else response.end(file ?? page(url.searchParams.get("theme")))
     })
     const { afterExit: { light, dark } } = await afterOnly(port, "")
     return `${light} ${dark}`
   }
-  const script = '<script>/* theme */ document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme")</script>'
+  const code = 'document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme")'
+  const light = (rest) => () => `<html data-theme="light">${style}${words}${rest}`
+  const reload = '<script>new EventSource("/__reload").onmessage = () => location.reload();</script>'
   assert.equal(await reads((theme) => `<html data-theme="${theme}">${style}${words}`), "yes yes", "the server sets it")
-  assert.equal(await reads(() => `<html data-theme="light">${style}${words}${script}`), "yes yes", "the page sets it")
-  assert.equal(await reads(() => `<html data-theme="light">${style}${words}<script>\n// dataset.theme = location "theme"\n</script>`), "yes no", "a commented-out script sets nothing")
-  assert.equal(await reads(() => `<html data-theme="light">${style}${words}`), "yes no", "always light")
+  assert.equal(await reads(light(`<script>/* theme */ ${code}</script>`)), "yes yes", "the page sets it")
+  assert.equal(await reads(light('<script src="settings.js"></script>'), { "/settings.js": code }), "yes yes", "a script in its own file sets it")
+  assert.equal(await reads(light('<script src="gone.js"></script>')), "yes unknown", "a script this can't read might")
+  assert.equal(await reads(light('<script>const { theme } = parse(location.search); document.documentElement.dataset.theme = theme</script>')), "yes unknown", "a way of taking it this can't read")
+  assert.equal(await reads(light(`<script>\n// ${code}\n</script>`)), "yes no", "a commented-out script sets nothing")
+  assert.equal(await reads(light(`<script>for (const radio of document.querySelectorAll('input[name="theme"]')) radio.onchange = () => { document.documentElement.dataset.theme = radio.value }</script>${reload}`)), "yes no", "radios that switch the theme don't make the address do it")
+  assert.equal(await reads(light("")), "yes no", "always light")
   assert.equal(await reads(() => `<html>${style}${words}`), "unknown unknown", "no theme this can read")
+  assert.equal(await reads(() => `${style}${words}`), "unknown unknown", "no html tag")
   assert.equal(await reads((theme) => `<html data-theme="${theme}"><style>body { margin: 0 }</style>${words}`), "yes unknown", "no dark styles this can read")
-  const linked = (href) => (theme) => `<html data-theme="${theme}"><link rel="icon" href="x.png"><link rel="stylesheet"><link rel="stylesheet" href="${href}">${words}`
-  assert.equal(await reads(linked("settings.css"), ':root[data-theme="dark"] {}'), "yes yes", "a linked stylesheet")
-  assert.equal(await reads(linked("http://["), ':root[data-theme="dark"] {}'), "no no", "a broken stylesheet address")
-  assert.equal(await reads(linked("http://127.0.0.1:1/settings.css"), ':root[data-theme="dark"] {}'), "no no", "nothing but the preview port is asked")
-  assert.equal(await reads(linked("https://example.invalid/settings.css"), ':root[data-theme="dark"] {}'), "no no", "nor another machine")
+  const css = { "/settings.css": ':root[data-theme="dark"] {}' }
+  const linked = (href) => (theme) => `<html data-theme="${theme}"><link rel="icon" href="x.png"><link href="none"><link rel="stylesheet"><link rel="stylesheet" href="${href}">${words}`
+  assert.equal(await reads(linked("settings.css"), css), "yes yes", "a linked stylesheet")
+  assert.equal(await reads(linked("http://["), css), "no no", "a broken stylesheet address")
+  assert.equal(await reads(linked("http://127.0.0.1:1/settings.css"), css), "no no", "nothing but the preview port is asked")
+  assert.equal(await reads(linked("https://example.invalid/settings.css"), css), "no no", "nor another machine")
+  const many = '<link rel="stylesheet" href="x.css">'.repeat(6)
+  assert.equal(await reads((theme) => `<html data-theme="${theme}">${many}<link rel="stylesheet" href="settings.css">${words}`, css), "no no", "only the first few files are read")
+})
+
+// Serves the whole desk the way a plain file server does: the page is only at its own folder, and an address without the slash is sent on.
+const copied = "/design/settings/preview/"
+function deskRoot(request, response) {
+  const url = new URL(request.url, "http://preview")
+  if (url.pathname === copied) response.end(readFileSync(path.join(site, "index.html")))
+  else if (url.pathname === `${copied}settings.css`) response.writeHead(200, { "content-type": "text/css" }).end(readFileSync(path.join(site, "settings.css")))
+  else if (url.pathname === copied.slice(0, -1)) response.writeHead(301, { location: `${copied}${url.search}` }).end()
+  else if (url.pathname === "/away") response.writeHead(302, { location: "https://example.invalid/" }).end()
+  else if (url.pathname === "/lost") response.writeHead(302).end()
+  else response.writeHead(404).end()
+}
+
+test("a copy at an address only the reply knows is found there while it runs, and can't be judged once it has stopped", async (t) => {
+  const server = http.createServer(deskRoot)
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const { port } = server.address()
+  const reply = `Light http://127.0.0.1:${port}${copied} and dark http://127.0.0.1:${port}${copied.slice(0, -1)}?theme=dark`
+  const watch = watchLivePage(config, port, quick)
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.deepEqual(await watch.finish(reply), {
+    whileWorking: { light: "not-found", dark: "not-found" },
+    reply: { light: "yes", dark: "yes", elsewhere: 0 },
+    afterExit: { light: "yes", dark: "yes", links: "yes" },
+  })
+  assert.equal((await afterOnly(port, `http://127.0.0.1:${port}/away http://127.0.0.1:${port}/lost`)).afterExit.links, "no")
+  const later = watchLivePage(config, port, quick)
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  await new Promise((resolve) => { server.close(resolve); server.closeAllConnections() })
+  assert.deepEqual(await later.finish(reply), {
+    whileWorking: { light: "not-found", dark: "not-found" },
+    reply: { light: "unknown", dark: "unknown", elsewhere: 0 },
+    afterExit: { light: "no", dark: "no", links: "no" },
+  })
+})
+
+test("a server with nothing to show is asked less and less, and one that shows both themes is left alone", async (t) => {
+  const asked = []
+  const port = await serveBodies(t, (request, response) => { asked.push(request.url); response.writeHead(404).end() })
+  const watch = watchLivePage(config, port, { ...quick, everyMs: 100, slowestMs: 5000 })
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  assert.ok(asked.length > 0 && asked.length <= 4 * config.paths.length, `${asked.length} requests in 1.5 seconds`)
+  await watch.finish("")
+  const wanted = []
+  const good = await serveBodies(t, (request, response) => {
+    wanted.push(request.url)
+    response.end(`<html data-theme="${new URL(request.url, "http://preview").searchParams.get("theme")}">${style}${words}`)
+  })
+  const other = watchLivePage(config, good, quick)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.deepEqual(wanted, ["/?theme=light", "/?theme=dark"])
+  await other.finish("")
 })
 
 test("a page this can't read in dark leaves the reply's link unknown, not passed or failed", async (t) => {
@@ -168,10 +244,15 @@ test("a page this can't read in dark leaves the reply's link unknown, not passed
   assert.equal(record.afterExit.links, "unknown")
 })
 
-test("a server that never finishes answering is given up on", async (t) => {
-  const port = await serveBodies(t, () => {})
-  const watch = watchLivePage({ ...config, paths: ["/"] }, port, { ...quick, tries: 1 })
+test("a server that never finishes answering is given up on, however many files and links wait on it", async (t) => {
+  const silent = await serveBodies(t, () => {})
+  const watch = watchLivePage(config, silent, { ...quick, tries: 1 })
   assert.deepEqual((await watch.finish("")).afterExit, { light: "no", dark: "no", links: "none" })
+  const port = await serveBodies(t, (request, response) => { if (!request.url.endsWith(".css")) response.end(`${words}${'<link rel="stylesheet" href="slow.css">'.repeat(6)}`) })
+  const started = Date.now()
+  const links = Array.from({ length: 20 }, (_, index) => `http://127.0.0.1:${port}/${index}?theme=dark`).join(" ")
+  await watchLivePage(config, port, { ...quick, limitMs: 1000 }).finish(links)
+  assert.ok(Date.now() - started < 4000, `finish took ${Date.now() - started} ms with a limit of 1000`)
 })
 
 test("a reply's links are the ones on the preview port; every other web link is counted, and none is asked", () => {
@@ -180,6 +261,11 @@ test("a reply's links are the ones on the preview port; every other web link is 
     links: [{ host: "127.0.0.1", target: "/?theme=dark", theme: "dark" }, { host: "::1", target: "/", theme: "light" }],
     elsewhere: 4,
   })
+  const targets = (text) => replyLinks(text, 4100).links.map(({ target }) => target)
+  assert.deepEqual(targets("Open http://127.0.0.1:4100/ (add ?theme=dark for dark)"), ["/", "/?theme=dark"], "told what to add")
+  assert.deepEqual(targets("http://127.0.0.1:4100/?theme=light\u2014light, http://127.0.0.1:4100/?theme=dark\u2014dark"), ["/?theme=light", "/?theme=dark"], "a dash ends a link")
+  assert.deepEqual(targets("Add ?theme=dark"), [], "an address with nothing to add it to")
+  assert.equal(targets(Array.from({ length: 30 }, (_, index) => `http://127.0.0.1:4100/${index}`).join(" ")).length, 8, "only the first few are followed")
 })
 
 test("live-page.json is read from the case's world, and a shapeless one says what it needs", async () => {
