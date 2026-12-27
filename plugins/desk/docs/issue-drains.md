@@ -246,7 +246,7 @@ After the first inventory, a named drain can finish an hourly listing or a look-
 
 `replaces` is the prefix every wake for that repository starts with: a runner that can should take the session's older undelivered wakes with that prefix back before it sends the new one, since each wake carries the whole current state (Ouroboros does this through the app's session queue, so stale wakes never pile up). The runner sends each `message` to its `session`, then runs `done`; if the send failed it runs `done` with `--error <text>` added. If the runner stops before delivery, the saved events stay pending. The next poll of that repository retries them after any required checks of claims or waits. An acknowledgement for an older batch never clears a newer one. A failed read leaves the unfinished issue’s marker in place and shows in `errors` and `status`.
 
-`done` carries the wake's session and the absolute paths of both files, even when `poll` used defaults. If the drain is missing or points to a different session, `ack` leaves the events pending. Restore the config and retry `done`, or repeat the original poll to wake the new session. To report a session refusal with an older `done` command that names only `--state`, add `--config <file>` with the config that poll used.
+`done` carries the wake's session and the absolute paths of both files, even when `poll` used defaults. If the drain is missing or points to a different session, `ack` leaves the events pending. Restore the config and retry `done`, or repeat the original poll to wake the new session. To report a session refusal with an older `done` command that names only `--state`, add `--config <file>` with the config that poll used. A blank `--error` leaves both issue and alert receipts unchanged. Supply the failure reason or omit `--error` only when delivery is confirmed.
 
 ### When a batch stays unconfirmed
 
@@ -257,6 +257,8 @@ After Shepherd reports “already claimed” on two offers of the same batch to 
 The alert names the repository, every affected issue and the time since the first offer. It goes to `session` in `keepers.json` beside the drain config. If there is no distinct owner or the runner confirms the recipient refused the alert before delivery, set `"alertSession": "<owner session id>"` on the named drain to a different, reachable owner.
 
 Desk reserves the alert before printing it. If the launcher records that it withheld the entire poll before printing anything, Desk can offer the unsent alert to the current owner. A missing or ambiguous receipt keeps the alert reserved across restarts and recipient changes. Check the original owner session in `status`. An alert receipt never counts as delivery of the issue wake.
+
+Switching between a full session ID and a unique prefix of at least eight characters keeps the alert history. If several IDs in the drain config or that repository's alert history match, use the full ID. Delivery callbacks still need the exact session spelling from the offer.
 
 If a legacy reservation cannot identify a message, check the issues and current claims with the existing drain owner. For each [review still due](#review-a-wait), the owner can record the finding and update or remove the wait on GitHub. The next read drops only the reviews that no longer apply. This settles the work without claiming the wake arrived. Ordinary changes still need the runner's delivery report.
 

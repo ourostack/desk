@@ -1164,6 +1164,86 @@ test("a throttled repository counts refused offers even when GitHub was read onl
   assert.deepEqual((await w.run("poll", 180)).wakes, [wake])
 })
 
+test("changing the spelling of a drain session preserves one alert without widening receipt authority", async () => {
+  const prefix = DRAIN.session.slice(0, 8).toUpperCase()
+  for (const [from, to] of [[DRAIN.session, prefix], [prefix, DRAIN.session]]) {
+    const { w, wake } = await heldIssue({ session: from })
+    const [, notice] = (await w.run("poll", 120)).wakes
+    w.configure({ ...DRAIN, session: to, alertSession })
+    const status = await w.run("status", 180)
+    assert.match(status.status.join(" "), /delivery unconfirmed for 3m; owner alert unconfirmed/iu)
+    const [current, ...extra] = (await w.run("poll", 180)).wakes
+    assert.deepEqual(extra, [])
+    assert.equal(current.session, to)
+    assert.equal(current.id, wake.id)
+    assert.deepEqual(current.events, wake.events)
+    assert.equal(current.message, wake.message)
+    assert.equal((await cli(wake.done.slice(2))).code, 1, "an old callback still needs the exact configured target")
+    assert.equal((await cli([...current.done.slice(2), "--error", claimed])).code, 0)
+    assert.deepEqual((await w.run("poll", 6000)).wakes, [current])
+    assert.equal(JSON.parse((await cli(notice.done.slice(2))).out).changed, true)
+    assert.match((await w.run("status", 6060)).status.join(" "), /owner notified/iu)
+    assert.deepEqual(w.state().pending, wake.events)
+  }
+})
+
+test("a refusal on each spelling counts toward one alert, but a different full ID starts its own wait", async () => {
+  const w = await causeWorld([issue(4, T(0), "Wait", "Look again by: 2026-11-13T06:00Z")], { ...DRAIN, alertSession })
+  const [first] = (await w.run("poll", 0)).wakes
+  await cli([...first.done.slice(2), "--error", claimed])
+  const prefix = DRAIN.session.slice(0, 8)
+  w.configure({ ...DRAIN, alertSession, session: prefix })
+  const [short] = (await w.run("poll", 60)).wakes
+  await cli([...short.done.slice(2), "--error", claimed])
+  const [, alert] = (await w.run("poll", 120)).wakes
+  assert.match(alert.message, /2m.*already claimed/u)
+  const different = `${prefix}-0123-4567-89ab-0123456789ab`
+  w.configure({ ...DRAIN, alertSession, session: different })
+  const next = await w.run("poll", 180)
+  assert.doesNotMatch(next.status.join(" "), /owner alert unconfirmed/iu)
+  assert.equal(next.wakes[0].id, first.id)
+  const [, second] = (await w.run("poll", 5580)).wakes
+  assert.notEqual(second.id, alert.id)
+  w.configure({ ...DRAIN, alertSession, session: prefix })
+  assert.doesNotMatch((await w.run("status", 5640)).status.join(" "), /owner alert unconfirmed/iu)
+})
+
+test("an ambiguous prefix, two distinct full IDs and similar session names cannot inherit a notice", async () => {
+  const other = `${DRAIN.session.slice(0, 8)}-0123-4567-89ab-0123456789ab`
+  for (const [from, to, peers] of [
+    [DRAIN.session, DRAIN.session.slice(0, 8), [{ repo: "acme/other", session: other }]],
+    [DRAIN.session, other, []],
+    [DRAIN.session, DRAIN.session.slice(0, 7), []],
+    ["widget-drain", "widget-drain-test", []],
+  ]) {
+    const { w } = await heldIssue({ session: from })
+    const [, alert] = (await w.run("poll", 120)).wakes
+    assert.equal(JSON.parse((await cli(alert.done.slice(2))).out).changed, true)
+    w.configure({ ...DRAIN, session: to, alertSession }, ...peers)
+    const status = await w.run("status", 180)
+    assert.doesNotMatch(status.status.join(" "), /owner notified/iu, to)
+    const next = await w.run("poll", 180)
+    assert.doesNotMatch(next.status.join(" "), /owner notified/iu, to)
+  }
+})
+
+test("blank --error never acknowledges an owner alert or the pending issue batch", async () => {
+  const { w, wake } = await heldIssue()
+  const [, notice] = (await w.run("poll", 120)).wakes
+  const before = w.state()
+  for (const item of [notice, wake]) {
+    for (const args of [["--error", ""], ["--error="], ["--error", "  "]]) {
+      const result = await cli([...item.done.slice(2), ...args])
+      assert.notEqual(result.code, 0)
+      assert.match(result.err, /--error/u)
+      assert.deepEqual(w.state(), before)
+    }
+  }
+  const next = await w.run("poll", 180)
+  assert.deepEqual(next.wakes, [wake])
+  assert.match(next.status.join(" "), /owner alert unconfirmed/iu)
+})
+
 test("only a proven refusal lets a corrected owner receive a held batch alert", async () => {
   for (const [error, unsent] of [
     ["session archived", true],
