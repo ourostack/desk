@@ -675,6 +675,67 @@ test("home paths and an email address are rewritten, the report files, and the r
   assert.match(await readFriction(root), /\/Users\/someone\/\.local/u)
 })
 
+test("a clock at the start of a report line or bullet does not complete an IP address on the preceding line", async () => {
+  const root = await mkTempDeskRoot()
+  const env = await stateEnv({ ready: false })
+  for (const body of [
+    "- Retry ended at 08:15:00\n- 08:16:00 retry started",
+    "* Retry ended at 08:15:00\r\n  * 08:16:00 retry started",
+    "Ended at 08:15.\n08:16 retry started",
+    "Retries: 2\r\n  9:05:30 retry started",
+    "Step 2.3\n12:45: retry started",
+  ]) {
+    const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+    const result = await fileFriction({ deskRoot: root, input: sysInput({ body }), env, fileIssue })
+    assert.equal(result.status, "filed")
+    assert.equal(calls[0].body, body)
+  }
+})
+
+test("the path rewrite points to the affected line without repeating the path", async () => {
+  const root = await mkTempDeskRoot()
+  const env = await stateEnv({ ready: false })
+  const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+  const body = "- Retry ended at 08:15:00\n- 08:16:00 open /home/placeholder/notes"
+  const result = await fileFriction({ deskRoot: root, input: sysInput({ body }), env, fileIssue })
+  assert.equal(calls[0].body, "- Retry ended at 08:15:00\n- 08:16:00 open <home>/notes")
+  assert.match(result.rewrote, /path.*line 2\b/u)
+  assert.doesNotMatch(result.rewrote, /placeholder|notes/u)
+})
+
+test("a warning identifies the category and line without quoting the report or saving it", async () => {
+  const root = await mkTempDeskRoot()
+  const env = await stateEnv({ ready: false })
+  const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+  for (const [text, category] of [
+    ["Example 192.0.2.17", /IP address/u],
+    ["Example 192.0.\n2.17", /IP address/u],
+    ["Example 192.0.2.\n8:30", /IP address/u],
+    ["Example 192-0-2-17", /IP address/u],
+    ["Example pw\nplaceholder", /password/u],
+    ["Example token:\nplaceholder", /token/u],
+    ["Example ghp_stub", /key/u],
+    ["Example placeholder00001", /key/u],
+    ["Example xoxb-made-up-1234", /Slack token/u],
+  ]) {
+    const body = `- Finished at 08:15:00\r\n- 08:16:00 resumed\r\n${text}`
+    await assert.rejects(fileFriction({ deskRoot: root, input: sysInput({ body }), env, fileIssue }), (error) => {
+      assert.equal(error.code, "friction_add_looks_like_a_credential")
+      assert.match(error.message, category)
+      assert.match(error.message, /line 3\b/u)
+      assert.doesNotMatch(error.message, /Example|192|placeholder|ghp_|xoxb|08:16/u)
+      return true
+    })
+  }
+  await assert.rejects(fileFriction({ deskRoot: root, input: sysInput({ title: "Example token=placeholder", body: "No details." }), env, fileIssue }), (error) => {
+    assert.match(error.message, /title.*token/u)
+    assert.doesNotMatch(error.message, /Example|placeholder/u)
+    return true
+  })
+  assert.equal(calls.length, 0)
+  assert.equal(await exists(path.join(root, "_meta")), false)
+})
+
 test("text that looks like it holds a credential is shown once with nothing saved, and the same call again files it", async () => {
   const looks = [
     ["desk", "Under /Users/someone/x the token: ghp_abcdefghijklmnop1234 leaks.", /a password, secret, token or key written with its value.*ourostack\/desk, which is public/u],
