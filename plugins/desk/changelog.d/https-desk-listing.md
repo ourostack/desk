@@ -1,0 +1,1 @@
+Desk now recognises its own marketplace listing by the full address, `https://github.com/ourostack/desk.git`, as well as the short `ourostack/desk`. Claude Code fetches the short form over SSH, so installing or updating Desk fails on a computer with no GitHub SSH key. The listing can move to the full address once this has shipped, and sessions will still notice new releases.

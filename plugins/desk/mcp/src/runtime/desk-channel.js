@@ -82,6 +82,10 @@ export function claudeMarketplace({ pluginRoot, name = "desk" }) {
   return /^[A-Za-z0-9._@:/+-]+$/u.test(parts[at + 1]) ? parts[at + 1] : null
 }
 
+// The listing's address for this repository: the shorthand, which Claude Code
+// clones over SSH, or the HTTPS address, which needs no key.
+const DESK_URLS = ["ourostack/desk", "https://github.com/ourostack/desk.git"]
+
 // An old relative listing and the release listing share a cache path. The
 // refreshed catalog determines what `claude plugin update` would fetch.
 function followsClaudeRelease(pluginRoot, readFile = (file) => readFileSync(file, "utf8")) {
@@ -89,7 +93,7 @@ function followsClaudeRelease(pluginRoot, readFile = (file) => readFileSync(file
   try {
     const catalog = path.resolve(pluginRoot, "../../../../marketplaces/ourostack/.claude-plugin/marketplace.json")
     const { source } = JSON.parse(readFile(catalog)).plugins.find((entry) => entry.name === "desk")
-    return source.source === "git-subdir" && source.url === "ourostack/desk" && source.path === "plugins/desk" && source.ref === "release" && !source.sha
+    return source.source === "git-subdir" && DESK_URLS.includes(source.url) && source.path === "plugins/desk" && source.ref === "release" && !source.sha
   } catch {
     return false
   }

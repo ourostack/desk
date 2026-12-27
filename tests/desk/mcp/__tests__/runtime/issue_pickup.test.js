@@ -2083,7 +2083,7 @@ test("two journal observers racing on an untouched look-again time admit one rev
   assert.deepEqual(calls.splice(0), ["listing", "listing"])
   const first = await race(3)
   assert.deepEqual(first.map(pickup => [pickup.number, pickup.why, pickup.lookAgain]), [[7, "look-again time passed", ["2026-12-01T01:03Z"]]])
-  assert.match(first[0].message, /Review only: a passed time does not lift a hold/u)
+  assert.match(first[0].message, /A passed time is a reminder to check/u)
   assert.doesNotMatch(JSON.stringify(await w.journal.read()), /Synthetic hold|private-note|Look again by:|Maintainer/u)
   const dueCalls = calls.splice(0).length
   assert.deepEqual(await race(4), [])
@@ -2120,7 +2120,7 @@ test("only the winner retries an unanswered look-again pickup after the runner s
   const [again] = (await w.poll(281, receipts)).pickups
   assert.deepEqual(again?.lookAgain, ["2026-12-01T01:01Z"])
   assert.notEqual(again.pickupId, first.pickupId)
-  assert.match(again.message, /lift.*evidence.*what you found.*new .*Look again by:/iu)
+  assert.match(again.message, /link what shows it.*remove its line.*what you found.*new .*Look again by:/iu)
   assert.deepEqual(await w.ack(first.pickupId), stale)
   assert.deepEqual((await w.poll(282, receipts)).pickups, [again])
   assert.deepEqual((await w.poll(282, peer)).pickups, [])
@@ -2291,7 +2291,7 @@ test("an unresolved ordinary pickup and a later look-again review travel togethe
   const [first] = (await w.poll(1, receipts)).pickups
   const [combined] = (await w.poll(2, { ...receipts, peer: true })).pickups
   assert.equal(combined.why, first.why)
-  assert.match(combined.message, /Also review .*does not lift the hold/u)
+  assert.match(combined.message, /Also review the passed look-again time\. On each issue/u)
   assert.deepEqual(combined.lookAgain, ["2026-12-01T01:02Z"])
   assert.deepEqual(await w.ack(first.pickupId), stale)
   w.set(3)

@@ -575,6 +575,30 @@ test("replacing the transcript during a read invalidates even a complete ending"
   assert.deepEqual(await checkTurnEnd(f), { status: "complete" })
 }))
 
+// Claude Code writes its own lines while the Stop hook runs, so the check often starts with the file still growing, sometimes inside a line.
+for (const [when, tail, rest] of [["after whole lines", "", '{"type":"data-flow-records"}\n'], ["inside a line", '{"type":"data-flow', '-records"}\n'], ["inside a character", Buffer.from('{"note":"\u00e9').subarray(0, -1), Buffer.concat([Buffer.from([0xa9]), Buffer.from('"}\n')])]]) {
+  test(`a transcript that grows ${when} while it is read is still judged`, t => scratch(async ctx => {
+    const f = await fixture(ctx, "claude", { reply: "Working on it, more soon.", steps: [FOCUS_STEP] })
+    const log = f.payload.transcript_path
+    await fs.appendFile(log, tail)
+    const original = await fs.lstat(log, EXACT)
+    let grew = false
+    const read = fsSync.readSync
+    t.mock.method(fsSync, "readSync", (fd, ...args) => {
+      const n = read(fd, ...args)
+      if (!grew && n > 0 && sameFile(original, fsSync.fstatSync(fd, EXACT))) {
+        fsSync.appendFileSync(log, rest)
+        grew = true
+      }
+      return n
+    })
+    const result = await checkTurnEnd(f)
+    assert.ok(grew, "the transcript grew inside its own read")
+    assert.equal(result.status, "unverified")
+    assert.match(result.note, /desk-plugin\/keep-moving open/u)
+  }))
+}
+
 test("a replacement with the same size, timestamp and rounded Windows file ID cannot mark work done", t => scratch(async ctx => {
   const f = await fixture(ctx, "claude", { reply: done(PR), steps: [FOCUS_STEP, CREATE] })
   const log = f.payload.transcript_path

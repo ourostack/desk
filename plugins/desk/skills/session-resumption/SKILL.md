@@ -54,7 +54,7 @@ Private payloads follow "Protected evidence" above. A same-host copy is not an o
 
 If the old machine is unreachable and you have independent authority, continue clearly stalled work in a separate checkout on another machine. Leave the old process and worktree alone. You can continue the task without proof that the remote writer stopped, a handoff manifest or a shared lock.
 
-1. Check the current task card, PR and pushed branch. Look for an unfinished step and evidence of interruption, such as a failed job with no retry scheduled. Quiet or lost contact alone does not establish a stall. A failed read leaves the state unknown. Do not take over from an active owner or resume through a hold, pause or wait for a check or a person.
+1. Check the current task card, PR and pushed branch. Look for an unfinished step and evidence of interruption, such as a failed job with no retry scheduled. Quiet or lost contact alone does not establish a stall. A failed read leaves the state unknown. Do not take over from an active owner or resume through a person's pause, or a wait for a check or a person.
 2. Fetch the PR branch and take the next authorized step from its pushed tip. Report work that existed only on the lost machine as missing. Pause only steps that need it.
 3. Test and, when authorized, push normally to the same branch. If Git rejects a non-fast-forward push, fetch, integrate the newer work with yours, retest and push normally. Never force-push, even with a lease.
 4. Before merging, releasing or sending a message, check the destination for that action. Proceed only if you confirm it hasn't happened.

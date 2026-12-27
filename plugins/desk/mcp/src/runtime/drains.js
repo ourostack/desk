@@ -281,7 +281,7 @@ export function wakeMessage(repo, events, claimAs) {
   const more = overflow.length > reviews.length ? `, and ${overflow.length - reviews.length} more` : ""
   const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. Confirm ownership and the saved copy. Do not start another writer. Review the work, deliver if accepted and authorized, name the blocker and who can clear it, or release the claim.` : ""
   const action = ordinary.every(event => event.why === REVIEW) ? `${REVIEW_ONLY} ${REVIEW_ACTION}`
-    : ordinary.some(event => event.lookAgain) ? `Drain them. Passed times are for review only; they do not lift holds. ${REVIEW_ACTION}` : "Drain them."
+    : ordinary.some(event => event.lookAgain) ? `Drain them. Passed times are reminders to review. ${REVIEW_ACTION}` : "Drain them."
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && ordinary.some(event => event.why !== REVIEW)
     ? `Check existing claims before assigning work. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>".`
