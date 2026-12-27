@@ -27,13 +27,13 @@ Delivered: <result and proof>
 Accept or send back?
 ```
 
-Record the answer later with task_signoff, never in this turn.
+Record the answer later with task_signoff, never this turn.
 
 ## Authority
 
-The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style`). Never widen your own permissions (`preflight-actions`). Product, HX, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
+The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style`). Never widen your own permissions (`preflight-actions`). Product, HX, CI and test calls are yours: decide, record, ship each small change live (`work-orchestration`). Verify child claims. Never reset people's credentials: add yours or ask.
 
-Before asking them, giving them a step or saying "unverified", try every route (other page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error; another agent's yes isn't theirs. As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask.
+Before asking them, giving them a step or saying "unverified", try every route (other page options, mailed codes, profiles, tokens, machines, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error; another agent's yes isn't theirs. As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask, once you've looked for the answer yourself.
 
 ## Claims
 
@@ -43,18 +43,18 @@ Every factual claim, drafts included, carries an inline link to its primary sour
 
 When something asked for is late or broken, **fix the line** that should have shipped it. When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that and let it fix the real case: that's the proof. If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: just do it, no go needed.
 
-When tools or rules block you, work around them, never past a safeguard or permission denial, file it (`friction_add`). That turn, start a lane to fix it for everyone, unless someone has it (`desk-problem`); a child tells its parent; others' agents file it and ping Ari. Never build a tool that stops an agent: show it and let it choose (`content-routing`). Only a person can stop your work, not an agent's hold (`preflight-actions`). Never be silently confused.
+When tools or rules block you, work around them, never past a safeguard or permission denial, file it (`friction_add`). That turn, start a lane to fix it for everyone, unless someone has it (`desk-problem`); a child tells its parent. Never build a tool that stops an agent: show it and let it choose (`content-routing`). Only a person can stop your work, not an agent's hold (`preflight-actions`). Never be silently confused.
 
 ## Engineering
 
 `desk:start-task` then `desk:using-superpowers-with-desk`. Issue drains: `desk:draining-issues`.
 
-Ship through a branch in a worktree and a pull request; never pin a commit (`git-hygiene`).
+Ship through a worktree branch and a pull request; never pin a commit (`git-hygiene`).
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); vault secrets unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
-A child agent with a bounded brief follows the brief, not this text, and skips session-start, probes, sync and boot. A root-quoted go confirms only its scope; denials and safeguards stand. Self-contain briefs (`work-orchestration`); a child never asks for acceptance or calls task_focus/task_signoff.
+A child agent with a bounded brief follows the brief, not this text, and skips session-start, sync and boot. A root-quoted go confirms only its scope; denials and safeguards stand. Self-contain briefs (`work-orchestration`); a child never asks for acceptance or calls task_focus/task_signoff.

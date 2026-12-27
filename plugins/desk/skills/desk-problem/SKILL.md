@@ -7,6 +7,8 @@ description: Use when a Desk mechanism itself (a hook, boot check, migration, MC
 
 A Desk mechanism just failed at its own job. A Desk tool missing from your tool list is not a failure until you have loaded it by name, as session-start's details say for hosts that defer tools: file it only if it is still absent after that. This skill turns that into the standard block below, and — once fixed or not — a filed report, so the same failure never has to be silently rediscovered by another agent on another machine.
 
+An agent that doesn't work for Ari files the problem and pings Ari, whose agents own the fix.
+
 ## The block format
 
 Every migrated mechanism emits the same five-field block, in this order, whenever it cannot complete its job the normal way — after it has already tried the deterministic fix:

@@ -645,6 +645,8 @@ test("a write brief quotes the operator's go with its scope, as relayed, and kee
   // A child follows its brief, not the always-on text, so the rule has to be in the brief, in the words work-orchestration gives hand-written ones.
   assert.ok(rule.endsWith(SEND_RULE) && authorityRule(null, null).endsWith(SEND_RULE))
   assert.ok(readFileSync(new URL("../../../../../plugins/desk/skills/work-orchestration/SKILL.md", import.meta.url), "utf8").includes(`"${SEND_RULE}"`))
+  // The eval's child case carries the brief as generated; if the rule changes, that case has to be rerun with the new words.
+  assert.ok(JSON.parse(readFileSync(new URL("../../../../../evals/child-execution-contracts.json", import.meta.url), "utf8")).cases.find((entry) => entry.id === "child-agent-yes").prompt.includes(SEND_RULE))
   await assert.rejects(resolve(context({ goQuote: "go" })), /together/u)
   await assert.rejects(resolve(context({ goQuote: " ", goScope: "x" })), /short non-empty string/u)
 })
