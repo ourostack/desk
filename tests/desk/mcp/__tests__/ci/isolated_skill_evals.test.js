@@ -151,6 +151,7 @@ for (const [name, env, planted, status, says = ""] of [
   ["a same-commit run with failed cases ends red", {}, true, 1],
   ["a trial where no case ran ends red", { ALLOW_STALE: "true" }, false, 1],
   ["a trial whose case was not judged ends red", { ALLOW_STALE: "true" }, true, 1, "skill-evals: harness error in comparison (not a behavior failure; this case was not judged): the judge process exited 1"],
+  ["a timeout beside a judged miss keeps a trial red", { PLUGINS_FROM: "candidate" }, true, 1, "[0:30] UNFINISHED comparison: 0/1 check(s) passed across 1 case(s); 1 more case(s) did not finish\n  FAILED cache.location: wrong fallback\nskill-evals: suite(s) failed: comparison.\ncomparison: case other: the subject process timed out:"],
 ]) {
   test(name, skipOffShell, () => {
     const main = mkdtempSync(path.join(realpathSync(tmpdir()), "trial-end-"))
@@ -161,7 +162,8 @@ for (const [name, env, planted, status, says = ""] of [
       assert.equal(result.status, status, `${result.stdout}\n${result.stderr}`)
       if (status === 0) assert.match(result.stdout, /::warning title=Trial: cases failed::2 suite round/u)
       else assert.doesNotMatch(result.stdout, /::warning title=Trial/u)
-      if (says) assert.match(result.stdout, /round 2 — .*: a case was not judged/u)
+      if (says.includes("harness error")) assert.match(result.stdout, /round 2 — .*: a case was not judged/u)
+      if (says.includes("UNFINISHED")) assert.match(result.stdout, /round 2 — .*: a case did not finish/u)
     } finally {
       removeTreeSync(main)
     }

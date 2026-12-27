@@ -2187,8 +2187,9 @@ async function runSuite(entry, context, api) {
   const summary = `${suite.id}: ${passed}/${total} check(s) passed across ${cases.length} case(s)`;
   const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${failure.evidence}`).join("\n");
   if (rejected.length > 0) {
-    // An unfinished case blocks the receipt, but the cases that were judged still report what they found.
-    if (cases.length > 0) log(`${summary}; ${rejected.length} more case(s) did not finish${detail === "" ? "" : `\n${detail}`}`);
+    // Hosted trials need to distinguish partial scores from a complete set of verdicts, even when a timeout counts as a failure.
+    const partial = cases.length > 0 ? `${summary}; ${rejected.length} more` : `${suite.id}: ${rejected.length}`;
+    log(`UNFINISHED ${partial} case(s) did not finish${detail === "" ? "" : `\n${detail}`}`);
     const unjudged = rejected.filter((error) => error.harnessError === true).map((error) => error.message);
     const broken = rejected.filter((error) => error.harnessError !== true).map((error) => error.message);
     const lost = { ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };

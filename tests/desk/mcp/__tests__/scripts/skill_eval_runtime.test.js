@@ -199,7 +199,7 @@ test("a missing answer stays unjudged beside a failed Mac cache check", async t 
   })
   assert.equal(trace.judges, 1)
   const report = lines.join("\n")
-  assert.match(report, /0\/1 check\(s\) passed across 1 case\(s\); 1 more case\(s\) did not finish/u)
+  assert.match(report, /^\[\d+:\d+\] UNFINISHED fixture: 0\/1 check\(s\) passed across 1 case\(s\); 1 more case\(s\) did not finish$/mu)
   assert.match(report, /FAILED cache\.tool-state-standard-locations/u)
   assert.doesNotMatch(report, /FAILED sign-in/u)
   assert.match(report, /fixture\/cache: .*macOS.*XDG_CACHE_HOME set.*~\/Library\/Caches/u)
@@ -207,7 +207,7 @@ test("a missing answer stays unjudged beside a failed Mac cache check", async t 
 })
 
 test("a subject that exits before answering produces no behavior verdict", async t => {
-  const { run, trace } = exercise(t, "subject-error")
+  const { run, trace } = exercise(t, "subject-error", "darwin")
   await assert.rejects(run, reason => {
     assert.match(reason.message, /this case was not judged\): case one: the subject process exited 7: interrupted/u)
     assert.doesNotMatch(reason.message, /Fix the behavior|knownFailure/u)
@@ -217,10 +217,13 @@ test("a subject that exits before answering produces no behavior verdict", async
 })
 
 test("the suite deadline still applies if work runs out of time before cloning a case", async t => {
+  const lines = []
+  t.mock.method(console, "log", line => lines.push(line))
   const { run, trace } = exercise(t, "ready", "darwin")
   const expired = Date.now() + 31000
   t.mock.method(Date, "now", () => expired)
-  await assert.rejects(run, /case one: fixture ran out of its 30 s/u)
+  await assert.rejects(run, /suite\(s\) failed: fixture\.[\s\S]*case one: fixture ran out of its 30 s/u)
+  assert.match(lines.join("\n"), /^\[\d+:\d+\] UNFINISHED fixture: 2 case\(s\) did not finish$/mu)
   assert.equal(trace.subjects.length + trace.judges, 0)
 })
 

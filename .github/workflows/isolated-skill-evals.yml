@@ -161,15 +161,20 @@ jobs:
                 case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
                 echo "round $round — $suite: no case ran — validation or setup stopped the suite (see above); not a behavior result"
               elif grep -Eq '^(skill-evals: )?harness error in ' "$output"; then
-                # The judge gave no verdict on a case, so the round says nothing about the wording, whatever else it scored.
                 setup_failed=1
                 case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
-                echo "round $round — $suite: a case was not judged (see above); not a behavior result, so rerun it"
+                echo "round $round — $suite: a case was not judged. Scores cover only the judged cases."
               else
                 failed=1
                 failed_rounds=$((failed_rounds + 1))
                 case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
-                echo "round $round — $suite: one or more cases failed (detail above)"
+                # A subject timeout still counts as a failed round, but a trial with missing results cannot end green.
+                if grep -Eq '^\[[0-9]+:[0-9]+\] UNFINISHED ' "$output"; then
+                  setup_failed=1
+                  echo "round $round — $suite: a case did not finish. Scores cover only the judged cases."
+                else
+                  echo "round $round — $suite: one or more cases failed (detail above)"
+                fi
               fi
               echo "::endgroup::"
             done
@@ -220,7 +225,7 @@ jobs:
           # must not look green when nothing ran or when a receipt it would hand back does not match its own sources.
           # A comparison (mixed trees) or a stale run can't certify anything: its scores are the result, and a red would email the person
           # whose account started it. So failed cases there end green with a warning. Nothing judged, or a bad receipt, is still a red.
-          if [ "$failed" = 1 ] && { [ "$SUITES_FROM" != "$PLUGINS_FROM" ] || [ "$ALLOW_STALE" = "true" ]; }; then
+          if [ "$failed" = 1 ] && [ "$setup_failed" = 0 ] && { [ "$SUITES_FROM" != "$PLUGINS_FROM" ] || [ "$ALLOW_STALE" = "true" ]; }; then
             echo "::warning title=Trial: cases failed::$failed_rounds suite round(s) had a failed case. This run can't write a receipt, so it ends green; read the scores in the log."
             failed=0
           fi
