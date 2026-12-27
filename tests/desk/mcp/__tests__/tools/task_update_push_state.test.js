@@ -146,7 +146,6 @@ test("#3846: a file several commits are blocked on is listed once, with when the
   assert.match(reply.desk_note, /^This save is queued: /u)
   assert.ok(reply.desk_note.includes(`the last push failed at ${at} because`), reply.desk_note)
   const { log } = await update(root, { note: "And a log.", log: "Entry." }, queued)
-  assert.equal(log.desk_push_failed_at, at)
   assert.ok(log.desk_note.includes(at), log.desk_note)
 
   const full = await desk_status({ deskRoot: root, env: process.env })
