@@ -141,7 +141,8 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
     }
     const failed = (error) => {
       try {
-        writeText(paths.text, `Desk boot: it could not start (${bootStartReason(error)}). desk_status reports the desk's state.\n`)
+        const reason = bootStartReason(error)
+        writeText(paths.text, `Desk boot: it could not start (${reason}). desk_status reports the desk's state.\n`)
       } catch {
         // The reader times out and says so.
       }
