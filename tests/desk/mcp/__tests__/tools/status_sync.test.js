@@ -117,12 +117,23 @@ test("#3846: desk_status drops a block whose commits reached the remote, even on
   const sync = async () => (await desk_status({ deskRoot: cloneA, env })).sync
   assert.equal((await sync()).failed_at, at, "still only here")
 
+  // Squashed into a newer commit nobody pushed, or left behind on another branch, the work is still only here.
+  git(cloneA, ["commit", "-q", "--amend", "--no-edit", "--date", new Date(Date.now() + 60_000).toISOString()])
+  assert.equal((await sync()).blocked, true, "newer than the block, but never pushed")
+  const old = { blocked: true, reason: "conflict", paths: ["more.md"], unpushed: 1, at: new Date(Date.now() - 60_000).toISOString() }
+  git(cloneA, ["checkout", "-q", "-b", "side", "origin/main"])
+  git(cloneA, ["push", "-q", "-u", "origin", "side"])
+  seedStatus(cloneA, { ...old, blocked_upstream: "refs/remotes/origin/main" })
+  assert.equal((await sync()).blocked, true, "another branch says nothing about this one")
+  git(cloneA, ["checkout", "-q", "main"])
+
   git(cloneA, ["push", "-q", "origin", "main"])
   const cloneB = await mkTempRoot("desk-status-sync-b-")
   git(cloneB, ["clone", "-q", "-b", "main", origin, "."])
   git(cloneB, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "theirs"])
   git(cloneB, ["push", "-q", "origin", "main"])
   git(cloneA, ["fetch", "-q"])
+  seedStatus(cloneA, { ...old, blocked_upstream: "refs/remotes/origin/main" })
   assert.deepEqual(await sync(), { blocked: false, ahead: 0, behind: 1, last_push_at: null })
 
   git(cloneA, ["commit", "-q", "--allow-empty", "-m", "newer", "--date", new Date(Date.now() + 60_000).toISOString()])

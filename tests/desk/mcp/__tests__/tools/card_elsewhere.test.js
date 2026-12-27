@@ -71,6 +71,10 @@ test("a Crew card is found in the member's own folder, archived or not, and a so
   const named = (await refused(here, "task_update", { note: "x" }, { ...env, DESK_PERSON: "samuel" })).message
   assert.ok(named.includes(file), named)
   assert.doesNotMatch(named, /Pass `desk/u)
+  // Registered as a solo desk, the Crew would be written at its root.
+  const mixed = (await refused(here, "task_update", { note: "x" }, await registered({ solo: [["mine", here], ["team", team]] }))).message
+  assert.ok(mixed.includes(file), mixed)
+  assert.doesNotMatch(mixed, /Pass `desk/u)
 
   await card(here, "t", "other")
   const solo = (await refused(team, "task_update", { slug: "other", note: "x" }, env, "sam")).message

@@ -34,11 +34,12 @@ async function look(desk, { track, slug, find }) {
   }
 }
 
-// Whether a call with `desk` would reach this card. A session that writes as a Crew member cannot write to a solo desk,
+// Whether a call with `desk` would reach this card. It goes by how the desk is registered, even when the desk itself is a
+// Crew (`person`) registered as a solo one. A session that writes as a Crew member cannot write to a solo desk,
 // DESK_PERSON picks the folder on another Crew (sibling-desk.js), and an isolated checkout takes no other desk (server.js).
 function takesDesk({ desk, writer, env }) {
   if (publicationDeferred(env)) return false
-  return desk.kind === "crew" ? !env.DESK_PERSON || env.DESK_PERSON === desk.person : !writer
+  return desk.kind === "crew" ? !env.DESK_PERSON || env.DESK_PERSON === desk.person : !writer && !desk.person
 }
 
 function reach({ tool, desk, writer, env }) {

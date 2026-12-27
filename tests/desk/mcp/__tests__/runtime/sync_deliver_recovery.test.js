@@ -200,11 +200,15 @@ test("boot starts delivery for local commits unless the remote cannot be used, a
   assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: "conflict", paths: ["state.json"] })
   updateSyncStatus(desk, process.env, { blocked: true, reason: undefined, paths: "x", delivered: [] })
   assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: null, paths: [] })
-  // #3846: a block recorded before the only commit left here was written is about commits the remote has since taken.
+  // #3846: once this clone has pushed, a block older than the only commit left here is about commits the remote has taken.
   const [before, after] = [-60_000, 60_000].map(ms => new Date(Date.now() + ms).toISOString())
   updateSyncStatus(desk, process.env, { blocked: true, reason: "conflict", paths: ["state.json"], unpushed: 1, at: after })
   assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: "conflict", paths: ["state.json"], failed_at: after })
   updateSyncStatus(desk, process.env, { at: before })
+  assert.equal((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed.reason, "conflict", "nothing was pushed")
+  git(desk, ["commit", "-q", "--allow-empty", "-m", "by hand"])
+  git(desk, ["push", "-q", "origin", "HEAD:main"])
+  await commit(desk, "tasks/b.md", "b\n", "b")
   assert.deepEqual((await syncWorkspace({ root: desk, env: process.env, scheduleDelivery })).unpushed, { count: 1, delivering: true, reason: null, paths: [] })
   updateSyncStatus(desk, process.env, { blocked: false, fetchedAt: 0 })
 
@@ -214,7 +218,7 @@ test("boot starts delivery for local commits unless the remote cannot be used, a
   assert.deepEqual(offline.unpushed, { count: 1, delivering: false, reason: offline.cause, paths: [] })
   assert.ok(["unreachable", "auth_failed"].includes(offline.cause), offline.cause)
   assert.match(offline.diagnostic, /the remote cannot be used from this machine right now/u)
-  assert.equal(started.length, 5, "nothing is started while the remote cannot be used")
+  assert.equal(started.length, 6, "nothing is started while the remote cannot be used")
 })
 
 test("a delivery keeps the delivered entries another writer records while it pushes", async () => {
