@@ -65,7 +65,7 @@ test("a Crew card is found in the member's own folder, archived or not, and a so
   const file = await card(team, "desks", "sam", "t", "_archive", "work")
   const env = await registered({ solo: [["mine", here]], crew: [["team", team]] })
   const crew = (await refused(here, "task_update", { note: "x" }, env)).message
-  assert.ok(crew.includes(`on the team desk, at ${file} (archived)`))
+  assert.ok(crew.includes(`on the team desk, at ${file} (archived)`), crew)
   assert.ok(crew.includes(`desk: "${team}"`))
   // `desk` would reach the folder DESK_PERSON names there, not the one the card is in.
   const named = (await refused(here, "task_update", { note: "x" }, { ...env, DESK_PERSON: "samuel" })).message
@@ -138,4 +138,25 @@ test("a desk that fails or never answers neither fails the call nor holds it", a
   assert.equal(await withCardElsewhere(error, { ...call, env: null }), error, "the first error stands when the lookup itself fails")
   const unrelated = new Error("something else")
   assert.equal(await withCardElsewhere(unrelated, call), unrelated)
+})
+
+test("a desk whose folder never answers is left out, and asked only once until it does", async () => {
+  const [here, other, dead] = [await desk(), await desk(), await desk()]
+  const env = await registered({ solo: [["mine", here], ["reports", other], ["dead", dead]] })
+  await card(dead, "t", "work")
+  const error = Object.assign(new Error("task_update: task does not exist at t/work"), { code: "task_update_task_does_not_exist_at" })
+  let asks = 0
+  let answer
+  const stat = (folder) => {
+    if (folder !== dead) return fs.stat(folder)
+    asks += 1
+    return new Promise((resolve) => { answer = resolve })
+  }
+  const say = async () => (await withCardElsewhere(error, { tool: "task_update", deskRoot: here, input: { track: "t", slug: "work" }, env, stat })).message
+  for (let i = 0; i < 2; i += 1) assert.match(await say(), /Desk looked on: mine, reports\. It could not look on: dead \(Its folder did not answer in time\)\.$/u)
+  assert.equal(asks, 1)
+  answer()
+  await new Promise(setImmediate)
+  const { message } = await withCardElsewhere(error, { tool: "task_update", deskRoot: here, input: { track: "t", slug: "work" }, env })
+  assert.match(message, /on the dead desk/u)
 })

@@ -1,7 +1,10 @@
 // A card that is missing here may be on another desk registered on this machine (#3845). When a card tool finds no card,
 // this names the desk that has it and how to reach it there, or the desks Desk looked on.
 
+import { promises as fs } from "node:fs"
+import { homedir } from "node:os"
 import * as path from "node:path"
+import { registeredFolders } from "../desk/machine-desks.js"
 import { readDesks } from "../desk/read-desks.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { deskRelativePath } from "../util/paths.js"
@@ -19,7 +22,25 @@ const NO_CARD = new Set([
 ])
 
 // The answer waits this long at most for the cards to be looked up, as a desk's folder may be slow to read.
-const LOOK_MS = 1000
+const LOOK_MS = 2000
+
+// A folder on a dead mount holds its reader until the mount answers. `readDesks` reads on the main thread, so it is told
+// which folders didn't answer. Each unanswered check holds one of Node's few file threads, so a folder has one at a time.
+const asked = new Map()
+
+async function silentFolders({ env, stat }) {
+  const folders = registeredFolders({ homeDir: env.HOME || homedir(), env })
+  const silent = new Set(folders)
+  let timer
+  const late = new Promise((resolve) => { timer = setTimeout(resolve, LOOK_MS) })
+  await Promise.race([late, Promise.all(folders.map(async (folder) => {
+    if (!asked.has(folder)) asked.set(folder, stat(folder).catch(() => {}).finally(() => asked.delete(folder)))
+    await asked.get(folder)
+    silent.delete(folder)
+  }))])
+  clearTimeout(timer)
+  return silent
+}
 
 async function look(desk, { track, slug, find }) {
   let timer
@@ -65,11 +86,11 @@ function onThisDesk({ tool, code, found, here }) {
  * which desks were looked on. `deskRoot` and `person` are the desk the call was for, `primary` the registered checkout
  * when that desk is a linked worktree, and `writer` the member this session writes as. Never throws.
  */
-export async function withCardElsewhere(error, { tool, deskRoot, person = null, primary = deskRoot, writer = null, input, env, find = findCard }) {
+export async function withCardElsewhere(error, { tool, deskRoot, person = null, primary = deskRoot, writer = null, input, env, find = findCard, stat = fs.stat }) {
   const { track, slug } = input
   if (!NO_CARD.has(error?.code) || typeof track !== "string" || typeof slug !== "string") return error
   try {
-    const { targets, skipped } = readDesks({ deskRoot, person, primary, env })
+    const { targets, skipped } = readDesks({ deskRoot, person, primary, env, silent: await silentFolders({ env, stat }) })
     const looks = await Promise.all(targets.map((desk) => look(desk, { track, slug, find })))
     const here = targets.find((desk) => desk.current)?.name ?? path.basename(deskRoot)
     const found = looks.find(({ desk, card }) => desk.current && card)

@@ -70,22 +70,29 @@ function registryFiles({ homeDir, root, env }) {
   return files
 }
 
+/** The folder of every desk registered on this machine, as written there, without reading any of them. */
+export function registeredFolders({ homeDir = os.homedir(), env = process.env } = {}) {
+  const files = registryFiles({ homeDir, root: null, env })
+  return [...new Set(files.flatMap((file) => parseDeskRegistry(readText(file) ?? "", { homeDir }).map((desk) => desk.path)))]
+}
+
 /**
  * Every desk registered on this machine, de-duplicated by folder: `{ name, path, owner, remote, kind, present, current }`.
  * `present` says the folder exists here; `current` marks the desk this session is bound to. A machine with no registry
- * has no list, which is not an error.
+ * has no list, which is not an error. A folder in `silent` is not touched, and its desk is marked `silent`.
  */
-export function readMachineDesks({ homeDir = os.homedir(), root = null, env = process.env, machineOnly = false } = {}) {
+export function readMachineDesks({ homeDir = os.homedir(), root = null, env = process.env, machineOnly = false, silent = new Set() } = {}) {
   const bound = typeof root === "string" && root !== "" ? realOrSelf(root) : null
   const seen = new Set()
   const desks = []
   // A session can edit its own _meta/desks.md. Only machine registrations grant access to other desks.
   for (const file of registryFiles({ homeDir, root: machineOnly ? null : root, env })) {
     for (const desk of parseDeskRegistry(readText(file) ?? "", { homeDir })) {
-      const key = realOrSelf(desk.path).toLowerCase()
+      const quiet = silent.has(desk.path)
+      const key = (quiet ? desk.path : realOrSelf(desk.path)).toLowerCase()
       if (seen.has(key)) continue
       seen.add(key)
-      desks.push({ ...desk, present: existsSync(desk.path), current: bound !== null && key === bound.toLowerCase() })
+      desks.push({ ...desk, ...(quiet ? { silent: true } : {}), present: !quiet && existsSync(desk.path), current: bound !== null && key === bound.toLowerCase() })
     }
   }
   return desks
