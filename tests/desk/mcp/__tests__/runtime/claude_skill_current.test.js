@@ -173,43 +173,92 @@ test("a marketplace session ignores uninstalled cache entries, other profiles an
   assert.match(await event(original, "UserPromptSubmit"), /desk:queue/u)
 })
 
-test("Claude under Agency follows its own release entry and complete Desk copies without delegating the load", async () => {
+async function agencyProfile() {
   const { home, env, install, event } = await profile()
   const plugins = path.join(home, "agency", "plugins")
   const root = install("1.0.0", oldText, path.join(plugins, "sessions", "agency-plugin-abc.p1", "root-0", "desk"))
+  const cache = path.join(plugins, "cache")
+  const index = path.join(cache, "cache_index.json")
   const spec = "claude:github:ourostack/desk:plugins/desk@release"
   const entries = {}
-  function cached(spec, name, version, text) {
-    install(version, text, path.join(plugins, "cache", "entries", name))
-    entries[spec] = { spec, dir_name: name }
+  const cached = (name, version, text) => install(version, text, path.join(cache, "entries", name))
+  const download = (version, text) => install(version, text, path.join(env.XDG_CACHE_HOME, "ouroboros-skills", "desk", "release-copies", version))
+  function select(name, fetched_at) {
+    entries[spec] = { spec, dir_name: name, fetched_at }
+    write(index, JSON.stringify({ entries }))
   }
-  cached(spec, "release", "1.0.1", newText)
-  cached(spec.replace("claude:", "copilot:"), "copilot", "1.0.2", "Wrong host")
-  cached(spec.replace("ourostack", "elsewhere"), "other", "1.0.3", "Wrong source")
-  cached(spec.replace("release", "a".repeat(40)), "pinned", "1.0.4", "Pinned")
-  const index = path.join(plugins, "cache", "cache_index.json")
-  write(index, JSON.stringify({ entries }))
-  const copy = install("1.0.5", oldText, path.join(env.XDG_CACHE_HOME, "ouroboros-skills", "desk", "release-copies", "1.0.5"))
+  return { root, event, index, spec, entries, cached, download, select }
+}
+
+test("Claude under Agency follows its own release entry and complete Desk copies without delegating the load", async () => {
+  const { root, event, index, spec, entries, cached, download, select } = await agencyProfile()
+  function other(source, name, version, text) {
+    cached(name, version, text)
+    entries[source] = { spec: source, dir_name: name }
+  }
+  cached("release", "1.0.1", newText)
+  other(spec.replace("claude:", "copilot:"), "copilot", "1.0.2", "Wrong host")
+  other(spec.replace("ourostack", "elsewhere"), "other", "1.0.3", "Wrong source")
+  other(spec.replace("release", "a".repeat(40)), "pinned", "1.0.4", "Pinned")
+  select("release")
+  const copy = download("1.0.5", "Pick the purple ticket.")
   assert.ok((await event(root, "PostToolUse", load())).includes(newText))
   assert.equal(await event(root, "UserPromptSubmit"), "")
   write(index, "{}")
   assert.equal(await event(root, "UserPromptSubmit"), "", "an absent index entry cannot establish a rollback")
-  cached(spec, "rollback", "1.0.0", oldText)
-  write(index, JSON.stringify({ entries }))
+  const earlier = cached("rollback", "1.0.0", oldText)
+  select("rollback")
   const rollback = await event(root, "UserPromptSubmit")
-  assert.ok(rollback.includes(path.join(plugins, "cache", "entries", "rollback", "skills", "queue", "SKILL.md")), rollback)
+  assert.ok(rollback.includes(path.join(earlier, "skills", "queue", "SKILL.md")), rollback)
   assert.equal(await event(root, "UserPromptSubmit"), "")
-  entries[spec].dir_name = "release"
-  write(index, JSON.stringify({ entries }))
+  select("release")
   assert.match(await event(root, "UserPromptSubmit"), /desk:queue/u)
   write(path.join(copy, ".complete.json"), "{}")
   assert.ok((await event(root, "UserPromptSubmit")).includes(path.join(copy, "skills", "queue", "SKILL.md")))
-  cached(spec, "latest", "1.0.6", newText)
-  write(index, JSON.stringify({ entries }))
+  cached("latest", "1.0.6", newText)
+  select("latest")
   assert.match(await event(root, "UserPromptSubmit"), /desk:queue/u)
   write(index, "{}")
   assert.equal(await event(root, "UserPromptSubmit"), "", "a leftover release copy cannot confirm a downgrade")
-  write(index, JSON.stringify({ entries }))
+  select("latest")
+  assert.equal(await event(root, "UserPromptSubmit"), "")
+})
+
+for (const action of ["running", "resume", "compact", "load"]) {
+  test(`Agency ${action}: a complete older download cannot override an explicit rollback`, async () => {
+    const { root, event, cached, download, select } = await agencyProfile()
+    const rollback = cached("rollback", "1.0.0", oldText)
+    cached("latest", "1.0.6", newText)
+    const copy = download("1.0.5", "Pick the purple ticket.")
+    write(path.join(copy, ".complete.json"), "{}")
+    select("latest")
+    assert.ok((await event(root, "PostToolUse", load())).includes(newText))
+    select("rollback")
+    if (action === "load") {
+      assert.equal(await event(root, "PostToolUse", { ...load(), session_id: "fresh" }), "", "the original text is current again")
+      assert.equal(await event(root, "PostToolUse", load()), "")
+    } else {
+      const notice = action === "running" ? await event(root, "UserPromptSubmit") : await event(root, "SessionStart", { source: action })
+      assert.ok(notice.includes(path.join(rollback, "skills", "queue", "SKILL.md")), notice)
+      assert.ok(!notice.includes(path.join(copy, "skills", "queue", "SKILL.md")))
+    }
+    assert.equal(await event(root, "UserPromptSubmit"), "")
+    select("latest")
+    assert.match(await event(root, "UserPromptSubmit"), /desk:queue/u)
+  })
+}
+
+test("a newer Desk download can advance a dated Agency entry, but a later fetch of that entry wins", async () => {
+  const { root, event, cached, download, select } = await agencyProfile()
+  const release = cached("release", "1.0.1", "Pick the green ticket.")
+  const copy = download("1.0.2", newText)
+  write(path.join(copy, ".complete.json"), JSON.stringify({ version: "1.0.2", fetched_at: "2026-01-01T00:00:10.000Z" }))
+  const epoch = Date.parse("2026-01-01T00:00:00Z") / 1000
+  select("release", epoch + 5)
+  assert.ok((await event(root, "PostToolUse", load())).includes(newText))
+  select("release", epoch + 15)
+  assert.ok((await event(root, "UserPromptSubmit")).includes(path.join(release, "skills", "queue", "SKILL.md")))
+  assert.ok((await event(root, "PostToolUse", load())).includes("Pick the green ticket."))
   assert.equal(await event(root, "UserPromptSubmit"), "")
 })
 

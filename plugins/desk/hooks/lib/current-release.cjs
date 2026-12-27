@@ -65,11 +65,22 @@ function releaseCopiesDir(env, home) {
   return path.join(cacheHome, "ouroboros-skills", "desk", "release-copies");
 }
 
+// Agency dates its release entry in epoch seconds; Desk dates the completed download in ISO time.
+// A retained download can't override a later channel selection, even if its version sorts higher.
+function downloadedAfter(marker, index, fetched) {
+  const completed = Date.parse(readJson(marker)?.fetched_at);
+  const selected = Number.isFinite(Number(fetched)) ? Number(fetched) * 1000 : Date.parse(fetched);
+  if (completed > 0 && selected > 0) return Math.floor(completed / 1000) > Math.floor(selected / 1000);
+  // Older records may lack fetch times. Require the completion marker to postdate the index itself.
+  return fs.statSync(marker, { throwIfNoEntry: false })?.mtimeMs > fs.statSync(index, { throwIfNoEntry: false })?.mtimeMs;
+}
+
 /** Every release of plugin `name` on disk beyond the session copy: Agency's unpinned cache entries and, for Desk, Desk's complete release copies. */
 function releasesOf({ name, session, env, home, spec }) {
   const found = [];
   const cache = path.join(path.dirname(path.dirname(session)), "cache");
-  const entries = readJson(path.join(cache, "cache_index.json"))?.entries;
+  const index = path.join(cache, "cache_index.json");
+  const entries = readJson(index)?.entries;
   // Only this plugin's entries are worth a manifest read: a hook runs on every event.
   const wanted = new RegExp(`[:/]${name.replace(/[^\w-]/gu, "\\$&")}@`, "u");
   const candidates = spec ? [entries?.[spec]] : Object.values(entries && typeof entries === "object" ? entries : {});
@@ -82,9 +93,11 @@ function releasesOf({ name, session, env, home, spec }) {
   }
   if (name === "desk") {
     const copies = releaseCopiesDir(env, home);
+    const selected = spec && found.length ? entries[spec] : null;
     for (const version of list(copies)) {
       const dir = path.join(copies, version);
-      if (!fs.existsSync(path.join(dir, ".complete.json"))) continue;
+      const marker = path.join(dir, ".complete.json");
+      if (!fs.existsSync(marker) || (selected && !downloadedAfter(marker, index, selected.fetched_at))) continue;
       const there = manifest(dir);
       if (there !== null && (!spec || (there.name === name && there.version === version))) found.push({ ...there, dir, fromCopy: true });
     }
