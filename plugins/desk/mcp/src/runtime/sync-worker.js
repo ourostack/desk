@@ -1178,9 +1178,7 @@ export async function runPushWorker(options) {
   const env = options.env ?? process.env
   const delays = options.retryDelaysMs ?? RETRY_DELAYS_MS
   const sleep = (options.clock ?? REAL_CLOCK).sleep
-  // The checkout moved to another branch while this worker waited for its turn: that branch's commits are not the ones it was started for.
-  if (options.branch !== undefined && run(options.spawnGit ?? spawnSync, options.root, ["symbolic-ref", "-q", "HEAD"]).stdout.trim() !== `refs/heads/${options.branch}`)
-    return { result: "skipped", reason: "upstream_gone" }
+  if (options.branch !== undefined && leftBranch(options)) return { result: "skipped", reason: "upstream_gone" }
   const delivery = workerDelivery(options)
   for (let attempt = 0; ; attempt += 1) {
     const result = await pushRounds({ ...options, retryPendingRead: attempt < delays.length }, delivery)
@@ -1200,6 +1198,18 @@ export async function runPushWorker(options) {
     })
     if (handedOff !== null) return handedOff
   }
+}
+
+// Whether the checkout moved to another branch while this worker waited for its turn: that branch's commits are not the ones it was
+// started for. A Git read that failed says nothing about the branch, so the worker goes on. A save left behind is recorded, because its reply said a push was coming.
+function leftBranch({ root, env = process.env, spawnGit = spawnSync, branch }) {
+  const head = run(spawnGit, root, ["symbolic-ref", "-q", "HEAD"])
+  const detached = head.status === 1 && !head.error
+  if (!detached && (head.status !== 0 || head.error || head.stdout.trim() === `refs/heads/${branch}`)) return false
+  const left = run(spawnGit, root, ["rev-list", "--count", `${branch}@{upstream}..refs/heads/${branch}`])
+  if (left.status !== 0 || left.stdout.trim() !== "0")
+    recordNotStarted({ root, env, error: `the checkout left branch ${branch} while its push waited for its turn; sync again on that branch` })
+  return true
 }
 
 async function pushRounds(options, delivery) {
@@ -1263,7 +1273,7 @@ async function pushRound({
 const workers = new Map()
 
 // Sleeps $1 seconds, waits while process $2 lives, at most $3 seconds more, then becomes the command that follows.
-const WAIT_THEN_PUSH = 'sleep "$1"; n=0; while [ "$n" -lt "$3" ] && kill -0 "$2" 2>/dev/null; do sleep 1 || break; n=$((n+1)); done; shift 3; exec "$@"'
+const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin" sleep "$1"; n=0; while [ "$n" -lt "$3" ] && kill -0 "$2" 2>/dev/null; do sleep 1 || break; n=$((n+1)); done; shift 3; exec "$@"'
 // A worker can wait for hours on a pull request's checks. The next one stops waiting for it after this long.
 const TURN_WAIT_S = 30
 
@@ -1306,7 +1316,8 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   if (target !== null && last?.target?.key === target.key && last.env === env && last.spawnImpl === spawnImpl && running(last.child) &&
       started >= last.started && started - last.started < debounceMs + (last.before && running(last.before) ? last.turnMs : 0)) return
   const before = last && running(last.child) && last.child.pid > 0 ? last.child : null
-  const waits = target !== null && platform !== "win32"
+  // With its Node gone (an upgrade under a running server), the direct start below fails at once and says so. The shell would hide it.
+  const waits = target !== null && platform !== "win32" && existsSync(process.execPath)
   const turnS = waits && before ? TURN_WAIT_S : 0
   const push = [launch.script, "--root", root, ...(waits ? ["--branch", target.branch, "--debounce-ms", "0"] : ["--debounce-ms", String(debounceMs)])]
   const [command, args] = waits
@@ -1325,7 +1336,11 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   if (!Number.isInteger(child.pid) || child.pid <= 0) return "blocked"
   workers.set(root, { target, env, spawnImpl, started, child, before, turnMs: turnS * 1000 })
   const clear = () => { if (workers.get(root)?.child === child) workers.delete(root) }
-  child.once("exit", clear)
+  child.once("exit", (code) => {
+    clear()
+    // The shell's own codes for a command it could not start.
+    if (waits && (code === 126 || code === 127)) recordPushNotStarted({ root, env, error: `the shell could not start ${process.execPath} (exit ${code})` })
+  })
   child.once("error", clear)
 }
 
@@ -1361,6 +1376,14 @@ const unrecordedStartFailures = new Map()
 function recordPushNotStarted({ root, env, error }) {
   try {
     if (upstreamAbsent(root, spawnSync)) return
+    recordNotStarted({ root, env, error })
+  } catch {
+    // Scheduling a push must never surface as a failure of the write tool that asked for one.
+  }
+}
+
+function recordNotStarted({ root, env, error }) {
+  try {
     const failure = redactCredentialLikeText(String(error))
     try {
       const wrote = updateSyncStatus(root, env, (current) => (current?.blocked === true ? {} : { blocked: true, reason: "push_not_started", paths: [], unpushed: null, error: failure, at: new Date().toISOString() }))

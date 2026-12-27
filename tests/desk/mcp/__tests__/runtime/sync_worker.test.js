@@ -540,6 +540,61 @@ test("a worker that waited for its turn pushes nothing once the checkout is on a
   assert.equal(passed.branch, "main")
 })
 
+test("a save left behind on another branch is recorded, and one that already went up is not", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  const env = { ...process.env }
+  git(root, ["checkout", "-q", "-b", "other"])
+  assert.equal((await runPushWorker({ root, env, branch: "main", debounceMs: 0, clock: instantClock })).result, "skipped")
+  assert.notEqual(readSyncStatus({ root, env })?.blocked, true, "main has nothing waiting")
+  git(root, ["checkout", "-q", "main"])
+  await writeAndCommit(root, "saved.md", "saved", "saved")
+  git(root, ["checkout", "-q", "--detach"])
+  assert.equal((await runPushWorker({ root, env, branch: "main", debounceMs: 0, clock: instantClock })).result, "skipped")
+  const status = readSyncStatus({ root, env })
+  assert.equal(status.blocked, true)
+  assert.equal(status.reason, "push_not_started")
+  assert.match(status.error, /left branch main/)
+})
+
+test("a Git read that fails while the worker checks its branch does not drop the push", async () => {
+  for (const failed of [
+    { status: null, stdout: "", stderr: "", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) },
+    { status: null, stdout: null, stderr: null, error: Object.assign(new Error("EAGAIN"), { code: "EAGAIN" }) },
+  ]) {
+    const { origin, cloneA: root } = await mkOriginWithClone()
+    await writeAndCommit(root, "saved.md", "saved", "saved")
+    let first = true
+    const spawnGit = (cmd, args, options) => {
+      if (first && args.includes("symbolic-ref")) { first = false; return failed }
+      return spawnSync(cmd, args, options)
+    }
+    assert.equal((await runPushWorker({ root, branch: "main", debounceMs: 0, clock: instantClock, spawnGit })).result, "ok")
+    assert.equal(first, false)
+    assert.equal(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]))
+  }
+})
+
+test("a push whose Node is gone is recorded as not started, before the shell and inside it", { skip: process.platform === "win32" }, async (t) => {
+  const { cloneA: root } = await mkOriginWithClone()
+  await writeAndCommit(root, "saved.md", "saved", "saved")
+  const options = { root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, findNewerScript: () => null }
+  let command
+  let child
+  const spawnImpl = (cmd) => { command = cmd; return child = Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, signalCode: null, killed: false, unref() {} }) }
+  defaultSpawnWorker({ ...options, spawnImpl })
+  assert.equal(command, "/bin/sh")
+  child.emit("exit", 1)
+  assert.notEqual(readSyncStatus({ root })?.reason, "push_not_started", "a worker that ran records its own result")
+  defaultSpawnWorker({ ...options, spawnImpl })
+  child.emit("exit", 127)
+  assert.equal(readSyncStatus({ root }).reason, "push_not_started")
+  const node = process.execPath
+  t.after(() => { process.execPath = node })
+  process.execPath = path.join(root, "no-node-here")
+  defaultSpawnWorker({ ...options, spawnImpl })
+  assert.equal(command, process.execPath, "started directly, so the failure is seen at once")
+})
+
 test("the real freshness command stays inside its deadline while a burst reaches the remote", async t => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "one.md", "one\n", "one")
