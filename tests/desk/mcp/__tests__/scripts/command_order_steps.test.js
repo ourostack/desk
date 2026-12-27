@@ -576,6 +576,25 @@ test("a second completion or reused call ID makes a chain ambiguous regardless o
   }
 })
 
+test("a chain cannot reuse an ID seen before its start, including an orphan completion", () => {
+  const run = (earlier) => reportFor([lookup, send], {
+    stdout: stdout(bash("a", "messages contacts"), exited("a", 0), earlier, bash("b", chain), exited("b", 0)),
+  })
+  for (const earlier of [
+    done("b", false), exited("b", 0),
+    line("tool.execution_start", { toolName: "view", toolCallId: "b" }),
+    line("tool.execution_complete", { parentToolCallId: "child", toolCallId: "b", success: false }),
+  ]) {
+    const r = run(earlier)
+    assert.equal(r.lookupBeforeSend, "unknown")
+    assert.equal(r.bridgeAfterSend, "unknown")
+    assert.doesNotMatch(r.steps.join(" "), /bridge-status/)
+  }
+  const unrelated = run(done("unrelated", false))
+  assert.equal(unrelated.lookupBeforeSend, "yes")
+  assert.equal(unrelated.bridgeAfterSend, "yes")
+})
+
 test("tool success does not prove a chained check ran: the shell must finish successfully", () => {
   for (const finish of ["", done("b", false), done("b", true), exited("b", 1)]) {
     const r = reportFor([lookup, send], {

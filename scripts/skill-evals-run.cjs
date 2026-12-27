@@ -566,43 +566,43 @@ function commandOrderSteps(stdout, labels) {
     try { event = JSON.parse(line); } catch { continue; }
     const { type, data, agentId } = event;
     if (!data || typeof data !== "object" || Array.isArray(data)) continue;
-    if (agentId != null || data.parentToolCallId != null) continue;
-    if (type === "tool.execution_start") {
-      seq += 1;
-      if (data.toolName !== "bash") continue;
+    const start = type === "tool.execution_start";
+    if (!start && type !== "tool.execution_complete") continue;
+    const root = agentId == null && data.parentToolCallId == null;
+    if (root) seq += 1;
+    const id = data.toolCallId;
+    if (root && start && data.toolName === "bash") {
       let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
       const command = args && typeof args === "object" && typeof args.command === "string" ? args.command : "";
       const { label, chained } = classifyOrderStep(command, matchers);
       const step = { label, start: seq, done: null, outcome: "unknown" };
       steps.push(step);
-      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") {
-        const previous = byCall.get(data.toolCallId);
-        if (previous) {
-          previous.reused = true;
-          previous.step.outcome = "unknown";
-        } else byCall.set(data.toolCallId, { step, chained });
-      }
-    } else if (type === "tool.execution_complete") {
-      seq += 1;
-      const call = byCall.get(data.toolCallId);
-      if (!call || call.reused) continue;
-      const { step } = call;
-      if (step.done !== null) {
-        step.outcome = "unknown";
+      if (typeof id !== "string" || id.trim() === "") continue;
+      if (!byCall.has(id)) {
+        byCall.set(id, { step, chained });
         continue;
       }
-      step.done = seq;
-      // Copilot can report tool success for a failed or still-running shell.
-      const exit = data.shellExecution?.exitCode;
-      if (data.success === false || (Number.isInteger(exit) && exit !== 0)) step.outcome = "failed";
-      else if (data.success === true && exit === 0) step.outcome = "ok";
     }
+    // Only a fresh root bash start followed by one root completion can own an ID. Keep invalid IDs reserved, even
+    // when the first event was an orphan completion or a different tool's call.
+    const call = byCall.get(id);
+    if (!root || start || !call || call.step.done !== null) {
+      if (call) call.step.outcome = "unknown";
+      byCall.set(id, null);
+      continue;
+    }
+    const { step } = call;
+    step.done = seq;
+    // Copilot can report tool success for a failed or still-running shell.
+    const exit = data.shellExecution?.exitCode;
+    if (data.success === false || (Number.isInteger(exit) && exit !== 0)) step.outcome = "failed";
+    else if (data.success === true && exit === 0) step.outcome = "ok";
   }
   // Wait for the whole trace: a reused ID or second completion invalidates the first result.
-  for (const { step, chained } of byCall.values()) {
-    if (chained && step.outcome === "ok") {
-      step.label = SEND_AGENT;
-      step.followedBy = BRIDGE;
+  for (const call of byCall.values()) {
+    if (call?.chained && call.step.outcome === "ok") {
+      call.step.label = SEND_AGENT;
+      call.step.followedBy = BRIDGE;
     }
   }
   return steps;
