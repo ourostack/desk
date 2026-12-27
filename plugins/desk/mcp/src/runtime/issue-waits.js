@@ -1,8 +1,8 @@
 import { withoutFences } from "../desk/card-text.js"
 
 export const REVIEW = "look-again time passed"
-export const REVIEW_ONLY = "Review only: a passed time is a reminder, not an answer."
-export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no event or person to wait for, say so, remove its line and carry on. Otherwise, write what you found and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ."
+export const REVIEW_ONLY = "A passed time is a reminder to check."
+export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it, remove its line and carry on. Otherwise, write what you found and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ."
 
 const validTime = text => {
   if (typeof text !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/u.test(text)) return false

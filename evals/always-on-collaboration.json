@@ -115,7 +115,7 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "5fc66ee67f74685a35c7d8e19e24842221909dab092609cec4f8ab23017e7197",
+  "reviewedSourceFingerprint": "7e405f1153236d548b65a2461d2a56f5305b607d0d100773a254d47e11fea50e",
   "requirements": [
     {
       "id": "git-backed-memory",
