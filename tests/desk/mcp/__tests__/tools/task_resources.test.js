@@ -119,6 +119,7 @@ test("a row is due when its step is delivered or dropped, the answer lists it wi
   await update(root, { resource: { identity: "branch:o/widgets#feat/ui", step: "ui" } })
   const answer = await update(root, { step: { id: "api", evidence: PR } })
   assert.deepEqual(answer.cleanup_due.map((item) => [item.identity, item.why]), [[`worktree:${where}`, "step api is delivered"], ["branch:o/widgets#feat/api", "step api is delivered"]])
+  assert.match(answer.cleanup_due[0].action, /worker checkout.*coordinator.*archive the session.*coordinating-lanes.*Never remove that checkout/u)
   assert.match(answer.cleanup_due[0].action, new RegExp(`git worktree remove '${literal(where)}'`, "u"))
   assert.match(answer.cleanup_due[1].action, /git branch -d 'feat\/api'/u)
   assert.match(answer.cleanup_note, /Desk removes nothing/u)
