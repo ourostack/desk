@@ -555,7 +555,8 @@ export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ ro
   const refs = readUpstreamRefs(root)
   if (refs && refs.head === refs.target) return null
   const paths = Array.isArray(checkout.paths) ? checkout.paths : []
-  const blocking = paths.length ? `: ${paths.join(", ")}` : ""
+  if (!paths.length) return `Files read from this checkout are out of date. Git has refused to update it since ${checkout.since} without naming a file. Run git status, and check for an index.lock that a stopped Git command left in the Git directory.`
+  const blocking = `: ${paths.join(", ")}`
   return `Files read from this checkout are out of date. Local changes have blocked updates since ${checkout.since}${blocking}. Review them with git status before syncing.`
 }
 

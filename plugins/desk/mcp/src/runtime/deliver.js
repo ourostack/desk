@@ -23,7 +23,8 @@
 
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { uptime } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
@@ -1039,6 +1040,10 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
     ? { state: "diverged", reason: "publication_unverified", detail: `The ${OBJECT_ID.test(head) ? "fetched" : "local"} Crew tip check returned no usable commit ID` }
     : { state: "diverged" }
   const pair = `${head}:${target}`
+  if (!inspectOnly && !recovery) {
+    const index = indexFile(git)
+    if (index) clearDeadLock(git, index)
+  }
   if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
   if (head === target) return currentCheckout(git)
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
@@ -1204,6 +1209,15 @@ function installCrewFile(top, files, name) {
   return true
 }
 
+// Git compares a file's time with the index's to decide whether an edit in the same
+// second needs its content read. A copy with a newer time would hide that edit, and
+// the move would overwrite it. Whole seconds, rounded down, only add checks.
+function copyIndex(from, to, flags) {
+  copyFileSync(from, to, flags)
+  const seconds = Math.floor(lstatSync(from).mtimeMs / 1000)
+  utimesSync(to, seconds, seconds)
+}
+
 function crewCheckout(git, local, ref) {
   const layout = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "index", "--shared-index-path"], undefined, local)
   const [top, dir, common, index, end, ...extra] = layout.stdout.split(/\r?\n/u)
@@ -1233,9 +1247,10 @@ function crewCheckout(git, local, ref) {
       if (!rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
       copyFileSync(index, lock, constants.COPYFILE_EXCL)
       owned = true
+      copyIndex(index, lock)
       scratch = mkdtempSync(path.join(dir, "desk-crew-"))
       proposal = path.join(scratch, "index")
-      copyFileSync(lock, proposal, constants.COPYFILE_EXCL)
+      copyIndex(lock, proposal, constants.COPYFILE_EXCL)
       // A failed ref update can undo our own additions only if the branch
       // stayed put and no writer replaced or edited a file we created.
       const undo = rollback?.from === to
@@ -2626,6 +2641,58 @@ function parentFile(file, files) {
   return null
 }
 
+// What the target holds at each path the move changes, in one read. Mode 0 is a deletion.
+function incomingEntries(git, head, target) {
+  const read = git(["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "-z", head, target])
+  if (read.status !== 0 || read.error || read.signal || read.stdout.includes("\uFFFD")) return null
+  const fields = read.stdout.split("\0")
+  const entries = new Map()
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const [, mode, , sha] = fields[at].split(" ")
+    entries.set(fields[at + 1], { mode: mode === "000000" ? "0" : mode, sha })
+  }
+  return entries
+}
+
+// Which of these paths already are on disk what the target holds. A file matches by
+// its bytes or as Git would store them, so line endings and LFS content count too. A
+// path the target deletes matches once it is gone. Cut-short moves can leave hundreds.
+function finishedPaths(git, top, files, incoming) {
+  const finished = new Set()
+  let regular = []
+  for (const file of files) {
+    const { mode, sha } = incoming.get(file)
+    let stat
+    try {
+      stat = lstatSync(path.join(top, file), { throwIfNoEntry: false })
+    } catch (error) {
+      if (error.code !== "ENOTDIR") throw error
+    }
+    if (mode === "0") {
+      if (!stat) finished.add(file)
+    } else if (mode === "120000" && stat?.isSymbolicLink()) {
+      const link = git(["hash-object", "--stdin"], undefined, {}, readlinkSync(path.join(top, file)))
+      if (link.status === 0 && link.stdout.trim() === sha) finished.add(file)
+    } else if (mode.startsWith("100") && stat?.isFile()) regular.push(file)
+  }
+  for (const filters of [["--no-filters"], []]) {
+    // A name Git would read as quoted, or as two names, goes alone.
+    const alone = regular.filter(file => /^"|[\r\n]/u.test(file))
+    const listed = regular.filter(file => !alone.includes(file))
+    const hashed = [...alone.map(file => [[file], ["--", path.join(top, file)]]), ...(listed.length ? [[listed, null]] : [])]
+    for (const [names, one] of hashed) {
+      const read = one
+        ? git(["-C", top, "hash-object", ...(filters.length ? filters : ["--path", names[0]]), ...one])
+        : git(["-C", top, "hash-object", ...filters, "--stdin-paths"], CHECKOUT_TIMEOUT_MS, {}, `${names.join("\n")}\n`)
+      if (read.status !== 0 || read.error || read.signal) continue
+      const ids = lines(read.stdout)
+      names.forEach((file, at) => { if (ids[at] === incoming.get(file).sha) finished.add(file) })
+    }
+    regular = regular.filter(file => !finished.has(file))
+  }
+  return finished
+}
+
 // read-tree names only its first refusal. Look at both sides of the index: a staged
 // edit can differ from HEAD even when the working file has been put back, and a
 // path already staged at the target needs no checkout, even with a newer draft.
@@ -2640,31 +2707,25 @@ function checkoutObstacles(git, head, target) {
     return files.pop() === "" ? new Set(files) : null
   }
   const cached = revision => paths(["diff-index", "--cached", "--no-renames", "--name-only", "-z", revision, "--"])
-  const changed = diffNameOnly(git, head, target)
+  const incoming = incomingEntries(git, head, target)
   const staged = cached(head)
   const different = cached(target)
   const work = paths(["ls-files", "--modified", "--others", "-z"])
-  if (!changed || !staged || !different || !work) return null
-  const incomingPaths = new Set(changed.filter(file => different.has(file)))
-  const drafts = new Set([...staged, ...work])
+  if (!incoming || !staged || !different || !work) return null
+  const incomingPaths = new Set([...incoming.keys()].filter(file => different.has(file)))
+  // An earlier move that was cut short has already written or deleted some paths.
+  // Those are finished, not drafts.
+  const touched = new Set([...staged, ...work])
+  const finished = finishedPaths(git, top, [...touched].filter(file => incomingPaths.has(file)), incoming)
+  const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
+  const drafts = new Set([...touched].filter(file => !finished.has(file)))
   const blocked = new Set()
-  const matches = []
   // A file can also be in the way of a folder, in either direction.
   for (const file of drafts) if (parentFile(file, incomingPaths)) blocked.add(file)
   for (const file of incomingPaths) {
     const parent = parentFile(file, drafts)
     if (parent) blocked.add(parent)
-    if (parent || !drafts.has(file)) continue
-    const absolute = path.join(top, file)
-    const incoming = treeEntryOf(args => git(["--literal-pathspecs", ...args]), target, file).entry
-    if (incoming?.type === "blob" && incoming.mode.startsWith("100") && lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) {
-      const local = git(["hash-object", "--no-filters", "--", absolute])
-      if (local.status === 0 && !local.error && local.stdout.trim() === incoming.sha) {
-        matches.push({ file, ...incoming })
-        continue
-      }
-    }
-    blocked.add(file)
+    else if (drafts.has(file)) blocked.add(file)
   }
   const pathsInWay = [...blocked].sort()
   return { blocked: pathsInWay, matches, staged: pathsInWay.some(file => staged.has(file)) }
@@ -2687,7 +2748,9 @@ function indexFile(git) {
 function currentCheckout(git) {
   const file = indexFile(git)
   if (!file) return unverifiedIndex("Git did not say where this checkout's index is")
-  if (!existsSync(`${file}.lock`)) return { state: "current" }
+  // Another writer's lock is Git at work, and so is one whose Desk is still running.
+  const held = deskLock(file)
+  if (!held || (held.pid !== process.pid && processIsAlive(held.pid))) return { state: "current" }
   const clean = git(["diff-index", "--cached", "--quiet", "HEAD", "--"])
   if (clean.status === 0 && !clean.error && !clean.signal) return { state: "current" }
   return unverifiedIndex("index.lock is still beside the checkout's index, so an update probably stopped before the index was installed")
@@ -2699,59 +2762,96 @@ function unverifiedIndex(detail) {
 
 // Git removes its own lock when it is stopped. Desk holds this one across several
 // Git calls, so a Desk that dies would leave it to refuse every later save here.
-// The lock therefore names its process and the commit it is moving from, and the
+// The lock therefore says which process holds it and what it is doing, and the
 // prepared index is a separate file.
-const DESK_LOCK = /^Desk process ([1-9]\d*) is moving this checkout from ([0-9a-f]{40}(?:[0-9a-f]{24})?)\. Its prepared index is index\.desk-\1\.\n$/u
+const DESK_LOCK = /^Desk process ([1-9]\d*) is (moving|repairing) this checkout to ([0-9a-f]{40}(?:[0-9a-f]{24})?)\. Its prepared index is index\.desk-\1\.\n$/u
 
-function lockIndex(index, head) {
-  const lock = `${index}.lock`
-  const take = () => {
-    let file
-    try {
-      file = openSync(lock, "wx")
-    } catch (error) {
-      if (error.code === "EEXIST") return false
-      throw error
-    }
-    try {
-      writeFileSync(file, `Desk process ${process.pid} is moving this checkout from ${head}. Its prepared index is index.desk-${process.pid}.\n`)
-    } catch (error) {
-      closeSync(file)
-      unlinkSync(lock)
-      throw error
-    }
-    closeSync(file)
-    return true
+function deskLock(index) {
+  try {
+    const [text, pid, kind, target] = DESK_LOCK.exec(readFileSync(`${index}.lock`, "utf8")) ?? []
+    return text ? { text, pid: Number(pid), kind, target, prepared: `${index}.desk-${pid}`, at: lstatSync(`${index}.lock`).mtimeMs } : null
+  } catch {
+    return null
   }
-  return take() || (clearDeadLock(index, head) && take())
 }
 
-// While the branch is still at the commit the dead Desk started from, its prepared
-// index was never needed: the old index is whole, and files it already wrote match
-// what is coming in. Past that commit the prepared index may be the only right one,
-// so the lock stays for currentCheckout to report.
-function clearDeadLock(index, head) {
-  const lock = `${index}.lock`
-  const abandoned = () => {
-    let owner
-    try { owner = DESK_LOCK.exec(readFileSync(lock, "utf8")) } catch { return null }
-    if (owner?.[2] !== head || processIsAlive(Number(owner[1]))) return null
-    const prepared = `${index}.desk-${owner[1]}`
-    // Its Git call can outlive it and still be writing files.
-    const writing = lstatSync(`${prepared}.lock`, { throwIfNoEntry: false })
-    return writing && Date.now() - writing.mtimeMs < CHECKOUT_TIMEOUT_MS ? null : prepared
-  }
-  if (!abandoned()) return false
-  // One session clears at a time, so none removes the lock that the next one takes.
-  const guard = `${lock}.lock`
-  try { closeSync(openSync(guard, "wx")) } catch { return false }
+function lockIndex(index, target, kind) {
+  const claim = `${index}.desk-${process.pid}-claim`
   try {
-    const prepared = abandoned()
-    if (!prepared) return false
-    for (const file of [`${prepared}.lock`, prepared, lock]) removeWithRetry(file, { force: true })
+    const text = `Desk process ${process.pid} is ${kind} this checkout to ${target}. Its prepared index is index.desk-${process.pid}.\n`
+    writeFileSync(claim, text)
+    try {
+      // A link appears with its text, so a lock never exists without its owner.
+      linkSync(claim, `${index}.lock`)
+    } catch (error) {
+      if (error.code === "EEXIST") return false
+      // Some disks have no links.
+      writeFileSync(`${index}.lock`, text, { flag: "wx" })
+    }
     return true
+  } catch {
+    return false
   } finally {
-    removeWithRetry(guard, { force: true })
+    try { removeWithRetry(claim, { force: true }) } catch { /* A folder nobody can write holds no claim. */ }
+  }
+}
+
+// Before a repair moves the branch, and at any point of an ordinary move, the index
+// in place is the right one and files already written match what is coming in. Once a
+// repair's branch did move, its prepared index is the right one, and nobody could
+// change the old one under the lock, so finish installing it.
+function clearDeadLock(git, index) {
+  const lock = `${index}.lock`
+  if (!existsSync(lock)) return
+  const held = deskLock(index)
+  if (!held) return
+  const started = Date.now() - uptime() * 1000
+  // After a restart another process can have the same ID.
+  if (held.at > started && processIsAlive(held.pid)) return
+  // Its Git call can outlive it and still be writing files.
+  const writing = lstatSync(`${held.prepared}.lock`, { throwIfNoEntry: false })
+  if (writing && writing.mtimeMs > started && Date.now() - writing.mtimeMs < 5 * CHECKOUT_TIMEOUT_MS) return
+  const reached = held.kind === "repairing" ? git(["merge-base", "--is-ancestor", held.target, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status : 1
+  if (reached !== 0 && reached !== 1) return
+  // Take the lock away in one step. If another session had already replaced it, give that one back.
+  const taken = `${index}.desk-${process.pid}-dead`
+  try {
+    if (reached === 0 && existsSync(held.prepared)) renameWithRetry(held.prepared, index)
+    renameWithRetry(lock, taken)
+    if (readFileSync(taken, "utf8") !== held.text) linkSync(taken, lock)
+    else for (const file of [`${held.prepared}.lock`, `${held.prepared}-before`, held.prepared]) removeWithRetry(file, { force: true })
+    removeWithRetry(taken, { force: true })
+  } catch { /* Another session cleared it first. */ }
+}
+
+// The tree to put back when the branch refused to move: what the branch holds now,
+// plus what was staged before the move. Matching files were already on disk, including
+// files the branch does not track, so going back to the branch alone would delete them.
+// Only a rollback needs this, so only a rollback pays for it.
+function treeBeforeMove(git, file, snapshot, head, tip) {
+  const run = (args, input) => {
+    const result = git(args, undefined, { GIT_INDEX_FILE: file }, input)
+    return result.status === 0 && !result.error && !result.signal ? result.stdout : null
+  }
+  try {
+    if (snapshot) writeFileSync(file, snapshot)
+    if (tip !== head) {
+      // A save landed meanwhile. Its own version of a path wins over the staged one.
+      const staged = run(["diff-index", "--cached", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "-z", head, "--"])?.split("\0")
+      const saved = diffNameOnly(git, head, tip)
+      if (!staged || !saved || run(["read-tree", tip]) === null) return null
+      const theirs = new Set(saved)
+      const lines = []
+      for (let at = 0; at + 1 < staged.length; at += 2) {
+        const [, mode, , sha] = staged[at].split(" ")
+        if (!theirs.has(staged[at + 1])) lines.push(`${mode === "000000" ? "0" : mode} ${sha}\t${staged[at + 1]}\0`)
+      }
+      if (lines.length && run(["update-index", "-z", "--index-info"], lines.join("")) === null) return null
+    }
+    const tree = run(["write-tree"])?.trim()
+    return OBJECT_ID.test(tree ?? "") ? tree : null
+  } finally {
+    removeWithRetry(file, { force: true })
   }
 }
 
@@ -2763,7 +2863,7 @@ function installCheckout(git, head, target, obstacles, stillAtHead, install) {
   if (obstacles?.blocked.length && !obstacles.staged) return refusedCheckout(obstacles)
   const index = indexFile(git)
   if (!index) return unverifiedIndex("Git did not say where this checkout's index is")
-  if (!lockIndex(index, head)) return obstacles ? refusedCheckout(obstacles) : { refusal: { stderr: "" } }
+  if (!lockIndex(index, target, obstacles ? "repairing" : "moving")) return obstacles ? refusedCheckout(obstacles) : { refusal: { stderr: "" } }
   const lock = `${index}.lock`
   const prepared = `${index}.desk-${process.pid}`
   const run = (args, timeout, env, input) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input)
@@ -2775,7 +2875,7 @@ function installCheckout(git, head, target, obstacles, stillAtHead, install) {
     removeWithRetry(lock, { force: true })
   }
   try {
-    if (existsSync(index)) copyFileSync(index, prepared)
+    if (existsSync(index)) copyIndex(index, prepared)
     if (!stillAtHead()) return { state: "behind", reason: "moved" }
     if (obstacles?.blocked.length) {
       if (!clearAbandonedMoves(run, head, new Set(obstacles.blocked))) return refusedCheckout(obstacles)
@@ -2784,21 +2884,8 @@ function installCheckout(git, head, target, obstacles, stillAtHead, install) {
       obstacles = remaining
     }
     if (obstacles?.matches.length && !stageMatchingFiles(run, head, obstacles.matches)) return refusedCheckout(obstacles)
-    // Reverse a failed ref update to the prepared tree, not HEAD: the matching
-    // files were already on disk, including files HEAD does not track. Only a
-    // rollback needs the tree, so only a rollback pays for writing it.
     const snapshot = existsSync(prepared) ? readFileSync(prepared) : null
-    const rollbackTree = () => {
-      const file = `${prepared}-before`
-      try {
-        if (snapshot) writeFileSync(file, snapshot)
-        const tree = git(["write-tree"], undefined, { GIT_INDEX_FILE: file })
-        const id = tree.stdout.trim()
-        return tree.status === 0 && !tree.error && OBJECT_ID.test(id) ? id : null
-      } finally {
-        removeWithRetry(file, { force: true })
-      }
-    }
+    const rollbackTree = tip => treeBeforeMove(git, `${prepared}-before`, snapshot, head, tip)
     if (obstacles && !stillAtHead()) return { state: "behind", reason: "moved" }
     // After an uncertain ref write a repair preserves the prepared index, even if the ref cannot be read.
     keep = obstacles !== null
@@ -2917,10 +3004,9 @@ function catchUp({ git, upstream, head, target }) {
     if (read.status !== 0 || read.error || read.signal || !OBJECT_ID.test(tip)) return uncertain("Git did not report where the branch is after the update")
     if (tip === target && (!publish || advanced.error || advanced.signal)) return onBranch() ? { state: "caught_up" } : switched()
     if (alreadyInstalled(git, upstream, target)) return { state: "current" }
-    if (tip !== head || !stillAtHead()) return publish ? changed : uncertain("Another commit reached the branch during the update")
-    const rollback = rollbackTree()
+    const rollback = rollbackTree(tip)
     const back = rollback && (publish ? git : run)(["read-tree", "-m", "-u", target, rollback], CHECKOUT_TIMEOUT_MS, smudge)
-    if (!back || back.status !== 0 || back.error || back.signal) return uncertain("Git did not finish putting the files back after it refused to move the branch")
+    if (!back || back.status !== 0 || back.error || back.signal) return publish && tip !== head ? changed : uncertain("Git did not finish putting the files back after it refused to move the branch")
     return changed
   })
   // Git's index may hold stale file stamps, and refreshing them stats every file; do it only when the move is refused for them.
