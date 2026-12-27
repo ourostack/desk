@@ -1252,9 +1252,9 @@ public struct FrictionRollupIntent: AppIntent {
 
     @Parameter(title: "Reconcile GitHub", description: "Check linked GitHub issues and PRs using one batched GraphQL query per repo (default false).")
     public var reconcile: Bool?
-    @Parameter(title: "Apply changes", description: "Apply reconciliation (close/ship resolved cards and archive resolved entries) or archive an entry-only cluster in one commit.")
+    @Parameter(title: "Apply changes", description: "Apply reconciliation (close/ship resolved cards and archive resolved entries) or archive one cluster's entries in one commit.")
     public var apply: Bool?
-    @Parameter(title: "Archive cluster", description: "With apply: true, archive all entries in an entry-only cluster_id that has zero open improvement cards.")
+    @Parameter(title: "Archive cluster", description: "With apply: true, archive all entries in this cluster_id. Its open improvement cards stay open, and the reply names them.")
     public var archiveCluster: String?
     @Parameter(title: "Resolution", description: "With archive_cluster and apply: true, the PR URL or one-line disposition written to each archived entry's Status line.")
     public var resolution: String?

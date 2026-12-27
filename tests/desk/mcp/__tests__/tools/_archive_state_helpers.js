@@ -33,11 +33,14 @@ export async function archiveFixture({ filemode = true, symlinks = true, mode = 
   git(root,"config","core.symlinks",String(symlinks))
   await task_create({ deskRoot:root,input:{track:"t",slug:"mode-proof",title:"Mode proof",status:"done"},
     schedulePush:() => {} })
+  // A plain finished card: what these tests ask about is the folder, so the note that no evidence was given is left out.
+  const cardFile = path.join(root,"t","mode-proof","task.md")
+  await fs.writeFile(cardFile,(await fs.readFile(cardFile,"utf8")).replace(/^evidence_gaps:\n(?: +- .*\n)+/mu,""))
   const source = path.join(root,"t","mode-proof"), destination = path.join(root,"t","_archive","mode-proof")
   const relative = "t/mode-proof/companion.txt"
   await fs.writeFile(path.join(source,"companion.txt"),"peer.txt")
   await fs.chmod(path.join(source,"companion.txt"),mode === "100755" ? 0o755 : 0o644)
-  git(root,"add","--",relative)
+  git(root,"add","--",relative,"t/mode-proof/task.md")
   const sha = git(root,"hash-object",relative)
   git(root,"update-index","--add","--cacheinfo",`${mode},${sha},${relative}`)
   git(root,"commit","-q","-m","owned companion baseline")
