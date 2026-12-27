@@ -1604,6 +1604,51 @@ for (const privateCommit of [false, true]) test(`a retry after a second fetch fa
   assert.equal(git(cloneA, ["log", "-1", "--format=%s", "main"]), "queued\n")
 })
 
+for (const change of ["switch during backoff", "switch at launch", "remap upstream", "new save"]) test(`a fetched-tip timeout keeps its target across a release handoff: ${change} (#3786)`, async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await addOtherBranch(cloneA, true)
+  await writeAndCommit(cloneA, "waiting.md", "waiting\n", "waiting")
+  let fetched = false
+  let handoff
+  const result = await runPushWorker({
+    root: cloneA, debounceMs: 0, retryDelaysMs: [5],
+    clock: { sleep: async ms => {
+      if (ms === 5 && change === "switch during backoff") git(cloneA, ["checkout", "-q", "other"])
+    } },
+    spawnGit: (cmd, args, opts) => {
+      if (args.includes("fetch")) fetched = true
+      if (fetched && args[2] === "rev-parse" && args[3] === "refs/remotes/origin/main") {
+        return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+    findNewerScript: () => ({ version: "3.2.2000", pluginRoot: cloneA, script: "synthetic-worker.js" }),
+    spawnHandoff: (cmd, args, opts) => {
+      handoff = { argv: args.slice(1), env: opts.env }
+      return { on() {}, unref() {} }
+    },
+    fileProblem: () => assert.fail("retry still pending"),
+  })
+  const blocked = readSyncStatus({ root: cloneA, env: process.env })
+  assert.equal(blocked.reason, "pending_unreadable")
+  assert.equal(blocked.unpushed, null)
+  if (change === "switch during backoff") {
+    assert.ok(!handoff, "a changed checkout needs its own worker")
+    assert.deepEqual(result, { result: "skipped", reason: "upstream_gone" })
+  } else {
+    assert.equal(result.result, "handed_off")
+    if (change === "switch at launch") git(cloneA, ["checkout", "-q", "other"])
+    if (change === "remap upstream") git(cloneA, ["branch", "--set-upstream-to=origin/other", "main"])
+    if (change === "new save") await writeAndCommit(cloneA, "later.md", "later\n", "later")
+    const { io, out } = cliIo()
+    assert.equal(await runSyncPushCli({ ...handoff, io }), 0, out.stderr)
+    if (change !== "new save") assert.match(out.stdout, /original branch and upstream/u)
+  }
+  assert.equal(git(origin, ["log", "--format=%s", "other"]), "seed\n")
+  assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), change === "new save" ? "seed\nwaiting\nlater\n" : "seed\n")
+  if (change !== "new save") assert.deepEqual(readSyncStatus({ root: cloneA, env: process.env }), blocked)
+})
+
 test("a switch after the worker accepts the branch cannot supply another branch's tip to the push (#3419)", async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
