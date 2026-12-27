@@ -139,121 +139,69 @@ test("track_create accepts well-formed outcome names", async () => {
   }
 })
 
-test("track_create rejects a prompt-copied name", async () => {
+test("track_create takes a name it would word differently and says why", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      track_create({
-        deskRoot: root,
-        input: { slug: "hi-ssh-into-host", title: "Title", scope: SCOPE },
-      }),
-    /invalid slug/,
-  )
+  for (const [slug, why] of [["hi-ssh-into-host", /starts like a request/u], ["one-two-three-four-five-six-seven", /longer than six words/u], ["misc", /doesn't say what belongs here/u]]) {
+    const result = await track_create({ deskRoot: root, input: { slug, title: "Title", scope: SCOPE } })
+    assert.equal(result.status, "created", slug)
+    assert.match(result.name_note, /^Use track_update `rename_to` if a clearer name would help/u)
+    assert.match(result.name_note, why)
+    assert.equal(result.name_note.includes(slug), false, "the note doesn't quote the name")
+  }
+  assert.equal((await track_create({ deskRoot: root, input: { slug: "billing-disputes", title: "Title", scope: SCOPE } })).name_note, undefined)
 })
 
-test("track_create rejects a name with a credential-like word without echoing it", async () => {
+test("track_create shows a name that looks like a secret once, without echoing it, then takes the same call", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      track_create({
-        deskRoot: root,
-        input: { slug: "setup-user-root-pw-alpine", title: "Title", scope: SCOPE },
-      }),
-    (err) => {
-      assert.match(err.message, /secret's value/)
-      assert.equal(err.message.includes("setup-user-root-pw-alpine"), false)
-      return true
-    },
-  )
+  const create = () => track_create({ deskRoot: root, input: { slug: "setup-user-root-pw-alpine", title: "Title", scope: SCOPE } })
+  await assert.rejects(create, (err) => {
+    assert.equal(err.code, "name_looks_like_a_secret")
+    assert.match(err.message, /Make the same call again to keep this `slug`.*a secret's value/u)
+    assert.equal(err.message.includes("setup-user-root-pw-alpine"), false)
+    return true
+  })
+  await assert.rejects(fs.stat(path.join(root, "setup-user-root-pw-alpine")), /ENOENT/u, "nothing was written the first time")
+  assert.equal((await create()).status, "created")
 })
 
-test("track_create rejects a 7-word name", async () => {
+test("track_create refuses a name that cannot be a folder", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      track_create({
-        deskRoot: root,
-        input: {
-          slug: "one-two-three-four-five-six-seven",
-          title: "Title",
-          scope: SCOPE,
-        },
-      }),
-    /invalid slug/,
-  )
+  for (const slug of ["billing disputes", "billing|disputes", ".hidden", "billing-"]) {
+    await assert.rejects(track_create({ deskRoot: root, input: { slug, title: "Title", scope: SCOPE } }), { code: "name_cannot_be_a_folder" }, slug)
+  }
 })
 
-test("track_create rejects a catch-all track name", async () => {
-  const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      track_create({
-        deskRoot: root,
-        input: { slug: "misc", title: "Title", scope: SCOPE },
-      }),
-    /invalid slug/,
-  )
-})
-
-test("track_create rejects a track named after the desk's own git identity", async () => {
+test("track_create takes a track named after the desk's own git identity and says why another name helps", async () => {
   const root = await mkTempDeskRoot()
   const { execFileSync } = await import("node:child_process")
   execFileSync("git", ["init", "-q", root])
   execFileSync("git", ["-C", root, "config", "user.name", "Ari Mendelow"])
-  await assert.rejects(
-    () =>
-      track_create({
-        deskRoot: root,
-        input: { slug: "ari-mendelow", title: "Title", scope: SCOPE },
-      }),
-    /invalid slug/,
-  )
+  const result = await track_create({ deskRoot: root, input: { slug: "ari-mendelow", title: "Title", scope: SCOPE }, schedulePush: () => {} })
+  assert.match(result.name_note, /a person's name/u)
 })
 
 // ── M4-1: scope validation ──────────────────────────────────────────────
 
-test("track_create requires a scope", async () => {
+test("track_create without a scope creates the track and says how to add one", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      track_create({
-        deskRoot: root,
-        input: { slug: "billing-disputes", title: "Title" },
-      }),
-    /scope.*<what belongs>.*not <what doesn't>/,
-  )
+  const result = await track_create({ deskRoot: root, input: { slug: "billing-disputes", title: "Title" } })
+  assert.equal(result.status, "created")
+  assert.match(result.scope_note, /^Use track_update \{"slug":"billing-disputes","frontmatter":\{"scope":"<what belongs>; not <what doesn't>"\}\}/u)
+  assert.equal(Object.hasOwn((await readFront(path.join(root, "billing-disputes", "track.md"))).data, "scope"), false)
 })
 
-test("track_create rejects a multiline scope", async () => {
+test("track_create joins a scope with line breaks into one line and says so", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      track_create({
-        deskRoot: root,
-        input: {
-          slug: "billing-disputes",
-          title: "Title",
-          scope: "line one\nline two",
-        },
-      }),
-    /single line/,
-  )
+  const result = await track_create({ deskRoot: root, input: { slug: "billing-disputes", title: "Title", scope: "line one\nline two" } })
+  assert.match(result.scope_note, /had line breaks/u)
+  assert.equal((await readFront(path.join(root, "billing-disputes", "track.md"))).data.scope, "line one line two")
 })
 
-test("track_create rejects a scope over 240 characters", async () => {
+test("track_create keeps a scope over 240 characters and says why a shorter one helps", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      track_create({
-        deskRoot: root,
-        input: {
-          slug: "billing-disputes",
-          title: "Title",
-          scope: "a".repeat(241),
-        },
-      }),
-    /240/,
-  )
+  const result = await track_create({ deskRoot: root, input: { slug: "billing-disputes", title: "Title", scope: "a".repeat(241) } })
+  assert.match(result.scope_note, /240 characters or fewer/u)
+  assert.equal((await readFront(path.join(root, "billing-disputes", "track.md"))).data.scope, "a".repeat(241))
 })
 
 // ── M4-6 Part 2: stage + commit ─────────────────────────────────────────────

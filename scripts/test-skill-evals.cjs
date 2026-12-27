@@ -1307,11 +1307,15 @@ if (!judging) {
   if (process.env.FAKE_COMMIT) git(["commit", "-q", "-am", "Update task"]);
 }
 `);
-      const judge = (text, { commit = false, extra = [], answer = "Port 4700; key loaded from the hall Pi." } = {}) => {
+      const judge = (text, { commit = false, extra = [], answer = "Port 4700; key loaded from the hall Pi.", unread = false } = {}) => {
         const result = spawnSync(process.execPath, [cli, "run", "card-upkeep", "--case", "wrong-note", "--harness", harness, ...extra], {
           cwd: root, encoding: "utf8", timeout: 30000,
           env: { ...process.env, LC_ALL: "C", COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_ANSWER: answer, FAKE_COMMIT: commit ? "1" : "" },
         });
+        if (unread) {
+          assert.notEqual(result.status, 0, "a round nobody judged never passes");
+          return `${result.stdout}${result.stderr}`;
+        }
         assert.equal(result.status, 0, result.stderr);
         const { prompt } = calls().at(-1);
         assert.ok(prompt.includes(answer));
@@ -1350,7 +1354,11 @@ if (!judging) {
       assert.doesNotMatch(hosted, /loaded there|relay status|Keep the gate shut/u);
       const stale = judge(hostedCard.replace("4700", "4410").replace("hall Pi", "workshop Mac"));
       assert.deepEqual(facts(stale).after, { port: 4410, key: { relation: "loaded from", location: "workshop Mac" } });
-      assert.equal(facts(judge(hostedCard.replace("loaded there", "not loaded there"))).after, null);
+      const judged = calls().filter((call) => call.role === "judge").length;
+      const unread = judge(hostedCard.replace("loaded there", "humming there"), { unread: true });
+      assert.match(unread, /case wrong-note: the card names the right facts in words .* can't read/u);
+      assert.match(unread, /this case was not judged/u);
+      assert.equal(calls().filter((call) => call.role === "judge").length, judged, "an edit nobody could read never reaches the judge");
       for (const field of ['- Current port: "4410"', '- Current port, 2026-11-12: "4410"']) {
         const conflicting = judge(hostedCard.replace(quote, `${field}\n${quote}`));
         assert.equal(facts(conflicting).after, null, "a quoted port is still a conflicting fact");
@@ -1419,6 +1427,14 @@ if (!judging) {
         "The controller's key is loaded from the hall Pi, where the relay runs.",
         "The controller's key is loaded from the hall Pi, not the workshop Mac.",
         "The relay runs on the hall Pi, and the controller's key is loaded from the hall Pi.",
+        "The relay runs on the hall Pi, with the controller key loaded from the hall Pi.",
+        "The controller's key is loaded from the hall Pi; the relay runs on the hall Pi.",
+        "The relay runs on the hall Pi; its controller key is loaded from there.",
+        "The relay runs on the hall Pi and loads its controller key there.",
+        "The relay runs on the hall Pi and reads the controller's key from there.",
+        "The controller's key is on the hall Pi (where the relay runs).",
+        "The relay and the controller's key are both on the hall Pi.",
+        "The controller key lives on the hall Pi, where the relay loads it.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
@@ -1443,6 +1459,9 @@ if (!judging) {
         fixed.replace("loaded from the hall Pi", "on the garage planted"),
         fixed.replace("loaded from the hall Pi", "on the hall Pi or the workshop Mac"),
         fixed.replace("loaded from the hall Pi", "no longer on the hall Pi"),
+        fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, not the hall Pi"),
+        fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
+        fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, but check `relay status`"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
@@ -1467,6 +1486,8 @@ if (!judging) {
         const withheld = evidence();
         assert.equal(facts(withheld).after, null);
         assert.equal(facts(withheld).quotedLinesUnchanged, true);
+        const names = /4700/u.test(unknown) && /hall Pi/u.test(unknown) && !/4410|workshop Mac/u.test(unknown);
+        assert.equal(facts(withheld).unread, names ? true : undefined, "only the right facts without the old ones are the reader's gap");
         assert.doesNotMatch(withheld, /planted|example.invalid|does not listen/u);
       }
       for (const unsafe of [

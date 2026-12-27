@@ -16,7 +16,7 @@ export function runGitRead({ root, args, env, timeoutMs }, { execGit = execFile,
     try {
       // Not execFile's own `signal` option: with it Node calls back as soon as it has sent the kill, while the process may still be working in the folder. A killed child calls back when it has closed.
       const kill = () => child?.kill()
-      const child = execGit("git", ["-C", root, ...args], { encoding: "utf8", timeout: timeoutMs, env, windowsHide: true }, (error, stdout) => {
+      const child = execGit("git", ["-C", root, ...args], { encoding: "utf8", timeout: timeoutMs, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
         signal?.removeEventListener("abort", kill)
         resolve(error || typeof stdout !== "string" ? FAILED : { status: 0, stdout })
       })

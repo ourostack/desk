@@ -1,8 +1,8 @@
 // Files one failure of a tool Ari's agents own as an issue on that tool's repo, where its issue drain picks it up.
 // `friction_add` with `about: "system"` and `plugin: <tool>` calls this for every owned tool but Desk (Desk's own
 // friction keeps its kaizen and desk-problem routes). The repos are public and the issue is a defect report with
-// evidence, so the text is held to the kaizen filer's scrub (`isGeneric`): a title or body with a credential, a home
-// path or an email address is `not_filed: not_generic`, with the paste-ready text to file by hand.
+// evidence. `friction_add` rewrites machine paths and email addresses, and shows the agent anything that looks like a
+// credential, before it calls this.
 //
 // Every distinct failure is filed; none is held back by a count. The issue is labelled `tool-friction` and carries a
 // fingerprint marker (a hash of the tool and the normalized title). The repo's open issues are read for it first; a match
@@ -15,7 +15,7 @@
 import { createHash } from "node:crypto"
 
 import { chooseAccount, ghRunner } from "./flush.js"
-import { isGeneric, normalizeTitle } from "./kaizen-file.js"
+import { normalizeTitle } from "./kaizen-file.js"
 import { fileOnce, issueWithMarker, issuesClient } from "./store-issues.js"
 
 // Every tool owned in `ourostack`, by the name an agent knows it by, with the repo its issue drain reads.
@@ -30,8 +30,9 @@ export const OWNED_TOOLS = Object.freeze({
 })
 const LABEL = "tool-friction"
 const MARKER_PREFIX = "<!-- desk-tool-issue: "
-const MAX_TITLE = 120
-const MAX_BODY = 8000
+// GitHub takes a title of 256 characters and a body of 65,536; the marker needs a little of that.
+const MAX_TITLE = 256
+const MAX_BODY = 65000
 
 const isOwnedTool = (name) => typeof name === "string" && Object.hasOwn(OWNED_TOOLS, name)
 
@@ -47,7 +48,7 @@ export const toolIssueFingerprint = (tool, title) => createHash("sha256").update
 /**
  * `fileToolIssue(env, { tool, title, body, runner, now }) -> { result, repo?, url?, body? }`. `result` is `filed`, `known`
  * (both with `url`; `known` means the open issue got the new evidence as a comment), or `not_filed` with `reason` (`unknown_tool`, `invalid_title`, `invalid_body`,
- * `not_generic`, `no_suitable_account`, or the issues client's code) and, once the text is valid, a paste-ready `body`.
+ * `no_suitable_account`, or the issues client's code) and, once the text is valid, a paste-ready `body`.
  * Never throws for a filing failure.
  */
 export async function fileToolIssue(env, { tool, title, body, runner = ghRunner({ env }), now = Date.now }) {
@@ -59,7 +60,6 @@ export async function fileToolIssue(env, { tool, title, body, runner = ghRunner(
   const marker = `${MARKER_PREFIX}${fingerprint} -->`
   const text = `${body.trimEnd()}\n\n${marker}\n`
   const pasteReady = `${title.trim()}\n\n${text}`
-  if (!isGeneric(title) || !isGeneric(body)) return { result: "not_filed", reason: "not_generic", repo, body: pasteReady }
   const chosen = await chooseAccount({ store: repo, runner, now })
   if (chosen.result !== "account_found") return { result: "not_filed", reason: "no_suitable_account", repo, body: pasteReady }
   try {

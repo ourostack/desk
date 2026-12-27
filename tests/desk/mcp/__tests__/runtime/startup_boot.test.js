@@ -2,7 +2,7 @@
 import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
+import { spawn as nodeSpawn, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
@@ -417,7 +417,7 @@ test("the Claude hook starts the boot and carries its head after the startup lin
   if (process.platform !== "win32") assert.ok((await awaitBoot({ paths, waitMs: 120_000 })).boot, "the boot's own result lands on disk for the first tool reply")
 })
 
-test("a start leaves old boot files behind, tolerates a spawn that fails or has no pid, and gives up on a key it cannot use", () => {
+test("a start leaves old boot files behind, tolerates a spawn that fails or has no pid, and gives up on a key it cannot use", async () => {
   const dir = stateDir()
   const old = bootPaths({ stateDir: dir, key: "s:old" })
   mkdirSync(path.dirname(old.text), { recursive: true })
@@ -431,8 +431,10 @@ test("a start leaves old boot files behind, tolerates a spawn that fails or has 
   const throws = startBoot({ key: "s:throws", env: {}, stateDir: dir, spawn: () => { throw new Error("EAGAIN\nmore") } })
   assert.equal(throws.state, "failed")
   assert.match(readFileSync(throws.paths.text, "utf8"), /^Desk boot: it could not start \(EAGAIN\)\./u)
-  const erroring = startBoot({ key: "s:error-event", env: {}, stateDir: dir, spawn: () => ({ pid: 1, unref() {}, on(event, listener) { listener(new Error("ENOENT")) } }) })
-  assert.equal(erroring.state, "started", "an error event from the child is swallowed; the reader finds the boot ended")
+  // A real spawn of a missing program returns a child with no pid and reports the failure a moment later.
+  const erroring = startBoot({ key: "s:error-event", env: {}, stateDir: dir, spawn: (_file, args, options) => nodeSpawn(path.join(dir, "no-such-node"), args, options) })
+  assert.equal(erroring.state, "started", "the failure is not known yet")
+  assert.match((await awaitBoot({ paths: erroring.paths, waitMs: 5000 })).boot?.text ?? "still running", /^Desk boot: it could not start \(spawn .*ENOENT\)\./u)
   const unusable = { toString() { throw new Error("no key") } }
   assert.deepEqual(startBoot({ key: unusable, env: {}, stateDir: dir, spawn: fakeSpawn().spawn }), { state: "failed", paths: null })
   // With no state folder named, the one the environment points at is used.

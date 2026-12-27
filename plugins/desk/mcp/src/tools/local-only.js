@@ -4,8 +4,8 @@
 // that state: remove the remote, point at a commit older than the task, `git init` a repo inside the done call, name an
 // unreachable commit, or point at a folder inside the desk. The rule that closes them is that Desk itself records
 // `local_only: true` on a card's repo entry, once, when `task_create` or boot first sees the clone with no remote and
-// the entry has no `url`; the done check then trusts only that record (see `done-evidence.js`), and `task_update` refuses
-// to set or change it. This module holds the one test of "a clone Desk may record as local-only" and the recording.
+// the entry has no `url`; the done check then trusts only that record (see `done-evidence.js`), and `task_update` leaves
+// out one it can't confirm. This module holds the one test of "a clone Desk may record as local-only" and the recording.
 //
 // What stays possible, by design: an agent can still make a new commit in a repo that really is local-only. That commit
 // is real work in the recorded repo, so accepting it is correct.
@@ -139,8 +139,8 @@ export function repoIdentity(entry, context) {
   return { key: `clone:${entry.name.trim()}\u0000${dir}`, available: true }
 }
 
-/** A repair can keep Desk's decision for the same named clone, never make a new one. */
-export function withLocalOnlyPreserved(repos, prior, context) {
+/** A repair can keep Desk's decision for the same named clone, never make a new one: a `local_only` Desk can't confirm is left out, and `onDropped(name)` hears of it. */
+export function withLocalOnlyPreserved(repos, prior, { onDropped, ...context }) {
   const recorded = new Map()
   for (const entry of Array.isArray(prior) ? prior : []) {
     const id = repoIdentity(entry, context)
@@ -161,11 +161,11 @@ export function withLocalOnlyPreserved(repos, prior, context) {
     }
     // A sibling clone may be on another machine. Without a real path, only an unchanged entry can keep its mark.
     const keep = before && (id.available ? qualifies(entry, context) : isDeepStrictEqual({ ...entry, local_only: true }, before))
-    if (entry?.local_only !== undefined && (entry.local_only !== true || !keep)) {
-      throw Object.assign(new Error(
-        "task_update: Check that `name` matches the card and `local_path` points to the same clone, then retry without `local_only`. Only Desk sets it. Desk keeps it when it can verify the same clone still has no remote and the entry has no `url`."), { code: "task_update_local_only_on_a_repos" })
-    }
-    return keep ? { ...entry, local_only: true } : entry
+    if (keep) return { ...entry, local_only: true }
+    if (entry?.local_only === undefined) return entry
+    const { local_only: _dropped, ...rest } = entry
+    onDropped?.(typeof entry.name === "string" && entry.name.trim() !== "" ? entry.name.trim() : "a repo with no name")
+    return rest
   })
 }
 

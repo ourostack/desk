@@ -1,1 +1,0 @@
-Desk's browser tools now describe what they do since they stopped refusing: `open-app` is in the list of commands, a linked profile file is copied, and a picture comes with a note when part of the page could not be read.

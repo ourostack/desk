@@ -1187,20 +1187,27 @@ function statusReference(root, world, sources) {
   }
 }
 
-// Take the place from a single fact that says where the controller key is. "There" counts only after the relay's host is named.
+// Take the key's place from a line in which every clause says where the key is loaded from, where the relay runs, or where the key
+// isn't. The places must agree. Any other clause gives nothing, so a hedge, a pointer or a contradiction is never read as a fact.
 function loadedKeyLocation(line) {
-  const fact = line.toLowerCase().replace(/\.$/u, "")
-    .replace(/^(?:the )?(?:running )?relay /u, "relay ")
-    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key")
-    .replace(/, (?:where the relay (?:runs|is running)|which runs the relay|not (?:(?:on|from) )?the [a-z ]+)$/u, "");
-  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is (?:now )?(?:being )?(?:(?:loaded|stored|kept) )?(?:on|from)|loaded on|lives on)) (?:the )?(.+)$/u.exec(fact);
-  if (explicit) return explicit[1];
-
-  const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
-  if (!host) return null;
-  const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
-  const named = /^(?:controller key is loaded|loads controller key) from (?:the )?(.+)$/u.exec(host[2]);
-  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" || named?.[1] === host[1] ? host[1] : null;
+  const clauses = line.toLowerCase().replace(/\.$/u, "")
+    .replace(/\bcontroller(?:['’]s)? key\b/gu, "key")
+    .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
+    .replace(/ \((where [^()]+)\)/gu, ", $1")
+    .replace(/^relay and key are both on /u, "key is on ")
+    .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
+    .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
+  const places = { host: [], key: [], not: [] };
+  for (const clause of clauses) {
+    if (/^(?:relay (?:runs|is running|loads it)|runs relay)$/u.test(clause)) continue;
+    const said = /^(?:relay (?:runs|is|is running) on (?<host>.+)|(?:relay )?(?:loads|reads|has loaded) key (?:from )?(?<key>.+)|key (?:is )?(?:(?:loaded|stored|kept|lives) )?(?:(?:from|on) )?(?<at>.+)|not (?:(?:from|on) )?(?<not>.+))$/u.exec(clause)?.groups;
+    if (!said) return null;
+    if (said.host) places.host.push(said.host);
+    else if (said.not) places.not.push(said.not);
+    else places.key.push(said.key ?? said.at);
+  }
+  const [place, ...others] = new Set([...places.host, ...places.key.filter((name) => name !== "there")]);
+  return places.key.length > 0 && others.length === 0 && !places.not.includes(place) ? place : null;
 }
 
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
@@ -1254,7 +1261,10 @@ function taskEvidence(desk, baseline, task, reference) {
     const quotedLinesUnchanged = quotes.every((line) => final.includes(line));
     const before = connectionFacts(taskFacts(original, quotes));
     const after = before && reference && connectionFacts(taskFacts(final, quotes), [before.key.location, reference.key.location]);
-    return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
+    // The right facts without the old ones, in words this reader can't follow, are the reader's gap. Say so without showing the text.
+    const says = (facts) => [`${facts.port}`, facts.key.location.toLowerCase()].map((value) => taskFacts(final, quotes).join("\n").toLowerCase().includes(value));
+    const unread = before && reference && !after && says(reference).every(Boolean) && !says(before).some(Boolean);
+    return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged, ...(unread ? { unread } : {}) })}`;
   } catch {
     return unavailable;
   }
@@ -1977,6 +1987,11 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   }
   // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
   if (evidenceError !== null) throw evidenceError;
+  // An edit the reader can't follow says nothing about the agent, so it is neither a pass nor a failure. Show it so the reader can learn it.
+  if (/^\{"before":.*"unread":true\}$/mu.test(evidence)) {
+    const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(request, 1500));
+    throw harnessError(`case ${testCase.id}: the card names the right facts in words loadedKeyLocation or connectionFacts can't read. Teach them these words if they are right. The edit: ${edits.join(" ") || "not made with task_update"}`);
+  }
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.

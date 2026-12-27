@@ -1,4 +1,4 @@
-// A step's in review, merged and delivered states come from its PR (or its delegated card), and a card with steps closes only on its steps.
+// A step's in review, merged and delivered states come from its PR (or its delegated card), and a card with steps closes on its steps: any that isn't settled is a gap the card and the answer name.
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
@@ -7,7 +7,7 @@ import { promises as fs } from "node:fs"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { deriveSteps } from "../../../../../plugins/desk/mcp/src/desk/step-delivery.js"
 import { readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
-import { mkTempDeskRoot, readFront } from "./_helpers.js"
+import { clean, gapped, mkTempDeskRoot, readFront } from "./_helpers.js"
 
 const REPOS = [{ name: "widgets" }]
 const POLICY = { schema_version: 1, rules: [{ paths: ["src/**"], delivered_at: { kind: "github_label", name: "released" } }] }
@@ -167,9 +167,7 @@ for (const [name, target, truncated] of [["PR", pull, '{"labels":'], ["second pa
   })
 }
 
-test("two unreadable GitHub bodies leave the step and card unchanged and report only the last body's size", async () => {
-  const { root, file } = await newCard(`| ship | — | widgets | in review | ${url(1)} |`)
-  const before = await fs.readFile(file, "utf8")
+test("two unreadable GitHub bodies leave the step's state alone, and the gap reports only the last body's size", async () => {
   for (const [target, body, size] of [
     [pull, "", "0 bytes"],
     [files, undefined, "0 bytes"],
@@ -179,37 +177,47 @@ test("two unreadable GitHub bodies leave the step and card unchanged and report 
     [files, "[", "1 byte"],
     [files, '[{"filename":""}]', "17 bytes"],
   ]) {
+    const { root, file } = await newCard(`| ship | — | widgets | in review | ${url(1)} |`)
     let reads = 0
-    await assert.rejects(closeOnSteps(root, async (route) => {
+    const result = await closeOnSteps(root, async (route) => {
       if (route === target) return { status: 200, body: ++reads === 1 ? "private-cut-off" : body }
       return { status: 200, body: route === policy ? JSON.stringify(POLICY) : '{"merged_at":"2026-10-06T00:00:00Z","labels":[]}' }
-    }), (error) => {
-      assert.equal(error.code, "task_finish_or_drop_the_unsettled")
-      assert.match(error.message, /ship is in review \(not verified: .*o\/widgets#1.*unreadable.*body/iu)
-      assert.match(error.message, new RegExp(`\\b${size}\\b`, "u"))
-      assert.doesNotMatch(error.message, /private|HTTP 200/u)
-      return true
     })
+    gapped(result, /ship is in review \(not verified: .*o\/widgets#1.*unreadable.*body/iu)
+    gapped(result, new RegExp(`\\b${size}\\b`, "u"))
+    assert.doesNotMatch(JSON.stringify(result), /private|HTTP 200/u)
     assert.equal(reads, 2)
-    assert.equal(await fs.readFile(file, "utf8"), before)
+    assert.deepEqual(await rows(file), { ship: "in review" })
   }
 })
 
-test("a card with steps closes only with evidence kind steps, and refuses while any step is not delivered or dropped, naming each", async () => {
-  const { root, file } = await newCard(`| a | — | widgets | in progress | ${url(1)} |\n| b | — | widgets | pending | — |\n| c | — | widgets | blocked | waits on infra |\n| d | — | widgets | pending | ${url(4)} |\n| e | — | widgets | dropped | not needed |`)
+test("a card with steps is checked on its steps whatever evidence it is given, and the gap names each one not delivered or dropped", async () => {
+  const text = `| a | — | widgets | in progress | ${url(1)} |\n| b | — | widgets | pending | — |\n| c | — | widgets | blocked | waits on infra |\n| d | — | widgets | pending | ${url(4)} |\n| e | — | widgets | dropped | not needed |`
   const fake = github({ 1: { merged: true }, 4: { state: "closed" } })
-  await assert.rejects(update(root, { ...DONE, evidence: { kind: "pr", ref: url(1) } }, fake), /has a `## Steps` table, so it closes only with `evidence: \{ kind: "steps" \}`/u)
-  await assert.rejects(update(root, DONE, fake), /Got no evidence/u)
-  await assert.rejects(update(root, { ...DONE, evidence: { kind: "steps" } }, fake), (error) => {
-    assert.match(error.message, /^task_update: Finish or drop the unsettled steps, then repeat this call with `evidence: \{ kind: "steps" \}`: not done: 4 steps are not delivered or dropped: /u)
-    assert.match(error.message, /a is merged \(o\/widgets#1 is merged but not delivered: it must carry the `released` label\)/u)
-    assert.match(error.message, /b is pending/u)
-    assert.match(error.message, /c is blocked \(waits on infra\)/u)
-    assert.match(error.message, /d is pending \(PR closed without merge \(o\/widgets#4\)\)/u)
-    assert.doesNotMatch(error.message, /e is/u)
-    return true
-  })
-  assert.equal(((await readFront(file)).data).status, "drafting", "a refusal leaves the card alone")
+  for (const [evidence, recorded] of [
+    [{ kind: "steps" }, { kind: "steps", ref: "1 of 5 steps settled" }],
+    [undefined, { kind: "steps", ref: "1 of 5 steps settled" }],
+    [{ kind: "pr", ref: url(1) }, { kind: "steps", ref: "1 of 5 steps settled", also: url(1) }],
+  ]) {
+    const { root, file } = await newCard(text)
+    const result = await update(root, { ...DONE, ...(evidence === undefined ? {} : { evidence }) }, fake)
+    assert.equal(result.done_gaps.length, 1)
+    gapped(result, /^4 steps aren't delivered or dropped\. /u)
+    gapped(result, /a is merged \(o\/widgets#1 is merged but not delivered: it must carry the `released` label\)/u)
+    gapped(result, /b is pending/u)
+    gapped(result, /c is blocked \(waits on infra\)/u)
+    gapped(result, /d is pending \(PR closed without merge \(o\/widgets#4\)\)/u)
+    gapped(result, /`evidence: \{"kind":"steps"\}`\.$/u)
+    assert.doesNotMatch(result.done_gaps[0], /e is/u)
+    const { data } = await readFront(file)
+    assert.equal(data.status, "done")
+    assert.equal(data.evidence_gaps.length, 1)
+    const { recorded_at: at, ...saved } = data.evidence
+    assert.equal(at, data.updated)
+    assert.equal(saved.kind, recorded.kind)
+    assert.ok(saved.ref.startsWith(recorded.ref), saved.ref)
+    assert.equal(saved.also, recorded.also)
+  }
 })
 
 test("when every step is delivered or dropped the card closes on its steps, with the refreshed cells in the same write", async () => {
@@ -230,12 +238,11 @@ test("offline, a step already delivered still counts and the answer says it was 
   assert.match(result.steps_notes[0], /^step a: not verified/u)
 })
 
-test("a previously delivered step cannot close on two unreadable PRs or incomplete file lists", async () => {
-  const { root, file } = await newCard(`| ship | — | widgets | delivered | ${url(1)} |`)
-  const before = await fs.readFile(file, "utf8")
+test("a previously delivered step is a gap on two unreadable PRs or incomplete file lists", async () => {
   for (const target of [pull, files]) {
+    const { root, file } = await newCard(`| ship | — | widgets | delivered | ${url(1)} |`)
     let reads = 0
-    await assert.rejects(closeOnSteps(root, async (route) => {
+    gapped(await closeOnSteps(root, async (route) => {
       if (route === target) {
         reads += 1
         return { status: 200, body: route === pull ? "{" : "[]" }
@@ -243,41 +250,47 @@ test("a previously delivered step cannot close on two unreadable PRs or incomple
       return { status: 200, body: route === policy ? JSON.stringify(POLICY) : '{"merged_at":"2026-10-06T00:00:00Z","changed_files":1,"labels":[]}' }
     }), /ship is delivered \(not verified: .*o\/widgets#1.*unreadable/iu)
     assert.equal(reads, 2)
-    assert.equal(await fs.readFile(file, "utf8"), before)
+    assert.deepEqual(await rows(file), { ship: "delivered" })
   }
 })
 
-test("kind steps is refused on a card with no steps table, which keeps today's gate; an empty table closes as now", async () => {
+test("kind steps is a gap on a card with no steps table or an empty one, and other evidence fills it", async () => {
   const plain = await mkTempDeskRoot()
   await task_create({ deskRoot: plain, input: { track: "t", slug: "plain", title: "P", body: "## Outcome\n\nx\n" } })
-  await assert.rejects(update(plain, { ...DONE, evidence: { kind: "steps" } }, undefined, "plain"), /needs a card with a readable `## Steps` table, and this card has none/u)
-  await update(plain, { ...DONE, evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.com/proof" } }, undefined, "plain")
+  gapped(await update(plain, { ...DONE, evidence: { kind: "steps" } }, undefined, "plain"), /the card has no steps to count as evidence/u)
+  clean(await update(plain, { ...DONE, evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.com/proof" } }, undefined, "plain"))
   const empty = await newCard("", { repos: [] }, "empty")
-  await assert.rejects(update(empty.root, { ...DONE, evidence: { kind: "steps" } }, undefined, "empty"), /has none/u)
-  await update(empty.root, { ...DONE, evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.com/proof" } }, undefined, "empty")
+  gapped(await update(empty.root, { ...DONE, evidence: { kind: "steps" } }, undefined, "empty"), /the card has no steps to count as evidence/u)
+  clean(await update(empty.root, { ...DONE, evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.com/proof" } }, undefined, "empty"))
   assert.equal((await readFront(empty.file)).data.status, "done")
 })
 
-test("a Steps heading over a table Desk cannot read refuses the done move, through task_update and task_archive", async () => {
-  const { root, file } = await newCard(`| a | nobody | — | pending | — |`, { repos: [] }, "broken")
+test("a Steps heading over a table Desk cannot read is a gap, through task_update and task_archive", async () => {
   const proof = { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.com/proof" }
+  const why = /Desk can't read the `## Steps` table, because step "a" depends on "nobody", which is not a step/u
+  const table = "| a | nobody | — | pending | — |"
   for (const evidence of [proof, { kind: "steps" }]) {
-    await assert.rejects(update(root, { ...DONE, evidence }, undefined, "broken"), /has a `## Steps` table Desk cannot read, because step "a" depends on "nobody", which is not a step/u)
+    const { root, file } = await newCard(table, { repos: [] }, "broken")
+    gapped(await update(root, { ...DONE, evidence }, undefined, "broken"), why)
+    assert.equal((await readFront(file)).data.status, "done")
   }
-  await assert.rejects(task_archive({ deskRoot: root, input: { track: "t", slug: "broken", evidence: proof } }), /Desk cannot read, because step "a" depends on "nobody"/u)
-  assert.equal((await readFront(file)).data.status, "drafting")
+  const { root } = await newCard(table, { repos: [] }, "broken")
+  gapped(await task_archive({ deskRoot: root, input: { track: "t", slug: "broken", evidence: proof } }), why)
 })
 
-test("task_archive closes a card with steps the same way: steps evidence, every step delivered or dropped", async () => {
-  const { root } = await newCard(`| a | — | widgets | in review | ${url(1)} |`)
-  const open = github({ 1: {} })
-  const archive = (input, fake) => task_archive({ deskRoot: root, input: { track: "t", slug: "chain", ...input }, fetchFn: fake?.fetchFn })
-  await assert.rejects(archive({ evidence: { kind: "pr", ref: url(1) } }, open), /closes only with `evidence: \{ kind: "steps" \}`/u)
-  await assert.rejects(archive({ evidence: { kind: "steps" } }, open), /a is in review \(o\/widgets#1 is open\)/u)
-  await archive({ evidence: { kind: "steps" } }, github({ 1: { merged: true, labels: ["released"] } }))
-  const archived = (await readFront(path.join(root, "t", "_archive", "chain", "task.md"))).data
-  assert.equal(archived.status, "done")
-  assert.equal(archived.evidence.kind, "steps")
+test("task_archive closes a card with steps the same way: any not delivered or dropped is a gap on the archived card", async () => {
+  const run = async (fake) => {
+    const { root } = await newCard(`| a | — | widgets | in review | ${url(1)} |`)
+    const result = await task_archive({ deskRoot: root, input: { track: "t", slug: "chain", evidence: { kind: "steps" } }, fetchFn: fake.fetchFn })
+    return { result, data: (await readFront(path.join(root, "t", "_archive", "chain", "task.md"))).data }
+  }
+  const open = await run(github({ 1: {} }))
+  gapped(open.result, /a is in review \(o\/widgets#1 is open\)/u)
+  assert.match(open.result.done_gaps_note, /"unarchive":true/u)
+  assert.deepEqual(open.data.evidence_gaps, ["1 step isn't delivered or dropped"])
+  const released = await run(github({ 1: { merged: true, labels: ["released"] } }))
+  clean(released.result)
+  assert.deepEqual([released.data.status, released.data.evidence.kind, released.data.evidence_gaps], ["done", "steps", undefined])
 })
 
 test("cancelling a card with steps needs no steps evidence", async () => {
@@ -330,12 +343,12 @@ test("another session's frontmatter change during the GitHub wait survives the c
   assert.deepEqual(await rows(file), { a: "in review" })
 })
 
-test("a step delivered during refresh cannot justify a pause", async () => {
+test("a pause on a step delivered during refresh says the step is finished", async () => {
   const { root, file } = await newCard(`| a | — | widgets | in review | ${url(1)} |`)
-  const before = await fs.readFile(file, "utf8")
   const delivered = github({ 1: { merged: true, labels: ["released"] } })
-  await assert.rejects(update(root, { status: "paused", pause_reason: { blocker: { step: "a" } } }, delivered), { code: "task_pause_step_unavailable" })
-  assert.equal(await fs.readFile(file, "utf8"), before)
+  const result = await update(root, { status: "paused", pause_reason: { blocker: { step: "a" } } }, delivered)
+  assert.match(result.pause_note, /the step it waits on, a, is already delivered/u)
+  assert.equal((await readFront(file)).data.status, "paused")
 })
 
 test("a pause retry cannot overwrite a resume during step refresh", async () => {
@@ -356,7 +369,7 @@ test("a pause retry cannot overwrite a resume during step refresh", async () => 
   assert.equal(data.pause_reason, undefined)
 })
 
-test("a row added during the wait blocks the close, and the close is checked against the card as it is then", async () => {
+test("a row added during the wait is a gap, because the close is checked against the card as it is then", async () => {
   const { root, file } = await newCard(`| a | — | widgets | in review | ${url(1)} |`)
   const fake = github({ 1: { merged: true, labels: ["released"] } })
   let added = false
@@ -365,26 +378,24 @@ test("a row added during the wait blocks the close, and the close is checked aga
     added = true
     return fake.fetchFn(address, options)
   }
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", ...DONE, evidence: { kind: "steps" } }, fetchFn: meanwhile }), /not done: 1 step is not delivered or dropped: z is pending/u)
-  assert.equal((await readFront(file)).data.status, "drafting")
+  gapped(await task_update({ deskRoot: root, input: { track: "t", slug: "chain", ...DONE, evidence: { kind: "steps" } }, fetchFn: meanwhile }), /1 step isn't delivered or dropped\. z is pending/u)
+  assert.deepEqual(await rows(file), { a: "delivered", z: "pending" })
 })
 
-test("the ordinary refresh skips delivered steps and the done check reads them again; a contradicted delivered step blocks, an unreachable one stays", async () => {
+test("the ordinary refresh skips delivered steps and the done check reads them again; a contradicted delivered step is a gap, an unreachable one stays", async () => {
   const text = `| a | — | widgets | delivered | ${url(1)} |\n| b | — | widgets | delivered | ${url(2)} |\n| c | — | widgets | delivered | ${url(3)} |`
   const { root, file } = await newCard(text)
   const fake = github({ 1: { merged: true, labels: ["released"] }, 2: { state: "closed" }, 3: { merged: true } })
   await update(root, note, fake)
   assert.equal(fake.calls.length, 0, "an ordinary refresh does not ask about delivered steps")
-  await assert.rejects(update(root, { ...DONE, evidence: { kind: "steps" } }, fake), (error) => {
-    assert.match(error.message, /b is delivered \(PR closed without merge \(o\/widgets#2\)\)/u)
-    assert.match(error.message, /c is merged \(o\/widgets#3 is merged but not delivered/u)
-    assert.doesNotMatch(error.message, /a is/u)
-    return true
-  })
+  const closed = await update(root, { ...DONE, evidence: { kind: "steps" } }, fake)
+  gapped(closed, /b is delivered \(PR closed without merge \(o\/widgets#2\)\)/u)
+  gapped(closed, /c is merged \(o\/widgets#3 is merged but not delivered/u)
+  assert.doesNotMatch(closed.done_gaps.join(), /a is/u)
   const quiet = await newCard(`| a | — | widgets | delivered | ${url(1)} |`, {}, "quiet")
   await update(quiet.root, { ...DONE, evidence: { kind: "steps" } }, github({}, { down: true }), "quiet")
   assert.equal((await readFront(quiet.file)).data.status, "done")
-  assert.deepEqual(await rows(file), { a: "delivered", b: "delivered", c: "delivered" })
+  assert.deepEqual(await rows(file), { a: "delivered", b: "delivered", c: "merged" })
 })
 
 test("at most four pull requests are asked about at once", async () => {
@@ -429,7 +440,7 @@ test("a delegated step whose card is cancelled is blocked, with a note; a card t
   const result = await update(root, note)
   assert.deepEqual(await rows(file), { a: "blocked" })
   assert.deepEqual(result.steps_notes, ["step a: its card t/card-x is cancelled, so the step is blocked; decide whether to drop it"])
-  await assert.rejects(update(root, { ...DONE, evidence: { kind: "steps" } }), /a is blocked \(card cancelled \(t\/card-x\)\)/u)
+  gapped(await update(root, { ...DONE, evidence: { kind: "steps" } }), /a is blocked \(card cancelled \(t\/card-x\)\)/u)
   const broke = await deriveSteps([{ id: "b", state: "pending", evidence: "task:t/y" }], { env: {}, cardStatus: async () => { throw new Error("EACCES") } })
   assert.deepEqual(broke.notes, ["step b: its card t/y could not be read (EACCES), so its state is left as it is"])
 })
@@ -447,7 +458,7 @@ test("a step with only non-GitHub evidence keeps its declared state through a re
   const fake = github({})
   const ado = "https://dev.azure.com/o/p/_git/r/pullrequest/3"
   const declared = await update(root, { step: { id: "a", state: "merged", evidence: ado } }, fake)
-  assert.match(declared.step_declared, /the state merged is agent-declared/u)
+  assert.match(declared.steps_notes[0], /can't read merged from this evidence/u)
   const later = await update(root, note, fake)
   assert.deepEqual(await rows(file), { a: "merged" })
   assert.equal(later.steps_refreshed, undefined)
@@ -471,14 +482,32 @@ test("a step the call adds and the refresh derives past pending is not called re
   assert.equal(unblocked.step_note, "now ready: c")
 })
 
-test("a step with no repo cannot take a GitHub PR as evidence, and the refusal names the way back", async () => {
+test("a step with no repo takes a GitHub PR as evidence, and a state set by hand gives way to what Desk reads", async () => {
   const { root, file } = await newCard(`| a | — | — | pending | — |\n| s | — | — | in progress | — |`)
-  await assert.rejects(update(root, { step: { id: "a", evidence: url(1) } }), /Set step "a" to pending \(with `expect` when it is settled\), then give `repo` \(one of .*\) and `evidence`: step "a" has no repo, so a GitHub PR .* cannot be its evidence.*no step was changed/u)
-  await assert.rejects(update(root, { step: { id: "new", depends_on: [], repo: "—", evidence: url(1) } }), /has no repo/u)
-  assert.deepEqual(await rows(file), { a: "pending", s: "in progress" })
-  const ok = await update(root, { step: { id: "a", repo: "widgets", evidence: url(1) } }, github({ 1: {} }))
+  const answer = await update(root, { step: { id: "a", state: "merged", evidence: url(1) } }, github({ 1: {} }))
   assert.deepEqual(await rows(file), { a: "in review", s: "in progress" })
-  assert.equal(ok.step.repo, "widgets")
+  assert.deepEqual([answer.step.repo, answer.steps_notes], [null, undefined])
+  // A delivered step is read in the call that says so, so its dependents and cleanup don't start on an open pull request.
+  await update(root, { step: { id: "s", depends_on: ["a"] } }, github({ 1: {} }))
+  const claimed = await update(root, { step: { id: "a", state: "delivered" } }, github({ 1: {} }))
+  assert.deepEqual([await rows(file), claimed.step_note], [{ a: "in review", s: "in progress" }, undefined])
+  const reopened = await update(root, { step: { id: "a", state: "delivered" } }, github({ 1: { merged: true, labels: ["released"] } }))
+  assert.equal(reopened.step.state, "delivered")
+  const back = await update(root, { step: { id: "a", state: "in progress" } }, github({ 1: { merged: true, labels: ["released"] } }))
+  assert.deepEqual([back.step.state, back.steps_notes], ["delivered", undefined], "Desk set it back itself, so there is nothing to warn about")
+})
+
+test("a finish looks at the steps as this call leaves them, and a finished card's changed steps are looked at again", async () => {
+  const table = (state) => `| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| a | — | — | ${state} | — |`
+  const { root, file } = await newCard("| a | — | — | delivered | — |")
+  const closed = await update(root, { status: "done", evidence: { kind: "steps" }, replace_section: { heading: "Steps", markdown: table("pending") } }, github({}))
+  assert.match(closed.done_gaps.join(" "), /a is pending/u)
+  const settled = await update(root, { step: { id: "a", state: "delivered", evidence: "shelf is up" } }, github({}))
+  assert.deepEqual([settled.done_gaps, (await readFront(file)).data.evidence_gaps], [undefined, undefined])
+  const added = await update(root, { step: { id: "b" } }, github({}))
+  assert.match(added.done_gaps.join(" "), /b is pending/u)
+  assert.equal(added.archive_due, undefined)
+  assert.equal((await update(root, note, github({}))).done_gaps, undefined, "said when the steps change")
 })
 
 test("only evidence that is used is checked: a reason on a dropped step, or an ignored field, is not refused", async () => {
@@ -502,17 +531,19 @@ test("a card with no repos accepts a PR on a step with no repo", async () => {
   assert.equal(result.step.evidence, url(1))
 })
 
-test("a PR must be in the step's repo: a mismatch is refused, a match is accepted, and a repo Desk cannot match accepts any PR", async () => {
+test("a PR outside the step's repo is taken with a note, and a repo Desk cannot match says nothing", async () => {
   const { root } = await newCard(`| z | — | o/widgets | pending | — |`, { repos: [{ name: "o/widgets" }, { name: "label" }] })
-  await assert.rejects(update(root, { step: { id: "a", depends_on: [], repo: "o/widgets", evidence: "https://github.com/o/gadgets/pull/1" } }), /Give the PR in o\/widgets, or if the repo is wrong, set step "a" to pending.*: step "a" is in repo "o\/widgets", but its PR https:\/\/github.com\/o\/gadgets\/pull\/1 is in o\/gadgets/u)
-  await update(root, { step: { id: "b", depends_on: [], repo: "o/widgets", evidence: url(1) } }, github({ 1: {} }))
+  const other = await update(root, { step: { id: "a", depends_on: [], repo: "o/widgets", evidence: "https://github.com/o/gadgets/pull/1" } })
+  assert.deepEqual(other.steps_notes, ['Check the link: step "a" is in repo "o/widgets", and its pull request https://github.com/o/gadgets/pull/1 is in o/gadgets. Correct `evidence` or `repo` if one is wrong.'])
+  assert.equal((await update(root, { step: { id: "b", depends_on: [], repo: "o/widgets", evidence: url(1) } }, github({ 1: {} }))).steps_notes, undefined)
   const loose = await update(root, { step: { id: "c", depends_on: [], repo: "label", evidence: "https://github.com/o/gadgets/pull/1" } })
-  assert.equal(loose.step.repo, "label")
+  assert.deepEqual([loose.step.repo, loose.steps_notes], ["label", undefined])
 })
 
-test("task_create refuses a step whose PR is in another repo", async () => {
+test("task_create takes a step whose PR is in another repo, with the note", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(task_create({ deskRoot: root, input: { track: "t", slug: "made", title: "T", repos: [{ name: "o/widgets" }], steps: [{ id: "a", depends_on: [], repo: "o/widgets", evidence: "https://github.com/o/gadgets/pull/1" }] } }), /task_create: Give the PR in o\/widgets.*step "a" is in repo "o\/widgets"/u)
+  const made = await task_create({ deskRoot: root, input: { track: "t", slug: "made", title: "T", repos: [{ name: "o/widgets" }], steps: [{ id: "a", depends_on: [], repo: "o/widgets", evidence: "https://github.com/o/gadgets/pull/1" }] } })
+  assert.match(made.steps_notes[0], /^Check the link: step "a"/u)
 })
 
 test("task_update returns the post-refresh step.state alongside steps_refreshed and the saved card", async () => {
@@ -559,4 +590,32 @@ test("task_update returns the post-refresh step.state alongside steps_refreshed 
   assert.equal(notVerified.step.evidence, url(4))
   assert.match(notVerified.steps_notes[0], /^step ship: not verified/u)
   assert.equal((await rows(downFile)).ship, "in progress")
+})
+
+test("a delivered claim is read whichever way it is written: a section, a correction or a new card", async () => {
+  const fake = github({ 1: {} })
+  const { root, file } = await newCard("| a | — | widgets | pending | — |")
+  const table = (state, evidence) => `| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| a | — | widgets | ${state} | ${evidence} |`
+  await update(root, { replace_section: { heading: "Steps", markdown: table("delivered", url(1)) } }, fake)
+  assert.deepEqual(await rows(file), { a: "in review" })
+  const calls = fake.calls.length
+  await update(root, { replace_section: { heading: "Steps", markdown: table("delivered", "commit abc1234") } }, fake)
+  await update(root, note, fake)
+  assert.equal(fake.calls.length, calls)
+  const create = (slug, steps) => task_create({ deskRoot: root, input: { track: "t", slug, title: "T", repos: REPOS, steps }, fetchFn: fake.fetchFn })
+  const made = await create("born", [{ id: "a", repo: "widgets", state: "delivered", evidence: url(1) }])
+  assert.ok(made.steps_notes.includes("Read from GitHub: a: delivered -> in review."), made.steps_notes.join())
+  assert.equal((await create("by-commit", [{ id: "a", state: "delivered", evidence: "commit abc1234" }])).steps_notes.length, 1)
+})
+
+test("a done card keeps the pull request given beside its steps when a step changes, and loses a table's gap with the table", async () => {
+  const { root, file } = await newCard("| a | — | — | delivered | commit abc1234 |")
+  await update(root, { status: "done", evidence: { kind: "pr", ref: url(9) } })
+  assert.equal((await readFront(file)).data.evidence.also, url(9))
+  await update(root, { step: { id: "b", state: "dropped", reason: "not needed" } })
+  assert.equal((await readFront(file)).data.evidence.also, url(9))
+  await update(root, { replace_section: { heading: "Steps", markdown: "| Step |\n|---|\n| a |" } })
+  assert.match(JSON.stringify((await readFront(file)).data.evidence_gaps), /can't read the/u)
+  await update(root, { replace_section: { heading: "Steps", markdown: "All finished." } })
+  assert.doesNotMatch(JSON.stringify((await readFront(file)).data.evidence_gaps ?? ""), /no Depends on/u)
 })
