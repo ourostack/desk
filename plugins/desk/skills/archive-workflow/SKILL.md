@@ -1,6 +1,6 @@
 ---
 name: archive-workflow
-description: Move done or cancelled tasks, and tracks whose tasks are all terminal, into `_archive/`. Use when a task reaches `done` or `cancelled`.
+description: Move done or cancelled tasks, and tracks whose tasks are all terminal, into `_archive/`. Use when tidying untouched cards or when a task reaches `done` or `cancelled`.
 ---
 
 # Archive workflow
@@ -16,6 +16,12 @@ when a task is done — merged or set aside — i slide it toward the back of th
 - operator says "archive task X" or "archive track Y" explicitly.
 
 ## Archive a task
+
+Before putting away an untouched card, check the actual target. Here, use `desk_context` with `track` and `slug`. Compare `task.unfinished_steps` and `log_tail.decision_review` with the plan. Check the full log for later changes with `desk_search` using `log_tail.read_full`. Excerpts can miss a decision.
+
+When passing `desk` to `task_archive`, **don't use this session's `desk_context`**. Resolve the target's registered name with `desk_status`. Read that member's `task.md`, `log.md` and any linked plan with `desk_search`, passing `desks: [registered name]` on every read. Verify the returned desk and paths. Never substitute another desk's same-named task. An unavailable source leaves the decision unknown.
+
+Show privately what would be put away: the owner's exact words, date, source and which parts remain. Don't write a second approval record. Age alone doesn't mean the owner cancelled. This is a heads-up, not a confirmation or a new reason to block archiving.
 
 If a tool reads files at a fixed path in the folder, name every reader with `task_update`, for example `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":["nightly importer"]}}`. Check that the declaration reaches the branch the tools use. Desk cannot discover undeclared readers. Keep the task, its files and its track in place even if the work is done. Only after redirecting or retiring every reader and verifying that none uses the old path, set `frontmatter.live_readers` to `[]` with `task_update`.
 
@@ -101,6 +107,8 @@ archived directories travel intact. nothing is flattened, nothing is summarized:
 - full git history (always available via `git log`)
 
 ## Retrieving archived tasks
+
+Before asking again, use `desk_recall` with the part's name. On a plan hit, open `task_log` with `desk_search` using `desks: [hit.desk]` and `path: hit.task_log`. Check the dated words against the original plan and later decisions. A stale "needs go" note or a cancelled card doesn't withdraw a yes. A later change or withdrawal from the owner takes precedence. Reuse a clear answer only for the work it covers, never as standing authority. Missing evidence, uncertain attribution or unclear scope leaves the question open. Don't copy private quotes into shared notes or issues.
 
 to look something up from the back of the room:
 ```bash
