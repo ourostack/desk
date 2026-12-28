@@ -246,7 +246,7 @@ test("an entry whose pull request hasn't been confirmed is to be looked for, not
   const noGitHub = (command, args, options) => command === "git" ? spawnSync(command, args, options) : { status: 1, stdout: "", stderr: "no GitHub here" }
   assert.throws(() => commitWaitingLogsForArchive(shared.root, path.join(shared.root, "track/existing"), noGitHub), (error) => {
     assert.equal(error.code, "task_archive_own_log_still_waiting")
-    assert.match(error.message, /archive again only once it has[\s\S]*do not repeat the write/u)
+    assert.match(error.message, /before you archive again[\s\S]*do not repeat the write/u)
     assert.doesNotMatch(error.message, /run it again/iu)
     return true
   })
