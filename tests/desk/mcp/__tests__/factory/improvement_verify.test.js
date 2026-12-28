@@ -762,7 +762,7 @@ test("a refused card write on a reopen or a version change is counted and change
 test("at the 14th shipped check with no release yet, the merge state is read and only a read state decides", () => scratch(async (ctx) => {
   const key = await make(ctx, "friction_candidate", FR, "shipped", { ...mirrored, checks_run: 13 })
   const issues = { 11: { body: BODY(), labels: [] } }
-  const early = await make(ctx, "friction_candidate", FR2, "shipped", { ...mirrored, checks_run: 5 })
+  const early = await make(ctx, "friction_candidate", FR2, "shipped", { ...mirrored, kaizen_url: "https://github.com/ourostack/factory/issues/12", checks_run: 5 })
   const w = world({ issues, found: { state: "not_released_yet" }, mergedState: "unavailable" })
   assert.deepEqual((await go(ctx, w)).counts, { unreadable: 1, waiting: 1 })
   assert.equal(w.mergedCalls.length, 1)
@@ -902,11 +902,11 @@ test("no issue is closed for a closed card until every card has been read, and t
 }))
 
 // A second desk on the same machine, known from the receipt its sessions leave, whose card has the same issue.
-const secondDesk = async (ctx, state = "open") => {
+const secondDesk = async (ctx) => {
   const deskRoot = path.join(ctx.base, "other-desk")
   mkdirSync(path.join(deskRoot, "_meta"), { recursive: true })
   const other = { ...ctx, deskRoot }
-  other.key = await make(other, "andon", ANDON, state, mirrored)
+  other.key = await make(other, "andon", ANDON, "open", mirrored)
   other.status = { derivations: { "claude-code__00000000.json": { desk_root: deskRoot } } }
   return other
 }
@@ -946,7 +946,8 @@ test("two desks' cards share one issue: the check's own closes close the card an
 })
 
 test("while another desk can't be read, a card closes and its issue doesn't, and the run says so", () => scratch(async (ctx) => {
-  const other = await secondDesk(ctx, "closed_unverified")
+  const other = await secondDesk(ctx)
+  await closeByAgent(other, other.key)
   const folder = path.join(other.deskRoot, "_meta", "improvement")
   await fs.rename(folder, `${folder}-away`)
   await fs.writeFile(folder, "")
