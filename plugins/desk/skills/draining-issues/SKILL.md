@@ -35,7 +35,7 @@ On intake, after reading existing comments, claims and fixes, post or update one
 
 For example: “Triaged by Intake worker. Implementation has not started; next I will request the missing native sample on this issue.”
 
-Immediately before you claim, or post or change a status, reread the assignees, the linked fixes and every comment added or edited since you last read the thread. Your own note's last edit doesn't mark that point, because an answer can be older than the edit; if you can't tell what you've read, read the whole thread. Then make the note match: an answer from the person who decides ends that wait and its question, other holds stay until whoever set them lifts them, and anyone else's suggestion settles nothing.
+Immediately before you claim, or post or change a status, reread the assignees, the linked fixes and every comment added or edited since you last read the thread. Your own note's last edit doesn't mark that point, because an answer can be older than the edit; if you can't tell what you've read, read the whole thread. Then make the note match: an answer from the person who decides ends that wait and its question, other holds stay until whoever set them lifts them (a note about a run that nobody can trace [isn't a hold](#keep-unfinished-promises-visible)), and anyone else's suggestion settles nothing.
 
 Preserve another owner's claim; do not overwrite it or start a competing writer. Claim active implementation only when starting it, not to reserve queued work.
 
