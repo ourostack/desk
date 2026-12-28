@@ -1,5 +1,5 @@
 name: Isolated skill evals (hosted)
-run-name: "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }} (${{ inputs.suites }})"
+run-name: "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})"
 
 # Manually started, main only. Runs skill-eval suites under --isolated on GitHub's Linux runners, or its Macs for a suite that needs one, so the suites stop
 # queueing behind an operator's own Mac. The runner's own code and every privileged step come from this (main) checkout.
