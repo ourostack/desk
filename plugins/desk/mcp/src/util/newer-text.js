@@ -112,8 +112,14 @@ export function beforeWrite(file, { spawnGit = spawnSync, rewrite = false }) {
     const versions = ["refs/remotes/origin/HEAD", commit].filter(Boolean)
       .flatMap((tip) => git(["--literal-pathspecs", "log", "--raw", "--no-abbrev", "--no-renames", "--format=%H", `HEAD..${tip}`, "--", rel]).out.split(/\n(?=[0-9a-f]{40,64}\n)/u))
     const same = versions.find((version) => new RegExp(` ${now} [A-Z]`, "u").test(version))
-    if (!same) return true
-    remember(same.trim().split("\n")[0])
+    if (same) remember(same.trim().split("\n")[0])
+    else {
+      // The default branch's version can be older than this branch, as when its file is taken over text committed here. Its folder is
+      // remembered, because a commit HEAD already has would count as HEAD's version.
+      const published = "refs/remotes/origin/HEAD"
+      if (now !== at.blob(published)) return true
+      remember(`${published}^{tree}`)
+    }
   }
   if (rewrite) rewritten.add(keyOf(top, rel))
   return true
@@ -130,6 +136,23 @@ function wasPutBack({ git, head, made, mine }) {
   const added = [...now].filter((line) => !before.has(line))
   const removed = [...before].filter((line) => !now.has(line))
   return added.length + removed.length > 0 && !added.some((line) => here.has(line)) && removed.every((line) => here.has(line))
+}
+
+// How often each line of a text is in it.
+function lineCounts(text) {
+  const counts = new Map()
+  for (const line of text.split(/\r?\n/u)) if (line.trim() !== "" && !line.startsWith("updated:")) counts.set(line, (counts.get(line) ?? 0) + 1)
+  return counts
+}
+
+/**
+ * The lines this branch's own commits added to a file, still here and not on the default branch: `left` is the version where the
+ * branch left it. Such a line was never published, or was published and taken out again, and Git can't say which. So
+ * HEAD's version can't stand for what the default branch had, or those lines would read as removed there (#3961).
+ */
+function onlyOnBranch({ left, head, main, mine }) {
+  const [before, published, here] = [left, main, mine].map(lineCounts)
+  return [...lineCounts(head)].filter(([line, times]) => times > (before.get(line) ?? 0) && (published.get(line) ?? 0) < Math.min(times, here.get(line) ?? 0)).map(([line]) => line)
 }
 
 const withNewline = (text) => (text === "" || text.endsWith("\n") ? text : `${text}\n`)
@@ -293,8 +316,9 @@ function stagedText({ git, live, file, sha }) {
  *
  * `entries` is the staged capture (path to `{ mode, sha }`) and `full` the paths asked for, both from the repository's top
  * folder. Returns `{ entries, joined }`, with `joined` naming the files that now hold both sessions' text; or
- * `{ clash: { file, target, known, lost, main, mine } }` when both changed the same lines (with no texts when they can't be
- * joined for another reason, and `lost` when the file here may have been put back to HEAD's version); or `{ failed }` with the reason. Neither of those publishes anything.
+ * `{ clash: { file, target, known, lost, own, main, mine } }` when both changed the same lines (with no texts when they can't be
+ * joined for another reason, `lost` when the file here may have been put back to HEAD's version, and `own` when `mine` is text
+ * this branch committed that the default branch doesn't have); or `{ failed }` with the reason. Neither of those publishes anything.
  */
 export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   if (full.every((file) => entries.has(file) && !NEWER_TEXT_FILE.test(file))) return { entries, joined: [] }
@@ -339,6 +363,12 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const texts = [base, main, mine].map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: null }))
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
+      if (from === "" && head) {
+        const fork = git(["merge-base", "HEAD", onto]).out.trim()
+        const left = fork === "" ? null : filesAt(spawnGit, top, fork, [file])?.get(file)
+        const own = onlyOnBranch({ left: left ? git(["cat-file", "blob", left.sha]).out : "", head: texts[0].out, main: texts[1].out, mine: texts[2].out })
+        if (own.length > 0) return { clash: { ...clash, own: true, mine: own.join("\n") } }
+      }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
       const answer = path.posix.basename(file) === "log.md" ? joinLog(sides) : joinEdits(sides)
       if (answer.clash) return { clash: { ...clash, ...answer.clash } }

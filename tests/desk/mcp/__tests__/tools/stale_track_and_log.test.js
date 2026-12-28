@@ -429,3 +429,80 @@ test("a renamed task takes along a log only main has", async () => {
   assert.match(main("track/result/log.md"), /Their entry/u)
   assert.match(await fs.readFile(path.join(mine, "track/result/log.md"), "utf8"), /Their entry/u)
 })
+
+// Text a branch committed itself looks the same whether it was never published or was published and taken out again (#3961).
+const commitOwn = async (root, file, change) => {
+  await fs.writeFile(path.join(root, file), change(await fs.readFile(path.join(root, file), "utf8")))
+  git(root, "commit", "-qm", "Own text", "--", file)
+}
+const again = (root, file) => desk_save({ deskRoot: root, input: { paths: [file], message: "Save" }, schedulePush: push })
+
+for (const [name, file, add] of [["log.md", LOG, entry(2, "Branch paragraph")], ["track.md", TRACK, "\nBranch paragraph\n"]]) {
+  for (const [when, prepare] of [
+    ["main has newer text", ({ theirs }) => theirs(file, (text) => text.replace(/Seed entry|Why it exists\./u, "$& Theirs."))],
+    ["main hasn't changed", () => {}],
+    ["the branch has taken in main", async ({ mine, theirs }) => {
+      await theirs("track/outcome/task.md", (text) => text.replace("# Outcome", "# Outcome, theirs"))
+      git(mine, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+    }],
+  ]) test(`text a branch committed to ${name} stays in the file and is shown when ${when}`, async () => {
+    const desk = await fixture()
+    const { mine, main } = desk
+    await commitOwn(mine, file, (text) => text + add)
+    await prepare(desk)
+    const before = main(file)
+    await fs.appendFile(path.join(mine, file), "\nSaved later\n")
+    const answer = await again(mine, file)
+    assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+    assert.match(answer.commit.reason, /text this branch committed.*Branch paragraph.*nothing was published/su)
+    assert.equal(main(file), before)
+    const kept = await fs.readFile(path.join(mine, file), "utf8")
+    assert.match(kept, /Branch paragraph[\s\S]*Saved later/u)
+    // The way out it gives works as written, and later saves then go through.
+    assertRoute(answer.commit.route_around)
+    const [, checkout] = /run git (.+?), and save/u.exec(answer.commit.route_around.steps[1].step)
+    assert.equal(spawnSync("git", checkout.split(" "), { encoding: "utf8" }).status, 0, checkout)
+    const taken = await fs.readFile(path.join(mine, file), "utf8")
+    const saved = await saveFile(mine, { [file]: `${taken}${add}\nSaved later\n` })
+    assert.equal(saved.status, "committed", JSON.stringify(saved))
+    await fs.appendFile(path.join(mine, file), "\nSaved last\n")
+    assert.equal((await again(mine, file)).status, "committed")
+    for (const text of ["Branch paragraph", "Saved later", "Saved last"]) assert.equal(count(main(file), `\n${text}\n`), 1, text)
+    if (when === "main has newer text") assert.match(main(file), /Theirs\./u)
+    assert.equal(await fs.readFile(path.join(mine, file), "utf8"), main(file))
+  })
+}
+
+test("text a branch committed again after it was published is shown, not dropped", async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(TRACK, (text) => `${text}\nSame words\n`)
+  await commitOwn(mine, TRACK, (text) => `${text.replace("Why it exists.", "Same words\n\nSame words")}`)
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.equal(count(await fs.readFile(path.join(mine, TRACK), "utf8"), "Same words"), 2)
+  assert.equal(count(main(TRACK), "Same words"), 1)
+})
+
+test("text main removed after a squash merge isn't brought back, and can be left out for good", async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Password is sample"))
+  await theirs(LOG, (text) => text + entry(2, "Password is sample"))
+  await theirs(LOG, (text) => text.replace("Password is sample", "Redacted"))
+  await log(mine, "My entry")
+  assert.equal(commitWaitingLogs(mine), "commit_failed")
+  assert.doesNotMatch(main(LOG), /Password|My entry/u)
+  git(mine, "checkout", "origin/main", "--", LOG)
+  await log(mine, "My entry")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  assert.match(main(LOG), /Redacted[\s\S]*My entry/u)
+  assert.doesNotMatch(main(LOG), /Password/u)
+})
+
+test("text a branch committed and main has after a squash merge doesn't stop a save", async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, TRACK, (text) => text.replace("First note.", "$&\n\nBranch paragraph"))
+  await theirs(TRACK, (text) => text.replace("First note.", "$&\n\nTheir note.\n\nBranch paragraph"))
+  await updateTrack(mine, { body_append: "My note." })
+  assert.match(main(TRACK), /Their note\.[\s\S]*My note\./u)
+  assert.equal(count(main(TRACK), "Branch paragraph"), 1)
+})
