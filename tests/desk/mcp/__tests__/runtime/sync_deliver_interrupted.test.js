@@ -8,6 +8,8 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commit, git, intercept, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
 // Catching up a checkout (#3745) when Git, the disk or another session gets in the way part way through.
 
@@ -561,4 +563,61 @@ test("#3745: a disk without links, a Git folder nobody can write and a host that
   writeFileSync(lockOf(desk), held(DEAD, head))
   assert.equal(with_(osModule, "uptime", "EPERM", () => with_(fsModule, "linkSync", "EPERM", () => catchUpBehind({ root: desk }))).state, "caught_up")
   assert.equal(existsSync(lockOf(desk)), false)
+})
+
+// A sync in a process of its own, killed once the checkout's files are written and before its index is installed.
+function killSync(desk) {
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
+  spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { spawnSync } from "node:child_process"
+    import { catchUpBehind } from ${JSON.stringify(module.href)}
+    catchUpBehind({ root: ${JSON.stringify(desk)}, spawnGit: (cmd, args, opts) => {
+      const result = spawnSync(cmd, args, opts)
+      if (args.includes("read-tree") && args.includes("-u")) process.kill(process.pid, "SIGKILL")
+      return result
+    } })
+  `], { timeout: 60_000, windowsHide: true })
+  assert.match(readFileSync(lockOf(desk), "utf8"), /^Desk process \d+ is moving this checkout/u)
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+}
+const saveTo = (desk, input) => desk_save({ deskRoot: desk, input: { message: "save after a killed sync", ...input }, schedulePush: () => {} })
+const headFiles = desk => git(desk, ["show", "--format=%s", "--name-only", "HEAD"]).split("\n").filter(Boolean)
+
+test("#3995: a save right after a killed sync commits only its own file, and the next sync delivers it with the files that sync had written", async () => {
+  const desk = await usual()
+  killSync(desk)
+  const saved = await saveTo(desk, { files: [{ path: "saved.md", content: "saved\n" }] })
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.deepEqual(headFiles(desk), ["save after a killed sync", "saved.md"])
+  assert.equal(existsSync(lockOf(desk)), false)
+
+  assert.equal((await runPushWorker({ root: desk, clock: { sleep: async () => {} } })).result, "ok")
+  git(desk, ["fetch", "-q"])
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.equal(git(desk, ["show", "HEAD:saved.md"]), "saved\n")
+  assert.equal(git(desk, ["show", "HEAD:z.txt"]), "two\n")
+})
+
+test("#3995: a deletion staged before a killed sync is still saved", async () => {
+  const desk = await usual()
+  await commit(desk, "gone.md", "going\n", "a file to delete")
+  git(desk, ["rm", "-q", "gone.md"])
+  writeFileSync(lockOf(desk), held(DEAD, git(desk, ["rev-parse", "@{u}"]), "moving"))
+  const saved = await saveTo(desk, { paths: ["gone.md"] })
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.deepEqual(headFiles(desk), ["save after a killed sync", "gone.md"])
+  assert.equal(existsSync(lockOf(desk)), false)
+})
+
+test("#3995: a save never removes the lock of a running Desk or of anyone else's Git", async () => {
+  const desk = await usual()
+  const head = git(desk, ["rev-parse", "HEAD"])
+  for (const lock of [held(process.ppid, head, "moving"), ""]) {
+    writeFileSync(lockOf(desk), lock)
+    const saved = await saveTo(desk, { files: [{ path: "saved.md", content: "saved\n" }] })
+    assert.match(saved.commit.reason, /index\.lock': File exists/u)
+    assert.equal(readFileSync(lockOf(desk), "utf8"), lock)
+    assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
+  }
 })
