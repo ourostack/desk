@@ -41,6 +41,7 @@ const LOG_FILE = "log.md"
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
 // What this process last wrote to each log: a log holding exactly those bytes is Desk's own entry waiting for its commit, not a held draft.
 const written = new Map()
+const queued = new Map()
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
 
 const pad = (value) => String(value).padStart(2, "0")
@@ -53,6 +54,26 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   const rel = deskRelativePath(root, file)
   // A log that is already staged goes out in one commit with the move that follows.
   if (hasUnstagedWork(root, [rel], spawnGit)) commitDeskLogLocally(root, rel, spawnGit, env)
+}
+
+export async function waitForOwnQueuedLog(root, taskDir, spawnGit, { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, maxWaitMs = 35_000 } = {}) {
+  const file = path.join(taskDir, LOG_FILE)
+  const expected = queued.get(file)
+  if (!expected) return
+  const until = now() + maxWaitMs
+  const rel = deskRelativePath(root, file)
+  for (;;) {
+    try {
+      if (queued.get(file) !== expected || digest(file) !== expected) return
+      const status = spawnGit("git", ["-C", root, "status", "--porcelain", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+      if (status.status !== 0 || status.error || status.signal || status.stdout.trim() === "") return
+    } catch {
+      return
+    }
+    const remaining = until - now()
+    if (remaining <= 0) return
+    await sleep(Math.min(250, remaining))
+  }
 }
 
 /**
@@ -75,7 +96,10 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
     const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
-    const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
+    const ownWaiting = queued.has(file) && existsSync(file) && queued.get(file) === digest(file)
+    const alreadyDirty = onGit && logAlreadyDirty(deskRoot, rel, spawnGit)
+    const clean = onGit && (ownWaiting || !alreadyDirty)
+    const commitNow = onGit && publicationDeferred(env) && !alreadyDirty
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))
@@ -86,9 +110,12 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // `commit: "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with
     // no `commit` to just its path), so task.js needs no change.
     if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit, env)) {
+      queued.delete(file)
       return { ...base, commit: "committed", committer: "this_session", desk_push: "deferred" }
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
+    if (clean && receipt?.committer === "background_worker") queued.set(file, written.get(file))
+    else queued.delete(file)
     return { ...base, ...(onGit ? { commit: "queued", ...receipt } : {}) }
   }
 }

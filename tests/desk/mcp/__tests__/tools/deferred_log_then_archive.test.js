@@ -9,9 +9,10 @@ import * as path from "node:path"
 import { promises as fs, writeFileSync, appendFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { logAlreadyDirty, commitDeskLogLocally } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
+import { logAlreadyDirty, commitDeskLogLocally, waitForOwnQueuedLog } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { logsMayBePending } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 
 const CARD = "---\nschema_version: 1\ntitle: Existing work\nstatus: done\ncreated: 2026-01-01\nupdated: 2026-01-01\nevidence:\n  kind: pr\n  ref: https://github.com/example-org/example-repo/pull/7\n  recorded_at: 2026-01-01T00:00:00.000Z\n---\n\n# Existing work\n\n**Next step:** Keep going.\n"
@@ -134,6 +135,73 @@ for (const foreign of [false, true]) test(`ordinary archive waits for its queued
   } finally {
     assert.equal(await worker, "committed")
   }
+})
+
+test("ordinary archive waits for an entry in an existing tracked log", async () => {
+  const shared = await fixture()
+  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "Earlier entry\n")
+  git(shared.root, ["add", "track/existing/log.md"])
+  git(shared.root, ["commit", "-qm", "Earlier log"])
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "New entry." },
+    env: { ...process.env, DESK_PUBLICATION: "" }, schedulePush: () => "pending" })
+  assert.equal(logged.commit, "queued")
+  await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Another entry." },
+    env: { ...process.env, DESK_PUBLICATION: "" }, schedulePush: () => "pending" })
+  const worker = new Promise((resolve) => setTimeout(() => resolve(commitWaitingLogs(shared.root)), 100))
+  try {
+    assert.equal((await archive(shared.root, "existing", { ...process.env, DESK_PUBLICATION: "" })).status, "archived")
+    assert.match(git(shared.root, ["show", "HEAD:track/_archive/existing/log.md"]), /Earlier entry[\s\S]*New entry\.[\s\S]*Another entry\./u)
+  } finally {
+    assert.equal(await worker, "committed")
+  }
+})
+
+test("the real background worker saves a new log before the first archive", async () => {
+  const shared = await fixture()
+  const env = { ...process.env, DESK_PUBLICATION: "" }
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Saved by the worker." }, env })
+  assert.equal(logged.commit, "queued")
+  assert.match(dirty(shared.root, "track/existing/log.md"), /^\?\?/u)
+  const result = await archive(shared.root, "existing", env)
+  assert.equal(result.status, "archived")
+  assert.match(git(shared.root, ["show", "HEAD:track/_archive/existing/log.md"]), /Saved by the worker\./u)
+  for (let waited = 0; logsMayBePending({ root: shared.root, env }) && waited < 60_000; waited += 100)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal(logsMayBePending({ root: shared.root, env }), false)
+})
+
+for (const timing of ["before", "after"]) test(`another writer's log text added ${timing} the update still blocks archive`, async () => {
+  const shared = await fixture()
+  const log = path.join(shared.root, "track/existing/log.md")
+  if (timing === "before") await fs.writeFile(log, "Their draft\n")
+  await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk entry." },
+    env: { ...process.env, DESK_PUBLICATION: "" }, schedulePush: () => "pending" })
+  if (timing === "after") await fs.appendFile(log, "Their draft\n")
+  await assert.rejects(archive(shared.root, "existing", { ...process.env, DESK_PUBLICATION: "" }),
+    (error) => error.message.includes("track/existing/log.md"))
+  assert.match(await fs.readFile(log, "utf8"), /Their draft/u)
+  assert.notEqual(dirty(shared.root, "track/existing/log.md"), "")
+})
+
+test("waiting for a queued log is bounded and does not commit it", async () => {
+  const shared = await fixture()
+  await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Queued entry." },
+    env: { ...process.env, DESK_PUBLICATION: "" }, schedulePush: () => "pending" })
+  let time = 0
+  await waitForOwnQueuedLog(shared.root, path.join(shared.root, "track/existing"), spawnSync,
+    { now: () => time, sleep: async (ms) => { time += ms }, maxWaitMs: 500 })
+  assert.equal(time, 500)
+  assert.notEqual(dirty(shared.root, "track/existing/log.md"), "")
+  assert.equal(git(shared.root, ["ls-files", "track/existing/log.md"]), "")
+})
+
+test("archive does not wait for a worker that did not start", async () => {
+  const shared = await fixture()
+  await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Waiting for a later session." },
+    env: { ...process.env, DESK_PUBLICATION: "" }, schedulePush: () => "blocked" })
+  await assert.rejects(archive(shared.root, "existing", { ...process.env, DESK_PUBLICATION: "" }),
+    (error) => error.message.includes("track/existing/log.md"))
+  assert.notEqual(dirty(shared.root, "track/existing/log.md"), "")
 })
 
 test("logAlreadyDirty: a failed status read, or any porcelain output, is dirty; a clean read is not", () => {

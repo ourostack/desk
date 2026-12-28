@@ -425,7 +425,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     }
     for (const [name, entry] of snapshot) {
       if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !ignoredNames.has(name))
-        throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved"), { code: "task_archive_an_untracked_companion_is_not" })
+        throw Object.assign(new Error(`task_archive: Commit or move ${JSON.stringify(`${folder}/${name}`)} out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved`), { code: "task_archive_an_untracked_companion_is_not" })
     }
     if (relocated) {
       const hashRelocated = relocatedHasher(git, baseline)
@@ -449,8 +449,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       ["ls-files", "--others", "-z", "--", source],
     ]) {
       const changes = readGit(git.root, args, spawnGit).split("\0").filter(Boolean)
-      if (changes.some((file) => file !== card && !ignoredNames.has(file.slice(source.length + 1))))
-        throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: dirty, staged, or untracked companion bytes cannot be adopted; nothing was moved"), { code: "task_archive_dirty_staged_or_untracked_companion" })
+      const extra = changes.find((file) => file !== card && !ignoredNames.has(file.slice(source.length + 1)))
+      if (extra)
+        throw Object.assign(new Error(`task_archive: Commit or move ${JSON.stringify(extra)} out of the task folder, then run it again: dirty, staged, or untracked companion bytes cannot be adopted; nothing was moved`), { code: "task_archive_dirty_staged_or_untracked_companion" })
     }
     // A completed link rewrite leaves no work for the disk-based planner. Derive it from HEAD even when the index was restored.
     if (relocated && trackFile && (stagedRelocation || !trackPlan)) {

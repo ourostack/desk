@@ -67,7 +67,7 @@ import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer, archivedReadersAnswer, archiveMessage, archiveReaders, validLiveReaders } from "./task-archive-due.js"
 import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
-import { prepareCardLog } from "./task-log.js"
+import { prepareCardLog, waitForOwnQueuedLog } from "./task-log.js"
 import { archivedAnswer, assertKnownStatus, assertOneStatus, assertStaysFinished, findCard, noSuchTask, trackCardOf } from "./task-card-file.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
@@ -1882,6 +1882,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         archiveDir,
       )} but source ${relPath(deskRoot, srcDir)} also exists`), { code: "task_archive_archive_destination_already_exists_at" })
   }
+
+  if (!relocated) await waitForOwnQueuedLog(deskRoot, srcDir, spawnGit)
 
   // Decide, before touching the filesystem, whether this archive would
   // itself carry a completion claim -- a bump from a non-terminal status --
