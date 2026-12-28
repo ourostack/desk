@@ -45,8 +45,8 @@ function knownFailures(suite) {
 }
 
 function contractFingerprint(suite) {
-  // knownFailure annotates a rerun's outcome; it is not part of the behavior contract a receipt covers.
-  const { knownFailure, ...contract } = suite;
+  // knownFailure annotates a rerun's outcome and machine says where to run; neither is part of the behavior contract a receipt covers.
+  const { knownFailure, machine, ...contract } = suite;
   return crypto.createHash("sha256").update(JSON.stringify(contract)).digest("hex");
 }
 
@@ -698,6 +698,7 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
   if (suite.schemaVersion !== schemaVersion) fail(`${label}: schemaVersion must be ${schemaVersion}`);
   if (!hasText(suite.id)) fail(`${label}: suite id must be a non-empty string`);
   if (!hasText(suite.description)) fail(`${label}: suite description must be a non-empty string`);
+  if (suite.machine !== undefined && suite.machine !== "macos") fail(`${label}: machine must be "macos", for a suite that needs a Mac, or left out`);
   if (!Array.isArray(suite.sources) || suite.sources.length === 0) fail(`${label}: sources must be a non-empty array`);
   if (!/^[a-f0-9]{64}$/u.test(suite.reviewedSourceFingerprint)) fail(`${label}: reviewedSourceFingerprint must be a SHA-256 hex string`);
   if (!Array.isArray(suite.requirements) || suite.requirements.length === 0) fail(`${label}: requirements must be a non-empty array`);

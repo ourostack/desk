@@ -317,6 +317,7 @@ async function attempt(agent) {
     isolated: {
       pluginDirs: [], allowedSkills: new Set(), environment: () => ({}),
       confined: (_command, _directory, _env, port) => ["/usr/bin/env", `PORT=${port}`, process.execPath, script, path.join(site, "dev-server.mjs")],
+      servePreview: async () => () => {}, // no walls here, so the page is on this machine's own port
       evidence: () => { throw new Error("no judge here") },
     },
   }
