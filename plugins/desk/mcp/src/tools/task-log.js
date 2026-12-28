@@ -10,6 +10,7 @@ import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
 import { archivedAnswer, findCard, noSuchTask } from "./task-card-file.js"
 import { beforeWrite } from "../util/newer-text.js"
+import { GIT_MAX_OUTPUT } from "../util/cas-commit.js"
 import { stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
@@ -41,39 +42,30 @@ const LOG_FILE = "log.md"
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
 // What this process last wrote to each log: a log holding exactly those bytes is Desk's own entry waiting for its commit, not a held draft.
 const written = new Map()
-const queued = new Map()
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
+// Every text each log held around this process's uninterrupted run of entries: before the first, then after each. HEAD holding one of
+// them means that all the uncommitted text is Desk's. Another writer's edit breaks the run, and a draft from before it was never in HEAD.
+const texts = new Map()
+const ABSENT = "absent"
+// Git may store LF for a file checked out with CRLF.
+const textDigest = (text) => createHash("sha256").update(text.replaceAll("\r\n", "\n")).digest("hex")
+const textOf = (file) => (existsSync(file) ? textDigest(readFileSync(file, "utf8")) : ABSENT)
+
+function onlyDeskText(root, rel, file, spawnGit) {
+  const head = spawnGit("git", ["-C", root, "show", `HEAD:./${rel}`], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT })
+  return texts.get(file).has(head.status === 0 ? textDigest(head.stdout) : ABSENT)
+}
 
 const pad = (value) => String(value).padStart(2, "0")
 const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 
-/** Commits the task's log when it is still as this process last wrote it and the worker hasn't committed it yet, so a move that follows isn't told another session is working there. */
+/** Commits the task's log when its uncommitted text is all this process's own entries and the worker hasn't committed it yet, so a move or an archive that follows isn't told another session is working there. */
 export function commitOwnLog(root, taskDir, spawnGit, env) {
   const file = path.join(taskDir, LOG_FILE)
   if (!written.has(file) || !existsSync(file) || written.get(file) !== digest(file)) return
   const rel = deskRelativePath(root, file)
   // A log that is already staged goes out in one commit with the move that follows.
-  if (hasUnstagedWork(root, [rel], spawnGit)) commitDeskLogLocally(root, rel, spawnGit, env)
-}
-
-export async function waitForOwnQueuedLog(root, taskDir, spawnGit, { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, maxWaitMs = 35_000 } = {}) {
-  const file = path.join(taskDir, LOG_FILE)
-  const expected = queued.get(file)
-  if (!expected) return
-  const until = now() + maxWaitMs
-  const rel = deskRelativePath(root, file)
-  for (;;) {
-    try {
-      if (queued.get(file) !== expected || digest(file) !== expected) return
-      const status = spawnGit("git", ["-C", root, "status", "--porcelain", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
-      if (status.status !== 0 || status.error || status.signal || status.stdout.trim() === "") return
-    } catch {
-      return
-    }
-    const remaining = until - now()
-    if (remaining <= 0) return
-    await sleep(Math.min(250, remaining))
-  }
+  if (hasUnstagedWork(root, [rel], spawnGit) && onlyDeskText(root, rel, file, spawnGit)) commitDeskLogLocally(root, rel, spawnGit, env)
 }
 
 /**
@@ -95,14 +87,14 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
+    const previous = textOf(file)
+    if (previous === ABSENT || written.get(file) !== digest(file)) texts.set(file, new Set([previous]))
     const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
-    const ownWaiting = queued.has(file) && existsSync(file) && queued.get(file) === digest(file)
-    const alreadyDirty = onGit && logAlreadyDirty(deskRoot, rel, spawnGit)
-    const clean = onGit && (ownWaiting || !alreadyDirty)
-    const commitNow = onGit && publicationDeferred(env) && !alreadyDirty
+    const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))
+    texts.get(file).add(textOf(file))
     search?.noteChange(rel)
     const scratch = scratchPathWarning(text, "This entry")
     const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel, ...archivedAnswer({ deskRoot, found, track, slug }) }
@@ -110,12 +102,9 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // `commit: "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with
     // no `commit` to just its path), so task.js needs no change.
     if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit, env)) {
-      queued.delete(file)
       return { ...base, commit: "committed", committer: "this_session", desk_push: "deferred" }
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
-    if (clean && receipt?.committer === "background_worker") queued.set(file, written.get(file))
-    else queued.delete(file)
     return { ...base, ...(onGit ? { commit: "queued", ...receipt } : {}) }
   }
 }

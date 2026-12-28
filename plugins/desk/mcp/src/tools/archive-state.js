@@ -13,6 +13,7 @@ import { defaultBranchForPublication, publishCardCommit } from "../util/main-pub
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
 import { stagedArchiveLinks } from "./archive-links.js"
+import { commitOwnLog } from "./task-log.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
@@ -371,6 +372,8 @@ async function ancestry(boundary, destination) {
 export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, srcFile, trackPlan, trackFile, slug, spawnGit, relocated = false }) {
   const snapshot = await tree(relocated ? archiveDir : srcDir)
   const fence = await ancestry(effectiveRoot, archiveDir)
+  // An entry task_update just wrote may still wait for the push worker. It is committed here, before HEAD is read.
+  if (!relocated) commitOwnLog(deskRoot, srcDir, spawnGit)
   const git = await gitContext(effectiveRoot, spawnGit, deskRoot)
   let track = null
   let tracked = []
