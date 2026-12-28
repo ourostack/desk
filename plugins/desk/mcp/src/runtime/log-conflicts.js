@@ -109,9 +109,9 @@ async function current(root, record, excerpts, signal) {
 }
 
 function notice(root, { path: file, cause, target, comparison = "", unavailable, limited }) {
-  if (!file) return [{ status: "unknown", reason: "Desk could not read its log status. Check access to the Desk state folder and call desk_ready before repeating any write." }]
-  if (limited) return [{ path: file, status: "unknown", reason: `Desk could not verify ${file} within the reply's size limit. Check the log and its commit history before repeating any write.` }]
-  if (unavailable) return [{ path: file, status: "unknown", reason: `Desk could not verify whether ${file} still waits. Check access to the log and its Git folder, then call desk_ready before repeating any write.` }]
+  if (!file) return [{ status: "unknown", reason: "Desk could not read its log status because its sync status file is unreadable or holds a damaged log record. Check access to the Desk state folder and call desk_ready before repeating any write." }]
+  if (limited) return [{ path: file, status: "unknown", reason: `Desk could not verify ${file} because comparing it with Git goes over the size limit for one reply. Check the log and its commit history before repeating any write.` }]
+  if (unavailable) return [{ path: file, status: "unknown", reason: `Desk could not verify whether ${file} still waits because reading the log or its Git history didn't finish. Check access to the log and its Git folder, then call desk_ready before repeating any write.` }]
   const remote = typeof target === "string" && /^[\w./-]+$/u.test(target) && redactCredentialLikeText(target) === target
     ? `origin/${target}` : "the default branch"
   const instructions = {

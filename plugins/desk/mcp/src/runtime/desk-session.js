@@ -1028,7 +1028,7 @@ export function createDeskSession(deps) {
       if (disposed || generation !== contextGeneration) return {}
       if (result.value) return result.value
       controller.abort()
-      const problem = result.timedOut ? "Desk ran out of time checking waiting logs." : "Desk could not check waiting logs."
+      const problem = result.timedOut ? "Desk ran out of time checking waiting logs." : "Desk could not check waiting logs because its log reader stopped with an error."
       return { desk_log_conflicts: [{ status: "unknown", reason: `${problem} Call desk_ready to check again. Don't repeat a completed write.` }] }
     } finally {
       if (signal.aborted) retainStatusReader(reader)
