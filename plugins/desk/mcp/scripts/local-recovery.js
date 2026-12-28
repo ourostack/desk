@@ -313,12 +313,23 @@ export function logCommitState(root, env, rel, head, probe = {}) {
   }
 }
 
-// Whether `after` holds the entry's words at `rel` once more than `before` did: the file can still differ from `after`, because Desk leaves anyone else's text out of its commit.
-function entryCommitted(root, env, rel, entry, before, after) {
-  const lf = (text) => text.replaceAll("\r\n", "\n")
+// The dated entry this call wrote, with its spacing left free: Desk trims the texts and joins their line breaks.
+function writtenEntry({ log, correct, child_session: child }) {
+  const corrections = correct === undefined ? [] : [typeof correct === "string" ? JSON.parse(correct) : correct].flat()
+  const text = [
+    child === undefined ? "" : `Child session: ${child}`, log ?? "", corrections.length === 0 ? "" : "Corrected the card.",
+    ...corrections.map(({ wrong, right, checked }) => `- Was: ${wrong}\n- Now: ${right.trim()} (checked: ${checked.trim()})`),
+  ].join("\n").trim()
+  const words = text.split(/\s+/u).map((word) => word.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&")).join("\\s+")
+  return new RegExp(`^## \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d\\s+${words}\\s*(?=^## \\d{4}-|(?![^]))`, "gmu")
+}
+
+// Whether `after` holds this call's whole entry at `rel` once more than `before` did: the file can still differ from `after`, because Desk leaves anyone else's text out of its commit.
+function entryCommitted(root, env, rel, payload, before, after) {
+  const entry = writtenEntry(payload)
   const times = (ref) => {
     const shown = spawnSync("git", ["show", `${ref}:${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true, maxBuffer: Infinity })
-    return shown.status === 0 ? lf(shown.stdout).split(lf(entry).trim()).length - 1 : 0
+    return shown.stdout.match(entry)?.length ?? 0
   }
   return times(after) > times(before)
 }
@@ -467,7 +478,7 @@ export async function runRecovery({
     const publishedLog = published && result.status === "logged" && logCommitState(root, env, result.path, report.git.headAfter) === "committed"
     const logState = queuedPath === null ? null : logCommitState(root, env, queuedPath, report.git.headAfter)
     // A file that matches the new HEAD isn't enough: another writer may have wiped this entry before an earlier one was committed.
-    const landed = headChanged && (logState === "committed" || (committedLog && logState === "pending")) && entryCommitted(root, env, queuedPath, payload.log, report.git.headBefore, report.git.headAfter)
+    const landed = headChanged && (logState === "committed" || (committedLog && logState === "pending")) && entryCommitted(root, env, queuedPath, payload, report.git.headBefore, report.git.headAfter)
     if (response.isError || result.status === "error") throw failure("tool_error")
     if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {
       throw failure("unexpected_tool_result")

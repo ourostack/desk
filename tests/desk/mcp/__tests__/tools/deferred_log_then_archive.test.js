@@ -135,6 +135,8 @@ test("without deferral, today's batching is kept (the log is queued, not committ
 test("an ordinary move is refused, and commits nothing, when Git can't stage the log entry waiting there", async () => {
   const { root } = await fixture()
   const env = { ...process.env, DESK_PUBLICATION: "" }
+  // Tracked, so a commit of the file would succeed without the staging that failed.
+  seed(root, "seed\n")
   await update(root, { log: "Waiting note." }, env)
   const head = git(root, ["rev-parse", "HEAD"])
   const spawnGit = (cmd, args, opts) => args.includes("add") ? { status: 1, stdout: "", stderr: "fatal: unable to write new index file" } : spawnSync(cmd, args, opts)
