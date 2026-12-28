@@ -2,6 +2,7 @@
 // Git's own branch lock names nobody and is empty at first, so one that a killed Git left can never be told from a live one.
 // Desk's lock is a hard link to a record named after the process holding it: the two are one file, which no other writer can make.
 
+import { execFileSync } from "node:child_process"
 import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, writeFileSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 import { hostname } from "node:os"
@@ -13,31 +14,65 @@ import { renameWithRetry } from "./rename-retry.js"
 
 const RECORD = /^([1-9]\d*)-([0-9a-f]{16})-([0-9a-f]{40})-[0-9a-f-]{36}$/u
 
-// A process ID means nothing on another machine, or in another container, that shares this folder.
-function whereabouts() {
-  let space = ""
-  try { space = readlinkSync("/proc/self/ns/pid") } catch { /* Only Linux has these. */ }
-  return createHash("sha256").update(`${hostname()}\0${space}`).digest("hex").slice(0, 16)
+// Which running system this is, so that a process ID is only ever looked up on the one that gave it out. A computer's name won't do: two can share one,
+// and so can their copies. After a restart it is another system, except on Windows, where a dead process's reused ID then only keeps the lock longer.
+const SYSTEMS = {
+  linux: ({ read, link }) => `${read("/proc/sys/kernel/random/boot_id", "utf8").trim()} ${link("/proc/self/ns/pid")}`,
+  darwin: ({ run }) => run("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]).trim(),
+  win32: ({ run }) => {
+    const guid = /REG_SZ\s+(\S+)/u.exec(run(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe"), ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"]))
+    return guid && `${hostname()} ${guid[1]}`
+  },
 }
+const ask = (file, args) => execFileSync(file, args, { encoding: "utf8", timeout: 5_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
+
+/** A short name for the running system, or null when it can't be told. */
+export function runningSystem({ platform = process.platform, read = readFileSync, link = readlinkSync, run = ask } = {}) {
+  try {
+    const system = SYSTEMS[platform]({ read, link, run })
+    return system ? createHash("sha256").update(system).digest("hex").slice(0, 16) : null
+  } catch {
+    return null
+  }
+}
+let known
+const here = () => (known ??= runningSystem())
 
 const recordsIn = (commonDir) => path.join(commonDir, "desk-branch-locks")
-const newRecord = (commonDir, commit) => path.join(recordsIn(commonDir), `${process.pid}-${whereabouts()}-${commit}-${randomUUID()}`)
+const newRecord = (commonDir, commit) => path.join(recordsIn(commonDir), `${process.pid}-${here()}-${commit}-${randomUUID()}`)
 const fileAt = (file) => lstatSync(file, { bigint: true, throwIfNoEntry: false })
 const isSameFile = (a, b) => a !== undefined && b !== undefined && a.isFile() && b.isFile() && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev
+const inUse = new Set()
 
-function deadOwner(record) {
-  const [, pid, place, commit] = RECORD.exec(path.basename(record)) ?? []
-  return pid !== undefined && place === whereabouts() && !processIsAlive(Number(pid)) && readFileSync(record, "utf8") === `${commit}\n` ? commit : null
+/** The process on this system that made `record`, or null for a record from elsewhere. `ended` once that process can no longer be using it. */
+function ownerOf(record) {
+  const [, pid, system, commit] = RECORD.exec(path.basename(record)) ?? []
+  if (pid === undefined || system !== here()) return null
+  const ended = Number(pid) === process.pid ? !inUse.has(record) : !processIsAlive(Number(pid))
+  return { pid: Number(pid), commit, ended }
+}
+
+const recordOf = (commonDir, lock) => {
+  const found = fileAt(lock)
+  return found && readdirSync(recordsIn(commonDir)).map((name) => path.join(recordsIn(commonDir), name)).find((file) => isSameFile(fileAt(file), found))
+}
+
+/** The ID of the running process that holds `lock` for Desk, or null when that isn't known. */
+export function branchLockHolder(commonDir, lock) {
+  try {
+    const owner = ownerOf(recordOf(commonDir, lock))
+    return owner.ended ? null : owner.pid
+  } catch {
+    return null
+  }
 }
 
 /** Removes `lock`, a branch's lock file, if a Desk process that is now dead certainly made it. Any other lock is left alone. Never throws. */
 export function clearDeadBranchLock(commonDir, lock) {
   try {
-    const found = fileAt(lock)
-    if (found === undefined) return
-    const record = readdirSync(recordsIn(commonDir)).map((name) => path.join(recordsIn(commonDir), name)).find((file) => isSameFile(fileAt(file), found))
-    const commit = record === undefined ? null : deadOwner(record)
-    if (commit === null) return
+    const record = recordOf(commonDir, lock)
+    const { ended, commit } = (record && ownerOf(record)) ?? {}
+    if (!ended || readFileSync(record, "utf8") !== `${commit}\n`) return
     // One rename settles who clears it, and leaves the lock provable if that process dies too.
     const mine = newRecord(commonDir, commit)
     renameSync(record, mine)
@@ -51,21 +86,25 @@ function clearOldRecords(commonDir) {
   for (const name of readdirSync(recordsIn(commonDir))) {
     try {
       const record = path.join(recordsIn(commonDir), name)
-      if (lstatSync(record).nlink === 1 && deadOwner(record) !== null) removeWithRetry(record, { force: true })
+      if (lstatSync(record).nlink === 1 && ownerOf(record)?.ended) removeWithRetry(record, { force: true })
     } catch { /* Its own process, or another one tidying, removed it first. */ }
   }
 }
 
 /**
  * Runs `move(install)` while holding the branch's lock, where `install()` puts `commit` in the branch's file. The lock is gone afterwards either way.
- * Null, with nothing changed, when somebody else holds it or this disk has no hard links.
+ * Null, with nothing changed, when somebody else holds it, this disk has no hard links, or this system can't be told from another.
  */
 export function withBranchLock({ commonDir, file, commit }, move) {
   const lock = `${file}.lock`
+  if (here() === null) return null
   clearDeadBranchLock(commonDir, lock)
   mkdirSync(recordsIn(commonDir), { recursive: true })
   const record = newRecord(commonDir, commit)
+  // Somebody may have moved this lock aside and another writer taken the name since.
+  const stillOurs = () => isSameFile(fileAt(lock), fileAt(record))
   let locked = false
+  inUse.add(record)
   try {
     const written = openSync(record, "wx", 0o666)
     try {
@@ -82,11 +121,15 @@ export function withBranchLock({ commonDir, file, commit }, move) {
     locked = true
     clearOldRecords(commonDir)
     return move(() => {
+      if (!stillOurs()) throw new Error(`'${lock}' was replaced while Desk held it`)
       renameWithRetry(lock, file)
       locked = false
     })
   } finally {
-    if (locked) removeWithRetry(lock, { force: true })
-    try { removeWithRetry(record, { force: true }) } catch { /* The next move clears it. */ }
+    try {
+      if (locked && stillOurs()) removeWithRetry(lock, { force: true })
+      removeWithRetry(record, { force: true })
+    } catch { /* The next move clears whatever is left. */ }
+    inUse.delete(record)
   }
 }

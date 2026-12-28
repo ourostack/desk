@@ -10,7 +10,7 @@ import { commit, git, mkShared } from "./_sync_delivery.js"
 import { fastGitAnswer } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
 import { runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { withBranchLock } from "../../../../../plugins/desk/mcp/src/util/branch-lock.js"
+import { runningSystem, withBranchLock } from "../../../../../plugins/desk/mcp/src/util/branch-lock.js"
 
 // The branch's own lock (#4088): what a dead Desk leaves is cleared, and anyone else's is kept and named.
 
@@ -80,6 +80,7 @@ test("#4088: a running Desk's branch lock is kept and named, and once that Desk 
   const refused = await saveTo(desk, "waiting.md")
   assert.notEqual(refused.status, "committed")
   assert.ok(refused.commit.reason.includes(lockName), JSON.stringify(refused))
+  assert.match(refused.commit.reason, /Desk process \d+ took it and is still running, so leave the file there/u)
   await sync()
   assert.equal(lstatSync(lockOf(desk)).ino, ino)
   assert.equal(head(desk), before)
@@ -124,7 +125,7 @@ for (const [name, change] of [
     fsModule.renameSync(copy, lockOf(desk))
   }],
   ["written to since", desk => writeFileSync(lockOf(desk), "another writer\n")],
-  ["taken on another machine", desk => {
+  ["taken on another system", desk => {
     const folder = path.join(desk, ".git", "desk-branch-locks")
     const [record] = readdirSync(folder)
     fsModule.renameSync(path.join(folder, record), path.join(folder, record.replace(/-[0-9a-f]{16}-/u, `-${"0".repeat(16)}-`)))
@@ -176,12 +177,14 @@ test("#4088: Desk leaves the branch to Git where the repository has its own rule
     left()
     unlinkSync(path.join(desk, ".git", file))
   }
-  for (const setting of ["core.sharedRepository=group", "core.logAllRefUpdates=false"]) {
+  for (const setting of ["core.sharedRepository=group", "core.logAllRefUpdates=false", "hook.check.event=reference-transaction"]) {
     const [key, value] = setting.split("=")
     git(desk, ["config", key, value])
     left()
     git(desk, ["config", "--unset-all", key])
   }
+  assert.equal(move(desk, "1".repeat(40), from), null)
+  assert.equal(move(desk, git(desk, ["rev-parse", "HEAD^{tree}"]).trim(), from), null)
   assert.equal(fastGitAnswer(desk, ["update-ref", "-m", "new", "refs/heads/new", to, from]), null)
   assert.equal(fastGitAnswer(desk, ["update-ref", "-m", "no identity", "refs/heads/main", to, from], undefined, { ...process.env, GIT_COMMITTER_DATE: "never" }), null)
 })
@@ -222,4 +225,78 @@ test("#4088: a move that fails gives the lock back", async () => {
   assert.throws(failing, /stopped/u)
   assert.equal(existsSync(lockOf(desk)), false)
   assert.deepEqual(records(desk), [])
+})
+
+test("#4088: a lock somebody put in the place of Desk's is neither installed nor removed", async () => {
+  const desk = await fresh()
+  const before = head(desk)
+  assert.throws(() => withBranchLock({ commonDir: path.join(desk, ".git"), file: branch(desk), commit: before }, (install) => {
+    fsModule.renameSync(lockOf(desk), `${lockOf(desk)}-aside`)
+    writeFileSync(lockOf(desk), "")
+    install()
+  }), /was replaced/u)
+  assert.equal(readFileSync(lockOf(desk), "utf8"), "")
+  assert.equal(head(desk), before)
+})
+
+// Runs `act` with one of Node's file calls replaced.
+function withCall(t, name, make, act) {
+  const real = fsModule[name]
+  t.mock.method(fsModule, name, make(real))
+  syncBuiltinESMExports()
+  try {
+    return act()
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+}
+const refuse = () => { throw Object.assign(new Error("refused"), { code: "EIO" }) }
+
+test("#4088: a move the disk refuses is reported once, so Git doesn't make and log it again", async (t) => {
+  const desk = await fresh()
+  const [from, to] = [head(desk), spare(desk)]
+  const refused = withCall(t, "renameSync", (real) => (a, b) => (b === branch(desk) ? refuse() : real(a, b)), () => move(desk, to, from))
+  assert.equal(refused.status, 128)
+  assert.match(refused.stderr, /cannot lock ref .*refused/u)
+  assert.equal(head(desk), from)
+  assert.equal(existsSync(lockOf(desk)), false)
+})
+
+test("#4088: a lock this same Desk could not remove is cleared by its next move", async (t) => {
+  const desk = await fresh()
+  const [from, to] = [head(desk), spare(desk)]
+  const gone = { commonDir: path.join(desk, ".git"), file: branch(desk), commit: from }
+  withCall(t, "rmSync", (real) => (file, options) => (file === lockOf(desk) ? refuse() : real(file, options)), () => withBranchLock(gone, () => {}))
+  assert.equal(existsSync(lockOf(desk)), true)
+  assert.equal(move(desk, to, from).status, 0)
+  assert.equal(head(desk), to)
+  assert.deepEqual(records(desk), [])
+})
+
+test("#4088: a branch switched while Desk prepared the move is left to Git", async (t) => {
+  const desk = await fresh()
+  const [from, to] = [head(desk), spare(desk)]
+  const log = path.join(desk, ".git", "logs", "HEAD")
+  const before = readFileSync(log, "utf8")
+  const answer = withCall(t, "linkSync", (real) => (a, b) => {
+    real(a, b)
+    writeFileSync(path.join(desk, ".git", "HEAD"), "ref: refs/heads/other\n")
+  }, () => move(desk, to, from))
+  assert.equal(answer, null)
+  assert.equal(readFileSync(log, "utf8"), before)
+  assert.equal(git(desk, ["rev-parse", "refs/heads/main"]).trim(), from)
+})
+
+test("#4088: a system is told apart by its boot, container or machine ID, and is unknown without one", () => {
+  const linux = (boot, space) => runningSystem({ platform: "linux", read: () => `${boot}\n`, link: () => space })
+  assert.match(linux("a", "pid:[1]"), /^[0-9a-f]{16}$/u)
+  assert.equal(linux("a", "pid:[1]"), linux("a", "pid:[1]"))
+  assert.notEqual(linux("a", "pid:[1]"), linux("b", "pid:[1]"))
+  assert.notEqual(linux("a", "pid:[1]"), linux("a", "pid:[2]"))
+  const asked = (platform, text) => runningSystem({ platform, run: () => text })
+  assert.notEqual(asked("darwin", "A\n"), asked("darwin", "B\n"))
+  assert.notEqual(asked("win32", "    MachineGuid    REG_SZ    a-1\r\n"), asked("win32", "    MachineGuid    REG_SZ    b-2\r\n"))
+  for (const platform of ["darwin", "win32", "aix"]) assert.equal(asked(platform, ""), null)
+  assert.match(runningSystem(), /^[0-9a-f]{16}$/u)
 })

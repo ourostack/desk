@@ -12,7 +12,7 @@
 // for tests only; real callers never pass it.
 
 import { spawnSync } from "node:child_process"
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
@@ -116,11 +116,12 @@ export function indexLockHeld(root, spawnGit) {
  */
 function withBranchLockNamed(root, stderr) {
   if (!LOCK_HELD.test(String(stderr))) return stderr
-  const lock = branchLock(root)
-  const found = lock === null ? undefined : lstatSync(lock, { throwIfNoEntry: false })
-  if (found === undefined) return stderr
-  return `${String(stderr).trim()}\nThe branch is locked by '${lock}', last changed at ${found.mtime.toISOString()}, so nothing can be committed until it goes. ` +
-    "Desk can't tell that whoever made it has finished, so it left it alone. If no Git is running in this checkout, move that file aside and save again."
+  const found = branchLock(root)
+  if (found === null) return stderr
+  const next = found.holder === null
+    ? "Desk can't tell that whoever made it has finished, so it left it alone. If no Git or Desk is using this checkout, move that file aside and save again."
+    : `Desk process ${found.holder} took it and is still running, so leave the file there, wait a few seconds and save again.`
+  return `${String(stderr).trim()}\nThe branch is locked by '${found.lock}', last changed at ${found.at.toISOString()}, so nothing can be committed until it goes. ${next}`
 }
 
 /** True when `result` (a `spawnSync`-shaped return value) is `spawnGit` reporting its own timeout kill. */

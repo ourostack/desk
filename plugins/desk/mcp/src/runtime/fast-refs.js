@@ -1,4 +1,4 @@
-// Reads a checkout's branch, upstream and the commits both point at straight from `.git`, and moves the checked-out branch there, without starting Git. Each Git
+// Reads a checkout's branch, upstream and the commits both point at straight from `.git` without starting Git, and moves the checked-out branch there. Each Git
 // process costs tens of milliseconds on a quiet machine and seconds when the machine is loaded, so the pull path asks Git
 // only what it cannot read from a file. Anything unusual (a detached HEAD, a branch with no upstream, an unreadable file)
 // answers null and the caller asks Git instead.
@@ -10,7 +10,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { inflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, cardCounterpartPath, cardDoneEvidenceState, hookScript, isCardPath } from "../desk/card-commit-guard.js"
-import { clearDeadBranchLock, withBranchLock } from "../util/branch-lock.js"
+import { branchLockHolder, clearDeadBranchLock, withBranchLock } from "../util/branch-lock.js"
 
 const SHA = /^[0-9a-f]{40,64}$/u
 const IDENT_TIMEOUT_MS = 10_000
@@ -596,7 +596,7 @@ function fastWorktreeCleanDiff(dirs, paths, active) {
   return { ...answer(""), stdout: "" }
 }
 
-/** The lock file of the branch `root` is on, or null when that can't be read here. One that a dead Desk left is cleared first. */
+/** The lock file of the branch `root` is on, and the running Desk process known to hold it. Null when there is no lock or it can't be read here. One that a dead Desk left is cleared first. */
 export function branchLock(root) {
   try {
     const dirs = plainCheckout(root, process.env)
@@ -604,14 +604,14 @@ export function branchLock(root) {
     if (branch === undefined) return null
     const lock = path.join(dirs.commonDir, "refs", "heads", `${branch}.lock`)
     clearDeadBranchLock(dirs.commonDir, lock)
-    return lock
+    return { lock, at: lstatSync(lock).mtime, holder: branchLockHolder(dirs.commonDir, lock) }
   } catch {
     return null
   }
 }
 
 // `git update-ref -m <message> <ref> <commit> <from>` for the checked-out branch, under a lock that can be traced to this process (`util/branch-lock.js`).
-// Null leaves it to Git: a branch being created, a lock somebody else holds, or a repository with its own rules for refs.
+// Null leaves it to Git: a branch being created, a commit not in a file of its own, a lock somebody else holds, or a repository with its own rules for refs.
 function moveBranch(root, dirs, branch, args, env, active) {
   const [message, ref, commit, from] = args.slice(args[1] === "--no-deref" ? 3 : 2)
   if (branch === undefined || ref !== `refs/heads/${branch}` || !SHA1.test(commit) || !SHA1.test(from) || /^0+$/u.test(from)) return null
@@ -621,7 +621,9 @@ function moveBranch(root, dirs, branch, args, env, active) {
   const headLocked = lstatSync(path.join(dirs.gitDir, "HEAD.lock"), { throwIfNoEntry: false }) !== undefined
   const hooked = lstatSync(path.join(dirs.commonDir, "hooks", "reference-transaction"), { throwIfNoEntry: false }) !== undefined
   if ((loose !== undefined && (!loose.isFile() || !SHA.test(readText(file).trim()))) || headLocked || hooked) return null
-  if (!configSilentOn(dirs, "(?:objectformat|refstorage|hookspath|sharedrepository)", active)) return null
+  if (!configSilentOn(dirs, "(?:objectformat|refstorage|hookspath|sharedrepository)|\\[\\s*hook\\b|\\bhook\\.", active)) return null
+  // Git refuses to point a branch at anything but a commit it has. One in a pack is left to Git to look up.
+  if (readLooseObject(dirs.commonDir, commit)?.type !== "commit") return null
   const logged = localCoreBool(dirs, "logallrefupdates", active)
   if (logged === null || (logged.status === 0 && logged.stdout.trim() !== "true") || localCoreBool(dirs, "bare", active)?.stdout.trim() === "true") return null
   const who = spawnSync("git", ["-C", root, "var", "GIT_COMMITTER_IDENT"], { windowsHide: true, encoding: "utf8", env, timeout: IDENT_TIMEOUT_MS })
@@ -629,12 +631,18 @@ function moveBranch(root, dirs, branch, args, env, active) {
   return withBranchLock({ commonDir: dirs.commonDir, file, commit }, (install) => {
     const now = refValue(dirs.commonDir, ref)
     if (now !== from) return { ...answer(""), status: 128, stdout: "", stderr: `fatal: cannot lock ref '${ref}': is at ${now} but expected ${from}\n` }
+    if (!readText(path.join(dirs.gitDir, "HEAD")).startsWith(`ref: ${ref}\n`)) return null
     const line = `${from} ${commit} ${who.stdout.trim()}\t${message.replace(/\s+/gu, " ").trim()}\n`
-    for (const log of [path.join(dirs.commonDir, "logs", ref), path.join(dirs.gitDir, "logs", "HEAD")]) {
-      mkdirSync(path.dirname(log), { recursive: true })
-      appendFileSync(log, line)
+    try {
+      for (const log of [path.join(dirs.commonDir, "logs", ref), path.join(dirs.gitDir, "logs", "HEAD")]) {
+        mkdirSync(path.dirname(log), { recursive: true })
+        appendFileSync(log, line)
+      }
+      install()
+    } catch (error) {
+      // Git logs a move before making it, too. Handing over to Git here would log the same move twice.
+      return { ...answer(""), status: 128, stdout: "", stderr: `fatal: cannot lock ref '${ref}': ${error.message}\n` }
     }
-    install()
     return { ...answer(""), stdout: "" }
   })
 }
