@@ -114,7 +114,7 @@ function main() {
     );
   }
 
-  const forcePush = section(skill, "Force-push — requires explicit operator permission");
+  const forcePush = section(skill, "Force-push — requires explicit operator permission, except to fix your own pull request in place");
   assert.doesNotMatch(
     skill,
     /may force-push without asking again/iu,
@@ -124,6 +124,7 @@ function main() {
     "git rm --cached <path>",
     "commit the removal, and push normally",
     "explicit operator permission every time",
+    "the lease names the commit you last pushed",
     "--force-with-lease",
     "open-PR status cannot be verified",
     "that note is not the operator's permission",
