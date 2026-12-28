@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import childProcess, { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { join, relative } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
@@ -279,6 +280,36 @@ for (const name of ["config", "HEAD"]) {
     assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).root.root, work)
   })
 }
+
+test("a running session keeps its desk if access changes during Git's owner lookup", { skip: !canLockGit }, async (t) => {
+  const { fixture, work, personal, project } = await ownerDesk()
+  const input = { args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
+  const { launchBinding } = resolveAdmissionInputs(input)
+  const spawn = childProcess.spawnSync
+  const deny = () => lock(t, join(project, ".git", "config"), { file: true })
+  for (const [when, fallback] of [["before", true], ["after", true], ["before", false]]) {
+    if (!fallback) renameSync(personal, join(fixture.root, "old-desk"))
+    let unlock
+    const lookup = t.mock.method(childProcess, "spawnSync", (command, args, options) => {
+      if (command !== "git" || !args.includes(project) || unlock) return spawn(command, args, options)
+      if (when === "before") unlock = deny()
+      const result = spawn(command, args, options)
+      if (when === "after") unlock = deny()
+      return result
+    })
+    syncBuiltinESMExports()
+    try {
+      const resumed = resolveAdmissionInputs({ ...input, launchBinding })
+      assert.ok(unlock)
+      assert.equal(resumed.root.root, work, when)
+      assert.equal(resolveAdmissionInputs({ ...input, launchBinding: resumed.launchBinding }).root.root, work, when)
+    } finally {
+      lookup.mock.restore()
+      syncBuiltinESMExports()
+      unlock?.()
+    }
+  }
+})
 
 test("a session that starts where only the .git can't be opened says which desk it uses unchecked, or stops without one", { skip: !canLockGit }, async (t) => {
   const { fixture, work, personal, project } = await ownerDesk()
