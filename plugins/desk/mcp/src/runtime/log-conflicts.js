@@ -70,27 +70,32 @@ async function current(root, record, excerpts, signal) {
   const tree = ref => readLogGit(root, ["ls-tree", "-z", ref, "--", file], signal)
   const [listed, remote, local] = await Promise.all([
     readLogGit(root, ["ls-files", "-s", "-z", "--", file], signal),
-    target && tree(`refs/remotes/origin/${target}`), target && tree("HEAD"),
+    target && tree(`refs/remotes/origin/${target}`), tree("HEAD"),
   ])
-  if (listed === null) return unavailable(record)
+  if (listed === null || local === null || remote === null) return unavailable(record)
   const stages = listed.split("\0").filter(Boolean).map(line => line.slice(0, line.indexOf("\t")).split(" "))
-  if (stages.some(entry => entry[2] !== "0")) {
+  const unmerged = stages.some(entry => entry[2] !== "0")
+  const indexType = stages.length && !stages[0][0].startsWith("100")
+  const remoteType = remote && !remote.startsWith("100")
+  if (!unmerged && !indexType && !remoteType && (local || remote || !listed)) return null
+
+  // A later index change cannot put a committed entry back in the queue. Other entries on the same path may still wait.
+  const blobs = [local, remote].filter(entry => entry?.startsWith("100")).map(entry => entry.split(" ")[2].split("\t")[0])
+  if (blobs.length) {
+    const bases = await Promise.all([...new Set(blobs)].map(sha => readLogGit(root, ["cat-file", "blob", sha], signal)))
+    if (bases.includes(null)) return unavailable(record)
+    if (bases.some(text => Buffer.byteLength(text) * record.entries.length > LOG_CHECK_BYTES)) return { ...unavailable(record), limited: true }
+    const { missing } = compareLog(bases.map(text => Buffer.from(text).toString("latin1")), record.disk, record.entries.map(entry => entry.text))
+    const ids = record.entries.filter(entry => missing.includes(entry.text)).map(entry => entry.id)
+    if (!ids.length) return null
+    record = { ...record, ids }
+  }
+  if (unmerged) {
     const text = excerpts ? await comparison(root, stages, signal) : ""
     return text === null ? unavailable(record) : { ...record, cause: "unmerged", comparison: text }
   }
-  if (stages.length && !stages[0][0].startsWith("100")) return { ...record, cause: "index_type" }
-  if (remote === null || local === null) return unavailable(record)
-  if (remote && !remote.startsWith("100")) {
-    const result = { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
-    if (!local.startsWith("100")) return result
-    const head = await readLogGit(root, ["cat-file", "blob", local.split(" ")[2].split("\t")[0]], signal)
-    if (head === null) return unavailable(record)
-    if (Buffer.byteLength(head) * record.entries.length > LOG_CHECK_BYTES) return { ...unavailable(record), limited: true }
-    const { missing } = compareLog(Buffer.from(head).toString("latin1"), record.disk, record.entries.map(entry => entry.text))
-    const ids = record.entries.filter(entry => missing.includes(entry.text)).map(entry => entry.id)
-    return ids.length ? { ...result, ids } : null
-  }
-  if (!listed || remote || local) return null
+  if (indexType) return { ...record, cause: "index_type" }
+  if (remoteType) return { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
   if (target) {
     const staged = await readLogGit(root, ["cat-file", "blob", stages[0][1]], signal)
     if (staged === null) return unavailable(record)

@@ -69,6 +69,10 @@ test("one log that can't be joined doesn't hold up the others", async () => {
   const after = (await nextReply(mine)).desk_log_conflicts
   assert.deepEqual(after.map(item => [item.path, item.status]), [[staged, "waiting"]])
   assert.doesNotMatch(JSON.stringify(after), /symbolic link|My entry|was published/u)
+  git(mine, "update-index", "--cacheinfo", `120000,${git(mine, "rev-parse", `origin/main:${LOG}`).trim()},${LOG}`)
+  assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /My entry/u)
+  assert.deepEqual((await nextReply(mine)).desk_log_conflicts, after, "a new index blocker cannot revive the committed entry")
+  assert.deepEqual(waitingLogs(mine), [staged])
   assert.equal(main(LOG), "elsewhere.md")
 })
 
@@ -457,6 +461,8 @@ test("two workers reporting the same staged path keep both writers' receipts", a
 
 test("a late unmerged observation cannot hide a current link on main from either writer", async () => {
   const { mine, other } = await unmergedLog()
+  const unmerged = git(mine, "ls-files", "--unmerged", "--", LOG)
+  const [first] = readdirSync(git(mine, "rev-parse", "--path-format=absolute", "--git-path", "desk-log-entries").trim())
   await fs.writeFile(path.join(other, "target"), "elsewhere.md")
   git(other, "update-index", "--cacheinfo", `120000,${git(other, "hash-object", "-w", "target").trim()},${LOG}`)
   git(other, "commit", "-qm", "Link on main")
@@ -485,6 +491,19 @@ test("a late unmerged observation cannot hide a current link on main from either
     const siblingLogs = new Map([[mine, { name: "other", ids: new Set([id]) }]])
     const reply = await nextReply(await mkTempDeskRoot(), { statusContext: { siblingLogs } })
     assert.equal(reply.desk_log_conflicts?.[0].status, "waiting")
+  }
+  // Only the first entry was staged. A later conflict on the same log still concerns the second writer.
+  git(mine, "commit", "-qm", "Commit only the staged entry")
+  assert.ok(held.ids.includes(first))
+  const staged = spawnSync("git", ["-C", mine, "update-index", "--index-info"], {
+    input: `0 ${"0".repeat(40)}\t${LOG}\n${unmerged}`, encoding: "utf8",
+  })
+  assert.equal(staged.status, 0, staged.stderr)
+  assert.match((await nextReply(mine)).desk_log_conflicts[0].reason, /unmerged/u)
+  for (const id of held.ids) {
+    const siblingLogs = new Map([[mine, { name: "other", ids: new Set([id]) }]])
+    const reply = await nextReply(await mkTempDeskRoot(), { statusContext: { siblingLogs } })
+    assert.equal(reply.desk_log_conflicts?.[0].status, id === first ? undefined : "waiting")
   }
 })
 
