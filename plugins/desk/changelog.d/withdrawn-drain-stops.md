@@ -1,1 +1,0 @@
-When an issue drain finds it stopped work by mistake, [the drain now checks every open issue it stopped for that reason](./skills/draining-issues/SKILL.md#when-you-withdraw-a-reason-for-stopping) in the same turn. It corrects its notes and continues the work or releases its claim. Other blockers and permission limits still apply.

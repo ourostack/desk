@@ -389,6 +389,10 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
       const previous = localChanges(current.checkout) ? current.checkout.since : null
       const since = changes.checkout.since ?? previous
       next.checkout = { ...changes.checkout, since: Number.isFinite(Date.parse(since)) ? since : new Date().toISOString() }
+    } else if (gitTimedOut(changes.checkout)) {
+      const since = changes.checkout.since ?? current.checkout?.since
+      const worker = changes.checkout.worker_at ?? current.checkout?.worker_at
+      next.checkout = { ...changes.checkout, since: Number.isFinite(Date.parse(since)) ? since : new Date().toISOString(), ...(worker ? { worker_at: worker } : {}) }
     } else if (localChanges(current.checkout) && (changes.checkout?.reason === "moved" || changes.checkout?.state === "other_branch")) {
       // A competing save or branch switch says nothing about the original blocked files.
       next.checkout = current.checkout
@@ -536,8 +540,7 @@ export function recordPullOutcome({ root, env, result, checkout }) {
     const failed = result?.state === "unresolved"
     const at = new Date().toISOString()
     return updateSyncStatus(root, env, current => ({
-      ...(localChanges(checkout) || checkout?.reason === "index_unverified" ||
-          (checkout?.state === "current" && (localChanges(current.checkout) || current.checkout?.reason === "index_unverified")) ? { checkout } : {}),
+      ...(stuck(checkout) || (checkout?.state === "current" && stuck(current.checkout)) || (checkout && gitTimedOut(current.checkout)) ? { checkout } : {}),
       last_pull: failed ? { state: "unresolved", reason: result.reason ?? null, cause: result.cause ?? null, at } : null,
       ...(failed || result?.nothingToSync || (checkout?.state !== "current" && localChanges(current.checkout)) ? {} : { last_success_at: at }),
     }))
@@ -572,10 +575,17 @@ export function readSyncStatus({ root, env }) {
 }
 
 const localChanges = checkout => checkout?.state === "behind" && checkout.reason === "local_changes"
+export const gitTimedOut = checkout => checkout?.state === "behind" && checkout.reason === "git_timed_out"
+const stuck = checkout => localChanges(checkout) || gitTimedOut(checkout) || checkout?.reason === "index_unverified"
 
 export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ root, env }) }) {
   const checkout = recorded?.checkout
   if (checkout?.reason === "index_unverified") return `${checkout.detail}. ${INDEX_RECOVERY}`
+  if (gitTimedOut(checkout)) {
+    const refs = readUpstreamRefs(root)
+    return refs && refs.head === refs.target ? null
+      : `Files read from this checkout are out of date. Desk has not updated it since ${checkout.since} because ${checkout.detail}. A background worker tries again with more time. If this stays, call desk_doctor.`
+  }
   if (!localChanges(checkout) || !(Date.now() - Date.parse(checkout.since) > 60 * 60_000)) return null
   const refs = readUpstreamRefs(root)
   if (refs && refs.head === refs.target) return null
@@ -864,7 +874,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     const head = target ? `refs/heads/${target.branch}` : "HEAD"
     const upstream = target?.tracking ?? null
     const tip = run(spawnGit, root, ["rev-parse", head]).stdout.trim()
-    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds })
+    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds, patient: true })
     age(read.commits, tip, upstream)
     return { ...read, statusBefore, delivered, head, upstream }
   }
@@ -948,7 +958,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         ...(checkout.confirmed && current.crew_delivery?.candidate?.head === checkout.confirmed ? {
           crew_delivery: { ...current.crew_delivery, candidate: { ...current.crew_delivery.candidate, merge: checkout.confirmed } },
         } : {}),
-        ...(checkout.state === "current" && current.checkout?.state === "behind" ? { checkout } : {}),
+        ...((checkout.state === "current" && current.checkout?.state === "behind") || (!behind && gitTimedOut(current.checkout)) ? { checkout } : {}),
+        ...(!behind && current.last_pull?.cause === "git_timed_out" ? { last_pull: null } : {}),
         ...(settledPublication !== null ? { publication: settledPublication, ...sloBreachPatch(current, settledPublication) } : {}),
         ...(confirmedMerged.size > 0 && Array.isArray(current.pending_isolations)
           ? { pending_isolations: current.pending_isolations.filter((item) => !confirmedMerged.has(item?.candidate)) }
@@ -984,7 +995,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       )
       // Every local commit is already on the remote; if an earlier round could not advance the default branch
       // (a concurrent commit arrived, a file was briefly in the way, or settlement merged a PR), catch up now.
-      const checkout = catchUpBehind({ root, env, spawnGit, delivered, acceptsUpstream })
+      const checkout = catchUpBehind({ root, env, spawnGit, delivered, acceptsUpstream, patient: true })
       if (checkout.state === "no_upstream") return { result: "skipped", reason: "upstream_gone" }
       if (checkout.state === "diverged" && (quarantine || statusBefore?.partial_delivery)) {
         return { result: "blocked", reason: statusBefore.reason ?? "conflict", unpushed: null }
@@ -1095,7 +1106,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const deliveryPatch = (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       // An early push failure says nothing about whether the checkout caught up.
-      checkout: outcome.checkout ?? (localChanges(current.checkout) ? current.checkout : null),
+      checkout: outcome.checkout ?? (localChanges(current.checkout) || gitTimedOut(current.checkout) ? current.checkout : null),
       publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
       ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
       ...sloBreachPatch(current, breachReceipt),
@@ -1721,10 +1732,13 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             probably: reason === "upstream_changed" ? "the cards were published, then someone changed the same files upstream"
               : reason === "index_unverified" ? "Git may not have finished installing the checkout index"
               : reason === "local_changes" ? "Desk left local changes in place instead of updating the checkout"
+              : reason === "git_timed_out" ? after?.checkout?.detail ?? "a Git command did not answer in time"
               : "the checkout changed during sync",
             look: "compare the local files with the published versions using git diff HEAD '@{upstream}'",
             keepWorking: "use the published files for current results and preserve local changes",
-            fix: reason === "index_unverified" ? INDEX_RECOVERY : "review the differences before updating this checkout",
+            fix: reason === "index_unverified" ? INDEX_RECOVERY
+              : reason === "git_timed_out" ? "call desk_doctor, follow what it says about Git, then run this again"
+              : "review the differences before updating this checkout",
           }))
         }
         if (outcome?.result !== undefined && !["ok", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {

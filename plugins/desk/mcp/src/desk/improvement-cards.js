@@ -60,6 +60,7 @@ export const CLOSE_REASONS = Object.freeze([
 ])
 export const CHECK_RESULTS = Object.freeze([
   "version_set", "confirmed", "not_confirmed", "thin_data", "version_unavailable", "countermeasure_not_merged", "recovered", "still_recurring", "waiting", "checks_not_green",
+  "issue_open", "issue_closed",
 ])
 export const MAX_CARD_FILES = 2000
 export const SET_ASIDE_FOLDER = "invalid"
@@ -607,13 +608,25 @@ function checkPatch(patch, old) {
   return null
 }
 
+// Settles a closed card, `old` being how it was. When it closes, or is linked to a store issue after that, it is marked `issue_open`, and
+// only `issue_closed` takes the mark off, so the verify step closes that issue whatever else is written in between. The mark is a
+// check result, not a field of its own: an older Desk sets aside a card with a field it doesn't know.
+function settleClosed(card, old, patch, date) {
+  const closing = card.state !== old.state
+  if (closing) card.closed_at = date.toISOString()
+  if (card.kaizen_url === null || patch.last_check_result === "issue_closed") return
+  const owes = closing || card.kaizen_url !== old.kaizen_url
+  if (owes) card.last_check_at = null
+  if (owes || old.last_check_result === "issue_open") card.last_check_result = "issue_open"
+}
+
 /**
  * `updateCard({ deskRoot, personPrefix, key, claim_id, patch, now })
  * -> { result: "updated", file, card, before } | { result: <refusal code>, ... }`; `before` is the card this update replaced.
  * `patch` (not empty) may set `state`, `evidence` (replaces; de-duplicated; at most 10), `countermeasure`, `kaizen_url`, `plugin`,
  * `signal`, `shipped_version`, `checks_run` (only to the old value + 1, and only on a `shipped` or `verifying` card), `last_check_at`, `last_check_result` (from `CHECK_RESULTS`)
  * and `close_reason` (from `CLOSE_REASONS`, only on a closed card). `reopened` and `recurrences` cannot be patched. System
- * patches need no `claim_id`; a wrong one is refused always. A move out of `claimed` ends the claim (`expires_at` null); a move to a closed state stamps `closed_at`; a move from
+ * patches need no `claim_id`; a wrong one is refused always. A move out of `claimed` ends the claim (`expires_at` null); a move to a closed state stamps `closed_at`, and a closed card with a store issue is marked (`settleClosed`); a move from
  * `shipped` or `verifying` to `open` adds 1 to `reopened` and clears `countermeasure`, `shipped_version`, `checks_run`, `last_check_at`
  * and `last_check_result`. A `countermeasure` that replaces another clears the last four too. Refusals: `invalid_location`, `invalid_source`, `unreadable_folder`, `not_found`, `too_many_cards`
  * (the card's own file is bad and the folder is too large to have been repaired), `not_your_claim`, `immutable_field` (+ `field`),
@@ -639,7 +652,6 @@ export async function updateCard({ deskRoot, personPrefix, key, claim_id: claimI
       if (old.state === "claimed") card.claim = { ...old.claim, expires_at: null }
       // A card let go of goes behind every other open card, so the next claim serves another one instead of the same card again.
       if (old.state === "claimed" && card.state === "open") card.last_opened_at = date.toISOString()
-      if (card.state.startsWith("closed_")) card.closed_at = date.toISOString()
       if (card.state === "open" && old.state !== "claimed") {
         Object.assign(card, { reopened: old.reopened + 1, countermeasure: null, shipped_version: null, checks_run: 0, last_check_at: null, last_check_result: null, verifying_since: null })
       }
@@ -649,6 +661,7 @@ export async function updateCard({ deskRoot, personPrefix, key, claim_id: claimI
     if ((card.state === "shipped" || card.state === "verifying") && card.countermeasure === null) return { result: "missing_countermeasure" }
     if (card.state === "verifying" && card.shipped_version === null) return { result: "missing_version" }
     const closed = card.state.startsWith("closed_")
+    if (closed) settleClosed(card, old, patch, date)
     if (closed && card.close_reason === null) return { result: "missing_close_reason" }
     if (!closed && card.close_reason !== null) return { result: "invalid_patch", field: "close_reason" }
     return { result: "updated", card, before: old }
@@ -673,7 +686,7 @@ function batchChange(old, { patch }, date, leadClaim) {
     card.claim = { ...leadClaim, expires_at: null }
     card.claim_log = [...old.claim_log, { at: date.toISOString(), machine: leadClaim.machine }].slice(-MAX_CLAIM_LOG)
   }
-  if (card.state.startsWith("closed_")) card.closed_at = date.toISOString()
+  if (card.state.startsWith("closed_")) settleClosed(card, old, patch, date)
   if (card.state === "shipped" && card.countermeasure === null) return { result: "missing_countermeasure" }
   if (card.state.startsWith("closed_") && card.close_reason === null) return { result: "missing_close_reason" }
   return { result: "updated", card, before: old }

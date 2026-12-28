@@ -604,7 +604,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ needs.main-ci.result }}" = "failure" ]; then
-            body="The Desk release did not build because main is red, in $RUN_URL. A check that failed on main after a merge has a \"main is red\" issue with its owner (AGENTS.md, \"Red main\"). Once those issues close, dispatch desk-release.yml or wait for the next merge or the daily run."
+            body="The Desk release did not build because main is red, in $RUN_URL. A check that failed on main after a merge has a \"main is red\" issue with its owner (docs/ci.md, \"Red main\"). Once those issues close, dispatch desk-release.yml or wait for the next merge or the daily run."
+          elif [ "${{ needs.confirm.result }}" = "failure" ]; then
+            body="The Desk release was built but not published, because the last check before publishing failed or refused it, in $RUN_URL. Read that job's failed step. If a \"main is red\" issue opened while the release was being built, nothing is wrong with the release or its changelog fragments: that issue has its own owner (docs/ci.md, \"Red main\"), and the next release run after it closes publishes. A release candidate or stable release you asked for has to be dispatched again."
           elif [ "${{ needs.announce.result }}" = "failure" ] && [ "${{ needs.build.result }}" != "failure" ] && [ "${{ needs.push.result }}" != "failure" ]; then
             body="The Desk release was published, but marking the pull requests it carries failed in $RUN_URL. Those pull requests have no released label yet, so Desk's done-gate refuses to close tasks that cite them as delivered. Read the failed step and re-run the failed jobs of that run; marking is safe to repeat."
           else
