@@ -303,8 +303,9 @@ function stagedText({ git, live, file, sha }) {
  * folder. Returns `{ entries, joined }`, with `joined` naming the files that now hold both sessions' text; or
  * `{ clash: { file, target, known, lost, main, mine } }` when both changed the same lines (with no texts when they can't be
  * joined for another reason, and `lost` when the file here may have been put back to HEAD's version); or `{ failed }` with the reason. Neither of those publishes anything.
+ * `folders` are more places a file may be put, and `found` the files in `full` that only `onto` has.
  */
-export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
+export function takeNewerText({ top, gitDir, entries, full, folders = [], found = [], onto, spawnGit }) {
   if (full.every((file) => entries.has(file) && !NEWER_TEXT_FILE.test(file))) return { entries, joined: [] }
   const git = gitIn(spawnGit, top)
   const theirs = filesAt(spawnGit, top, onto, full)
@@ -316,7 +317,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   const next = new Map(entries)
   const moved = moves(git, full)
   // Only a path this save was asked to publish may be added to it.
-  const asked = (file) => full.some((name) => name === "." || file === name || file.startsWith(`${name}/`))
+  const asked = (file) => [...full, ...folders].some((name) => name === "." || file === name || file.startsWith(`${name}/`))
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
   const joined = []
   // What each file here will have been made from once it is written: its own path, and the old one when it moved.
@@ -325,20 +326,28 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
     for (const [file, main] of theirs) {
       if (!NEWER_TEXT_FILE.test(file) || main.sha === entries.get(file)?.sha) continue
       const head = held.get(file)
-      const target = entries.has(file) ? file : moved.get(file)
-      const mine = entries.get(target)
+      let target = entries.has(file) ? file : moved.get(file)
+      let mine = entries.get(target)
       const from = remembered(git, file)
-      const base = (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
+      // This save never listed a `found` file, so its absence here isn't a removal, whatever this checkout held before.
+      const base = found.includes(file) ? null : (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
       const lost = from !== "" && mine && !rewritten.has(keyOf(top, file)) && wasPutBack({ git, head, made: base, mine })
       if (main.sha === base?.sha && !lost) continue
       if (!mine && !base) {
         // New on main, and never here to remove: it stays with its folder, or goes where its task's card goes.
         const folder = `${path.posix.dirname(file)}/`
         const card = moved.get(`${folder}task.md`)
-        const home = [...entries.keys()].some((name) => name.startsWith(folder)) ? file : card && path.posix.join(path.posix.dirname(card), path.posix.basename(file))
+        const cardLeft = full.includes(`${folder}task.md`) && !entries.has(`${folder}task.md`)
+        const stays = [...entries.keys()].some((name) => name.startsWith(folder)) || (found.includes(file) && !cardLeft)
+        const home = stays ? file : card && path.posix.join(path.posix.dirname(card), path.posix.basename(file))
         if (home && asked(home)) {
-          next.set(home, main)
-          continue
+          if (!next.has(home)) {
+            next.set(home, main)
+            continue
+          }
+          // A log was started at the new place too, so the two are joined.
+          target = home
+          mine = next.get(home)
         }
       }
       const clash = { file, target: target ?? file, known: Boolean(head), main: "", mine: "" }

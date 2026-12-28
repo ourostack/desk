@@ -27,7 +27,7 @@ import { publicationDeferred } from "../runtime/publication-mode.js"
 import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
-import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, literalPath } from "./git-stage.js"
 import { detailsAndPath, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { NEWER_TEXT_FILE, rememberVersion, saveEnded, takeNewerText } from "./newer-text.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
@@ -261,6 +261,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * Commits `relPaths` (staged in the checkout at `root`) with `message` on top of `defaultBranch` on the remote, and publishes
  * it there. Success returns `{ ok, stderr, published, commit, checkout?, checkout_note? }`, with the actual published target.
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
+ * `staged`, when supplied, is what `stagedEntries` read for the caller: each of those changes must still be in the index.
  * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
  * `merge_note` names it.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
@@ -271,7 +272,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [], movedFolders = null, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -282,7 +283,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const wide = relPaths.find((rel, i) => full[i] === "." || full[i] === "" || full[i].startsWith("../"))
   if (wide !== undefined) return fail(relPaths, `${JSON.stringify(wide)} is the repository root or outside it, not a card`, "a caller passed an empty, root or escaping path", `git -C ${root} status`, "nothing was published; name the card files to publish")
   // A failed read must stop here: an empty entry list would publish the removal of every path.
-  const listed = logs ? { status: 0, stdout: "" } : probe(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
+  const listed = logs ? { status: 0, stdout: "" } : probe(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths.map(literalPath)])
   if (listed.status !== 0) return fail(relPaths, "Git could not read the staged entries", "git ls-files failed", `git -C ${root} ls-files -s -- ${relPaths.join(" ")}`, "the card is unchanged on disk; retry the write")
   let entries = new Map()
   for (const record of listed.stdout.split("\0").filter(Boolean)) {
@@ -297,7 +298,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const git = runner(spawnGit, top, env)
   const linesOf = (files) => [...files].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   let wanted = linesOf(entries)
-  if (expectedEntries && !same(wanted, expectedEntries))
+  const stagedNow = (file) => entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}` : ""
+  if ((expectedEntries && !same(wanted, expectedEntries)) || staged.some((change) => stagedNow(change.path) !== change.entry))
     return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null
@@ -362,10 +364,20 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (entries === null) return fail(relPaths, `git ls-tree gave no list of the logs on ${REMOTE}/${defaultBranch}, so the waiting entries stay unpublished`, "a Git call failed or was cut off while Desk read the fetched commit", `git -C ${root} log -1 ${remoteRef}`, "the entries are still in the files; retry the write")
         wanted = linesOf(entries)
       } else if (!lane && !requireUnchanged) {
-        const taken = takeNewerText({ top, gitDir, entries, full, onto, spawnGit })
+        // `relPaths` are then only the files that change here. A log or track note that only the default branch has goes along when its folder is saved or moved.
+        let found = []
+        if (asked) {
+          const missing = probe(["diff", "--cached", "--no-relative", "--no-renames", "--diff-filter=D", "--name-only", "-z", onto, "--", ...asked.specs])
+          if (missing.status !== 0) return fail(relPaths, `Git could not compare the saved folders with ${REMOTE}/${defaultBranch}`, "git diff failed", `git -C ${root} diff --cached ${remoteRef}`, "nothing was published; retry the write")
+          found = missing.stdout.split("\0").filter((file) => NEWER_TEXT_FILE.test(file) && !full.includes(file) && full.some((name) => name.startsWith(`${path.posix.dirname(file)}/`)))
+          full.push(...found)
+        }
+        const folders = asked?.folders.map((folder) => path.posix.join(prefix, folder, "."))
+        const taken = takeNewerText({ top, gitDir, entries, full, folders, found, onto, spawnGit })
         if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
         if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash })
         entries = taken.entries
+        if (asked) full.push(...[...entries.keys()].filter((file) => !full.includes(file)))
         wanted = linesOf(entries)
         for (const file of taken.joined) joined.add(file)
       }
