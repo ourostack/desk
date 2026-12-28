@@ -361,12 +361,13 @@ test("a run that GitHub answers for too late is shown the next time, until a new
   assert.ok(waiting[0].options.timeoutMs >= 30_000 && waiting[0].options.background)
   await answer(runReply(1, "failure"))
   const late = await look()
-  assert.deepEqual({ ...late, seen_at: "" }, { step: "compare", url: runUrl(1), status: "completed", conclusion: "failure", seen_at: "" })
+  assert.deepEqual([late.status, late.conclusion], ["completed", "failure"])
+  assert.match(late.note, /hasn't answered this time/u)
   assert.ok(Math.abs(Date.now() - Date.parse(late.seen_at)) < 60_000)
   await answer({ code: 1 })
   assert.equal((await look()).conclusion, "failure", "a failed lookup does not take the result away")
   await answer(runReply(1, null, "in_progress"))
-  assert.equal((await look()).status, "unavailable", "a run started again has no result yet")
+  assert.match((await look()).note, /^It was in_progress at \d{4}-.*still asking/u, "a run started again has no result yet")
 })
 
 test("with every lookup slow, opening the card again reaches the runs that were not asked about the first time", async () => {
@@ -380,12 +381,46 @@ test("with every lookup slow, opening the card again reaches the runs that were 
   assert.equal(await completed(), 6)
 })
 
-test("a lookup that goes on after the reply does not keep the process open", async () => {
+test("runs that stay in progress do not keep a finished one from being asked about", async () => {
+  const body = steps(`| compare | — | pumps | in progress | ${[1, 2, 3, 4, 5].map(runUrl).join(" ")} |`)
+  const gh = async (args) => {
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const id = Number(args.at(-1).split("/").at(-1))
+    return id === 5 ? runReply(5, "success") : runReply(id, null, "in_progress")
+  }
+  const look = async () => {
+    const { step_runs } = await stepRuns(body, { gh, budgetMs: 20 })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    return step_runs.at(-1)
+  }
+  await look()
+  await look()
+  assert.equal((await look()).conclusion, "success")
+})
+
+test("a card edit says that a finished check is an earlier answer", async () => {
+  const { deskRoot, input } = await cardWith(`${steps(`| check | — | pumps | in progress | ${runUrl(1)} |`)}\n\n**Next step:** Wait for the check.`)
+  let replies = 0
+  const gh = async () => (replies += 1) === 1 ? runReply(1, "failure") : { code: 1 }
+  const first = await task_update({ deskRoot, input: { ...input, note: "Checked the valve" }, gh })
+  assert.match(first.report_as, /a GitHub Actions check has finished\.$/u)
+  const second = await task_update({ deskRoot, input: { ...input, note: "Checked it again" }, gh })
+  assert.match(second.report_as, /had finished at \d{4}-.*GitHub hasn't answered since\.$/u)
+})
+
+test("a lookup that goes on after the reply does not keep the process open, and ends with it", async () => {
   const module = new URL("../../../../../plugins/desk/mcp/src/runtime/boot.js", import.meta.url).href
   const started = Date.now()
-  execFileSync(process.execPath, ["--input-type=module", "-e", `
+  const pid = execFileSync(process.execPath, ["--input-type=module", "-e", `
     import { commandRunner } from ${JSON.stringify(module)}
-    commandRunner(process.execPath)(["-e", "setTimeout(() => {}, 120000)"], { timeoutMs: 120000, background: true })
-  `], { timeout: 110_000 })
+    import { spawn } from "node:child_process"
+    const shown = (...args) => { const child = spawn(...args); console.log(child.pid); return child }
+    commandRunner(process.execPath, { spawn: shown })(["-e", "setTimeout(() => {}, 120000)"], { timeoutMs: 120000, background: true })
+  `], { timeout: 110_000, encoding: "utf8" })
   assert.ok(Date.now() - started < 110_000)
+  const running = () => {
+    try { return process.kill(Number(pid), 0) } catch { return false }
+  }
+  for (let waited = 0; running() && waited < 20_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal(running(), false)
 })

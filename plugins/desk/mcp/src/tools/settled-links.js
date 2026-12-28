@@ -13,6 +13,7 @@ const TIMEOUT_MS = 2000
 // On a busy machine `gh` can take half a minute. A run's lookup goes on this long after the reply, for the next one to use.
 const LATE_MS = 60_000
 const STILL_ASKING = "GitHub is slow to answer, so Desk is still asking. Open the card again in a minute."
+const EARLIER = "GitHub hasn't answered this time, so this is its answer at `seen_at`. It doesn't show whether the run was started again since."
 const githubReader = (gh, env) => gh ?? commandRunner("gh", { env: ghChildEnv(env, process.platform) })
 // A URL, `owner/repo#12`, or a bare `#12` (two digits or more, so "#1 priority" is not one), read as a full link with that number on the same card, else as the card's only repository's.
 const LINK = /(?:https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/(?:pull|issues)\/|(?<![\w./-])([\w-]+)\/([\w.-]+)#)(\d+)|(?<![\w./#&-])#(\d{2,})\b/giu
@@ -101,8 +102,9 @@ async function readRun(gh, { repo, id, job, number, route }) {
   return { status: "completed", conclusion: CONCLUSIONS.has(run.conclusion) ? run.conclusion : "unavailable" }
 }
 
-// By reader and then by URL: the lookup under way (`pending`) and the last finished result (`seen`), for as long as this process lives.
+// By reader and then by URL: when it was last asked about (`turn`), the lookup under way (`pending`) and the last answer (`seen`), for as long as this process lives.
 const lookups = new WeakMap()
+let turns = 0
 
 function lookupsOf(reader) {
   if (!lookups.has(reader)) lookups.set(reader, new Map())
@@ -112,13 +114,21 @@ function lookupsOf(reader) {
 function lookUp(known, gh, link) {
   const entry = known.get(link.url) ?? {}
   known.set(link.url, entry)
+  entry.turn = turns += 1
   entry.pending ??= readRun(gh, link).then((answer) => {
     entry.pending = undefined
-    // A run started again is no longer finished, so its earlier result is forgotten.
-    if (answer !== null) entry.seen = answer.status === "completed" ? { ...answer, seen_at: new Date().toISOString() } : undefined
+    if (answer !== null) entry.seen = { ...answer, seen_at: new Date().toISOString() }
     return answer
   })
   return entry.pending
+}
+
+// What to say about a link GitHub hasn't answered for this time.
+function lastKnown({ seen, pending } = {}) {
+  if (seen?.status === "completed") return { ...seen, note: EARLIER }
+  const before = seen ? `It was ${seen.status} at ${seen.seen_at}. ` : ""
+  const note = `${before}${pending ? STILL_ASKING : ""}`.trim()
+  return { status: "unavailable", ...(note ? { note } : {}) }
 }
 
 /** Only finished or unchecked runs need attention. Keep the step and the link together even if the card body is cut short. */
@@ -128,13 +138,12 @@ export async function stepRuns(body, { env = process.env, gh, budgetMs = TIMEOUT
   if (links.length === 0) return {}
   const run = githubReader(gh, env)
   const known = lookupsOf(gh ?? commandRunner)
-  // Only a few are asked about at once, so the ones without any result go first.
-  const order = [...links].sort((a, b) => Boolean(known.get(a.url)?.seen) - Boolean(known.get(b.url)?.seen))
+  // Only a few are asked about at once, so they take turns.
+  const order = [...links].sort((a, b) => (known.get(a.url)?.turn ?? 0) - (known.get(b.url)?.turn ?? 0))
   const answers = await readStepLinks(order, (link) => lookUp(known, run, link), budgetMs)
   const shown = []
   for (const { step, url, job } of links) {
-    const { seen, pending } = known.get(url) ?? {}
-    const answer = answers.get(url) ?? seen ?? { status: "unavailable", ...(pending ? { note: STILL_ASKING } : {}) }
+    const answer = answers.get(url) ?? lastKnown(known.get(url))
     if (!ACTIVE.has(answer.status)) shown.push({ step, url, ...(job ? { kind: "job" } : {}), ...answer })
   }
   return shown.length === 0 ? {} : { step_runs: shown }
