@@ -16,7 +16,7 @@ const repoRoot = path.resolve(here, "../../../../..")
 
 // Strings the extractor reads as errors that are not: they stay in the manifest as texts, which are still checked for
 // scripts, but are not held to "lead with the fix". A carrier wraps a message whose call sites are checked themselves.
-const NOT_ERRORS_AT_MOST = 159
+const NOT_ERRORS_AT_MOST = 158
 const NOT_ERRORS = {
   "plugins/desk/hooks/copilot-session-start.cjs#desk-memory-set-memory-false": "a hook's stderr line",
   "plugins/desk/hooks/lib/copilot-intake-context.cjs#desk-intake-context-unavailable-check": "a hook's stderr line",
@@ -63,7 +63,6 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/runtime/diagnostics.js#start-a-new-session-once": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/runtime/diagnostics.js#run-desk-first-run-bootstrap": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/runtime/diagnostics.js#run-now-the-active-overlay": "remediation text on a diagnostic record whose `code` names it",
-  "plugins/desk/mcp/src/runtime/diagnostics.js#check-write-permissions-and-free": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/runtime/diagnostics.js#refresh-or-reinstall-desk-from": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/factory/desk-problem-file.js#desk-problem-run-it-again~3": "a log line the filer writes",
   "plugins/desk/mcp/src/factory/desk-problem-file.js#desk-problem-run-it-again~2": "a log line the filer writes",

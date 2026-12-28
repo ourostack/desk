@@ -57,6 +57,7 @@ import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move
 import { nextStepOf } from "../desk/active-tasks.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { focusNote, shelvedLessons } from "./task-focus.js"
+import { stepRuns } from "./settled-links.js"
 import { applyStep, readSteps, readyOf, setDerived } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
@@ -404,6 +405,7 @@ const REPORT_REFUSAL = "`factory_report` and `factory_report_unavailable` are wr
 function refuseRecordKeys(tool, ...sources) {
   for (const source of sources) {
     if (source == null) continue
+    if (Object.hasOwn(source, "pause_at_cancellation")) throw writtenByTools(tool, "task_written_cancellation_pause", "Desk records the operator's hold when cancelling a paused task", "omit `pause_at_cancellation`")
     if (RECORD_KEYS.some((key) => Object.hasOwn(source, key))) throw writtenByTools(tool, "task_written_record", RECORD_REFUSAL, "to record an answer call task_signoff")
     if (REPORT_KEYS.some((key) => Object.hasOwn(source, key))) throw writtenByTools(tool, "task_written_report_link", REPORT_REFUSAL, "drop those keys and call this tool again")
   }
@@ -416,7 +418,12 @@ function applyMove(data, { to, at, returnReason }) {
   const from = movingFrom(data)
   const needs = needsReturnReason({ from, to, reached: record.flow?.reached })
   const moved = move(record, { from, to, at, returnReason: returnReason ?? (needs ? NO_RETURN_REASON : undefined) })
-  return moved === record ? {} : toFrontmatter(moved)
+  const fields = moved === record ? {} : toFrontmatter(moved)
+  // Both cancellation paths clear the active reason. The operator's hold may never have appeared in the log.
+  if (data.status === "paused" && to === "cancelled" && shownPauseReason(data.pause_reason)?.operator_words) {
+    fields.pause_at_cancellation = { operator_words: data.pause_reason.operator_words, cancelled_at: at }
+  }
+  return fields
 }
 
 // The reason a status change gives for going backwards. `reason` is set when this change is a return or fills in the newest return's missing reason (`fills`); `note` is what the answer says when the reason is missing or was not used.
@@ -711,7 +718,8 @@ function cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) {
 // The next step as `report_as` shows it: credential-like text redacted (the card's text is the agent's own, and the sentence
 // is meant to be repeated to the operator), and cut at a word once it passes the cap, pointing at the card for the rest.
 const REPORT_STEP_CAP = 300
-function reportStep(step) {
+function reportStep(step, runs) {
+  if (runs) return runs.some((run) => run.status === "completed") ? "a GitHub Actions check has finished." : "GitHub Actions status is unavailable."
   if (step === null) return "no next step recorded"
   const text = redactCredentialLikeText(step)
   if (text.length <= REPORT_STEP_CAP) return text
@@ -1182,7 +1190,7 @@ const LOOKS_BODY_READ = /^(?:next|block|wait)/u
 
 const BLOCKER_NOTE = "Use `body_append` with a `Blocker: <what>` line to show the blocker at boot and in lists: Desk reads a blocker from the card's body, and this frontmatter key is kept but not read."
 
-export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi }) {
+export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
   const unknown = Object.keys(values).filter((key) => !TASK_UPDATE_FIELDS.includes(key))
@@ -1476,6 +1484,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (statusChanged) {
     const kept = applyMove(explained === null ? recordBaseline : { ...recordBaseline, ...explained }, { to: merged.status, at: merged.updated, ...(!fillsReturn && { returnReason }) })
     Object.assign(merged, kept)
+    if (existing.data.status === "cancelled" && merged.status !== "cancelled") delete merged.pause_at_cancellation
     // A return from done leaves no current signoff: the card has one current delivery, and its history is in `returns`.
     if (kept.flow !== undefined && kept.signoff === undefined) delete merged.signoff
     // Nor its evidence: the proof of a delivery that was sent back no longer says the task is done. New evidence in this same call stays.
@@ -1561,6 +1570,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (returnNote !== undefined) result.return_note = returnNote
   if (contentAdmission !== null) result.content_admission = contentAdmission
   if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit, committer: logged.committer, desk_push: logged.desk_push }
+  if (logged?.uncommitted_text !== undefined) result.log.uncommitted_text = logged.uncommitted_text
   if (logged?.commit === "queued" && (logged.desk_push !== "pending" || "desk_push_blocked" in logged)) {
     result.log.desk_note = logged.desk_note
     if ("desk_push_blocked" in logged) result.log.desk_push_blocked = logged.desk_push_blocked
@@ -1617,8 +1627,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // report an unfinished task with, and a line against calling it done (the reply opened "Done." over a validating card
   // in four acceptance rounds running).
   if (!terminal) {
+    Object.assign(result, await stepRuns(newBody, { env, gh }))
     const status = typeof merged.status === "string" && merged.status !== "" ? merged.status : "no recorded status"
-    result.report_as = `Task ${slug} is at ${status} (not done): ${reportStep(currentStep)}`
+    result.report_as = `Task ${slug} is at ${status} (not done): ${reportStep(currentStep, result.step_runs)}`
     result.report_note = `Do not tell the operator this task is done; it is at ${status}.`
   }
   const focus = focusNote(statusContext, { track, slug })

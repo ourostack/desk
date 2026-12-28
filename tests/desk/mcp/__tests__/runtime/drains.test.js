@@ -2227,6 +2227,66 @@ const claim = (id, text, when = T(0), name = owner.claimAs) => ({
   body: `${text}\n<!-- ouro-claim: ${name} -->\n${DRAIN_STATUS_MARKER}`,
 })
 
+for (const [name, body, wakes] of [
+  ["a worker's marker-only answer", `From another worker: here is the answer.\n${DRAIN_STATUS_MARKER}`, true],
+  ["another drain's named status", `Working.\n<!-- ouro-drain-status: peer -->\n${DRAIN_STATUS_MARKER}`, true],
+  ["the drain's named status", `Working.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}`, false],
+  ["the drain's named status with CRLF", `Working.\r\n<!-- ouro-drain-status: widget-drain -->\r\n${DRAIN_STATUS_MARKER}`, false],
+  ["the drain's legacy claim status", `Working.\n<!-- ouro-claim: widget-drain -->\n${DRAIN_STATUS_MARKER}`, false],
+  ["another worker's legacy claim status", `Working.\n<!-- ouro-claim: peer -->\n${DRAIN_STATUS_MARKER}`, true],
+  ["a quoted claim", `Example:\n\`\`\`\n<!-- ouro-claim: widget-drain -->\n\`\`\`\n${DRAIN_STATUS_MARKER}`, true],
+  ["conflicting names", `<!-- ouro-claim: widget-drain -->\n<!-- ouro-drain-status: peer -->\n${DRAIN_STATUS_MARKER}`, true],
+]) {
+  test(`named drain: ${name}`, async () => {
+    const w = await world([{ ...issue(1, T(0)), comments: 0 }], { drain: owner })
+    w.api.claimChecks = async () => new Map([[1, false]])
+    await w.poll()
+    w.issues[0] = { ...issue(1, T(5)), comments: 1 }
+    w.comments = async () => [{ id: 11, body, created_at: T(5), updated_at: T(5), user: { login: "maintainer" } }]
+    assert.equal((await w.poll()).wakes.length, wakes ? 1 : 0)
+    assert.equal((await w.poll()).wakes.length, 0)
+  })
+}
+
+test("a named drain ignores edits to its status, but wakes for a later worker answer", async () => {
+  const w = await world([{ ...issue(1, T(0)), comments: 0 }], { drain: owner })
+  w.api.claimChecks = async () => new Map([[1, false]])
+  await w.poll()
+  const note = { id: 11, body: `Working.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}`, created_at: T(1), updated_at: T(5), user: { login: "maintainer" } }
+  w.issues[0] = { ...issue(1, T(5)), comments: 1 }
+  w.comments = async () => [note]
+  assert.deepEqual((await w.poll()).wakes, [])
+  note.updated_at = T(7)
+  w.issues[0].updated_at = T(7)
+  assert.deepEqual((await w.poll()).wakes, [])
+  w.issues[0] = { ...issue(1, T(9)), comments: 2 }
+  w.comments = async () => [note, { id: 12, body: `From a worker: the answer.\n${DRAIN_STATUS_MARKER}`, created_at: T(9), updated_at: T(9), user: { login: "maintainer" } }]
+  assert.equal((await w.poll()).wakes[0].events[0].why, "comment 12 by maintainer")
+})
+
+test("a named drain distinguishes its own and a peer's cross-reference comments", async () => {
+  for (const [name, wakes] of [["widget-drain", false], ["peer", true]]) {
+    const w = await world([{ ...issue(1, T(0)), comments: 0 }], { drain: owner })
+    w.api.claimChecks = async () => new Map([[1, false]])
+    await w.poll()
+    w.issues[0].updated_at = T(5)
+    w.timeline = async () => [crossReference(T(5), sourceIssue(50, { pull_request: {} }))]
+    w.comments = async (_repo, n) => n === 50
+      ? [{ id: 70, body: `Fixes #1.\n<!-- ouro-drain-status: ${name} -->\n${DRAIN_STATUS_MARKER}`, created_at: T(5), updated_at: T(5), user: { login: "maintainer" } }]
+      : []
+    assert.equal((await w.poll()).wakes.length, wakes ? 1 : 0, name)
+  }
+})
+
+test("a peer's named status cannot replace a legacy claim's progress", async () => {
+  const bare = { ...claim(71, ""), body: `Working.\n<!-- ouro-claim: ${owner.claimAs} -->` }
+  const w = await acceptedWorld({ 7: bare })
+  w.notes[7] = [bare, { ...statusComment(72, T(1)), body: `Review accepted\n<!-- ouro-drain-status: peer -->\n${DRAIN_STATUS_MARKER}` }]
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(1) })
+  await w.poll()
+  assert.notEqual(w.state().seen[7].claim?.id, 72)
+})
+
 test("a named claim drain checkpoints quiet rows but rechecks ownership before offering new work", async t => {
   const w = await world(Array.from({ length: 100 }, (_, i) => issue(i + 1, T(1))), { drain: owner })
   await w.poll()
@@ -2662,7 +2722,7 @@ for (const [name, first] of [["a new issue", null], ["a first claim", "Working o
 test("an older claim that says it is blocked stays waiting when a later progress report does not say so", async () => {
   const bare = { ...claim(71, ""), body: `Blocked: the runner is off.\n<!-- ouro-claim: ${owner.claimAs} -->` }
   const w = await acceptedWorld({ 7: bare })
-  w.notes[7] = [bare, statusComment(72, T(1))]
+  w.notes[7] = [bare, { ...statusComment(72, T(1)), body: `Progress.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}` }]
   Object.assign(w.issues[0], { comments: 2, updated_at: T(1) })
   assert.deepEqual(await w.carried(NOW), [])
   assert.match((await w.wake(NOW + 24 * HOUR)).message, /#7 \(blocked or waiting, with no time to look again;/u)
@@ -2776,7 +2836,8 @@ test("a 304 cannot repeat a withdrawn wait or lose a newly due wait on the hando
 test("an omitted claim costs nothing on idle or routine updates and must be readable before an unrelated wake", async () => {
   const rows = [7, 8].map(number => ({ ...issue(number, T(0)), comments: 1, state: "open", labels: [] }))
   const w = await causeWorld(rows, owner)
-  const notes = { 7: claim(71, "Working."), 8: statusComment(81, T(0)) }
+  const namedStatus = at => ({ ...statusComment(81, at), body: `Working.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}` })
+  const notes = { 7: claim(71, "Working."), 8: namedStatus(T(0)) }
   w.comments = async (_, n) => [notes[n]]
   w.api.claimChecks = async () => new Map([[7, false]])
   await w.run("poll", 0)
@@ -2788,7 +2849,7 @@ test("an omitted claim costs nothing on idle or routine updates and must be read
   w.api.changedIssues = async () => ({ notModified: true })
   assert.deepEqual((await w.run("poll", 60)).wakes, [])
   rows[1].updated_at = T(1)
-  notes[8] = statusComment(81, T(1))
+  notes[8] = namedStatus(T(1))
   w.api.changedIssues = async () => ({ issues: [rows[1]] })
   assert.deepEqual((await w.run("poll", 120)).wakes, [])
   assert.deepEqual(reads, [])
@@ -2917,7 +2978,7 @@ test("pending new work cannot be reassigned after a failed listing or incomplete
   assert.deepEqual((await w.run("poll", 4)).wakes, [wake])
 })
 
-test("a pending new assignment becomes review only when its live deadline survives a peer claim", async () => {
+test("a pending new assignment retains its live review when a peer claim is news", async () => {
   const w = await causeWorld([], owner)
   await w.run("poll", 0)
   const row = { ...issue(7, T(0), "Waiting", "Look again by: 2026-11-13T06:01Z"), comments: 0 }
@@ -2928,8 +2989,9 @@ test("a pending new assignment becomes review only when its live deadline surviv
   row.updated_at = T(1)
   w.comments = async () => [claim(71, "Working.", T(1), "peer")]
   const [retry] = (await w.run("poll", 120)).wakes
-  assert.deepEqual(retry?.events.map(event => event.why), ["look-again time passed"])
-  assert.match(retry.message, /a reminder to check/u)
+  assert.deepEqual(retry?.events.map(event => event.why), ["comment 71 by maintainer"])
+  assert.deepEqual(retry.events[0].lookAgain, ["2026-11-13T06:01Z"])
+  assert.match(retry.message, /Passed times are reminders to review/u)
   assert.notEqual(mixed.id, retry.id)
 })
 
@@ -2972,7 +3034,9 @@ test("an unread assignment stays pending while a sibling lands; a peer claim rep
   assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: partial.wakes[0].id, now: NOW }).changed, true)
   assert.deepEqual(w.state().pending.map(event => event.number), [7])
   w.comments = async () => [claim(71, "Working.", T(1), "peer")]
-  assert.deepEqual((await w.run("poll", 3)).wakes, [])
+  const [wake] = (await w.run("poll", 3)).wakes
+  assert.deepEqual(wake.events.map(event => event.why), ["comment 71 by maintainer"])
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: wake.id, now: NOW }).changed, true)
   assert.deepEqual(w.state().pending, [])
 })
 
@@ -2995,7 +3059,8 @@ test("a counted comment without readable claim evidence cannot release a pending
   w.comments = async () => [peer]
   const read = await w.run("poll", 3)
   assert.deepEqual(read.errors, [])
-  assert.deepEqual(read.wakes, [])
+  assert.deepEqual(read.wakes[0].events.map(event => event.why), ["comment 71 by maintainer"])
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: read.wakes[0].id, now: NOW }).changed, true)
   assert.deepEqual(w.state().pending, [])
 })
 
@@ -3315,7 +3380,7 @@ test("the original claim and its later status carry forward until a blocker, wit
   const w = await causeWorld([old], owner)
   const replies = [
     { ...statusComment(71, T(1)), body: "Working on it.\n<!-- ouro-claim: widget-drain -->" },
-    { ...statusComment(72, T(5)), body: `Passed replay on ${work}. Review pending.\n${DRAIN_STATUS_MARKER}` },
+    { ...statusComment(72, T(5)), body: `Passed replay on ${work}. Review pending.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}` },
   ]
   w.comments = async () => replies
   w.api.claimChecks = async () => new Map([[7, false]])
@@ -3325,7 +3390,7 @@ test("the original claim and its later status carry forward until a blocker, wit
   assert.deepEqual(first.events.map(event => event.number), [7, 19])
   assert.ok(first.message.includes(work))
   assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, error: "lost", now: NOW }).changed, true)
-  replies[1] = { ...statusComment(72, T(7)), body: `Blocked: release owner must approve.\n${DRAIN_STATUS_MARKER}` }
+  replies[1] = { ...statusComment(72, T(7)), body: `Blocked: release owner must approve.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}` }
   old.updated_at = T(7)
   const [retry] = (await w.run("poll", 120)).wakes
   assert.deepEqual(retry.events.map(event => event.number), [19])
@@ -7976,3 +8041,220 @@ test("batched GraphQL preserves title-edit attribution without duplicate RENAMED
   assert.deepEqual(states["o/r"].pending.map((e) => [e.number, e.why]), [[1, "title or body edited"], [4, "comment 44 by alice"]])
 })
 
+
+// ── What a runner checks an offer against ──
+// _wake_offers.json holds one synthetic offer of each kind as a poll saves and prints it, for a runner's own tests.
+// Wake wording may change without touching it. To write it again: UPDATE_WAKE_OFFERS=1.
+const OFFERS = new URL("./_wake_offers.json", import.meta.url)
+const SHORT = DRAIN.session.slice(0, 8)
+const SAME_PREFIX = `${SHORT}-0123-4567-89ab-0123456789ab`
+const SUCCESSOR = "77777777-2222-3333-4444-555555555555"
+const REVIEW_LINE = "Look again by: 2026-11-13T05:00Z"
+const HELD = "Look again by: 2026-11-13T19:00Z\nHold: h7:build"
+
+function edit(w, change) {
+  const states = JSON.parse(readFileSync(w.paths.state, "utf8"))
+  change(states[DRAIN.repo])
+  writeFileSync(w.paths.state, JSON.stringify(states))
+}
+
+function confirms(offer) {
+  const { wake } = offer
+  const watch = offer.state[wake.repo].wakeWatch
+  assert.deepEqual([watch.id, watch.offeredSession, watch.numbers, watch.messageSha256],
+    [wake.id, wake.session, wake.events.map(event => event.number), createHash("sha256").update(wake.message, "utf8").digest("hex")])
+}
+
+async function offerOf(w, seconds) {
+  const out = await w.run("poll", seconds)
+  assert.deepEqual(out.errors, [])
+  const [wake] = out.wakes
+  const { pending, wakeWatch, successor, claimOwner } = w.state()
+  const offer = { config: JSON.parse(readFileSync(w.paths.config, "utf8")), state: { [DRAIN.repo]: { pending, wakeWatch, successor, claimOwner } },
+    wake: { ...wake, done: ["node", "/desk/mcp/scripts/drains.js", ...wake.done.slice(2).map(arg => arg === w.paths.config ? "/drains/config.json" : arg === w.paths.state ? "/drains/state.json" : arg)] } }
+  confirms(offer)
+  return JSON.parse(JSON.stringify(offer))
+}
+
+async function offerAfterSeed({ drain = DRAIN, seed = [], then = [], comments = {}, endedHolds }) {
+  const w = await causeWorld([...seed], drain)
+  w.comments = async (_repo, n) => comments[n] ?? []
+  w.api.claimChecks = async (_repo, candidates) => new Map(candidates.map(item => [item.number, false]))
+  if (seed.length || then.length) assert.deepEqual((await w.run("poll", 0)).wakes, [])
+  w.issues.push(...then)
+  if (endedHolds) writeFileSync(w.paths.config, JSON.stringify({ drains: [drain], endedHolds }))
+  return { w, offer: await offerOf(w, 3600) }
+}
+
+const NEWS = issue(3, T(3), "Café menu shows 東京 as “?” ☕")
+const ordinaryOffer = (extra = {}) => offerAfterSeed({ then: [NEWS], ...extra })
+const finished = [claim(1, `Ready for review: ${work}`)]
+
+const offers = {
+  ordinary: async () => (await ordinaryOffer()).offer,
+  claim: async () => (await ordinaryOffer({ drain: owner })).offer,
+  "carry-on": async () => {
+    const w = await causeWorld([{ ...issue(1, T(4)), comments: 1 }], owner)
+    w.comments = async () => finished
+    w.api.claimChecks = async () => new Map([[1, false]])
+    return offerOf(w, 0)
+  },
+  "review-only": async () => {
+    const w = await causeWorld([issue(4, T(0), "Wait", REVIEW_LINE)], DRAIN)
+    return offerOf(w, 0)
+  },
+  "ended hold": async () => (await offerAfterSeed({ seed: [issue(5, T(0), "Held", HELD)], endedHolds: ["h7:build"] })).offer,
+  mixed: async () => {
+    const w = await causeWorld([{ ...issue(1, T(4)), comments: 1 }, issue(4, T(0), "Wait", REVIEW_LINE), issue(5, T(0), "Held", HELD)], owner)
+    w.comments = async (_repo, n) => n === 1 ? finished : []
+    w.api.claimChecks = async (_repo, candidates) => new Map(candidates.map(item => [item.number, false]))
+    await w.run("poll", 0)
+    w.issues.push(NEWS)
+    writeFileSync(w.paths.config, JSON.stringify({ drains: [owner], endedHolds: ["h7:build"] }))
+    return offerOf(w, 3600)
+  },
+  "successor warning": async () => {
+    const { w } = await ordinaryOffer()
+    edit(w, state => { state.successor = { from: DRAIN.session, to: SUCCESSOR, predecessor: DRAIN.session, at: T(9), unconfirmed: DRAIN.session } })
+    return offerOf(w, 3660)
+  },
+  "an unread issue stays out": async () => {
+    const drain = { ...DRAIN, everySeconds: 7200 }
+    const { w } = await offerAfterSeed({ then: [NEWS, issue(6, T(3))], drain: { ...DRAIN, everySeconds: 60 } })
+    w.configure(drain)
+    edit(w, state => { state.pending[1].waitForRead = true })
+    return offerOf(w, 3601)
+  },
+  "another poll saved first": async () => {
+    const { w } = await ordinaryOffer()
+    const read = w.api.openIssues
+    w.api.openIssues = async () => {
+      w.api.openIssues = read
+      w.issues.push(issue(7, T(7), "Só no outro"))
+      await w.run("poll", 3660)
+      edit(w, state => { delete state.wakeWatch })
+      w.issues = w.issues.filter(item => item.number !== 7)
+      return w.issues
+    }
+    return offerOf(w, 3661)
+  },
+  ...Object.fromEntries([
+    ["full ID, unchanged", DRAIN.session, DRAIN.session, DRAIN.session],
+    ["full ID, then short", DRAIN.session, SHORT, DRAIN.session],
+    ["short ID, then full", SHORT, DRAIN.session, DRAIN.session],
+    ["short ID, unchanged", SHORT, SHORT, SHORT],
+    ["full ID, then another with its prefix", DRAIN.session, SAME_PREFIX, SAME_PREFIX],
+  ].map(([name, from, to, retained]) => [name, async () => {
+    const { w, offer: first } = await ordinaryOffer({ drain: { ...DRAIN, session: from } })
+    w.configure({ ...DRAIN, session: to })
+    const next = await offerOf(w, 3660)
+    assert.equal(next.wake.message, first.wake.message)
+    assert.equal(next.wake.id, first.wake.id)
+    assert.equal(next.state[DRAIN.repo].wakeWatch.session, retained)
+    return next
+  }])),
+  "successor serving": async () => {
+    const { w } = await ordinaryOffer()
+    edit(w, state => { state.successor = { from: DRAIN.session, to: SUCCESSOR, predecessor: DRAIN.session, at: T(9) } })
+    return offerOf(w, 3660)
+  },
+  "offered before its successor was being checked": async () => {
+    const { w, offer } = await ordinaryOffer()
+    const targetGone = { session: DRAIN.session, at: T(9), error: "session archived", candidate: { session: SUCCESSOR, at: T(9) } }
+    edit(w, state => { state.targetGone = targetGone })
+    assert.deepEqual((await w.run("poll", 3660)).wakes, [])
+    offer.state[DRAIN.repo].targetGone = targetGone
+    return offer
+  },
+}
+
+test("each kind of wake is saved with the exact offer it prints, as the shared fixture shows", async () => {
+  const made = {}
+  for (const [name, make] of Object.entries(offers)) made[name] = await make()
+  const seen = name => made[name].wake
+  assert.match(seen("ordinary").message, /東京/u)
+  assert.match(seen("claim").message, /Claim each issue/u)
+  assert.match(seen("carry-on").message, /Carry on first/u)
+  assert.doesNotMatch(seen("review-only").message, /Drain them/u)
+  assert.deepEqual(seen("ended hold").events[0].endedHolds, ["h7:build"])
+  assert.deepEqual(seen("mixed").events.map(event => event.number).sort(), [1, 3, 4, 5])
+  assert.match(seen("successor warning").message, /may already have seen/u)
+  assert.deepEqual([seen("an unread issue stays out").events.length, made["an unread issue stays out"].state[DRAIN.repo].pending.length], [1, 2])
+  assert.deepEqual(seen("another poll saved first").events.map(event => event.number), [3, 7])
+  if (process.env.UPDATE_WAKE_OFFERS) writeFileSync(OFFERS, `${JSON.stringify(made, null, 2)}\n`)
+  const shared = JSON.parse(readFileSync(OFFERS, "utf8"))
+  const reworded = all => JSON.parse(JSON.stringify(all, (key, value) => key === "message" || key === "messageSha256" ? typeof value : value))
+  for (const offer of Object.values(shared)) confirms(offer)
+  assert.deepEqual(reworded(made), reworded(shared))
+})
+
+test("a changed message under the same batch ID replaces the saved digest", async () => {
+  const { w } = await ordinaryOffer()
+  const successor = { from: DRAIN.session, to: SUCCESSOR, predecessor: DRAIN.session, at: T(9) }
+  edit(w, state => { state.successor = successor })
+  const plain = await offerOf(w, 3660)
+  edit(w, state => { state.successor.unconfirmed = DRAIN.session })
+  const warned = await offerOf(w, 3720)
+  assert.deepEqual([warned.wake.id, warned.wake.session], [plain.wake.id, plain.wake.session])
+  assert.notEqual(warned.state[DRAIN.repo].wakeWatch.messageSha256, plain.state[DRAIN.repo].wakeWatch.messageSha256)
+  assert.equal(warned.state[DRAIN.repo].wakeWatch.since, plain.state[DRAIN.repo].wakeWatch.since)
+})
+
+for (const [saved, change] of [
+  ["no watch", state => { delete state.wakeWatch }],
+  ["a watch from an older Desk", state => { delete state.wakeWatch.messageSha256; state.wakeWatch.refusal = "first" }],
+  ["another batch's watch", state => { state.wakeWatch.id = "0".repeat(16) }],
+]) test(`a wake rebuilt from another writer's save is confirmed without losing that save: ${saved}`, async () => {
+  const { w } = await ordinaryOffer()
+  const read = w.api.openIssues
+  let winner
+  w.api.openIssues = async () => {
+    edit(w, state => {
+      change(state)
+      state.note = "the other writer's"
+      winner = structuredClone(state)
+    })
+    return read()
+  }
+  const { state: { [DRAIN.repo]: { wakeWatch } } } = await offerOf(w, 3660)
+  const { wakeWatch: before, ...rest } = winner
+  const { wakeWatch: _, ...kept } = w.state()
+  assert.deepEqual(kept, rest)
+  const { messageSha256, ...watch } = wakeWatch
+  if (before?.id === wakeWatch.id) assert.deepEqual(watch, before)
+  else assert.equal(watch.since, NOW + 3_660_000)
+})
+
+test("a poll that began before the drain moved to another session leaves that session's offer alone", async () => {
+  const { w } = await ordinaryOffer()
+  const read = w.api.openIssues
+  let offered
+  w.api.openIssues = async () => {
+    w.api.openIssues = read
+    w.configure({ ...DRAIN, session: SUCCESSOR })
+    const [wake] = (await w.run("poll", 3660)).wakes
+    assert.equal(wake.session, SUCCESSOR)
+    assert.equal((await cli([...wake.done.slice(2), "--error", claimed])).code, 0)
+    offered = w.state().wakeWatch
+    return read()
+  }
+  assert.deepEqual((await w.run("poll", 3661)).wakes, [])
+  assert.equal(offered.refusal, "first")
+  assert.deepEqual(w.state().wakeWatch, offered)
+})
+
+test("a config that can't be read while a wake is rebuilt holds back that wake, not another drain's", async () => {
+  const { w } = await ordinaryOffer()
+  const peer = { ...DRAIN, repo: "example/peer" }
+  w.configure(DRAIN, peer)
+  writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: w.state(), [peer.repo]: w.state() }))
+  const read = w.api.openIssues
+  w.api.openIssues = async (...args) => {
+    edit(w, state => { state.note = "the other writer's" })
+    writeFileSync(w.paths.config, "{")
+    return read(...args)
+  }
+  assert.deepEqual((await w.run("poll", 3660)).wakes.map(wake => wake.repo), [peer.repo])
+  assert.equal(w.state().note, "the other writer's")
+  assert.ok(w.state().pending.length)
+})
