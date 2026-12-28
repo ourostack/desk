@@ -197,7 +197,10 @@ function createIdleProxy(options) {
     }, STOP_GRACE_MS);
     if (clientEnded || !g.ipcCapable || !g.helloSeen || g.ipcClosed) {
       // This server cannot hand its focus over, but it served calls: what it held is unknown, never known to be nothing.
-      if (!clientEnded && (g.sawToolCall || g.carried)) handoff = { unknown: "child_unsupported" };
+      if (!clientEnded && (g.sawToolCall || g.carried)) {
+        handoff = { unknown: g.ipcClosed ? "snapshot_unavailable" : "child_unsupported" };
+        if (g.ipcClosed) logHandoff("snapshot_unavailable: the channel closed");
+      }
       return endStdin(g);
     }
     g.snapId = nextIpcId++;
@@ -281,6 +284,7 @@ function createIdleProxy(options) {
       stdinEnded: false,
       retired: false,
       ipcClosed: false,
+      left: false,
       snapId: null
     };
     gen = g;
@@ -495,12 +499,13 @@ function createIdleProxy(options) {
   }
 
   function onExit(exited, code, signal) {
-    if (exited !== child) return;
+    if (exited !== child || finished !== null) return;
     var g = gen;
+    g.left = true;
     if (g.snapId !== null && !clientEnded) {
       // The exit can be seen before an answer the server had already sent, so read what has arrived first.
       setImmediate(function () {
-        if (g.snapId !== null) snapshotFailed(g, "no answer before the server left");
+        if (g.snapId !== null && finished === null) snapshotFailed(g, "no answer before the server left");
         onExit(exited, code, signal);
       });
       return;
@@ -659,7 +664,7 @@ function createIdleProxy(options) {
   function onClientEnd() {
     clientEnded = true;
     clearTimer(stopping);
-    if (child === null) return finish(0);
+    if (child === null || gen.left) return finish(0);
     if (!stopping) return stop();
     endStdin(gen);
   }
@@ -693,7 +698,7 @@ function createIdleProxy(options) {
     FORWARDED_SIGNALS.forEach(function (signal) {
       signalHandlers[signal] = function () {
         signalled = true;
-        if (child !== null) return child.kill(signal);
+        if (child !== null && !gen.left) return child.kill(signal);
         // Stop listening first, so the re-raised signal takes its default action and ends the proxy instead of coming
         // back to this listener, which would raise it again forever.
         FORWARDED_SIGNALS.forEach(function (name) {

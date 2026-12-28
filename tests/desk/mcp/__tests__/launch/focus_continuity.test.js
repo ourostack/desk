@@ -4,7 +4,8 @@
 
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import * as path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
@@ -136,13 +137,17 @@ test("a task_focus survives an idle restart: the resume writes nothing and task_
 })
 
 test("a server too busy to answer until after its input was closed still hands its focus over (#4115)", { skip: process.platform === "win32" && "Windows cannot pause a process with a signal" }, async (t) => {
-  const h = await open()
+  const inputLog = path.join(mkdtempSync(path.join(tmpdir(), "desk-input-closed-")), "pids")
+  t.after(() => rmSync(path.dirname(inputLog), { recursive: true, force: true }))
+  writeFileSync(inputLog, "")
+  const h = await open({ DESK_TEST_INPUT_CLOSED_LOG: inputLog })
   t.after(() => h.session.close())
   assert.equal((await h.session.call("task_focus", { action: "focus", ...harbor })).isError, false)
   const { pid } = h.servers().at(-1)
+  const inputClosed = () => readFileSync(inputLog, "utf8").split("\n").includes(String(pid))
   process.kill(pid, "SIGSTOP")
-  // The proxy asks once the server has been idle for IDLE_MS, closes its input 2 s later and kills it 3 s after that.
-  await sleep(IDLE_MS + 3000)
+  assert.equal(inputClosed(), false, "the server was paused before the proxy closed its input")
+  await waitFor(inputClosed, "the proxy to close the paused server's input")
   process.kill(pid, "SIGCONT")
   await waitFor(() => !alive(pid), "the paused child to end")
   await resume(h.session)
