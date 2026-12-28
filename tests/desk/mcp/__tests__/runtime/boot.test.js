@@ -973,6 +973,7 @@ test("prerequisites: a missing gh is one instruction, not a second one about its
   const result = await bootOnce({ env: { DESK: root }, cwd: root, homeDir: root, gh: missing, jq: missing, ...AUTH_BOOT })
   const lines = result.instructions.filter((line) => line.startsWith("Prerequisite unavailable"))
   assert.deepEqual(lines.map((line) => line.match(/Install (?:gh|jq)|needs (?:GitHub|jq)/gu)), [["Install gh", "needs GitHub"], ["Install jq", "needs jq"]])
+  assert.deepEqual(result.degraded.filter((line) => /^(?:gh|auth):/u.test(line)), ["gh: gh_missing"])
 })
 
 test("auth: concurrent boots against a gh that rate limits or fails transiently never hard-stop", async () => {

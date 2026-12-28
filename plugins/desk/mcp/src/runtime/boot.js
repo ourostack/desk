@@ -1285,7 +1285,7 @@ function pushInstruction(entry, where) {
     return null
   }
   if (entry.result === "pending" || entry.result === "not_a_github_repo") return null
-  return `Push access for ${store} (${where}) is unknown (${entry.result}). Only if you come to push there, check it with \`gh repo view ${store} --json viewerPermission\`.`
+  return `Push access for ${store} (${where}) is unknown (${entry.result}). Only if you come to push there, call task_focus again: it checks every account.`
 }
 
 // One line per store and outcome: boot checks push routes only for the task the operator named, so every line is that task's.
@@ -1625,9 +1625,8 @@ export async function bootOnce({
 
   const prereqs = await prereqsStarted
   for (const [name, check] of Object.entries(prereqs)) {
-    if (check.ok) continue
+    if (check.ok || sameGhFault(name, prereqs)) continue
     if (check.soft === true) {
-      if (sameGhFault(name, prereqs)) continue
       pending.push(`${name}: Could not verify GitHub sign-in (${check.why}); only steps that need GitHub are affected, so check it then`)
     } else if (check.reason.endsWith("_timeout")) {
       pending.push(`${name}: ${check.reason}`)

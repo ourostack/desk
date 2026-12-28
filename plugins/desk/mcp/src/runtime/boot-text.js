@@ -198,8 +198,8 @@ function pushNote(entry) {
     return `${store}: no signed-in account can push${reasons}. Do not push; ask the operator which account to use, or fork. ${SAY_ROUTE}`
   }
   if (entry.result === "not_a_github_repo") return null
-  if (entry.result === "pending") return `${store}: push route not checked in time. Only if you come to push there, check it with \`gh repo view ${store} --json viewerPermission\`.`
-  return `${store}: push access is unknown (${entry.result}). Only if you come to push there, check it with \`gh repo view ${store} --json viewerPermission\`.`
+  if (entry.result === "pending") return `${store}: push route not checked in time. Only if you come to push there, call task_focus again: it checks every account.`
+  return `${store}: push access is unknown (${entry.result}). Only if you come to push there, call task_focus again: it checks every account.`
 }
 
 // A `--task-only` run has no task list to print the routes on, so they get their own section: every route, even a direct push by the active account.
