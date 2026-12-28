@@ -17,6 +17,7 @@ import * as path from "node:path"
 
 import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
+import { clearDeadLock } from "./index-lock.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 
@@ -91,10 +92,17 @@ function run(spawnGit, root, args, extra = {}) {
   return result
 }
 
-/** True when another Git process holds `root`'s index lock right now. False when Git cannot say. */
+/**
+ * True when another process holds `root`'s index lock right now. False when Git cannot say.
+ * A lock left by a Desk that died during a sync is cleared first, the way the next sync would. Any other lock is left alone.
+ */
 export function indexLockHeld(root, spawnGit) {
   const result = (isRealGit(spawnGit) ? fastGitAnswer(root, ["rev-parse", "--git-path", "index.lock"]) : null) ?? spawnGit("git", ["-C", root, "rev-parse", "--git-path", "index.lock"], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
-  return result.status === 0 && existsSync(path.resolve(root, String(result.stdout).trim()))
+  if (result.status !== 0) return false
+  const lock = path.resolve(root, String(result.stdout).trim())
+  if (!existsSync(lock)) return false
+  clearDeadLock((args, timeout = GIT_TIMEOUT_MS, env = {}) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env: { ...process.env, ...env } }), lock.slice(0, -".lock".length))
+  return existsSync(lock)
 }
 
 /** True when `result` (a `spawnSync`-shaped return value) is `spawnGit` reporting its own timeout kill. */
@@ -546,6 +554,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   // Git takes the index lock before any hook runs, so a commit refused for it did nothing and is made again.
   const lockDeadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
   while (!result.error && result.status !== 0 && INDEX_LOCK_HELD.test(String(result.stderr)) && Date.now() < lockDeadline) {
+    indexLockHeld(root, spawnGit) // Asked for what it clears: the lock of a Desk that died.
     sleepSync(LOCK_RETRY_MS)
     result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
   }

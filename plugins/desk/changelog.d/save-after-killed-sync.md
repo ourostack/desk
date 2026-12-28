@@ -1,0 +1,1 @@
+- **A save works right after a sync was killed.** The save clears the lock that Desk's own dead sync left behind, then commits. A lock held by a running Desk or by any other Git process is left alone. (#3995)
