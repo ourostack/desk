@@ -40,20 +40,24 @@ export function sameCrewBytes(top, originals, name) {
 // raw blobs. Even an apparently staged-only path can differ after a clean filter.
 export function preserveCrewDrafts({ top, git, local, head, status, current }) {
   const files = []
+  let reading = "the Git index or status report"
   let scratch
   try {
     const index = contents(top, ".git/index")
     if (!index || index.mode === "120000" || !status.endsWith("\0") || status.includes("\uFFFD")) throw unverifiable()
     for (const line of status.slice(0, -1).split("\0")) {
       const name = line.slice(3)
-      if (!/^[ MADT][ MDT] /u.test(line) || name.split("/").some(part => !part || part === "." || part === "..")) throw unverifiable()
+      reading = `${JSON.stringify(name)} (Git status ${JSON.stringify(line.slice(0, 2))} could not be copied)`
+      if (!/^[ MADT][ MADT] /u.test(line) || name.split("/").some(part => !part || part === "." || part === "..")) throw unverifiable()
       // A staged deletion can leave an untracked replacement at the same name.
-      const removed = line[0] === "D"
+      // `git add -N` puts that name back in the index, so its working copy is a draft again (#4025).
+      const removed = line[0] === "D" && line[1] === " "
       const edit = removed ? null : contents(top, name)
       const times = [line[0] !== " " && `index unchanged since ${index.at}`,
         !removed && (edit ? `file modified since ${edit.at}` : `missing, observed since ${new Date().toISOString()}`)]
-      files.push({ name, edit, removed, staged: line[0] !== " ", description: `${JSON.stringify(name)} (${times.filter(Boolean).join("; ")})` })
+      files.push({ name, edit, removed, staged: line[0] !== " ", stagedBytes: !" D".includes(line[0]), description: `${JSON.stringify(name)} (${times.filter(Boolean).join("; ")})` })
     }
+    reading = null
     const stable = () => current() && unchanged(index, contents(top, ".git/index")) &&
       files.every(file => file.removed || unchanged(file.edit, contents(top, file.name)))
     scratch = mkdtempSync(path.join(top, ".git", "desk-crew-drafts-"))
@@ -72,7 +76,7 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
     const commit = (tree, parent, part) => oid(["-c", "user.name=Desk", "-c", "user.email=desk@localhost",
       "commit-tree", tree, "-p", parent, "-m", `desk: Crew ${part} before recovery`])
     const staged = oid(["write-tree"])
-    read(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", staged, "--"])
+    read(["diff-index", "--cached", "--quiet", "--ita-invisible-in-index", "--ignore-submodules=none", staged, "--"])
     const entries = []
     for (const file of files) {
       if (file.removed) continue
@@ -101,7 +105,7 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
     for (const file of files) {
       if (!file.edit && read(["--literal-pathspecs", "ls-tree", "-z", ref, "--", file.name])) throw unverifiable()
       if (file.removed) continue
-      if (file.staged) {
+      if (file.stagedBytes) {
         const name = `${ref}~1:${file.name}`
         const bytes = read(["cat-file", "blob", name], undefined, true)
         const blob = createHash(head.length === 40 ? "sha1" : "sha256").update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
@@ -117,7 +121,7 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
       fix: "preserve this checkout and use a separate checkout for current work. Have the owner reconcile the drafts before retrying recovery on a clean checkout",
     }
   } catch {
-    return { detail: `Desk could not verify the tracked edits or the checkout changed: ${files.map(file => file.description).join(", ")}`,
+    return { detail: `Desk could not verify the tracked edits or the checkout changed: ${[...files.map(file => file.description), reading].filter(Boolean).join(", ")}`,
       fix: "preserve the edits, check git status --short and git for-each-ref refs/desk/crew-recovery, then retry with the current token" }
   } finally {
     if (scratch) removeWithRetry(scratch, { recursive: true, force: true })
