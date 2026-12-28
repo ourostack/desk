@@ -2,6 +2,7 @@ import { mock, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -717,7 +718,7 @@ test("#3876: a start with a current cache does not unpack the archive, and still
     assert.ok(first.unpacked > 0)
     assert.deepEqual(start(), { restored: false, unpacked: 0, entries: first.entries })
 
-    const record = path.join(runtimeCacheDir, ".desk-verified-pack.json")
+    const record = path.join(runtimeCacheDir, ".desk-verified-files.json")
     for (const [name, damage] of [
       ["made by an older Desk", () => rmSync(record)],
       ["unreadable", () => writeText(record, "{not json")],
@@ -751,6 +752,146 @@ test("#3876: a start with a current cache does not unpack the archive, and still
   } finally {
     gunzip.mock.restore()
     syncBuiltinESMExports()
+    removeTreeSync(fixture.root)
+  }
+})
+
+test("#3971: a cached file that was emptied, cut short or replaced is put back from the archive, and one shipped empty is left alone", { timeout: 60_000 }, async () => {
+  const { restoreRuntimeDependencies } = await loadBootstrap()
+  const fixture = makeMcpFixture()
+  const runtimeCacheDir = path.join(fixture.root, "runtime-cache")
+  try {
+    const shippedEmpty = "node_modules/fixture-package/types.js"
+    const pack = await writeRuntimePack({
+      mcpRoot: fixture.mcpRoot,
+      archiveEntries: ["package.json", "package-lock.json", "runtime-deps.manifest.json", "node_modules/fixture-package/package.json", shippedEmpty],
+      archiveEntryBytes: { [shippedEmpty]: Buffer.alloc(0) },
+    })
+    const start = () => restoreRuntimeDependencies({
+      mcpRoot: fixture.mcpRoot,
+      packageJson: pack.packageJson,
+      packageLockPath: pack.packageLockPath,
+      packPaths: pack.packPaths,
+      runtimeCacheDir,
+      target: pack.target,
+      platform: fixturePlatform,
+      arch: fixtureArch,
+      nodeAbi: fixtureNodeAbi,
+    }).restored
+    assert.equal(start(), true)
+    assert.equal(start(), false, "the file shipped empty is right")
+    const file = path.join(runtimeCacheDir, "node_modules", "fixture-package", "package.json")
+    const good = readFileSync(file)
+    for (const [name, damage] of [
+      ["emptied", () => writeFileSync(file, "")],
+      ["cut short", () => writeFileSync(file, good.subarray(0, 5))],
+      ["replaced by a folder", () => { rmSync(file); mkdirSync(file) }],
+    ]) {
+      damage()
+      assert.equal(start(), true, name)
+      assert.deepEqual(readFileSync(file), good, name)
+      assert.equal(start(), false, name)
+    }
+    // An older Desk shares this cache and leaves its own record of names.
+    writeJson(path.join(runtimeCacheDir, ".desk-verified-pack.json"), { sha256: "older", entries: ["package.json"] })
+    writeFileSync(file, "")
+    assert.equal(start(), true, "beside an older Desk's record")
+    assert.deepEqual(readFileSync(file), good)
+  } finally {
+    removeTreeSync(fixture.root)
+  }
+})
+
+test("#3971: a cache that can't be put right names the wrong file", { timeout: 60_000 }, async () => {
+  const { findWrongCacheFile, restoreRuntimeDependencies } = await loadBootstrap()
+  const fixture = makeMcpFixture()
+  const runtimeCacheDir = path.join(fixture.root, "runtime-cache")
+  try {
+    const pack = await writeRuntimePack({ mcpRoot: fixture.mcpRoot })
+    const { packDir, archivePath } = pack.packPaths
+    const start = (more) => restoreRuntimeDependencies({
+      mcpRoot: fixture.mcpRoot,
+      packageJson: pack.packageJson,
+      packageLockPath: pack.packageLockPath,
+      packPaths: pack.packPaths,
+      runtimeCacheDir,
+      target: pack.target,
+      platform: fixturePlatform,
+      arch: fixtureArch,
+      nodeAbi: fixtureNodeAbi,
+      ...more,
+    })
+    const refused = { publishDirectory: () => { throw new Error("rename refused") } }
+    assert.throws(() => start(refused), (error) => error.message === "rename refused" && error.wrong_cache_file === null, "no cache yet, so no file is wrong")
+    start()
+    const find = () => findWrongCacheFile({ packDir, runtimeCacheDir })
+    assert.equal(find(), null)
+
+    const file = path.join(runtimeCacheDir, "node_modules", "fixture-package", "package.json")
+    const good = readFileSync(file)
+    writeFileSync(file, "")
+    assert.throws(() => start(refused), (error) => {
+      assert.equal(error.message, "rename refused")
+      assert.deepEqual(error.wrong_cache_file, { path: file, problem: "is empty", delete_to_repair: false })
+      return true
+    })
+    writeFileSync(file, good.subarray(0, 5))
+    assert.equal(find().problem, `is 5 bytes and should be ${good.length}`)
+    rmSync(file)
+    assert.equal(find().problem, "is missing")
+    mkdirSync(file)
+    assert.equal(find().problem, "is not a file")
+    removeTreeSync(file)
+    writeFileSync(file, Buffer.alloc(good.length))
+    assert.deepEqual(find(), { path: file, problem: "has the wrong contents or can't be read", delete_to_repair: true })
+    // A changed file does not hide the emptied one a start would notice, and is not one to delete when the repair itself failed.
+    const lock = path.join(runtimeCacheDir, "package-lock.json")
+    const goodLock = readFileSync(lock)
+    writeFileSync(lock, Buffer.alloc(goodLock.length))
+    writeFileSync(file, "")
+    assert.deepEqual(find(), { path: file, problem: "is empty", delete_to_repair: false })
+    writeFileSync(file, good)
+    writeFileSync(lock, goodLock)
+    const cachedPackage = path.join(runtimeCacheDir, "package.json")
+    const goodPackage = readFileSync(cachedPackage)
+    writeFileSync(cachedPackage, Buffer.alloc(goodPackage.length))
+    assert.throws(() => start(refused), (error) => {
+      assert.deepEqual(error.wrong_cache_file, { path: cachedPackage, problem: "has the wrong contents or can't be read", delete_to_repair: false })
+      return true
+    })
+    writeFileSync(cachedPackage, goodPackage)
+    // A folder that can't be entered is named, and the first error is kept. A looping link stands in for it, because root enters any folder.
+    if (process.platform !== "win32") {
+      const folder = path.dirname(file)
+      removeTreeSync(folder)
+      symlinkSync(folder, folder)
+      assert.throws(() => start(refused), (error) => {
+        assert.equal(error.message, "rename refused")
+        assert.deepEqual(error.wrong_cache_file, { path: file, problem: "can't be read (ELOOP)", delete_to_repair: false })
+        return true
+      })
+      rmSync(folder)
+      mkdirSync(folder)
+      writeFileSync(file, good)
+    }
+    // Root and Windows read a file whatever its mode.
+    if (process.platform !== "win32" && process.getuid() !== 0) {
+      chmodSync(file, 0)
+      assert.deepEqual(find(), { path: file, problem: "has the wrong contents or can't be read", delete_to_repair: true })
+      chmodSync(file, 0o644)
+    }
+
+    const marker = path.join(runtimeCacheDir, ".complete.json")
+    const goodMarker = readFileSync(marker)
+    writeFileSync(marker, "")
+    assert.deepEqual(find(), { path: marker, problem: "is missing or unreadable", delete_to_repair: false })
+    writeFileSync(marker, goodMarker)
+
+    writeFileSync(archivePath, "not an archive")
+    assert.equal(find(), null)
+    rmSync(archivePath)
+    assert.equal(find(), null)
+  } finally {
     removeTreeSync(fixture.root)
   }
 })
@@ -1109,10 +1250,10 @@ test("bootstrap pack verifier rejects missing metadata, drift, corrupt archives,
         errors: [],
         manifest: valid.manifest,
         archiveEntries: [
-          "node_modules/fixture-package/package.json",
-          "package-lock.json",
-          "package.json",
-          "runtime-deps.manifest.json",
+          ["node_modules/fixture-package/package.json", '{"name":"fixture-package"}\n'.length],
+          ["package-lock.json", statSync(valid.packageLockPath).size],
+          ["package.json", statSync(path.join(fixture.mcpRoot, "package.json")).size],
+          ["runtime-deps.manifest.json", JSON.stringify(embeddedManifestForArchive(valid.manifest), null, 2).length],
         ],
       },
     )
