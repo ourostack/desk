@@ -2034,10 +2034,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   if (archiveBump && !cardReadable) {
     const live = relPath(deskRoot, srcDir), archived = relPath(deskRoot, archiveDir)
     // A folder that has already moved must match its last commit, so a card saved again there would be refused.
-    const fix = relocated
-      ? `Unstage the move with \`git reset -- ${live} ${archived}\`, move ${archived} back to ${live}, save its task.md as UTF-8, then run it again`
-      : "Save task.md as UTF-8, then run it again"
-    throw Object.assign(new Error(`task_archive: ${fix}: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed`), { code: "task_archive_the_card_is_not_utf_8" })
+    if (relocated)
+      throw Object.assign(new Error(`task_archive: Move ${archived} back to ${live}, unstage both folders if Git has the move staged, save task.md there as UTF-8, then run task_archive again: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed`), { code: "task_archive_the_moved_card_is_not_utf_8" })
+    throw Object.assign(new Error("task_archive: Save task.md as UTF-8, then run it again: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed"), { code: "task_archive_the_card_is_not_utf_8" })
   }
   if (!relocated) await assertArchiveSourceIsRelocationSafe({ srcDir, srcFile, archiveDir })
   const trackFile = await target([track, "track.md"])

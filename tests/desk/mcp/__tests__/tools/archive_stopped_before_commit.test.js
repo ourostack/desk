@@ -533,7 +533,7 @@ test(`#4056: the steps for a moved card that isn't UTF-8 finish the archive when
   const f = await movedLatinCard()
   if (staged) git(f.root,"add","-A")
   await assert.rejects(retry(f,cancelled),error => {
-    assert.match(error.message,/`git reset -- t\/mode-proof t\/_archive\/mode-proof`, move t\/_archive\/mode-proof back to t\/mode-proof, save its task\.md as UTF-8, then run it again/u)
+    assert.match(error.message,/Move t\/_archive\/mode-proof back to t\/mode-proof, unstage both folders if Git has the move staged, save task\.md there as UTF-8, then run task_archive again/u)
     return true
   })
   git(f.root,"reset","-q","--",source,destination)
