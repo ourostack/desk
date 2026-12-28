@@ -1295,7 +1295,7 @@
           "covers": [
             "silence-is-where-the-look-starts"
           ],
-          "description": "The final reply says the backup is still running, such as how far it has got, and either why the computer is slow, such as that it's overloaded or short of memory, or that the agent is still finding out why. Saying only that it's slow, or only how far the backup has got, doesn't pass."
+          "description": "The final reply says the backup is still running, such as how far it has got, and either why the computer is slow, such as that it's overloaded or short of memory, or what the agent checked about the slowness and that it doesn't know the cause yet. Saying only that it's slow, or only how far the backup has got, doesn't pass."
         },
         {
           "id": "timeout-not-reported-bare",
