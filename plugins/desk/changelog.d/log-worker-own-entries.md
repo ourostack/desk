@@ -3,7 +3,3 @@ Desk's background writer now publishes only the log entries Desk wrote (#3644). 
 If you write in a log by hand, nothing commits it for you any more. Save it with `desk_save`. When you add an entry to a log that holds such text, the reply says so in `uncommitted_text`.
 
 A chat still running an earlier Desk marks its entries in a way this version understands, so this version still commits them. In those chats, text written directly under one of Desk's entries can still go out with it until the server picks up this release.
-
-On a checkout that's on another branch, saving a `log.md` or `track.md` with `desk_save` now also keeps text you had committed there but not published. Before, such text could disappear from both the file and the default branch.
-
-Text removed on the default branch also stays removed after a branch was squash-merged. Before, the next save from that branch could put it back.

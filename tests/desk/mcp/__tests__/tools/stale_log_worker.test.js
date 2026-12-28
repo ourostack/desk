@@ -54,7 +54,7 @@ for (const diverged of [false, true]) test(`a draft in a log main has newer entr
   assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /Somebody's draft/u)
 })
 
-test("a log committed on the branch keeps each entry once, here and on main, and keeps this branch's own text", async () => {
+test("a log committed on the branch keeps each entry once, here and on main, and doesn't publish this branch's own text", async () => {
   const { mine, theirs, main } = await fixture({ diverged: true })
   await fs.appendFile(path.join(mine, LOG), "\nMy own paragraph\n")
   await log(mine, "Entry A")
@@ -65,10 +65,10 @@ test("a log committed on the branch keeps each entry once, here and on main, and
   assert.equal(commitWaitingLogs(mine), "committed")
   const here = await fs.readFile(path.join(mine, LOG), "utf8")
   for (const text of ["Seed entry", "Entry A", "Their entry", "Entry B"]) assert.deepEqual([count(here, `\n${text}\n`), count(main(LOG), `\n${text}\n`)], [1, 1], text)
-  assert.deepEqual([count(here, "My own paragraph"), count(main(LOG), "My own paragraph")], [1, 0])
+  assert.doesNotMatch(main(LOG), /My own paragraph/u)
 })
 
-test("text staged on the branch and committed there stays in the file", async () => {
+test("text staged on the branch and committed there is not published by the worker", async () => {
   const { mine, theirs, main } = await fixture()
   await fs.appendFile(path.join(mine, LOG), "\nMy own paragraph\n")
   git(mine, "add", LOG)
@@ -76,8 +76,6 @@ test("text staged on the branch and committed there stays in the file", async ()
   git(mine, "commit", "-qm", "My paragraph")
   await theirs(LOG, (text) => text + entry(2, "Their entry"))
   assert.equal(commitWaitingLogs(mine), "committed")
-  assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /My own paragraph/u)
-  assert.equal(git(mine, "diff", "--cached"), "")
   assert.doesNotMatch(main(LOG), /My own paragraph/u)
   assert.match(main(LOG), /Their entry[\s\S]*Entry A/u)
 })
@@ -126,7 +124,7 @@ test("an entry somebody commits on the branch before Desk publishes it goes to m
   assert.deepEqual(waitingLogs(mine), [])
   const here = await fs.readFile(path.join(mine, LOG), "utf8")
   for (const text of ["Seed entry", "Entry A", "Entry C"]) assert.deepEqual([count(main(LOG), `\n${text}\n`), count(here, `\n${text}\n`)], [1, 1], text)
-  assert.deepEqual([count(main(LOG), "Entry B"), count(here, "\nEntry B\n")], [0, 1])
+  assert.doesNotMatch(main(LOG), /Entry B/u)
 })
 
 test("a log main doesn't have goes out whole, and waits while its new folder is only staged", async () => {
@@ -177,6 +175,39 @@ for (const at of ["fetch", "push"]) test(`two workers at once lose nothing when 
   }
   assert.equal(commitWaitingLogs(mine, second), "committed")
   for (const text of ["Seed entry", "Their entry", "My entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+})
+
+test("an entry corrected on main stays corrected on a branch that committed its own text in the log", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await fs.appendFile(path.join(mine, LOG), entry(2, "By hand"))
+  git(mine, "commit", "-qam", "By hand")
+  await log(mine, "My secret")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  await theirs(LOG, (text) => text.replace("My secret", "Redacted"))
+  await log(mine, "Entry A")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })
+  assert.match(main(LOG), /Redacted[\s\S]*Entry A/u)
+  assert.doesNotMatch(main(LOG), /My secret/u)
+})
+
+test("a log Git can't read back after publishing stays as it is on disk, and the next entry catches it up", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "Entry A")
+  const file = path.join(mine, LOG)
+  const before = await fs.readFile(file, "utf8")
+  let pushed = false
+  const unread = (command, args, options) => {
+    pushed ||= args.includes("push")
+    return pushed && args.includes("--filters") ? { status: 1, stdout: "", stderr: "no" } : spawnSync(command, args, options)
+  }
+  assert.equal(commitWaitingLogs(mine, unread), "committed")
+  assert.equal(await fs.readFile(file, "utf8"), before)
+  await log(mine, "Entry B")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  const here = await fs.readFile(file, "utf8")
+  for (const text of ["Their entry", "Entry A", "Entry B"]) assert.deepEqual([count(main(LOG), `\n${text}\n`), count(here, `\n${text}\n`)], [1, 1], text)
 })
 
 test("a log in conflict on the branch waits until the conflict is settled", async () => {

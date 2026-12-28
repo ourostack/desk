@@ -98,9 +98,3 @@ export const squash = ({ other }) => {
   git(other, "commit", "-qm", "Squashed")
   git(other, "push", "-q", "origin", "main")
 }
-export const PRIVATE = "\nMy private line.\n"
-export const saveTrack = async (mine, change, spawnGit) => {
-  const file = path.join(mine, TRACK)
-  await fs.writeFile(file, change(await fs.readFile(file, "utf8")))
-  return desk_save({ deskRoot: mine, input: { paths: [TRACK], message: "Save" }, schedulePush: push, ...(spawnGit ? { spawnGit } : {}) })
-}
