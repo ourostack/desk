@@ -182,11 +182,14 @@ export function readyOf(rows) {
   return rows.filter((row) => row.state === "pending" && row.depends_on.every((id) => SETTLED.includes(known.get(id).state))).map((row) => row.id)
 }
 
-// A delegated row may have appeared or changed during refresh. Only suggest work based on the exact card checked for it.
-export function stepAdvice(rows, deliveredCards) {
+// Evidence may change during refresh. Only apply a delivery check to the exact reference it checked.
+export function stepAdvice(rows, { deliveredCards, blocks }) {
   const known = byId(rows)
-  const unconfirmed = (row) => row.state !== "dropped" && TASK_REF.test(row.evidence) &&
-    (row.state !== "delivered" || deliveredCards.get(row.id) !== row.evidence)
+  const unconfirmed = (row) => {
+    if (row.state === "delivered" && blocks.get(row.id) === row.evidence) return true
+    return row.state !== "dropped" && TASK_REF.test(row.evidence) &&
+      (row.state !== "delivered" || deliveredCards.get(row.id) !== row.evidence)
+  }
   const ready = new Set(readyOf(rows))
   const waiting = []
   for (const row of rows) {
@@ -204,15 +207,15 @@ export function stepAdvice(rows, deliveredCards) {
   return { ready, waiting }
 }
 
-/** Match step names in prose and link labels, not link destinations. */
+/** Match step names in prose and link labels, not destinations or titles. */
 export function nextStepGaps(advice, nextStep) {
   if (advice.ready.size === 0 && advice.waiting.length === 0) return null
   const text = nextStep ?? ""
   let prose = ""
   let from = 0
-  for (const { start, end } of extractMarkdownLinks(text).links) {
+  for (const { start, uses } of extractMarkdownLinks(text).links) {
     prose += text.slice(from, start)
-    from = end
+    from = uses[0].end
   }
   prose += text.slice(from)
   const named = new Set(prose.toLowerCase().replace(/\bhttps?:\/\/[^\s<>`]+/gu, " ").match(/[a-z0-9-]+/gu))
