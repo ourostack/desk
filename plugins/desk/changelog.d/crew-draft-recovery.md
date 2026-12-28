@@ -1,0 +1,1 @@
+[Crew recovery](mcp/README.md) now copies staged and working edits separately and shows how to review each version. It leaves the drafts in place because the host cannot yet reserve those files against other writers. On a clean checkout, recovery keeps the branch and index locked through the switch to the fetched files ([#3826](https://github.com/ourostack/desk/issues/3826)).

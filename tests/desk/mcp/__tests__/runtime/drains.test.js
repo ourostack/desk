@@ -2337,10 +2337,11 @@ for (const [name, comments, id] of [
   ["a claim made after a peer's lapsed is its own", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(2.1))], 2],
   ["a takeover is its own", [claimPost(1, "peer", hoursOn(0)), ouroPrPost(2, `Taken over by ${owner.claimAs} from peer: it stopped.`, `claim: ${owner.claimAs}`, hoursOn(0.1))], 2],
   ["a peer that claimed at the same time but second doesn't hide it", [claimPost(1, owner.claimAs, hoursOn(0)), claimPost(2, "peer", hoursOn(0))], 1],
-  ["an issue it claimed again by editing its old comment is its own", [{ ...claim(1, "Working.", hoursOn(1)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5))], 1],
+  // #3810: the drain edited its old claim after the release, to ask for another worker.
+  ["a claim edited after its release stays released", [{ ...claim(1, `The saved fix needs another worker.\n\nReady for review: ${work}`, hoursOn(1)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5))]],
+  ["a new claim after its release is its own, and keeps the finished work", [savedClaim(1, hoursOn(0)), releasePost(2, owner.claimAs, hoursOn(0.5)), { ...claimPost(3, owner.claimAs, hoursOn(1)), body: `Claimed by ${owner.claimAs}: building this now. It's already built: ${work}\n\n<!-- ouro-claim: ${owner.claimAs} -->` }], 3],
   ["a release by a peer that doesn't have the issue changes nothing", [claimPost(1, owner.claimAs, hoursOn(0)), releasePost(2, "peer", hoursOn(0.1))], 1],
   ["claims whose order can't be told give it to nobody", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), created_at: undefined }, claimPost(2, "peer", hoursOn(0.1))]],
-  ["a gh ouro-pr claim edited after its release stays released", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), updated_at: hoursOn(1) }, releasePost(2, owner.claimAs, hoursOn(0.5))]],
   ["a losing peer's report doesn't stand in for its own", [claimPost(1, owner.claimAs, hoursOn(0)), { ...claim(2, "Pull request: #19", hoursOn(0.1), "peer"), created_at: hoursOn(0.1) }], 1],
   ["a peer that claimed after its release has the issue, though it edited its old comment", [{ ...savedClaim(1, hoursOn(0.6)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5)), claimPost(3, "peer", hoursOn(0.7))]],
   ["notes below its marker don't lose its claim", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), body: `${claimPost(1, owner.claimAs, hoursOn(0)).body}\nReady for review: ${work}` }], 1],
@@ -2366,15 +2367,28 @@ test("the drain's own gh ouro-pr comments don't wake it, and a peer's under the 
   w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
   const comments = [claimPost(1, owner.claimAs, T(1))]
   w.comments = async () => comments
-  w.events = async () => [lifecycle("assigned", T(1), "maintainer", { assigner: { login: "maintainer" }, assignee: { login: "maintainer" } })]
+  const self = { assigner: { login: "maintainer" }, assignee: { login: "maintainer" } }
+  const events = [lifecycle("assigned", T(1), "maintainer", self)]
+  w.events = async () => events
   w.issues[0] = { ...issue(7, T(1)), comments: 1 }
   assert.deepEqual((await w.poll()).wakes, [])
   comments.push(releasePost(2, owner.claimAs, T(2)))
+  events.push(lifecycle("unassigned", T(2), "maintainer", self))
   w.issues[0] = { ...issue(7, T(2)), comments: 2 }
   assert.deepEqual((await w.poll()).wakes, [])
   comments.push(claimPost(3, "peer", T(3)))
   w.issues[0] = { ...issue(7, T(3)), comments: 3 }
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["comment 3 by maintainer"])
+})
+
+test("an unassignment the drain's release didn't make still wakes it", async () => {
+  const w = await world([{ ...issue(7, T(0)), comments: 0 }], { drain: owner })
+  await w.poll()
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  w.comments = async () => [claimPost(1, owner.claimAs, T(1))]
+  w.events = async () => [lifecycle("unassigned", T(1), "maintainer", { assigner: { login: "maintainer" }, assignee: { login: "maintainer" } })]
+  w.issues[0] = { ...issue(7, T(1)), comments: 1 }
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["unassigned maintainer"])
 })
 
 test("an assignment to somebody else right after the drain's claim still wakes it", async () => {
@@ -2394,6 +2408,7 @@ test("a wake with new issues says how to claim them and what to do with finished
   const { message } = (await w.poll()).wakes[0]
   assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
+  assert.match(message, /If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting\./u)
 })
 
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
@@ -2404,7 +2419,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
   assert.match(wake.message, /Carry on first: #7/u)
   for (const said of [
     "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
-    "Confirm ownership. If the only copy of the work is with its worker, save it somewhere else before anything else. Do not start another writer.",
+    "If the only copy of the work is with its worker, save it somewhere else before anything else.",
     "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
@@ -2413,13 +2428,39 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
-    "If you give the work up, save it where another worker can reach it, then release the claim.",
+    "If you give the work up, hand it on the same way.",
   ]) assert.ok(wake.message.includes(said), said)
   assert.doesNotMatch(wake.message, /if accepted and authorized|name the blocker|another worker has it/u)
 
   const fresh = [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }]
   assert.equal(wakeMessage(DRAIN.repo, fresh), "New or changed issues in acme/widgets: #8 New (new issue). Drain them.")
   assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /you or your worker open the pull request|release owner|your brief/u)
+})
+
+test("a wake with only quiet claims has the drain check each one, and release what nobody is on", async () => {
+  const w = await world([7, 8, 9].map(n => ({ ...issue(n, T(0)), comments: 1 })), { drain: owner })
+  const notes = { 7: "", 8: `Ready for review: ${work}`, 9: "Blocked: Sam has to renew the certificate, asked in chat." }
+  w.comments = async (_repo, n) => [claim(n * 10 + 1, notes[n]),
+    ...(w.released === n ? [{ ...claim(n * 10 + 2, ""), body: "Released by widget-drain.\n\n<!-- ouro-claim-release: widget-drain -->" }] : [])]
+  w.api.claimChecks = async () => new Map([[7, false], [8, false], [9, false]])
+  const { message } = (await w.poll()).wakes[0]
+  assert.match(message, /Carry on first: .*#8/u)
+  assert.doesNotMatch(message, /Claim each issue as you start/u)
+  for (const said of [
+    "Check that a worker or reviewer is on each claim now. This wake does not mean one is, and is no reason on its own to claim again.",
+    "If somebody is on it, do not start another writer. Run `gh ouro-pr claim <issue link> --as <the claim's name>`, which renews a lapsed claim and leaves a live one alone.",
+    "If nobody is, start one for the step that is left, and run the same command as it starts. If that says someone else has the issue, leave it to them.",
+    "If you will not start one now, hand it on: push the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
+    "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
+    "Keep a claim that is really blocked or waiting.",
+  ]) assert.ok(message.includes(said), said)
+
+  w.released = 8
+  Object.assign(w.issues[1], { comments: 2, updated_at: T(1) })
+  w.issues.push(issue(10, T(1)))
+  const later = (await w.poll()).wakes[0]
+  assert.match(later.message, /Carry on first: .*#7/u)
+  assert.doesNotMatch(later.message, /Carry on first:[^.]*#8/u)
 })
 
 // Each `wake` files a new issue, so the poll always has other news to deliver.
