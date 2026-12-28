@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -291,16 +292,15 @@ test("a case with an executable stand-in has the same fingerprint on Windows as 
     git("add", "--", source);
     git("update-index", `--chmod=${executable ? "+x" : "-x"}`, source);
     // Leave the permission on disk wrong for Windows, which must not read it.
-    fs.chmodSync(path.join(root, source), executable === (platform === "linux") ? 0o755 : 0o644);
-    const real = Object.getOwnPropertyDescriptor(process, "platform");
-    Object.defineProperty(process, "platform", { ...real, value: platform });
+    fs.chmodSync(path.join(root, source), executable === (platform === "Linux") ? 0o755 : 0o644);
+    const system = t.mock.method(os, "type", () => platform);
     try { return legacy.caseFingerprint(suite, scenario, root); }
-    finally { Object.defineProperty(process, "platform", real); }
+    finally { system.mock.restore(); }
   };
-  assert.notEqual(print("win32", true), print("win32", false));
+  assert.notEqual(print("Windows_NT", true), print("Windows_NT", false));
   if (process.platform === "win32") return t.diagnostic("Only another platform can compare its own permissions.");
-  assert.equal(print("win32", true), print("linux", true));
-  assert.equal(print("win32", false), print("linux", false));
+  assert.equal(print("Windows_NT", true), print("Linux", true));
+  assert.equal(print("Windows_NT", false), print("Linux", false));
 });
 
 test("only comparable completed rounds count, and main must have a measured miss", () => {
