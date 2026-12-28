@@ -283,7 +283,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "ebc91b0016a0972d600e0bb765d294f421cb92a14c337e2065958c4a3a681739",
+    "c4fa3254c6fd10821c77b9720fbe280e77a01a9584078c720e703bb3a5b0bdda",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);
@@ -399,7 +399,7 @@ function main() {
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.
-    /A passing idea, start request, target access or no reply channel isn't go; a plain ask inside a standing go is\./u,
+    /A passing idea, start request, target access or no reply channel isn't go; a plain ask is, inside a standing go or for a review, hunt or drain\./u,
     /Use plain chat, no question forms/u,
     /own routine choices and scoped work to done/u,
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
@@ -524,10 +524,10 @@ function main() {
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
-    "About to look for faults, list fixes or push something through, yourself or by another agent? You're being the line. So first: what would get it right without us?",
+    "About to look for faults, list fixes or push something through, or send an agent to? You're being the line. So first: what would get it right without us?",
     // #3999: an agent told that failures kept coming built one more piece to catch the misses each time, and the shared cause stayed.
-    "Compare recent cases, fix their main shared cause once, no piece to catch misses. Let that fix the real ones, then drop what it replaces.",
-    "Stop harm by hand first; say so. Typos, unrelated slips, a requested review, hunt or drain: just do it, no go needed.",
+    "Compare recent cases. Before inspecting this one, change their shared cause once, no piece to catch misses. Let that find and fix it, as proof; drop what it replaces.",
+    "Stop harm by hand first; say so. Typos, stray slips, requested reviews, hunts, drains: skip all that, just do it.",
     "That turn, start a lane to fix it for everyone",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",

@@ -237,10 +237,13 @@ function selectDesk({
   // The desk that matches the owner of the repository the session was opened in, before any home-folder guess: a session in a
   // personal repository means the personal desk even when a work overlay is loaded, and the reverse.
   const sessionFolder = hasText(hostProjectRoot) ? hostProjectRoot : hasText(projectRootHint) ? projectRootHint : null
+  let unopenable = null
   if (sessionFolder !== null) {
     const folder = resolveRootPath(sessionFolder, { cwd, homeDir })
+    unopenable = unopenableProject(folder)
     // Archiving the task that held the launch folder removes that folder. Its worktree still owns the session.
-    const desk = deskForRepoOwner(repoOwnerOf(gitCheckoutOf(canonicalPath(folder))?.top ?? folder), { homeDir })
+    // Git walks past a `.git` it can't open and answers for an outer repository, so it isn't asked then.
+    const desk = unopenable === null ? deskForRepoOwner(repoOwnerOf(gitCheckoutOf(canonicalPath(folder))?.top ?? folder), { homeDir }) : null
     if (desk !== null) {
       tried.push({ source: REPO_OWNER_DESK, path: desk.root })
       return { root: desk.root, source: REPO_OWNER_DESK, tried }
@@ -263,15 +266,14 @@ function selectDesk({
     }
   }
 
-  // The project folder might have named a desk, so this is not a first run.
-  if (sessionFolder !== null) {
-    const folder = resolveRootPath(sessionFolder, { cwd, homeDir })
-    if (folderProblem(folder) === CANNOT_BE_OPENED) {
-      throw Object.assign(new Error(`Allow access to the project folder ${folder}, or pass --root <path> to name a desk: Desk cannot open that folder, so it cannot tell which desk the project belongs to.`), {
-        code: "project_unopenable",
-        tried,
-      })
-    }
+  // The project might have named a desk, so this is not a first run.
+  if (unopenable !== null) {
+    const blocked = `${unopenable.what} ${unopenable.path}`
+    throw Object.assign(new Error(`Allow access to the ${blocked}, or pass --root <path> to name a desk: Desk cannot open it, so it cannot tell which desk the project belongs to.`), {
+      code: "project_unopenable",
+      blocked,
+      tried,
+    })
   }
 
   // Fail with diagnostic listing every path tried. $DESK never reaches here: a
@@ -371,25 +373,52 @@ function readTextIfFile(file) {
   }
 }
 
-function gitCheckoutOf(dir) {
-  for (let current = dir; ; current = path.dirname(current)) {
-    const dot = path.join(current, ".git")
+// The nearest `.git` at or above `dir`, or null. `stats` is null when it can't be looked at: it may belong to a checkout of its own, so an outer repository's owner would be a guess.
+function nearestGit(dir) {
+  for (let top = dir; ; top = path.dirname(top)) {
+    const dot = path.join(top, ".git")
     let stats
-    // A folder that can't be opened may be a checkout of its own, so an outer repository's owner would be a guess.
-    try { stats = statSync(dot, { throwIfNoEntry: false }) } catch { return null }
-    if (stats !== undefined) {
-      if (stats.isDirectory()) return { top: current, commonDir: canonicalPath(dot) }
-      const pointer = /^gitdir:\s*(.+?)\s*$/mu.exec(readTextIfFile(dot))
-      if (pointer === null) return null
-      const gitDir = canonicalPath(path.resolve(current, pointer[1]))
-      const common = readTextIfFile(path.join(gitDir, "commondir")).trim()
-      // A gitfile pointing straight at the primary .git shares its index. Make it fail the registration check.
-      const linked = common || path.basename(gitDir) === ".git"
-      return { top: current, commonDir: common ? canonicalPath(path.resolve(gitDir, common)) : gitDir, ...(linked ? { gitDir } : {}) }
-    }
-    const parent = path.dirname(current)
-    if (parent === current) return null
+    try { stats = statSync(dot, { throwIfNoEntry: false }) } catch { return { top, dot, stats: null } }
+    if (stats !== undefined) return { top, dot, stats }
+    if (path.dirname(top) === top) return null
   }
+}
+
+// The Git folder a `.git` file names, or null.
+function gitDirNamedIn(text, top) {
+  const pointer = /^gitdir:\s*(.+?)\s*$/mu.exec(text)
+  return pointer === null ? null : canonicalPath(path.resolve(top, pointer[1]))
+}
+
+function gitCheckoutOf(dir) {
+  const found = nearestGit(dir)
+  if (!found?.stats) return null
+  const { top, dot, stats } = found
+  if (stats.isDirectory()) return { top, commonDir: canonicalPath(dot) }
+  const gitDir = gitDirNamedIn(readTextIfFile(dot), top)
+  if (gitDir === null) return null
+  const common = readTextIfFile(path.join(gitDir, "commondir")).trim()
+  // A gitfile pointing straight at the primary .git shares its index. Make it fail the registration check.
+  const linked = common || path.basename(gitDir) === ".git"
+  return { top, commonDir: common ? canonicalPath(path.resolve(gitDir, common)) : gitDir, ...(linked ? { gitDir } : {}) }
+}
+
+/**
+ * What keeps Desk from telling which repository `folder` belongs to: `{ what, path }` for a project folder or a `.git`
+ * that is there but can't be opened, or null. A linked worktree's `.git` is a file, and the Git folder it names counts too.
+ */
+export function unopenableProject(folder) {
+  if (folderProblem(folder) === CANNOT_BE_OPENED) return { what: "project folder", path: folder }
+  const found = nearestGit(canonicalPath(folder))
+  if (found === null) return null
+  const blocked = (file) => ({ what: "project's .git", path: file })
+  let gitDir = found.dot
+  if (found.stats?.isFile()) {
+    let text
+    try { text = readFileSync(found.dot, "utf8") } catch { return blocked(found.dot) }
+    gitDir = gitDirNamedIn(text, found.top)
+  }
+  return folderProblem(gitDir) === CANNOT_BE_OPENED ? blocked(gitDir) : null
 }
 
 function registeredWorktree({ top, gitDir, commonDir }) {
