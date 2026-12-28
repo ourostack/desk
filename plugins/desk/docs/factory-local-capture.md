@@ -479,7 +479,8 @@ An earlier Desk kept `agent-launch-ledger.json`, `agent-launch-guard.json` and `
 
 Closing needs evidence, and a reading that failed decides nothing.
 
-- A card mirrored to a store issue closes only on the store's verdict: `closed_confirmed` when the build confirms the change, `closed_unverified` when it cannot.
+- Unless an agent closes it, a card mirrored to a store issue closes only on the store's verdict: `closed_confirmed` when the build confirms the change, `closed_unverified` when it cannot.
+- When an agent closes a card that has a store issue, verify closes the issue as not planned on its next check and tries again the next day if that fails. While another unfinished card shares the issue, it stays open for that card.
 - A card with no store issue closes on its source's own recovery: an andon issue closing, a reconcile reason at zero on two runs, a store build passing again, a loop condition clearing.
 - An open or claimed Desk problem whose own issue is closed closes at once as `closed_unverified` with `source_recovered`, the issue staying as its evidence.
 - A Desk problem that shipped a fix closes after 7 days quiet from the version that shipped the fix, with its issue closed: `closed_confirmed` when the known-hit reading is measured and shows no hit, `closed_unverified` otherwise.
