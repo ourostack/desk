@@ -3,7 +3,7 @@ import path from "node:path"
 import { asStep, claimIn, claimState, CLAIM_SEAMS } from "../factory/run-claim.js"
 import { foldPath } from "./native-path.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
-import { openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
+import { journalSignIn, openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
 import { validSnapshot } from "./issue-snapshot.js"
 import { HOLD_ACTION, holdText, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewReason, validHoldKey, validTimes, validWaits } from "./issue-waits.js"
 
@@ -378,7 +378,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       const checkpoint = { ...current, policy, seedWindow, seedRemaining: { ...seedRemaining } }
       validate(checkpoint)
       const won = await journal.swap(current, checkpoint).catch(error => {
-        throw error.code === "work_journal_history_mismatch" ? error : invalid()
+        throw error.code === "work_journal_history_mismatch" ? error : journalSignIn(error) ?? invalid()
       })
       signal.throwIfAborted()
       if (!won) throw inventoryDeferred()
@@ -466,7 +466,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     }
     return { state, observation, verify: releasing ? verify : undefined, release }
   } catch (error) {
-    const failure = ["work_journal_history_mismatch", "drains_pickup_journal_full"].includes(error.code) ? error : invalid()
+    const failure = ["work_journal_history_mismatch", "drains_pickup_journal_full"].includes(error.code) ? error : journalSignIn(error) ?? invalid()
     return failed(failure.message, failure.code)
   }
 }
@@ -474,7 +474,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
 /** Verify history after the last drain reads GitHub. Check every binding again immediately before the local state swap. */
 export async function releasePickups(shared, withinBudget) {
   const hold = (state, error) => {
-    const failure = ["work_journal_history_mismatch", "drains_poll_timeout"].includes(error.code) ? error : invalid()
+    const failure = ["work_journal_history_mismatch", "drains_poll_timeout"].includes(error.code) ? error : journalSignIn(error) ?? invalid()
     state.lastError = failure.message
     state.lastErrorCode = failure.code
   }
