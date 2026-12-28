@@ -434,7 +434,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (unstaged.length > 0) {
     const staged = stagePaths(deskRoot, unstaged, spawnGit, undefined, { all: true })
     if (!staged.ok) {
-      return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, staged.stderr) }
+      const next = staged.clearsAt === undefined ? {} : { next: `The change is on disk but not committed: a Desk sync was killed here and its Git may still be writing. After ${new Date(staged.clearsAt).toISOString()}, call desk_save again with \`paths\`: ${JSON.stringify(paths)} and the same message; that save clears the lock and commits.` }
+      return { ...next, status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, staged.stderr) }
     }
   }
   // A staged move committed by one side only keeps both files (the new path listed) or deletes the file on the remote while its

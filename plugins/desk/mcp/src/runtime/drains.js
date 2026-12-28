@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, offersNow, ownClaimComment, readClaim } from "./issue-claims.js"
+import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, offersNow, ownClaimComment, readClaim, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -320,7 +320,8 @@ export function wakeMessage(repo, events, claimAs) {
   const handoff = claimAs && work
     ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
     : ""
-  return [wakePrefix(repo), first, news, handoff].filter(Boolean).join(" ")
+  const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. Workers answer in separate comments without your named marker.` : ""
+  return [wakePrefix(repo), first, news, handoff, status].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */
@@ -337,8 +338,13 @@ function bodyWithoutTrailers(body, keys) {
 
 const digestOf = (issue, keys) => createHash("sha1").update(`${issue.title}\n${bodyWithoutTrailers(issue.body ?? "", keys)}`).digest("hex").slice(0, 16)
 
-/** The drain's own status comment: the marker, written by the polling account. Its creation and every edit are skipped. */
-const ownStatus = (comment, login) => comment.user?.login?.toLowerCase() === login.toLowerCase() && Boolean(comment.body?.includes(DRAIN_STATUS_MARKER))
+/** Named drains distinguish their own status from another worker using the same account. */
+const ownStatus = (comment, login, claimAs) => {
+  if (comment.user?.login?.toLowerCase() !== login.toLowerCase() || !comment.body?.includes(DRAIN_STATUS_MARKER)) return false
+  if (!claimAs) return true
+  const names = statusNames(comment.body)
+  return names.length > 0 && names.every(name => name === claimAs)
+}
 
 /** A comment a drain's `ignoreComments` rule skips: written by the rule's author (case-insensitive) and, when the rule has a `match`, a body that matches it. */
 const ignoredComment = (comment, rules) => rules.some((rule) => comment.user?.login?.toLowerCase() === rule.author && (rule.match === null || rule.match.test(comment.body ?? "")))
@@ -760,7 +766,7 @@ async function changedByOthers(api, repo, issue, before, rules, edited, replies)
   const comments = replies.filter((comment) => comment.updated_at > since)
   const tail = {}
   for (const entry of comments) {
-    if (ownStatus(entry, api.login) || ownClaimComment(entry, api.login, rules.claimAs) || ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
+    if (ownStatus(entry, api.login, rules.claimAs) || ownClaimComment(entry, api.login, rules.claimAs) || ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
     return `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
   }
   // A reopen is the drain's own when its claim (a `drain:` label event) came up to CLAIM_SLACK_MS before it, so the read reaches back that far past the revision.
@@ -770,7 +776,7 @@ async function changedByOthers(api, repo, issue, before, rules, edited, replies)
   const ownClaims = replies.filter((entry) => ownClaimComment(entry, api.login, rules.claimAs)).map((entry) => ({ at: Date.parse(entry.created_at), event: entry.body.startsWith("Released") ? "unassigned" : "assigned" }))
   const byClaim = (event) => [event.assigner, event.assignee].every((who) => who?.login?.toLowerCase() === api.login.toLowerCase()) && ownClaims.some((own) => own.event === event.event && Math.abs(Date.parse(event.created_at) - own.at) <= CLAIM_SLACK_MS)
   const news = feed.filter((event) => event.created_at > since && !byClaim(event)).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
-  return news ?? (await crossReference(api, repo, issue, since, comments, tail))
+  return news ?? (await crossReference(api, repo, issue, since, comments, tail, rules.claimAs))
 }
 
 const OPENING_LABEL_MS = 60_000
@@ -778,7 +784,7 @@ const DRAIN_BRANCH_PREFIXES = ["drain-", "drain/"]
 const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
 
 /** Whether a cross-reference's source is the drain's own work: an issue or pull request the drain filed (a `drain:` label or the marker in its body), a pull request on a `drain-` or `drain/` branch, the drain's marked comment on this issue that names the source, or its marked comment on the source that names this issue around then. */
-async function selfCaused(api, repo, issue, event, recentComments, tail) {
+async function selfCaused(api, repo, issue, event, recentComments, tail, claimAs) {
   const source = event.source?.issue ?? {}
   if (filedByDrain(source)) return true
   const where = source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo
@@ -789,21 +795,21 @@ async function selfCaused(api, repo, issue, event, recentComments, tail) {
   // The drain's marked status comment on this issue names the source: the link between an issue and the pull request the drain opened for it.
   const ref = `${escapePattern(where)}(?:#|/(?:pull|issues)/)${source.number}(?!\\d)`
   const mention = new RegExp(where === repo ? `(?:^|[^\\w/])#${source.number}(?!\\d)|${ref}` : ref, "u")
-  const ownMention = (comment) => ownStatus(comment, api.login) && mention.test(comment.body)
+  const ownMention = (comment) => ownStatus(comment, api.login, claimAs) && mention.test(comment.body)
   if (recentComments.some(ownMention)) return true
   const here = await commentTail(api, repo, issue, tail, ownMention).catch(unlessTokenRefused([]))
   if (here.some(ownMention)) return true
   const names = new RegExp(`#${issue.number}(?!\\d)|/${escapePattern(repo)}/issues/${issue.number}(?!\\d)`, "u")
   const at = Date.parse(event.created_at)
   const comments = await api.comments(where, source.number, isoSeconds(at - CROSS_REFERENCE_SLACK_MS)).catch(unlessTokenRefused([]))
-  return comments.some((comment) => ownStatus(comment, api.login) && names.test(comment.body) && [comment.created_at, comment.updated_at].some((time) => Math.abs(at - Date.parse(time)) <= CROSS_REFERENCE_SLACK_MS))
+  return comments.some((comment) => ownStatus(comment, api.login, claimAs) && names.test(comment.body) && [comment.created_at, comment.updated_at].some((time) => Math.abs(at - Date.parse(time)) <= CROSS_REFERENCE_SLACK_MS))
 }
 
 /** An issue whose `updated_at` moved with nothing else news: a cross-reference that is not the drain's own work is, and says where from. */
-async function crossReference(api, repo, issue, since, recentComments, tail) {
+async function crossReference(api, repo, issue, since, recentComments, tail, claimAs) {
   const events = (await api.timeline(repo, issue.number, since)).filter((event) => event.event === "cross-referenced" && event.created_at > since)
   for (const event of events) {
-    if (await selfCaused(api, repo, issue, event, recentComments, tail)) continue
+    if (await selfCaused(api, repo, issue, event, recentComments, tail, claimAs)) continue
     const source = event.source?.issue ?? {}
     return `cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number ?? "unknown"}`
   }
@@ -1197,7 +1203,7 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
   }
   const tail = { exhausted: true, list: evidence.comments }
   for (const comment of evidence.changes) {
-    if (ownStatus(comment, api.login) || ignoredComment(comment, rules.comments) ||
+    if (ownStatus(comment, api.login, rules.claimAs) || ignoredComment(comment, rules.comments) ||
         (isBot(comment) && (comment.body.includes(DRAIN_STATUS_MARKER) ||
           (!before?.snapshot?.comments[comment.id] && await repeatsPrevious(api, repo, issue, comment, tail))))) continue
     changes.push([`comment ${comment.id} by ${comment.user.login}`, marker.snapshot.comments[comment.id]])
@@ -1207,7 +1213,7 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
     if (why) changes.push([why, event.id])
   }
   for (const event of evidence.newReferences) {
-    if (await selfCaused(api, repo, issue, event, evidence.comments, tail)) continue
+    if (await selfCaused(api, repo, issue, event, evidence.comments, tail, rules.claimAs)) continue
     const source = event.source.issue
     changes.push([`cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number}`, source.id, event.created_at])
   }
@@ -1244,7 +1250,7 @@ function sinceSeed(seed, evidence, rules, current, window) {
   if (seed.comments !== earlier && seed.comments !== earlier + tied) throw hold()
   const changes = evidence.comments.filter(comment => {
     if (!seed.comments || later(comment.created_at) || (tiedToRead(comment.created_at) && seed.comments === earlier)) return true
-    if (ownStatus(comment, rules.account) || ignoredComment(comment, rules.comments) ||
+    if (ownStatus(comment, rules.account, rules.claimAs) || ignoredComment(comment, rules.comments) ||
         (isBot(comment) && comment.body.includes(DRAIN_STATUS_MARKER))) return false
     if (tiedToRead(comment.updated_at)) throw hold()
     if (!later(comment.updated_at)) return false
