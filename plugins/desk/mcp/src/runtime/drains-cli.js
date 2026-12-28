@@ -124,22 +124,22 @@ function shepherdVersion(bin) {
 // Use the installed Shepherd library in this process. Never load code from the offer or run its old callback.
 async function localShepherd(env, action) {
   const retiring = action === "retire"
-  const refuse = (problem, fix) => {
-    throw new AxError({
-      code: retiring ? "schedule-retire-unavailable" : "schedule-confirm-unavailable", exit: 1, thing: `schedule ${action}`, problem,
-      fix: `Leave the ${retiring ? "run" : "finding"} held. ${fix}, then retry the same command.`,
-    })
-  }
+  const code = retiring ? "schedule-retire-unavailable" : "schedule-confirm-unavailable"
+  const thing = `schedule ${action}`
+  const hold = `Leave the ${retiring ? "run" : "finding"} held.`
   const homeDir = os.homedir()
   if (env.SHEPHERD_HOME && env.SHEPHERD_HOME !== homeDir) {
-    refuse(`SHEPHERD_HOME is ${env.SHEPHERD_HOME}, so Shepherd's records there are not this home's`, "Unset SHEPHERD_HOME, or sign in as the user whose home it is")
+    throw new AxError({ code, exit: 1, thing, problem: `SHEPHERD_HOME is ${env.SHEPHERD_HOME}, so Shepherd's records there are not this home's`,
+      fix: `${hold} Unset SHEPHERD_HOME, or sign in as the user whose home it is, then retry the same command.` })
   }
   const bin = findShepherd(env, homeDir)
   if (!bin && env.DESK_DRAINS_SHEPHERD) {
-    refuse(`DESK_DRAINS_SHEPHERD is ${env.DESK_DRAINS_SHEPHERD}, which does not lead to a Shepherd`, "Set it to the full path of Shepherd's bin/shepherd.mjs or of the command that shepherd install --cli made, or unset it")
+    throw new AxError({ code, exit: 1, thing, problem: `DESK_DRAINS_SHEPHERD is ${env.DESK_DRAINS_SHEPHERD}, which does not lead to a Shepherd`,
+      fix: `${hold} Set it to the full path of Shepherd's bin/shepherd.mjs or of the command that shepherd install --cli made, or unset it, then retry the same command.` })
   }
   if (!bin) {
-    refuse("Desk found no Shepherd on PATH or in ~/.local/bin", "Install Shepherd's command on this home with shepherd install --cli, or set DESK_DRAINS_SHEPHERD to the full path of its bin/shepherd.mjs")
+    throw new AxError({ code, exit: 1, thing, problem: "Desk found no Shepherd it recognizes on PATH or in ~/.local/bin",
+      fix: `${hold} Install Shepherd's command on this home with shepherd install --cli, or set DESK_DRAINS_SHEPHERD to the full path of its bin/shepherd.mjs, then retry the same command.` })
   }
   const found = `Shepherd ${shepherdVersion(bin)} at ${bin}`
   const module = path.resolve(path.dirname(bin), "../src", retiring ? "schedule-retirement.mjs" : "index.mjs")
@@ -148,12 +148,14 @@ async function localShepherd(env, action) {
     try {
       const partner = await import(pathToFileURL(module))
       check = retiring ? partner.retireLegacySchedule : partner.confirmScheduleReceipt
-    } catch {
-      refuse(`Desk found ${found}, but could not load it`, "Reinstall that Shepherd, or set DESK_DRAINS_SHEPHERD to one that works")
+    } catch (error) {
+      throw new AxError({ code, exit: 1, thing, problem: `Desk found ${found}, but its ${path.basename(module)} fails to load with ${error.code ?? error.name}`,
+        fix: `${hold} Reinstall that Shepherd, or set DESK_DRAINS_SHEPHERD to one that works, then retry the same command.` })
     }
   }
   if (typeof check === "function") return check
-  return refuse(`Desk found ${found}, which is too old: it has no ${retiring ? "way to retire a legacy run" : "check-only schedule receipts"}`, "Update that Shepherd, or set DESK_DRAINS_SHEPHERD to a newer one")
+  throw new AxError({ code, exit: 1, thing, problem: `Desk found ${found}, which is too old: it has no ${retiring ? "way to retire a legacy run" : "check-only schedule receipts"}`,
+    fix: `${hold} Update that Shepherd, or set DESK_DRAINS_SHEPHERD to a newer one, then retry the same command.` })
 }
 
 /** A poll or status result with the Desk it ran from, its status line first and the refreshed launcher. */

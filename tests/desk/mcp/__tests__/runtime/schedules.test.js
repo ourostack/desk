@@ -829,7 +829,7 @@ test("confirm and retire find the Shepherd that shepherd install --cli put on PA
     assert.equal(result.code, 1, result.out)
     assert.match(result.err, pattern)
   }
-  await refused({}, /found no Shepherd on PATH or in ~\/\.local\/bin.*shepherd install --cli/u)
+  await refused({}, /found no Shepherd it recognizes on PATH or in ~\/\.local\/bin.*shepherd install --cli/u)
   const stranger = path.join(root, "other")
   mkdirSync(stranger, { recursive: true })
   writeFileSync(path.join(stranger, "shepherd"), "#!/bin/sh\nexit 9\n")
@@ -846,7 +846,7 @@ test("confirm and retire find the Shepherd that shepherd install --cli put on PA
   await refused({ PATH: oldFolder }, /found Shepherd 0\.1\.2 at .*it's here.*too old.*check-only/u)
   writeFileSync(path.join(root, "old", "src", "schedule-retirement.mjs"), "throw Error('private detail')")
   const retire = await cli(["schedule", "retire", "--occurrence", pin.occurrence, "--offer", pin.offerId, "--config", paths.config, "--state", paths.state], using({ PATH: oldFolder }))
-  assert.match(retire.err, /found Shepherd 0\.1\.2 at .*could not load it/u)
+  assert.match(retire.err, /found Shepherd 0\.1\.2 at .*schedule-retirement\.mjs fails to load with Error/u)
   assert.doesNotMatch(retire.err, /private detail/u)
 
   const command = shim(path.join(root, "command"))

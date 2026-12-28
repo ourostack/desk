@@ -96,7 +96,7 @@ Use the original poll's `--config` and `--state` overrides. This requires a loca
 
 Desk uses the Shepherd that Housesitter installed, or else the `shepherd` command on `PATH` or in `~/.local/bin`, which is where `shepherd install --cli` puts it. To choose another, set `DESK_DRAINS_SHEPHERD` to the full path of its `bin/shepherd.mjs` or of its installed command. A refusal names the Shepherd Desk found and its version.
 
-If you lost the reply, run the same command again. A finding that offer already confirmed answers `"changed": false`.
+If you lost the reply, run the same command again. A finding that offer already confirmed answers `"changed": false`. If the first run was cut off, the repeat can be refused even though the receipt was recorded: `schedule status` lists the finding only while it still needs confirming.
 
 Desk matches the saved finding, destination and callback when Shepherd checks the landing. Only Shepherd can check the original session without sending and run the pinned callback on a fresh match. Desk never queues a replacement or runs the callback itself.
 
