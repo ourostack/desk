@@ -17,7 +17,7 @@ import * as path from "node:path"
 
 import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
-import { clearDeadLock, deadLockClearsAt, unownedLockAdvice } from "./index-lock.js"
+import { clearDeadLock, deadLockClearsAt, indexLockAdvice } from "./index-lock.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { changedNames, readOnlyEnv, readsWorktreeNames } from "./read-only-git.js"
@@ -121,7 +121,7 @@ export function indexLockHeld(root, spawnGit) {
 export function withLocksNamed(root, stderr, spawnGit) {
   if (!LOCK_HELD.test(String(stderr))) return stderr
   const index = indexLockPath(root, spawnGit)
-  const advice = index === null ? null : unownedLockAdvice(indexOf(index))
+  const advice = index === null ? null : indexLockAdvice(indexOf(index), String(stderr).includes("index.lock'"))
   return withBranchLockNamed(root, advice === null ? stderr : `${String(stderr).trim()}\n${advice}`)
 }
 

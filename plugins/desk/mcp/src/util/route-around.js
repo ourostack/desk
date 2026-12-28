@@ -20,7 +20,7 @@ import { existsSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { writeCaptureRecord } from "./capture-record.js"
-import { namesUnownedLock } from "./index-lock.js"
+import { namesIndexLock } from "./index-lock.js"
 import { finishesSavesLater } from "./main-publish.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
@@ -208,11 +208,11 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     }
   }
   // Git refused before Desk staged anything, so the change is only on disk. Making the call again could write it twice or over a later edit.
-  if (namesUnownedLock(reason) && !publicationDeferred() && paths.every((file) => existsSync(path.resolve(root, file)))) {
+  if (namesIndexLock(reason) && !publicationDeferred() && paths.every((file) => existsSync(path.resolve(root, file)))) {
     const { steps: [look, save, push], ...route } = heldFileRouteFor({ dir: root, names: paths, message, change: "what it wrote", deskRoot })
     return {
       ...route,
-      summary: "The index is locked, so Desk did not commit. The change is on disk. Get past the lock as the reason says, then commit the files as they are; don't make the same call again.",
+      summary: "The index was locked, so Desk did not commit. The change is on disk. Once the lock is gone, as the reason says, save the files as they are; don't make the same call again.",
       steps: [look, { ...save, step: `Go on only once the index.lock named in the reason is gone, and then do step 1 again, because the files may have changed while you waited. ${save.step}` }, push],
     }
   }

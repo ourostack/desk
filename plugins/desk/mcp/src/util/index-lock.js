@@ -95,8 +95,23 @@ function age(ms) {
 
 const LEFT_ALONE = "It names no process, so Desk left it alone."
 
-/** Whether a failure's text carries `unownedLockAdvice`. */
-export const namesUnownedLock = (text) => String(text).includes(LEFT_ALONE)
+const DESK_IS_WORKING = "That process is still running, so Desk left the lock alone."
+const LOCK_IS_GONE = "The index lock that refused this is gone now."
+
+/** Whether a failure's text carries `indexLockAdvice`: the index was locked, so nothing was committed and the change is only on disk. */
+export const namesIndexLock = (text) => [LEFT_ALONE, DESK_IS_WORKING, LOCK_IS_GONE].some((words) => String(text).includes(words))
+
+/**
+ * What to tell the caller whose Git was refused because `index` was locked: what holds the lock, or that it has gone since. Null for the lock of a Desk
+ * that has died, which the next save clears, and when there is no lock and `refused` says this one wasn't what stopped Git.
+ */
+export function indexLockAdvice(index, refused) {
+  const lock = `${index}.lock`
+  const held = deskLock(index)
+  if (held === null) return unownedLockAdvice(index) ?? (refused && !existsSync(lock) ? LOCK_IS_GONE : null)
+  if (!holderIsAlive(held)) return null
+  return `Desk process ${held.pid} is ${held.kind === "moving" ? "updating" : "repairing"} this checkout and holds '${lock}', taken at ${new Date(held.at).toISOString()}. ${DESK_IS_WORKING} It removes the lock itself when it finishes, usually within seconds. If the lock is still there after ten minutes, look up the command process ${held.pid} was started with: if it is Desk's, leave the file there and report it, and if it is anything else, that number was reused, so move the file out of the .git folder.`
+}
 
 /**
  * What to tell the caller about an `index.lock` that names no Desk, or null for one that does, or none. Git writes no owner in its lock. That no process

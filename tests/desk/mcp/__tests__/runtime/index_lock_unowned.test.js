@@ -16,7 +16,7 @@ import { logAlreadyDirty } from "../../../../../plugins/desk/mcp/src/tools/task-
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { hasUnstagedWork } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
-import { unownedLockAdvice } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
+import { indexLockAdvice, namesIndexLock, unownedLockAdvice } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 import { changedNames, readOnlyEnv } from "../../../../../plugins/desk/mcp/src/util/read-only-git.js"
 
 // An index lock that names nobody (#4101): Desk's reads never leave one, and a save that meets one says what to do and leaves it alone.
@@ -140,6 +140,37 @@ test("#4101: after the lock, the steps commit what each tool wrote, once, and ke
   assert.equal((await finishSteps(desk, routeOf(updated))).status, "committed")
   assert.equal(git(desk, ["show", "HEAD:locked/job/task.md"]).split("Only once.").length, 2)
   assert.equal(git(desk, ["status", "--porcelain", "--", "locked", "saved.md"]).trim(), "")
+})
+
+const deskHolds = (desk, pid, kind = "moving") => writeFileSync(lockOf(desk), `Desk process ${pid} is ${kind} this checkout to ${git(desk, ["rev-parse", "HEAD"]).trim()}. Its prepared index is index.desk-${pid}.\n`)
+
+for (const [kind, words] of [["moving", "updating"], ["repairing", "repairing"]]) test(`#4121: a save beside a running Desk ${words} the checkout leaves its lock and says how to save once it has finished`, async () => {
+  const desk = await fresh()
+  deskHolds(desk, process.ppid, kind)
+  const { ino } = lstatSync(lockOf(desk))
+  const refused = await saveTo(desk, "saved.md")
+  assert.notEqual(refused.status, "committed")
+  assert.equal(lstatSync(lockOf(desk)).ino, ino)
+  assert.ok(refused.commit.reason.includes(`Desk process ${process.ppid} is ${words} this checkout and holds '${lockOf(desk)}'`), refused.commit.reason)
+  assert.match(refused.commit.reason, /removes the lock itself when it finishes/u)
+  assert.equal(refused.commit.route_around.held, undefined)
+  assert.match(refused.next, /run commit\.route_around\.steps now, in order/u)
+  assert.match(refused.commit.route_around.steps[1].step, /^Go on only once the index\.lock named in the reason is gone, and then do step 1 again/u)
+
+  // The steps save what the file holds by then, so an edit made while waiting stays.
+  unlinkSync(lockOf(desk))
+  writeFileSync(path.join(desk, "saved.md"), "saved.md\nadded while waiting\n")
+  assert.equal((await finishSteps(desk, refused.commit.route_around)).status, "committed")
+  assert.equal(git(desk, ["show", "HEAD:saved.md"]), "saved.md\nadded while waiting\n")
+})
+
+test("#4121: a lock that goes just after it refused a save gets the same steps, and only when it was the one that refused", async () => {
+  const index = path.join(await mkTempRoot("desk-index-lock-"), "index")
+  assert.equal(namesIndexLock(indexLockAdvice(index, true)), true)
+  assert.equal(indexLockAdvice(index, false), null)
+  // A dead Desk's lock is cleared by the next save, so nobody is told to wait for it.
+  writeFileSync(`${index}.lock`, `Desk process ${2 ** 30} is moving this checkout to ${"a".repeat(40)}. Its prepared index is index.desk-${2 ** 30}.\n`)
+  assert.equal(indexLockAdvice(index, true), null)
 })
 
 test("#4101: the advice fits the lock and the system, and a lock that names a Desk gets none", async () => {
