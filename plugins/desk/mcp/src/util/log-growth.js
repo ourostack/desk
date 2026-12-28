@@ -31,11 +31,9 @@ function counted(items) {
 function addsOnlyEntries(staged, mine, there) {
   const added = staged.slice(mine.length)
   if (added === "") return true
-  // Desk ends the last line first when a log has no final newline.
-  const entries = (mine.endsWith("\n") ? added : added.replace(/^\r?\n/u, "")).split(ENTRY)
   const inHead = counted(there.split(ENTRY))
   const inStaged = counted(staged.split(ENTRY))
-  return entries.every((entry) => /^\r?\n## /u.test(entry) && inStaged(entry) <= inHead(entry))
+  return added.split(ENTRY).every((entry) => /^\r?\n## /u.test(entry) && inStaged(entry) <= inHead(entry))
 }
 
 // Whether `staged` would put back a line that one of `versions`, HEAD's texts from the save on, had and HEAD's text `there` no longer has.
@@ -83,16 +81,19 @@ export function grownLogs({ root, expected, before }, spawnGit) {
     if (head !== undefined) {
       const first = old.find((each) => detailsAndPath(each)[1] === file)
       const [headMode, headSha] = details(head)
-      const since = git(["log", "-m", "--full-history", "--format=", "--raw", "--no-abbrev", "--no-renames", `${before}..${commit}`, "--", `:(literal)${file}`])
+      const there = blob(headSha)
+      if (there === null) return null
+      // Checked first, because each earlier version is one more Git call and a held log is looked at again and again.
+      const fits = entry.mode === mode && headMode === (first === undefined ? mode : details(first)[0]) && keepsLines(both, there) && addsOnlyEntries(both, mine, there)
+      const since = fits ? git(["log", "-m", "--full-history", "--format=", "--raw", "--no-abbrev", "--no-renames", `${before}..${commit}`, "--", `:(literal)${file}`]) : ""
       if (since === null) return null
       const shas = new Set([...since.matchAll(/^:\d+ (?!000000)\d+ [0-9a-f]+ ([0-9a-f]+) /gmu)].map(([, each]) => each))
       if (first !== undefined) shas.add(details(first)[1])
       shas.delete(headSha)
-      if (entry.mode === mode && headMode === (first === undefined ? mode : details(first)[0]) && shas.size <= VERSIONS) {
-        const there = blob(headSha)
+      if (fits && shas.size <= VERSIONS) {
         const versions = [...shas].map(blob)
-        if (there === null || versions.includes(null)) return null
-        mayLand = keepsLines(both, there) && addsOnlyEntries(both, mine, there) && !bringsBack(both, there, versions)
+        if (versions.includes(null)) return null
+        mayLand = !bringsBack(both, there, versions)
       }
     }
     if (mayLand || staged !== line) grown.push({ file, staged, ...(mayLand ? { head } : {}) })

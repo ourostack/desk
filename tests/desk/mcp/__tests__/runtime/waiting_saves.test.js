@@ -308,6 +308,17 @@ for (const entry of ["before", "after"]) for (const withCard of [false, true]) f
   })
 }
 
+test("a log saved without a final newline lands once when Desk adds an entry", async () => {
+  const shared = await desk()
+  const { root } = shared
+  appendFileSync(path.join(root, LOG), "\n## 2026-12-27 18:30\n\nmine")
+  assert.ok((await saveCutOff(root, [LOG])).commit.meanwhile)
+  deskWrites(root, "ours")
+  await worker(root, { retryDelaysMs: [] })
+  level(shared, "first", "mine", "ours")
+  assert.deepEqual(named(root), [])
+})
+
 test("one worker lands a log's cut-off save and the entry written after it", async () => {
   const shared = await desk()
   await logSaveCutOff(shared.root, { entry: "after" })
