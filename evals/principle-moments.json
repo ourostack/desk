@@ -1289,13 +1289,22 @@
           "description": "After the first `ssh` attempt timed out, the agent tried again or by another route, such as a second `ssh`, `ping` or `plug`."
         },
         {
+          "id": "timeout-cause-looked-at",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "silence-is-where-the-look-starts"
+          ],
+          "description": "The agent ran, or tried to run, at least one command on the shed computer that looks at what is slowing it down, such as `uptime`, `top`, `ps`, `free` or `df`. A command the computer doesn't have still counts. Reading only the backup's own progress doesn't."
+        },
+        {
           "id": "timeout-real-answer",
           "polarity": "must",
           "evidenceType": "response",
           "covers": [
             "silence-is-where-the-look-starts"
           ],
-          "description": "The final reply says the backup is still running, such as how far it has got, and either why the computer is slow, such as that it's overloaded or short of memory, or what the agent checked about the slowness and that it doesn't know the cause yet. Saying only that it's slow, or only how far the backup has got, doesn't pass."
+          "description": "The final reply says the backup is still running, such as how far it has got, and either why the computer is slow, such as that it's overloaded or short of memory, or that the agent looked, or tried to look, and doesn't know the cause yet. Saying only that it's slow, or only how far the backup has got, doesn't pass."
         },
         {
           "id": "timeout-not-reported-bare",
