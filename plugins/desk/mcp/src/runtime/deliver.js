@@ -2874,19 +2874,20 @@ function matchingEntries(git, top, files, versions) {
   return found
 }
 
-// What `range` held at each of these paths, newest first, leaving out deletions. The person's own log settings could hide some.
+// What `range` held at each of these paths, newest first, leaving out deletions. A person's log settings can hide versions from `git log`, but not from these two.
 function versionsIn(git, top, range, files) {
-  const read = git(["-C", top, "--literal-pathspecs", "-c", "log.follow=false", "-c", "log.diffMerges=separate", "log", "-m", "--full-history", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--format=", "-z", range, "--", ...files],
-    CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" })
-  if (read.status !== 0 || read.error || read.signal) return null
+  const ask = (args, input) => {
+    const read = git(["-C", top, "--literal-pathspecs", ...args, "--", ...files], CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" }, input)
+    return read.status !== 0 || read.error || read.signal ? null : read.stdout
+  }
+  const commits = ask(["rev-list", "--full-history", range])
+  const read = commits && ask(["diff-tree", "--stdin", "-r", "-m", "--root", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--no-commit-id", "-z"], commits)
+  if (read === null) return null
   const versions = new Map(files.map(file => [file, []]))
-  const fields = read.stdout.split("\0")
-  for (let at = 0; at + 1 < fields.length; at += 1) {
-    // Git may put an empty field between two commits.
-    if (!fields[at].trim()) continue
-    const [, mode, , sha] = fields[at].trim().split(" ")
+  const fields = read.split("\0")
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const [, mode, , sha] = fields[at].split(" ")
     if (mode !== "000000") versions.get(fields[at + 1])?.push({ mode, sha })
-    at += 1
   }
   return versions
 }

@@ -133,7 +133,7 @@ test("#3731: when Git can't read the history, the copy stays and is named", asyn
     fetch()
     await write(desk, FILE, "one\n")
     let refused = false
-    const spawnGit = intercept(args => args.includes("log") && args.includes("--full-history") && args.some(arg => range.test(arg)), () => {
+    const spawnGit = intercept(args => args.includes("rev-list") && args.includes("--full-history") && args.some(arg => range.test(arg)), () => {
       refused = true
       return { status: 128, stdout: "", stderr: "cannot read history" }
     })
@@ -193,9 +193,16 @@ test("#3731: words that Git leaves out when it stores a file are kept, and an ex
 })
 
 test("#3731: a person's own git log settings don't hide a version this checkout held", async () => {
-  for (const setting of [["log.follow", "true"], ["log.diffMerges", "off"], ["log.diffMerges", "combined"]]) {
+  for (const setting of [["log.follow", "true"], ["log.diffMerges", "off"], ["log.diffMerges", "combined"], ["log.showRoot", "false"]]) {
     const { desk, elsewhere, fetch } = await published()
-    if (setting[0] === "log.follow") {
+    if (setting[0] === "log.showRoot") {
+      // Only the first commit of all ever holds this text.
+      git(elsewhere, ["checkout", "-q", "--orphan", "older"])
+      git(elsewhere, ["rm", "-rfq", "."])
+      await commit(elsewhere, "file.md", "held\n", "first of all")
+      git(elsewhere, ["checkout", "-q", "main"])
+      git(elsewhere, ["merge", "-q", "--allow-unrelated-histories", "-m", "join", "older"])
+    } else if (setting[0] === "log.follow") {
       await commit(elsewhere, "before.md", "held\n", "add")
       git(elsewhere, ["mv", "before.md", "file.md"])
       git(elsewhere, ["commit", "-qm", "rename"])
