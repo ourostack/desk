@@ -11,8 +11,7 @@ import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
-import { setTaskArchiveLinks } from "./track-row.js"
-import { stagedArchiveLinks } from "./archive-links.js"
+import { archivedTrackText, stagedArchiveLinks } from "./archive-links.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
@@ -230,7 +229,9 @@ function admittedRoute(git, paths, expected, message, move) {
   const name = branch.status === 0 ? String(branch.stdout).trim() : ""
   const capture = name && name === git.branch && git.head ? { before: git.unsavedHead ?? git.head, branch: name, expected: entryLines(expected) } : null
   // A lost staging reply can leave the whole move staged. Keep the hand finish unless the source is still in the index.
-  const unstagedArchive = move && paths.length === 2 && expected.has(`${paths[1]}/log.md`) && expected.has(`${paths[1]}/task.md`) &&
+  // The check covers the two folders and the track card. An archive that rewrote any other file keeps the general route.
+  const checked = paths.length === 2 || (paths.length === 3 && move && paths[2] === gitPath(git, move.trackFile))
+  const unstagedArchive = move && checked && expected.has(`${paths[1]}/log.md`) && expected.has(`${paths[1]}/task.md`) &&
     indexEntries(git.root, [paths[0]], git.spawnGit)?.length
     ? { track: path.basename(path.dirname(move.srcDir)), slug: move.slug } : null
   return commitRoute({ root: git.root, paths, message, readback: "absent", deskRoot: git.deskRoot, capture, unstagedArchive })
@@ -458,7 +459,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const held = headEntries(git, trackFile)
       if (held.length === 1 && ["100644", "100755"].includes(held[0].mode)) {
         const before = readGit(git.root, ["show", `${git.head}:${key}`], spawnGit)
-        const after = setTaskArchiveLinks(before, slug)
+        const after = archivedTrackText({ text: before, slug, effectiveRoot, trackFile, srcDir, archiveDir })
         if (after !== null) {
           const stat = await fs.lstat(trackFile)
           const written = stat.isFile() && await fs.readFile(trackFile, "utf8")

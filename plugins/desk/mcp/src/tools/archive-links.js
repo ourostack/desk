@@ -6,6 +6,7 @@ import { rewriteForMove } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites } from "../util/citations.js"
+import { setTaskArchiveLinks } from "./track-row.js"
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache", "_worktrees"])
 const MAX_EXAMPLES = 5
@@ -46,6 +47,20 @@ function gitHasOutsideEdits(root, rel, spawnGit) {
 function noteMiss(state, entry) {
   state.not_rewritten_count++
   if (state.not_rewritten.length < MAX_EXAMPLES) state.not_rewritten.push(entry)
+}
+
+/**
+ * `text` of the track card with every link into the archived task moved, as the archive itself writes it, or null when nothing changes.
+ * A retry rebuilds the interrupted archive's track edit from HEAD with this, so both must cover the same links.
+ */
+export function archivedTrackText({ text, slug, effectiveRoot, trackFile, srcDir, archiveDir }) {
+  const row = setTaskArchiveLinks(text, slug) ?? text
+  // planArchiveLinks leaves a card that isn't UTF-8 to the row edit alone; its undecodable bytes read as U+FFFD here.
+  const after = text.includes("\uFFFD") ? row : rewriteForMove({
+    text: row, filePath: deskPath(effectiveRoot, trackFile),
+    sourcePrefix: deskPath(effectiveRoot, srcDir), destinationPrefix: deskPath(effectiveRoot, archiveDir),
+  }).text
+  return after === text ? null : after
 }
 
 // After an interruption the original inbound plan is gone. Report possible link edits in the stage without taking another writer's changes.

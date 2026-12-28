@@ -49,7 +49,7 @@ import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-
 import { readCommittedCard, committedReaders, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
-import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
+import { archivedTrackText, planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
@@ -1085,6 +1085,15 @@ async function archiveTrackPlan(trackFile, slug, status) {
   return after === before ? null : { file: trackFile, before, after }
 }
 
+// A retry has no link plan, so it works out the track card's whole link update itself; null when the card already has it.
+async function retriedTrackPlan({ trackFile, ...move }) {
+  let before
+  try { before = await fs.readFile(trackFile, "utf8") }
+  catch (error) { if (error.code === "ENOENT") return null; throw error }
+  const after = archivedTrackText({ text: before, trackFile, ...move })
+  return after === null ? null : { file: trackFile, before, after }
+}
+
 // The route for an archive whose publication is pending or unknown when no captured commit travels with it (R2): Desk holds
 // no proof of the move's exact entries, so the route reads the move of exactly this task's folder and stops; it never commits it.
 function archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication }) {
@@ -1938,11 +1947,12 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     throw Object.assign(new Error("task_archive: Call task_archive again: the card changed during completion preflight; nothing was moved"), { code: "task_archive_the_card_changed_during_completion" })
   if (!relocated) await assertArchiveSourceIsRelocationSafe({ srcDir, srcFile, archiveDir })
   const trackFile = await target([track, "track.md"])
-  let trackPlan = await archiveTrackPlan(trackFile, slug, archiveBump?.status ?? null)
+  let trackPlan = relocated ? null : await archiveTrackPlan(trackFile, slug, archiveBump?.status ?? null)
   // Links into and out of the task are planned before anything moves; a failed plan is reported in `links`, never blocks the archive.
   const linkWork = relocated ? null : await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit })
   const linkPlan = linkWork ? linkWork.plan : null
   if (linkWork) trackPlan = linkWork.trackPlan
+  else trackPlan = await retriedTrackPlan({ effectiveRoot, trackFile, srcDir, archiveDir, slug })
   let prepared, moveSession, sessionClosed = false
   const closeSession = async () => {
     if (!moveSession || sessionClosed) return
