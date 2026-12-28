@@ -227,4 +227,3 @@ test("a sibling settling the same proposal during counting wins over stale pendi
   assert.equal(readSyncStatus({ root, env }).blocked, false)
   assert.equal(fixture.pushes, 1)
 })
-

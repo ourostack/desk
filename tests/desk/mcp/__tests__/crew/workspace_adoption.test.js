@@ -299,4 +299,3 @@ test("collisions with template paths and ignored files are refused", async () =>
   writeFileSync(path.join(desks.clone, DESK, "x.cache"), "ignored")
   assert.match((await joinWorkspace(join(desks, { adoptExisting: git(desks.clone, ["rev-parse", "HEAD"]) }))).message, /untracked or ignored files outside the reviewed commit/u)
 })
-

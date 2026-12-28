@@ -973,4 +973,3 @@ test("a push round whose upstream vanishes once delivers after a re-check finds 
   assert.equal(originCommitCount(origin), 2, "the commit reached origin once the upstream was back")
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).blocked, false)
 })
-

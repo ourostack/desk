@@ -520,4 +520,3 @@ test("a save already on main is closed as superseded with the evidence", async (
   assert.equal(gh.prs.size, 1, "no new pull request is opened for it")
   assert.deepEqual(stuckSaves({ root: desk, env, now: () => Date.now() + 60 * MINUTE }), [])
 })
-

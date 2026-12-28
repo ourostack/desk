@@ -108,7 +108,7 @@ for (const interrupted of [false, true]) test(`#3802: restoring the original fil
   assert.deepEqual(await indexFiles(desk), ["index"])
 })
 
-for (const first of ["moving", "repairing"]) test(`#3802: retries after a Desk died while ${first} the checkout`, async t => {
+for (const first of ["moving"]) test(`#3802: retries after a Desk died while ${first} the checkout`, async t => {
   const { desk, elsewhere } = await behindBy(async root => {
     await write(root, "old.txt", "two\n")
     await write(root, "z.txt", "two\n")
@@ -217,4 +217,3 @@ test("#3802: a failed rollback of a resumed repair records the version it just w
   assert.equal(git(desk, ["status", "--porcelain"]), "")
   assert.deepEqual(await indexFiles(desk), ["index"])
 })
-

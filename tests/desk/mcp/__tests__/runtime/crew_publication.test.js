@@ -238,4 +238,3 @@ test("an incomplete delivery record or unreadable upstream history stops an offe
   updateSyncStatus(root, env, { crew_delivery: { head, target, batches: [] } })
   await refuse(/delivery record.*receipt/iu)
 })
-

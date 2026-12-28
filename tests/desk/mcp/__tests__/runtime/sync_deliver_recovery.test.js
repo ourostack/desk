@@ -711,4 +711,3 @@ test("#2682: catchUp resolves multiple identical tracked and untracked files in 
   assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), bare(origin, ["rev-parse", "main"]).trim())
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
-

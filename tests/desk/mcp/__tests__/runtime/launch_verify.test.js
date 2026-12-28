@@ -1037,6 +1037,3 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   assert.equal(postDeskUnreadable.action, "held_authority_changed")
   assert.equal(postDeskUnreadable.holdReason, "offsite_authority_changed:card_status_unreadable")
 })
-
-
-

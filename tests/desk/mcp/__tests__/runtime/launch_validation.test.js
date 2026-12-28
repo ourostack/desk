@@ -859,4 +859,3 @@ if (agent === "desk:worker") {
   assert.equal(offPersistOk.target.unchanged, true)
   assert.equal(offPersistOk.progress.count, 1)
 })
-
