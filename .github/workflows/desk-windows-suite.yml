@@ -2,7 +2,7 @@ name: desk MCP tests on Windows
 
 # Runs the whole Desk unit suite (plugins/desk/mcp `npm test`) on a Windows runner as a standard user: a new local user outside
 # the Administrators group, which is what a managed Windows machine gives a person. The main desk MCP tests workflow covers Linux only.
-# It runs on every pull request, in parallel with desk-mcp-tests.yml, and on every push to main (AGENTS.md, "CI tiers"). The "Windows suite" job
+# It runs on every pull request, in parallel with desk-mcp-tests.yml, and main-tests.yml calls it for the newest merge on main (docs/ci.md). The "Windows suite" job
 # below is a required check of main (.github/rulesets/main-requires-ci.json), so it reports on every pull request: a pull request that changes only
 # the docs no test reads (the same list Quick checks in desk-mcp-tests.yml lets a pull request skip) starts no shard and passes.
 # The tests read plugins/, scripts/, evals/ and the workflows, so no short list of paths is a safe stand-in for "can change a Windows result".
@@ -16,13 +16,13 @@ run-name: "${{ inputs.only != '' && format('Partial: only {0}', inputs.only) || 
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - "docs/**"
-      - "SETUP.md"
-      - "LICENSE"
+  # main-tests.yml calls this for a push to main, with `base` the last commit it tested before this one.
+  workflow_call:
+    inputs:
+      base:
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
     inputs:
       only:
@@ -43,9 +43,10 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request supersedes the runs still going for its older commits. Every push to main and every dispatch gets its own group and always finishes.
+# A new push to a pull request supersedes the runs still going for its older commits. Every run on main and every dispatch gets its own group and always finishes.
+# `-windows-` keeps this suite apart from the Linux one when main-tests.yml calls both in one run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-windows-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -354,5 +355,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.windows-suite-result.result }}
+          BASE: ${{ inputs.base }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash .github/scripts/report-main-health.sh "Windows suite" "$RESULT" "$RUN_URL" "$GITHUB_SHA" "desk-windows-suite.yml"
+        run: bash .github/scripts/report-main-health.sh "Windows suite" "$RESULT" "$RUN_URL" "$GITHUB_SHA" "main-tests.yml" "$BASE"

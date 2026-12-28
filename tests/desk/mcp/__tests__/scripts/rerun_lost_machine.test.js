@@ -55,6 +55,7 @@ test("a run someone cancelled stays cancelled", () => {
 
 test("the workflow wakes for a first attempt GitHub calls cancelled, and runs only main's code", () => {
   const workflow = readFileSync(path.join(scripts, "..", "workflows", "rerun-lost-machine.yml"), "utf8").replaceAll("\r\n", "\n")
+  assert.match(workflow, /workflows: \["Main tests", "desk MCP tests", /u, "main's runs are named Main tests")
   assert.match(workflow, /if: contains\(fromJSON\('\["failure", "cancelled"\]'\), github\.event\.workflow_run\.conclusion\) && github\.event\.workflow_run\.run_attempt == 1\n/u)
   assert.match(workflow, /ref: refs\/heads\/main\n\s+persist-credentials: false/u)
   assert.deepEqual(workflow.match(/run: .+/gu), ["run: node .github/scripts/rerun-lost-machine.mjs"])

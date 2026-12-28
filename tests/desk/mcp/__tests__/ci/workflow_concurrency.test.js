@@ -6,12 +6,13 @@ import * as fs from "node:fs"
 import { createRequire } from "node:module"
 import * as os from "node:os"
 import * as path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
 const workflows = path.resolve(fileURLToPath(new URL("../../../../../.github/workflows", import.meta.url)))
+const { PACE_MS, TURN_JOB } = await import(pathToFileURL(path.join(workflows, "..", "scripts", "main-turn.mjs")).href)
 const read = (name) => load(fs.readFileSync(path.join(workflows, name), "utf8"))
 
 test("the runtime packs are built for every shipped target", () => {
@@ -176,6 +177,34 @@ for (const name of ["desk-mcp-tests.yml", "validate-skills.yml", "desk-windows-s
   })
 }
 
+test("main-tests.yml starts both suites on one commit, holds its turn only until they start, and gives each what it needs", () => {
+  const { on, concurrency, jobs } = read("main-tests.yml")
+  assert.deepEqual(on.push.branches, ["main"])
+  assert.equal(concurrency, undefined, "a group over the whole run would let a merge replace a run whose suites had started")
+  assert.equal(jobs.turn.name, TURN_JOB, "the turn script finds started runs by this job's name")
+  assert.equal(jobs.turn.concurrency["cancel-in-progress"], false)
+  assert.ok(jobs.turn["timeout-minutes"] * 60_000 > PACE_MS + 5 * 60_000, "the job outlasts its wait")
+  assert.ok(jobs.turn.steps.every((step) => step["continue-on-error"] === true), "a fault in the pacing neither skips the suites nor reddens a passing run")
+  const callers = Object.entries(jobs).filter(([id]) => id !== "turn").map(([, job]) => job)
+  assert.deepEqual(callers.map((job) => job.uses).sort(), ["./.github/workflows/desk-mcp-tests.yml", "./.github/workflows/desk-windows-suite.yml"])
+  const groups = new Set()
+  for (const caller of callers) {
+    assert.equal(caller.if, "${{ !cancelled() && needs.turn.result != 'cancelled' }}", "a replaced run ends cancelled, never green with both suites skipped")
+    const called = read(path.basename(caller.uses))
+    assert.ok("base" in called.on.workflow_call.inputs)
+    assert.equal(caller.with.base, "${{ needs.turn.outputs.base }}", "an unknown base stays empty, so nothing reports one merge when the run covers several")
+    // The called file sees the caller's github.workflow and run id, so only its own text can tell the two groups apart.
+    groups.add(called.concurrency.group)
+    // GitHub refuses to start a workflow whose called jobs ask for more than the caller grants.
+    for (const [id, job] of Object.entries(called.jobs)) {
+      for (const [scope, access] of Object.entries(job.permissions ?? called.permissions ?? {})) {
+        assert.ok(access === "none" || caller.permissions[scope] === access || caller.permissions[scope] === "write", `${caller.uses} ${id} needs ${scope}: ${access}`)
+      }
+    }
+  }
+  assert.equal(groups.size, 2, "two suites of one run in one group would wait for or replace each other")
+})
+
 test("the release workflow is never cancelled by a later run", () => {
   const { concurrency } = read("desk-release.yml")
   assert.notEqual(concurrency?.["cancel-in-progress"], true)
@@ -228,16 +257,16 @@ test("no job is skipped for a pull request except by what the change can affect,
   assert.equal(scope.env.BASE, "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}")
 })
 
-test("the Windows suite runs on every pull request and every push to main, and a red main report follows a push", () => {
+test("the Windows suite runs on every pull request, starts on main only through main-tests.yml, and a red main report follows a push", () => {
   const workflow = read("desk-windows-suite.yml")
   assert.ok("pull_request" in workflow.on)
-  assert.deepEqual(workflow.on.push.branches, ["main"])
+  for (const name of ["desk-windows-suite.yml", "desk-mcp-tests.yml"]) assert.equal("push" in read(name).on, false, `${name} would run beside main-tests.yml on every merge`)
   assert.ok("workflow_dispatch" in workflow.on)
   const report = workflow.jobs["report-main-health"]
   assert.equal(report.if, "${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}")
   assert.deepEqual(report.permissions, { actions: "read", contents: "read", issues: "write" })
-  assert.match(report.steps.at(-1).run, /report-main-health\.sh "Windows suite" "\$RESULT" "\$RUN_URL" "\$GITHUB_SHA" "desk-windows-suite\.yml"/u)
+  assert.match(report.steps.at(-1).run, /report-main-health\.sh "Windows suite" "\$RESULT" "\$RUN_URL" "\$GITHUB_SHA" "main-tests\.yml" "\$BASE"/u)
   const ciReport = read("desk-mcp-tests.yml").jobs["report-main-health"]
   assert.deepEqual(ciReport.permissions, { actions: "read", contents: "read", issues: "write" })
-  assert.match(ciReport.steps.at(-1).run, /report-main-health\.sh "CI gate" "\$RESULT" "\$RUN_URL" "\$GITHUB_SHA" "desk-mcp-tests\.yml"/u)
+  assert.match(ciReport.steps.at(-1).run, /report-main-health\.sh "CI gate" "\$RESULT" "\$RUN_URL" "\$GITHUB_SHA" "main-tests\.yml" "\$BASE"/u)
 })
