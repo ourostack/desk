@@ -2447,6 +2447,29 @@ test("a slow status still shows current log holds and never replays a resolved o
   assert.equal((await status()).desk_log_conflicts, undefined)
 })
 
+test("a failed log inspection leaves the status usable, and shutdown discards a late inspection", async (t) => {
+  const entered = Promise.withResolvers()
+  const runtime = fakeRuntime({
+    logConflictFields: async () => { throw new Error("private log text") },
+  })
+  const { session } = await makeSession(t, { runtime })
+  await session.admission.refresh()
+  const status = () => session.callTool({ name: "desk_status", signal: new AbortController().signal }).then(payload)
+  const failed = await status()
+  assert.equal(failed.desk_log_conflicts[0].status, "unknown")
+  assert.match(failed.desk_log_conflicts[0].reason, /reader stopped with an error.*desk_ready/u)
+  assert.doesNotMatch(JSON.stringify(failed), /private log text/u)
+  runtime.logConflictFields = ({ signal }) => new Promise(resolve => {
+    entered.resolve(signal)
+    signal.addEventListener("abort", () => resolve({ desk_log_conflicts: [{ path: "old/log.md" }] }), { once: true })
+  })
+  const late = status()
+  const signal = await entered.promise
+  await session.dispose()
+  assert.equal(signal.aborted, true)
+  assert.equal((await late).desk_log_conflicts, undefined)
+})
+
 test("status times out a log reader but disposal waits for that reader to exit", async (t) => {
   let reader, close
   const closed = new Promise(resolve => { close = resolve })

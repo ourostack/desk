@@ -64,6 +64,7 @@ const unavailable = record => ({ ...record, unavailable: true })
 
 // A log record can outlive the conflict, including when the next attempt fails for an unrelated reason.
 async function current(root, record, excerpts, signal) {
+  signal?.throwIfAborted()
   if (record.unavailable) return record
   const { path: file, target } = record
   // Workers can finish out of order. Their reason is not evidence of what blocks this path now.
@@ -96,15 +97,12 @@ async function current(root, record, excerpts, signal) {
   }
   if (indexType) return { ...record, cause: "index_type" }
   if (remoteType) return { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
-  if (target) {
-    const staged = await readLogGit(root, ["cat-file", "blob", stages[0][1]], signal)
-    if (staged === null) return unavailable(record)
-    if (Buffer.byteLength(staged) * record.entries.length > LOG_CHECK_BYTES) return { ...unavailable(record), limited: true }
-    const { rest } = compareLog("", Buffer.from(staged).toString("latin1"), record.entries.map(entry => entry.text))
-    return rest ? { ...record, cause: "staged" } : null
-  }
-  const added = await readLogGit(root, ["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z", "--", file], signal)
-  if (added === null) return unavailable(record)
+  const staged = await readLogGit(root, target
+    ? ["cat-file", "blob", stages[0][1]]
+    : ["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z", "--", file], signal)
+  if (staged === null) return unavailable(record)
+  if (target && Buffer.byteLength(staged) * record.entries.length > LOG_CHECK_BYTES) return { ...unavailable(record), limited: true }
+  const added = target ? compareLog("", Buffer.from(staged).toString("latin1"), record.entries.map(entry => entry.text)).rest : staged
   return added ? { ...record, cause: "staged" } : null
 }
 
@@ -121,7 +119,6 @@ function notice(root, { path: file, cause, target, comparison = "", unavailable,
     link: [`${remote} had a symbolic link at this path`, remote.startsWith("origin/") ? ["diff", "--summary", "--no-ext-diff", "--no-textconv", `refs/remotes/${remote}`] : ["status", "--short"], "Keep the local copy and check that the log is a regular file on the default branch before continuing."],
     remote_type: [`${remote} has no regular log file at this path`, ["status", "--short"], "Keep the local copy and check the file type on the default branch before continuing."],
   }
-  if (!Object.hasOwn(instructions, cause)) return []
   const [why, args, action] = instructions[cause]
   const check = ["git", "-C", root, ...args, "--", file]
   const summary = `Desk left ${file} waiting because ${why}.`
