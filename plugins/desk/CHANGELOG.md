@@ -1,5 +1,41 @@
 # desk plugin — changelog
 
+## 3.2.1595 — 2026-12-28
+
+On Linux, Desk's server now holds much less memory. A start with a current runtime cache no longer unpacks the dependency archive to check it, and freed memory goes back to the system. On a machine with little memory left, the push after a save waits up to two minutes for room, so it no longer competes with the job that made the save. The save still reaches the remote if the server is killed meanwhile.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1594 — 2026-12-28
+
+An edit to an archived task now goes ahead. The card stays in the archive, and the reply says so and how to bring it back. Only a status for live work, such as `processing`, still asks for `unarchive: true`.
+
+When a card isn't on this desk but is on another one registered on your machine, `desk_context`, `task_update`, `task_archive`, `task_signoff` and `task_focus` now name that desk and how to reach the card there, instead of saying it wasn't found. When no desk has it, the answer lists the desks Desk looked on and any it couldn't read.
+
+A blocked push now lists each file once, with its reasons together, and says when it failed and that the new save is queued for the next try. Once the blocked work has reached the remote, even through a push by hand, the next answer no longer reports the old block.
+
+Desk's MCP server now vendors Ouro UI core v1.17.13, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI core v1.17.12 and Ouro UI v1.3.1415, moved by Ouro Current.
+
+Desk removed the keeper’s unused card restarter. Even a preview needed a host command, and Desk had no way to guarantee that two machines seeing the same gap would start only one agent. Keepers still report unattended work, and `stalled poll` and `desk_status` still nudge the existing session.
+
+If you set `reconcile.mode` to `observe` or `act`, remove the `reconcile` section from `keepers.json` and run `drains keepers check`. If you left it out or set it to `off`, nothing needs to change.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1593 — 2026-12-27
+
+A wake with new work now tells a [named drain](./docs/issue-drains.md#carry-on-before-taking-new-work) to claim each issue with `gh ouro-pr claim`, so the issue shows who has it and two agents can't both keep it. If the fix is already saved as a commit, the drain opens the pull request from it instead of building it again. Desk also follows a claim that was renewed, taken over or released with `gh ouro-pr`, and those comments no longer wake the drain that made them.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1592 — 2026-12-27
+
+When the folder a session started in was deleted or can't be opened, Desk now says so and how to run its migration checks from another folder. It used to say to install Bash, even when Bash worked.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1591 — 2026-12-27
 
 [Desk sync](mcp/README.md) can now finish an interrupted checkout even if you saved another file while a draft held it up. Once you resolve the draft, sync picks up newer changes without asking you to fix a file only Desk edited ([#3802](https://github.com/ourostack/desk/issues/3802)).
