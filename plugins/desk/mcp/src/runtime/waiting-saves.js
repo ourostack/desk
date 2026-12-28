@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import * as path from "node:path"
 
+import { grownLogs } from "../util/log-growth.js"
 import { settleCapture, waitingCaptures } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { waitingLogs } from "./append-lane.js"
@@ -36,7 +37,7 @@ export function hasWaitingSaves({ root, env = process.env }) {
 
 /**
  * The part of a recorded change that still waits: `{ root, paths, expected }` with only the files where Git has exactly what Desk staged and HEAD
- * does not. A file that was committed, saved again, moved or unstaged since is not in it. Null when Git cannot say.
+ * does not, or a log that starts with it. A file that was committed, saved again, moved or unstaged since is not in it. Null when Git cannot say.
  */
 function stillWaiting(record, spawnGit) {
   // The folder goes when its card is archived.
@@ -47,10 +48,14 @@ function stillWaiting(record, spawnGit) {
   const diff = spawnGit("git", ["--no-optional-locks", "--literal-pathspecs", "-C", folder, "diff-index", "--cached", "--raw", "--no-abbrev", "--no-renames", "--relative", "-z", "HEAD", "--", ...paths], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS, maxBuffer: 64 * 1024 * 1024 })
   if (diff.error || diff.status !== 0) return null
   const captured = new Map(record.expected.map((line) => [line.slice(line.indexOf("\t") + 1), line]))
+  // An entry Desk added to a staged log leaves the save's own text in it, still waiting.
+  const grown = diff.stdout === "" || folder !== record.root ? [] : grownLogs(record, spawnGit)
+  if (grown === null) return null
+  const kept = new Set(grown.map((log) => log.staged))
   const found = [...diff.stdout.matchAll(/:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) \w\0([^\0]+)\0/gu)]
     .map(([, mode, sha, file]) => ({ staged: `${mode} ${sha}`, file: path.posix.relative(under, file) }))
     // A captured deletion has no entry, and Git lists it with mode 000000.
-    .filter(({ staged, file }) => (captured.has(file) ? captured.get(file) === `${staged}\t${file}` : staged.startsWith("000000 ")))
+    .filter(({ staged, file }) => (captured.has(file) ? captured.get(file) === `${staged}\t${file}` || kept.has(`${staged}\t${file}`) : staged.startsWith("000000 ")))
     .map(({ file }) => file)
   return { root: record.root, paths: found, expected: found.filter((file) => captured.has(file)).map((file) => captured.get(file)) }
 }

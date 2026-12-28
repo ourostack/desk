@@ -1380,8 +1380,11 @@ async function pushRound({
   if ((delivery.target && !pushable) || !delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
   // Nobody waits for this process, so Git gets the time a busy machine needs.
   const saveGit = patientGit(spawnGit)
-  unsaved.saves = finishesSavesLater(root, spawnGit) && await finishWaitingSaves({ root, env, spawnGit: saveGit })
+  const finishSaves = async () => finishesSavesLater(root, spawnGit) && await finishWaitingSaves({ root, env, spawnGit: saveGit })
+  unsaved.saves = await finishSaves()
   const logs = commitWaitingLogs(root, saveGit, { budgetMs: SLOW_COMMIT_MS })
+  // An entry written after a save of the same log held that save up until now.
+  if (logs === "committed") unsaved.saves = await finishSaves()
   // A publication cut off here may already have opened its pull request, so only a commit on the checkout's own branch is made again.
   unsaved.logs = deliveryIsPublication(root, spawnGit) ? null : logs
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
