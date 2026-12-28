@@ -12,7 +12,9 @@
 // processes remain independent: the same commits on the same base always build the same commit, branch and pull request.
 //
 // A worker holds about 120 MB, so while it only waits it is a small shell (`WAIT_THEN_PUSH`), which becomes the worker
-// when its turn comes. The shell is detached like the worker, so a save is still pushed when its server is killed.
+// when its turn comes. The shell is detached like the worker, so a save is still pushed when its server is killed. On a
+// small machine that is short of memory it first gives the job that made the save a while to end: the two together can
+// leave a 1 GB machine without an answer for minutes (#3876).
 //
 // The push: sleep `debounceMs` (letting a burst of
 // near-simultaneous commits land before the one push this coalesces them
@@ -1286,7 +1288,7 @@ export async function runPushWorker(options) {
   }
 }
 
-// Whether the checkout moved to another branch while this worker waited for its turn: that branch's commits are not the ones it was
+// Whether the checkout moved to another branch while this worker waited for its turn or for memory: that branch's commits are not the ones it was
 // started for. A Git read that failed says nothing about the branch, so the worker goes on. A save left behind is recorded, because its reply said a push was coming.
 function leftBranch({ root, env = process.env, spawnGit = spawnSync, branch }) {
   const head = run(spawnGit, root, ["symbolic-ref", "-q", "HEAD"])
@@ -1298,7 +1300,7 @@ function leftBranch({ root, env = process.env, spawnGit = spawnSync, branch }) {
     recordNotStarted({ root, env, error: deskFailure({
       code: "desk_push_left_branch",
       thing: "background push",
-      probably: `the checkout left branch ${branch} while this push waited for the one before it`,
+      probably: `the checkout left branch ${branch} while this push waited for the one before it, or for memory`,
       look: `git log '${branch}@{upstream}..${branch}'`,
       keepWorking: "the save is committed on that branch, so keep working",
       fix: `switch back to ${branch}, then run ${publicationRecovery(root)}`,
@@ -1368,10 +1370,16 @@ const workers = new Map()
 
 // Sleeps $1 seconds, then waits while process $2 lives, however slow it is: a second worker beside a slow one is what fills a small machine.
 // It waits no longer than $3 seconds for a worker that only waits for a pull request's checks (the status file $5 says so), which can take
-// hours, and never longer than $4, in case the process number was reused. Then it becomes the command that follows.
-const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; shift 5; exec "$@"'
+// hours, and never longer than $4, in case the process number was reused. Then, while Linux's memory file $6 says that less than $7 kB can be
+// had, it waits up to $8 seconds more; without that file it doesn't. Then it becomes the command that follows.
+const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; '
+  + 'short() { while read -r k v u; do [ "$k" != MemAvailable: ] || { [ "$v" -lt "$2" ]; return; }; done 2>/dev/null < "$1"; return 1; }; '
+  + 'n=0; while [ "$n" -lt "$8" ] && [ -r "$6" ] && short "$6" "$7"; do sleep 1 || break; n=$((n+1)); done; shift 8; exec "$@"'
 const TURN_WAIT_S = 30
 const LONGEST_WAIT_S = 3600
+// What a worker, its Git commands and a little room need.
+const ROOM_KB = 192 * 1024
+const ROOM_WAIT_S = 120
 
 const running = (child) => child.exitCode === null && child.signalCode === null && !child.killed
 
@@ -1401,7 +1409,7 @@ function debounceTarget(root, env) {
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform }) {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo" }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
   const target = debounceMs === DEFAULT_DEBOUNCE_MS && launch.version === null ? debounceTarget(root, env) : null
   const last = workers.get(root)
@@ -1416,7 +1424,7 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   const waits = target !== null && platform !== "win32" && existsSync(process.execPath)
   const push = [launch.script, "--root", root, ...(waits ? ["--branch", target.branch, "--debounce-ms", "0"] : ["--debounce-ms", String(debounceMs)])]
   const [command, args] = waits
-    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), process.execPath, ...push]]
+    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), meminfo, String(ROOM_KB), String(ROOM_WAIT_S), process.execPath, ...push]]
     : [process.execPath, push]
   const child = spawnImpl(command, args, {
     detached: true,
@@ -1558,7 +1566,7 @@ export function crewSyncAdvice(detail, token) {
   }
 }
 
-function recoverCrew({ root, env, spawnGit, input }) {
+async function recoverCrew({ root, env, spawnGit, input }) {
   const held = (problem, backup, fix) => new Error(deskFailure({
     code: "sync_push_crew_recovery_held", thing: "sync-push.js: Crew recovery stopped",
     probably: problem, look: "run git status --short --ignored in the Crew checkout",
@@ -1566,19 +1574,25 @@ function recoverCrew({ root, env, spawnGit, input }) {
     fix: fix ?? "resolve the cause and run session-sync.js on this Crew to check the latest tips before retrying",
   }))
   if (input["recover-publication"] !== undefined || input["publish-saved"] !== undefined) throw held("Choose only one checkout to recover")
-  assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
-  const before = readSyncStatus({ root, env })
-  const current = () => isDeepStrictEqual(before, readSyncStatus({ root, env }))
+  const file = syncStatusPath({ root, env })
+  assertNotRealStateUnderTest(path.dirname(file), { env })
+  const record = readCheckedObject(file)
+  if (record.state === "unreadable") throw held("Desk could not read the Crew sync record")
+  const key = deliveryKey(root)
+  const before = workerStatus(record.value, key)
+  // An absent record qualifies for :unverified; a malformed replacement never does.
+  const current = () => key === deliveryKey(root) && isDeepStrictEqual(record, readCheckedObject(file))
   const recovery = { token: input["recover-crew"], current }
-  const checkout = catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
-  const { backup, commits, files, unpublished } = checkout
+  const checkout = await catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
+  const { backup, commits, files, unpublished, drafts } = checkout
+  const review = drafts ? ` Saved tracked edits to ${JSON.stringify(drafts.files)} at ${drafts.ref}. Review staged edits with \`git diff ${drafts.ref}~2 ${drafts.ref}~1\` and working edits with \`git diff ${drafts.ref}~1 ${drafts.ref}\`.` : ""
   if (!backup || checkout.state !== "caught_up") {
     const problem = checkout.reason === "local_changes" ? "Local changes or a checkout error prevented the update"
       : checkout.reason === "moved" ? "The Crew checkout, fetched tip or publication record changed"
       : "The recorded merge does not qualify for local recovery"
-    throw held(checkout.detail ?? problem, backup, checkout.fix)
+    throw held((checkout.detail ?? problem) + review, backup, checkout.fix)
   }
-  updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
+  if (record.state === "present" && current()) updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
     ? { ...caughtUpStatus(status, { state: "caught_up", backup, followed: checkout.followed, unpublished }, before), last_pull: null } : {})
   return {
     result: "caught_up", backup, commits, files,
@@ -1606,7 +1620,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
       output: "the sync result; Crew recovery includes the backup ref, unpublished or unverified commits and files",
       flags: {
         root: { type: "string", required: true, description: "The desk to sync." },
-        "recover-crew": { type: "string", description: "Copy the exact value from sync, including :unverified when shown. Save the old tip under a local ref, follow the fetched Crew files without pushing and list unpublished or unverified commits and files." },
+        "recover-crew": { type: "string", description: "Copy the exact value from sync, including :unverified when shown. Save the old tip and follow the fetched Crew files without pushing. With tracked edits, copy the staged and working versions under a local ref and stop without switching." },
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "publish-saved": { type: "string", description: "Publish the exact linked worktree commit that stopped before push. Use the commit ID from the failed write." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -275,6 +277,30 @@ test("a case measurement expires when a stand-in loses execute permission withou
   assert.equal(legacy.validateRepo(item.root).cases, 1);
   fs.chmodSync(command, 0o444);
   assert.throws(() => legacy.validateRepo(item.root), /caseFingerprint/);
+});
+
+test("a case with an executable stand-in has the same fingerprint on Windows as elsewhere", (t) => {
+  const scenario = { ...measuredFixture().suite.cases[0], world: "evals/worlds/fixture/windows" };
+  const suite = { id: "fixture", sources: [] };
+  const print = (platform, executable) => {
+    const { root } = fixture();
+    const source = `${scenario.world}/bin/gh`;
+    fs.mkdirSync(path.join(root, scenario.world, "bin"), { recursive: true });
+    fs.writeFileSync(path.join(root, source), "inert stand-in");
+    const git = (...args) => assert.equal(spawnSync("git", args, { cwd: root }).status, 0);
+    git("init", "-q");
+    git("add", "--", source);
+    git("update-index", `--chmod=${executable ? "+x" : "-x"}`, source);
+    // Leave the permission on disk wrong for Windows, which must not read it.
+    fs.chmodSync(path.join(root, source), executable === (platform === "Linux") ? 0o755 : 0o644);
+    const system = t.mock.method(os, "type", () => platform);
+    try { return legacy.caseFingerprint(suite, scenario, root); }
+    finally { system.mock.restore(); }
+  };
+  assert.notEqual(print("Windows_NT", true), print("Windows_NT", false));
+  if (process.platform === "win32") return t.diagnostic("Only another platform can compare its own permissions.");
+  assert.equal(print("Windows_NT", true), print("Linux", true));
+  assert.equal(print("Windows_NT", false), print("Linux", false));
 });
 
 test("only comparable completed rounds count, and main must have a measured miss", () => {

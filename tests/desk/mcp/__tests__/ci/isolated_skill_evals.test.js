@@ -15,23 +15,27 @@ const { sourceFingerprint } = require(path.join(root, "scripts/skill-evals.cjs")
 const { parseOptions } = require(path.join(root, "scripts/skill-evals-run.cjs"))
 const workflow = load(readFileSync(path.join(root, ".github/workflows/isolated-skill-evals.yml"), "utf8"))
 const job = workflow.jobs.run
+const previewJob = workflow.jobs.preview
 const step = job.steps.find(({ name }) => name === "Run the suites under --isolated")
 const file = "evals/comparison.json"
 const skill = "plugins/p/skills/read/SKILL.md"
 const choices = ["main", "candidate"]
 const api = { fail: assert.fail, validateReasoningEffort() {} }
 
-test("hosted comparisons are marked Partial: and run from main, and the title names the ref and suites", () => {
-  // The Partial: prefix (that the main-health gate reads) stays at the front; the ref and suites follow the workflow name, so a glance at
+test("hosted comparisons and chosen-case runs are marked Partial: and run from main, and the title names the ref and suites", () => {
+  // The Partial: prefix (that the main-health gate reads) stays at the front, and a run of chosen cases writes no receipt, so it is
+  // marked too: a dispatch naming a case main doesn't have yet must not turn main red; the ref and suites follow the workflow name, so a glance at
   // the runs list says whose run it is without opening it.
-  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }} (${{ inputs.suites }})")
-  assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate'\) && 'Partial: ' \|\| '' \}\}/u)
+  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }} (${{ inputs.suites }})")
+  assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate' \|\| inputs\.cases != ''\) && 'Partial: ' \|\| '' \}\}/u)
   assert.ok(workflow["run-name"].includes("${{ inputs.ref }}") && workflow["run-name"].includes("${{ inputs.suites }}"))
   assert.equal(job.if, "github.ref == 'refs/heads/main'")
   const [runner, wording] = job.steps.filter(({ uses }) => uses?.startsWith("actions/checkout@"))
   assert.equal(runner.with.ref, undefined)
-  // The wording is checked out at the resolved ref (a short SHA expanded), not the raw input.
-  assert.equal(wording.with.ref, "${{ steps.resolveref.outputs.ref }}")
+  // The wording is the commit the preview checked, so a push to the branch in between can't change what runs.
+  assert.equal(wording.with.ref, "${{ needs.preview.outputs.commit }}")
+  assert.equal(previewJob.outputs.commit, "${{ steps.wording.outputs.commit }}")
+  assert.equal(previewJob.steps.find(({ id }) => id === "wording").with.ref, "${{ steps.resolveref.outputs.ref }}")
   assert.equal(wording.with.path, "wording-under-test")
   assert.equal(step.env.SUITES_FROM, "${{ inputs.suites_from }}")
   assert.equal(step.env.PLUGINS_FROM, "${{ inputs.plugins_from }}")
@@ -50,13 +54,13 @@ test("print_replies is an opt-in that wires --print-replies into the run", () =>
 test("a short commit SHA is expanded to its full SHA before the wording checkout", () => {
   // actions/checkout can't resolve a short SHA, so the wording checkout uses the resolved ref, and the resolve step takes the
   // raw input through an env var (never interpolated into the script) and expands it with scripts/eval-ref.cjs.
-  const resolve = job.steps.find(({ id }) => id === "resolveref")
+  const resolve = previewJob.steps.find(({ id }) => id === "resolveref")
   assert.ok(resolve, "a resolve-ref step exists")
   assert.equal(resolve.env.REF, "${{ inputs.ref }}")
   assert.match(resolve.run, /node scripts\/eval-ref\.cjs "\$REF"/u)
   assert.match(resolve.run, /GITHUB_OUTPUT/u)
   // Node is set up before the resolve step, since the step runs it.
-  const names = job.steps.map(({ name }) => name)
+  const names = previewJob.steps.map(({ name }) => name)
   assert.ok(names.indexOf("Set up Node") < names.indexOf("Resolve the ref (a short commit SHA becomes its full SHA)"), "Node is set up before the resolve step")
 })
 
@@ -397,3 +401,55 @@ for (const suites of choices) for (const plugins of choices) {
     assert.match(stale.stdout, /review changed sources before running/u)
   })
 }
+
+const previewStep = previewJob.steps.find(({ name }) => name === "Preview every suite")
+
+test("a Linux preview without the login has to pass before the run asks for a Mac", () => {
+  assert.equal(previewJob["runs-on"], "ubuntu-latest")
+  assert.equal(job.needs, "preview")
+  assert.equal(previewJob.if, job.if)
+  assert.equal(previewJob.environment, undefined)
+  assert.doesNotMatch(JSON.stringify(previewJob), /secrets\./u)
+  // Both steps read every shared input from the same place.
+  for (const [name, value] of Object.entries(previewStep.env)) assert.equal(value, step.env[name], name)
+})
+
+function previewResult(main, { stub = "", ...env }) {
+  const result = spawnSync("bash", ["-e", "-c", `${stub}\n${previewStep.run}`], {
+    cwd: main, encoding: "utf8", timeout: 20000,
+    env: {
+      PATH: process.env.PATH, HOME: main, SUITES: file, CASES: "", SUITES_FROM: "main", PLUGINS_FROM: "main",
+      SUBJECT_MODEL: "subject", JUDGE_MODEL: "judge", REASONING_EFFORT: "medium",
+      CONCURRENCY: "1", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "30", ...env,
+    },
+  })
+  assert.ifError(result.error)
+  return result
+}
+
+test("the preview gives each suite the run's own arguments plus --dry-run", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "preview-arguments-"))
+  try {
+    const stub = `node() { command node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$@"; }`
+    const calls = ({ stdout }) => stdout.split("\n").filter((line) => line.startsWith("[")).map((line) => JSON.parse(line)).filter((call) => call[1] === "run")
+    const env = { SUITES: "evals/a.json evals/b.json", SUITES_FROM: "candidate", PLUGINS_FROM: "candidate", CASES: "one,two" }
+    const previews = calls(previewResult(main, { stub, ...env }))
+    const runs = calls(stepResult(main, { stub, env: { ...env, VERIFY_RECEIPTS: "false" } }))
+    const withoutKeep = (call) => { const at = call.indexOf("--keep"); return at < 0 ? call : call.toSpliced(at, 2) }
+    assert.equal(previews.length, 2)
+    assert.deepEqual(previews, runs.map((call) => [...withoutKeep(call), "--dry-run"]))
+  } finally {
+    removeTreeSync(main)
+  }
+})
+
+test("the preview stops on a case its suite doesn't have, after checking every suite", skipOffShell, () => {
+  const missing = previewResult(root, { SUITES: "asked-to-stop issue-drain-intake", CASES: "no-such-case" })
+  assert.equal(missing.status, 1, missing.stdout)
+  assert.match(missing.stderr, /asked-to-stop has no case no-such-case; choose from /u)
+  assert.match(missing.stderr, /issue-drain-intake has no case no-such-case; choose from /u)
+  assert.match(missing.stdout, /::error title=Suite can't start::asked-to-stop can't start/u)
+  const present = previewResult(root, { SUITES: "asked-to-stop" })
+  assert.equal(present.status, 0, present.stderr)
+  assert.match(present.stdout, /asked-to-stop: \d+ cases/u)
+})

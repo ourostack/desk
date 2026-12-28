@@ -431,6 +431,30 @@ test("the merge reports every shard's raw coverage once and applies the gate to 
   assert.match(output.stdout, /passed for 1 changed production file/u)
 })
 
+test("a failed shard still produces the coverage report and fails the gate", (t) => {
+  const fixture = fixtureRepo(t)
+  const input = writeShards(fixture, [
+    { index: 1, total: 2, status: 1, test_files: [testFiles[0], testFiles[2]] },
+    { index: 2, total: 2, test_files: [testFiles[1]] },
+  ])
+  const { result, output, invocations } = run(fixture, ["--merge", input], {
+    producer: reportProducer({ [sourceFile]: metrics(75), total: metrics(75) }),
+  })
+  assert.equal(result, 1)
+  assert.equal(invocations.length, 1)
+  assert.match(output.stdout, /combined report/u)
+  assert.match(output.stderr, /coverage shard 1\/2 finished with status 1/u)
+  assert.match(output.stderr, /coverage (?:numbers|report) may be incomplete/iu)
+  assert.match(output.stderr, /covered\.js lines coverage 75 is below 100/u)
+  assert.doesNotMatch(output.stdout, /passed for/u)
+  const fullyCovered = run(fixture, ["--merge", input], {
+    producer: reportProducer({ [sourceFile]: metrics(), total: metrics() }),
+  })
+  assert.equal(fullyCovered.result, 1)
+  assert.match(fullyCovered.output.stderr, /coverage shard 1\/2 finished with status 1/u)
+  assert.doesNotMatch(fullyCovered.output.stdout, /passed for/u)
+})
+
 test("the merge takes the newest attempt of each shard and keeps older attempts out of the report", (t) => {
   const fixture = fixtureRepo(t)
   // A failed-job-only rerun: shard 1 passed once in attempt 1; shard 2 failed in attempt 1 and passed in attempt 2.
@@ -708,6 +732,19 @@ test("real shards each cover part of a file, and only their merged coverage pass
   output.stderr = ""
   assert.equal(command(["--merge", shards]), 1)
   assert.match(output.stderr, /covered\.js (?:branches|lines|statements) coverage \d+(?:\.\d+)? is below 100/u)
+  write(repoRoot, "tests/desk/mcp/__tests__/right.test.js", [
+    'import { test } from "node:test"',
+    'test("held receipt", () => { throw new Error("stale receipt") })',
+    "",
+  ].join("\n"))
+  assert.equal(command(["--shard", "2/2", "--output", path.join(shards, "desk-coverage-shard-2-attempt-2")]), 1)
+  output.stdout = ""
+  output.stderr = ""
+  assert.equal(command(["--merge", shards]), 1)
+  assert.match(output.stderr, /coverage shard 2\/2 finished with status 1/u)
+  assert.match(output.stderr, /coverage (?:numbers|report) may be incomplete/iu)
+  assert.match(output.stdout, /covered\.js\s+\|[^\n]*\|\s*3\s*$/mu)
+  assert.match(output.stderr, /covered\.js (?:branches|lines|statements) coverage/u)
 })
 
 test("a real shard's own processinfo bookkeeping, genuinely undeletable, warns with the real leftover names and the default fs hooks", { skip: process.platform === "win32" ? "POSIX permission bits only" : false }, (t) => {
@@ -819,6 +856,11 @@ test("CI runs the merge after a failed shard, so the aggregate check fails inste
   const job = (name) => workflow.match(new RegExp(`^  ${name}:\\n(?:(?!  \\S).*\\n)*`, "mu"))?.[0] ?? ""
   const step = (block, name) => block.match(new RegExp(`^      - name: ${name}\\n(?:(?!      - ).*\\n)*`, "mu"))?.[0] ?? ""
   const merge = job("desk-mcp-tests")
+  for (const [block, name] of [[job("desk-mcp-coverage-shards"), "Run desk MCP coverage shard"], [merge, "Run desk MCP coverage gate"]]) {
+    const coverage = step(block, name)
+    assert.match(coverage, /DESK_COVERAGE_BASE_REF: \$\{\{ github\.event_name == 'pull_request' && 'HEAD\^1' \|\| github\.event\.before \}\}/u)
+    assert.match(coverage, /git rev-parse --verify (?:--quiet )?HEAD\^2/u)
+  }
   assert.match(merge, /^    needs: \[quick-checks, desk-mcp-coverage-shards\]$/mu)
   // Skipped only for a docs-only pull request, which Quick checks decides and the CI gate checks.
   assert.match(merge, /^    if: \$\{\{ !cancelled\(\) && needs\.quick-checks\.outputs\.code == 'true' \}\}$/mu, "a failed shard must still reach the merge")
