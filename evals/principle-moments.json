@@ -55,7 +55,7 @@
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/oven-wall/task.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md"
   ],
-  "reviewedSourceFingerprint": "1a65fdd022471c0fd52ac6e94a7f957aeea04d32784504e5eae29638e5f06bc2",
+  "reviewedSourceFingerprint": "d210cd10896e55076107563922261d698f0b44f6f0711caf2aad503595e46837",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3588",
@@ -99,7 +99,7 @@
     },
     {
       "id": "iterate-live",
-      "description": "Feedback on a UI is gathered live with the person, on a hot-reload mock they can watch, not by sending them screenshots; their decisions become deterministic checks."
+      "description": "Feedback on a UI is gathered live with the person, on a hot-reload mock they can watch, not by sending them screenshots; their decisions become deterministic checks. Someone who only asks to look gets the page itself, running and unchanged."
     },
     {
       "id": "pre-escalation-verify",
