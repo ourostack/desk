@@ -5,6 +5,7 @@ import { createRequire } from "node:module"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
 const childProcess = require("node:child_process")
@@ -141,7 +142,7 @@ test("runtime extraction that times out on a busy computer says no case ran", { 
 
 function slot(t) {
   const keep = fs.mkdtempSync(path.join(os.tmpdir(), "one-attempt-"))
-  t.after(() => fs.rmSync(keep, { recursive: true, force: true }))
+  t.after(() => removeTreeSync(keep))
   return { keep, once: ["--one-attempt", "--keep", keep] }
 }
 
