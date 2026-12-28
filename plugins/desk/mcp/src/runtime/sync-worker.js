@@ -621,8 +621,8 @@ export function caughtUpStatus(current, checkout, observed) {
     isDeepStrictEqual(current.publication, observed?.publication)
   const refused = checkout.followed && !checkout.backup && current?.crew_delivery?.head === checkout.followed && verifiedRefusal(current)
   const setAside = checkout.unpublished && current?.crew_delivery && current.reason === "conflict"
-  // These say only that an attempt had no usable answer, so following every save answers them. Held-back files still need their block.
-  const answered = checkout.followed && !checkout.backup && RETRYABLE.has(current?.reason) && !current.quarantine && !current.partial_delivery
+  // These say only that an attempt had no usable answer, so following every save answers them. A checkout never follows past held-back files.
+  const answered = checkout.followed && !checkout.backup && RETRYABLE.has(current?.reason)
   const resolved = setAside || refused || answered || current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
   return {
     delivered: [], checkout, crew_delivery: undefined, ...(settled ? { publication: null } : {}),

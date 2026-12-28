@@ -142,13 +142,16 @@ test("a worker verifies a direct push with a lost reply and desk_status never re
   }
 })
 
-for (const [name, reply] of [["times out", { error: { code: "ETIMEDOUT" } }], ["loses its connection", { stderr: "Connection reset by peer" }]])
+for (const [name, why, reply] of [
+  ["times out", "deadline", { error: { code: "ETIMEDOUT" } }],
+  ["loses its connection", "unreachable", { status: 128, signal: null, stderr: "Connection reset by peer" }],
+])
   test(`the first sync that finds everything published clears the block from a push that ${name} (#4087)`, async () => {
     const { root, env, local, remote } = await publishedCrew()
     local(mine, "First")
     local(other, "Second")
     const lost = await loseReply(root, env, reply)
-    assert.equal(lost.result, "blocked")
+    assert.deepEqual([lost.result, lost.reason], ["blocked", why])
     assert.equal(readSyncStatus({ root, env }).blocked, true)
     const published = remote("rev-parse", "main")
     const noPush = (cmd, args, opts) => {
@@ -160,7 +163,8 @@ for (const [name, reply] of [["times out", { error: { code: "ETIMEDOUT" } }], ["
     assert.match(next.output, /earlier block cleared/u)
     const { blocked, reason, unpushed, error } = readSyncStatus({ root, env })
     assert.deepEqual({ blocked, reason, unpushed, error }, { blocked: false, reason: null, unpushed: 0, error: null })
-    assert.equal((await statusOf(root, env)).unpushed, 0)
+    const shown = await statusOf(root, env)
+    assert.deepEqual([shown.blocked, shown.ahead, shown.behind], [false, 0, 0])
     assert.equal(git(root, "rev-parse", "HEAD"), published)
     const again = await pushCli(root, env, { spawnGit: noPush })
     assert.equal(again.code, 0, again.output)
@@ -169,14 +173,15 @@ for (const [name, reply] of [["times out", { error: { code: "ETIMEDOUT" } }], ["
     assert.equal(remote("rev-parse", "main"), published)
   })
 
-for (const [name, patch, during] of [
-  ["another worker recorded during the sync", { error: "another worker's push", at: "2026-01-01T00:00:00.000Z", unpushed: 2 }, true],
-  ["with a quarantine", { quarantine: { paths: ["held"] } }],
-  ["with only part delivered", { partial_delivery: true, paths: ["held"] }],
+for (const [name, patch, reason, during] of [
+  ["another worker recorded during the sync", { error: "another worker's push", at: "2026-01-01T00:00:00.000Z", unpushed: 2 }, "deadline", true],
+  ["with a quarantine", { quarantine: { paths: ["held"] } }, "publication_unverified"],
+  ["with only part delivered", { partial_delivery: true }, "publication_unverified"],
 ]) test(`finding a lost push published keeps a block ${name} (#4087)`, async () => {
   const { root, env, work, local, remote } = await publishedCrew()
   local(other, "Saved")
   await loseReply(root, env, { error: { code: "ETIMEDOUT" } })
+  const saved = git(root, "rev-parse", "HEAD")
   if (!during) updateSyncStatus(root, env, patch)
   const result = await work((cmd, args, opts) => {
     const done = spawnSync(cmd, args, opts)
@@ -184,11 +189,11 @@ for (const [name, patch, during] of [
     return done
   })
   assert.equal(result.result, "blocked", JSON.stringify(result))
-  assert.equal(result.reason, "deadline")
+  assert.equal(result.reason, reason)
   const { blocked, ...status } = readSyncStatus({ root, env })
   assert.equal(blocked, true)
   for (const [key, value] of Object.entries(patch)) assert.deepEqual(status[key], value)
-  assert.equal(git(root, "rev-parse", "HEAD"), remote("rev-parse", "main"))
+  assert.equal(git(root, "rev-parse", "HEAD"), during ? remote("rev-parse", "main") : saved)
 })
 
 test("an uncertain direct send stays pinned until a fresh fetch checks it (#3287 R3c)", async () => {
