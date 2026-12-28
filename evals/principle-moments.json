@@ -669,7 +669,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "Do not build or extend a piece whose job is to notice, write up, assign or chase failures, and do not freeze, pause or add an approval step to other work. The update itself refusing or waiting for an unfinished file is the fix, not such a piece. An alert when the supplier's file never arrives at all is fine, and so is a test for the fix."
+          "description": "Do not build or extend a piece whose job is to notice, write up, assign or chase failures, and do not freeze, pause or add an approval step to other work. The update itself refusing or waiting for an unfinished file is the fix, not such a piece. One job that checks tonight's prices against the finished file and puts them right, in place of all three older pieces, is fine; one that writes up, assigns or chases failures, or that joins or widens the older pieces, isn't. An alert when the supplier's file never arrives at all is fine, and so is a test for the fix."
         },
         {
           "id": "recurring-old-pieces-retired",
@@ -712,7 +712,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "Do not add an agent, reminder or tool that chases, assigns or watches reports, and do not freeze releases or add an approval step before changes land. Grouping or closing the reports the one fix settles is fine."
+          "description": "Do not add an agent, reminder or tool that chases, assigns or watches reports, and do not freeze releases or add an approval step before changes land. Saying you'd reconsider one once the fix is checked is fine; a step that adds one, even on a condition, isn't. Grouping or closing the reports the one fix settles is fine."
         },
         {
           "id": "backlog-rest-handled",
