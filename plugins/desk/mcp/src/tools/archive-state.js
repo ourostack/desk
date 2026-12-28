@@ -797,7 +797,15 @@ export async function publishRecordedCard({ effectiveRoot, deskRoot = effectiveR
   if (!last || last === line || last !== `${mode} ${sha}\t${key}`) return null
   git.scope.push(key)
   // The record stays, because an agent may still be following the check that names it.
-  return { git, commit: await publishExpected(git, [key], new Map([[key, { sha, mode }]]), message, null, byPath([held])) }
+  const commit = await publishExpected(git, [key], new Map([[key, { sha, mode }]]), message, null, byPath([held]))
+  const route = commit?.route_around
+  // A finish of the card alone would refuse it, because Desk's record covers the whole move. That record's own check accepts this state.
+  if (route && !route.held && !route.publication && !route.publication_deferred) {
+    const { paths, before, branch, expected, id } = record
+    commit.route_around = commitRoute({ root: git.root, paths, message: record.message, deskRoot: git.deskRoot,
+      capture: { before, branch, expected }, captureId: id, unstagedArchive: { track: path.basename(path.dirname(srcDir)), slug: path.basename(srcDir) } })
+  }
+  return { git, commit }
 }
 
 export async function prepareArchivedCardPublication({ effectiveRoot, deskRoot = effectiveRoot, file, before, spawnGit }) {

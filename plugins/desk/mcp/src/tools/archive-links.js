@@ -246,6 +246,18 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
   }
 }
 
+/** The files that still link to the task's old folder once its move is committed, as a link report. Only reads. */
+export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit }) {
+  const { plan, state } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true })
+  /* istanbul ignore next -- see planFailed. */
+  if (plan === null) return state
+  const stale = new Set(plan.inbound.filter((entry) => entry.rewritten > 0).map((entry) => entry.rel))
+  const trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
+  if (rewriteForMove({ text: trackText, filePath: `${track}/track.md`, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix }).rewritten > 0) stale.add(`${track}/track.md`)
+  for (const file of stale) noteMiss(state, { file, reason: "it still links to the task's old folder, because the archive stopped before it updated this file" })
+  return state
+}
+
 /**
  * Applies a plan after the folder has moved: the task's other Markdown files are rewritten in place, and inbound files go through
  * `prepared.relinkInbound`, which also stages them into the archive commit. Never throws.

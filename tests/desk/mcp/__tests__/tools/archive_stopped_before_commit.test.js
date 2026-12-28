@@ -7,6 +7,7 @@ import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { STORE, json, scratch } from "../factory/_session_helpers.js"
+import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", trackCard = "t/track.md"
@@ -296,6 +297,18 @@ test("#4056: a retry commits the card it rewrote when the move has landed withou
   assert.equal(f.read().status,0)
 }))
 
+test("#4056: when that card's commit meets a lock, the returned steps finish it",() => landedLate(async f => {
+  const second = await archiveWhileLocked(f)
+  const check = second.read()
+  assert.equal(check.status,3,check.stdout || check.stderr)
+  assert.equal(second.recover.tool,"task_archive")
+  const recovered = await retry(f,{input:second.recover.arguments})
+  assert.equal(recovered.status,"already_archived",recovered.publication?.reason)
+  assertMoved(f)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.equal(second.read().status,0)
+}))
+
 for (const saved of ["on disk","staged","committed"])
 test(`#4056: when the move has landed, a retry never commits another writer's card edit ${saved}`,() => landedLate(async (f,card) => {
   const own = readFileSync(card,"utf8")
@@ -309,3 +322,35 @@ test(`#4056: when the move has landed, a retry never commits another writer's ca
   assert.equal(git(f.root,"ls-files","-s"),index)
   assert.equal(readFileSync(card,"utf8"),text)
 }))
+
+test("#4056: when the move was committed before the card was finished, the reply says so and gives the call that finishes it",async () => {
+  const f = await unfinishedTask(), card = path.join(f.destination,"task.md")
+  await assert.rejects(retry(f,{...cancelled,spawnGit:savedDuringHash(f.root,`${destination}/task.md`)}))
+  assert.equal((await retry(f,cancelled)).status,"archive_pending")
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","whole desk")
+  // plan.md was already relinked when the archive stopped; this file was not.
+  await fs.writeFile(path.join(f.root,"later.md"),"[Proof](t/mode-proof/task.md)\n")
+  const text = readFileSync(card,"utf8"), head = git(f.root,"rev-parse","HEAD")
+  const result = await retry(f,cancelled)
+  assert.equal(result.status,"already_archived")
+  assert.equal(result.card_status,"processing")
+  assert.deepEqual(result.links.not_rewritten.map(miss => miss.file).sort(),["later.md",trackCard])
+  assert.equal(readFileSync(card,"utf8"),text)
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  const input = JSON.parse(/^Call task_update with (\{.*?\}) to finish/u.exec(result.next)[1])
+  await task_update({deskRoot:f.root,input,schedulePush:() => {}})
+  assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: cancelled$/mu)
+  assert.match(readFileSync(card,"utf8"),/Another writer/u)
+  assert.equal((await retry(f)).next,undefined)
+})
+
+test("#4056: a desk that isn't in Git archives a task whole",async () => {
+  const f = await unfinishedTask()
+  await fs.rm(path.join(f.root,".git"),{recursive:true})
+  const result = await retry(f,cancelled)
+  assert.equal(result.status,"archived")
+  assert.match(readFileSync(path.join(f.destination,"task.md"),"utf8"),/^status: cancelled$/mu)
+  assert.equal(readFileSync(path.join(f.root,"plan.md"),"utf8"),"[Proof](t/_archive/mode-proof/task.md)\n")
+  assert.equal(readFileSync(path.join(f.root,trackCard),"utf8"),rows("cancelled","processing","_archive/mode-proof"))
+})

@@ -49,7 +49,7 @@ import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-
 import { readCommittedCard, committedReaders, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
-import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, linksReport, mergeLinkStates } from "./archive-links.js"
+import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
@@ -1113,6 +1113,18 @@ function archivePendingAnswer(path, publication, routeAround, commit = null) {
   }
 }
 
+// The move is committed, so this card is edited like any other archived card. The reply gives that call instead of leaving out that the
+// archive's own `outcome` or `evidence` was not recorded.
+async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit, cardStatus, outcome, evidence }) {
+  const call = outcome === "cancelled" ? { status: "cancelled" } : { status: "done", evidence: evidence ?? { kind: "<kind>", ref: "<what shows it is done>" } }
+  const links = linksReport(await staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit }), (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
+  return {
+    next: `Call task_update with ${JSON.stringify({ track, slug, ...call })} to finish this card${outcome === undefined && evidence === undefined ? ", or with `status: \"cancelled\"` if the work was dropped" : ""}. The folder is archived, but the card still says ${cardStatus ?? "no status"}; this call did not change it.${links ? " Then update the links in the files `links.not_rewritten` names." : ""} Check the links inside the archived folder too.`,
+    card_status: cardStatus ?? null,
+    ...(links ? { links } : {}),
+  }
+}
+
 function patchedCardText(raw, existing, fields) {
   const data = { ...existing.data, ...fields }
   for (const [key, value] of Object.entries(fields)) if (value === undefined) delete data[key]
@@ -1877,7 +1889,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
       search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
+      const open = finished ? {} : await unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile: await target([track, "track.md"]), spawnGit, cardStatus: retainedStatus, outcome, evidence })
       return withArchiveFocus(statusContext, { track, slug }, {
+        ...open,
         status: "already_archived",
         path: relPath(deskRoot, archivedFile),
         ...(lateCard ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: lateCard.git.published !== undefined }) : {}),
