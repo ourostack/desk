@@ -204,6 +204,97 @@ test("a session that starts in a folder it can't open says which desk it uses un
   assert.ok(JSON.stringify(status).includes("Allow access to the project folder"))
 })
 
+// Deny rules work on Windows too, where permission bits don't.
+const everyone = "*S-1-1-0"
+function lock(t, target, { file = false } = {}) {
+  const windows = process.platform === "win32"
+  const icacls = (...args) => {
+    const run = spawnSync("icacls", [target, ...args], { encoding: "utf8", windowsHide: true })
+    assert.equal(run.status, 0, run.stdout + run.stderr)
+  }
+  let locked = true
+  const unlock = () => {
+    if (!locked) return
+    locked = false
+    if (windows) icacls("/remove:d", everyone)
+    else chmodSync(target, file ? 0o600 : 0o700)
+  }
+  if (windows) icacls("/deny", `${everyone}:${file ? "" : "(OI)(CI)"}(RX)`)
+  else chmodSync(target, 0)
+  t.after(unlock)
+  return unlock
+}
+const canLockGit = process.platform === "win32" || process.getuid() !== 0
+
+function linkedWorktree(fixture, project) {
+  git(project, "-c", "user.name=Desk Test", "-c", "user.email=desk-test@example.invalid", "commit", "--allow-empty", "-m", "Start")
+  const linked = join(fixture.root, "linked")
+  git(project, "worktree", "add", linked)
+  return linked
+}
+
+test("a session keeps its desk while only the project's .git can't be opened", { skip: !canLockGit }, async (t) => {
+  const { fixture, work, project } = await ownerDesk()
+  const inner = join(project, "src")
+  mkdirSync(inner)
+  const linked = linkedWorktree(fixture, project)
+  for (const [opened, desk, source, locked] of [
+    [project, work, "repo_owner_desk", project],
+    [inner, work, "repo_owner_desk", project],
+    [linked, work, "repo_owner_desk", project],
+    [work, work, "host-project", work],
+  ]) {
+    const input = { args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: opened }) }
+    const { launchBinding } = resolveAdmissionInputs(input)
+    const unlock = lock(t, join(locked, ".git"))
+    const resumed = resolveAdmissionInputs({ ...input, launchBinding })
+    assert.equal(resumed.rootError, undefined)
+    assert.deepEqual([resumed.root.root, resumed.root.source, resumed.root.cwd_mismatch], [desk, source, undefined])
+    const boot = resolveBootRoot({ ...input, launch: { cwd: fixture.home, launchBinding } })
+    assert.deepEqual([boot.status, boot.path], ["ready", desk])
+    unlock()
+    assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).root.root, desk)
+  }
+})
+
+test("a session that starts where only the .git can't be opened says which desk it uses unchecked, or stops without one", { skip: !canLockGit }, async (t) => {
+  const { fixture, work, personal, project } = await ownerDesk()
+  // Git walks past a .git it can't open, so the repository around this one would answer for it.
+  const nested = join(project, "vendor")
+  mkdirSync(nested)
+  git(nested, "init")
+  const linked = linkedWorktree(fixture, project)
+  const input = (opened) => ({ args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: opened }) })
+  for (const [opened, target, file] of [[project, join(project, ".git")], [nested, join(nested, ".git")], [linked, join(linked, ".git"), true]]) {
+    const unlock = lock(t, target, { file })
+    const { root, launchBinding } = resolveAdmissionInputs(input(opened))
+    assert.equal(root.root, personal)
+    assert.equal(root.cwd_mismatch.kind, "project_unopenable")
+    assert.ok(root.cwd_mismatch.warning.includes(`The project's .git cannot be opened (${target})`), root.cwd_mismatch.warning)
+    assert.equal(resolveAdmissionInputs({ ...input(opened), launchBinding }).root.cwd_mismatch.kind, "project_unopenable", "the warning stays while the .git is locked")
+    unlock()
+    if (opened !== nested) assert.equal(resolveAdmissionInputs({ ...input(opened), launchBinding }).root.root, work, "access restored, the project's own desk is found")
+  }
+
+  const plain = join(fixture.root, "plain")
+  mkdirSync(plain)
+  const withoutGit = resolveAdmissionInputs(input(plain)).root
+  assert.deepEqual([withoutGit.root, withoutGit.cwd_mismatch], [personal, undefined])
+  // The last one is a submodule copied into a linked worktree, whose own .git is a file. Nothing there is locked.
+  for (const text of ["not a pointer", "gitdir: ../gone", `gitdir: ${join(linked, ".git", "modules", "sub")}`]) {
+    writeFileSync(join(plain, ".git"), text)
+    assert.equal(resolveAdmissionInputs(input(plain)).root.cwd_mismatch, undefined, text)
+  }
+
+  lock(t, join(project, ".git"))
+  renameSync(personal, join(fixture.root, "old-desk"))
+  const session = await startInProcess({ argv: [], cwd: fixture.home, homeDir: fixture.home, env: { ...input(project).env, DESK_NEWEST_RELEASE: "0" } })
+  t.after(() => session.close())
+  const status = await session.statusUntil(settled)
+  assert.equal(status.state, "degraded:root_unavailable")
+  assert.ok(JSON.stringify(status).includes("Allow access to the project's .git"))
+})
+
 // "running" alone can't tell a boot that hung from one that never got a process, so a timeout shows both files and processes.
 function bootProcesses(paths) {
   const record = readFileSync(paths.start, "utf8")
