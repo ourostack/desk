@@ -131,8 +131,11 @@ export async function waitForStatusInspection(signal, { callSettleMs = STATUS_CA
 }
 
 export function desk_status(request) {
-  const call = statusCall(request)
-  const { signal } = request
+  return trackStatusCall(request.signal, statusCall(request))
+}
+
+/** The same retirement barrier covers the independent log check's file reads. */
+export function trackStatusCall(signal, call) {
   if (signal !== undefined) {
     const calls = statusCalls.get(signal) ?? new Set()
     statusCalls.set(signal, calls)

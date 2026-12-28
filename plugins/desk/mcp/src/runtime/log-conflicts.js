@@ -4,13 +4,15 @@ import { redactCredentialLikeText } from "../util/redact.js"
 import { attributeDeskPath } from "./admission-isolation.js"
 import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
-import { compareLog, heldLogEntries } from "./log-entries.js"
+import { compareLog, heldLogEntries, LOG_CHECK_BYTES } from "./log-entries.js"
 import { commandArgument } from "./pr-publication.js"
-import { logsMayBePending, readLogGit, readSyncStatus } from "./sync-worker.js"
+import { logsMayBePending, readCheckedObject, readLogGit, syncStatusPath } from "./sync-worker.js"
 
 function validLog(record) {
   const file = record?.path
-  if (typeof file !== "string" || /[\\\0\r\n*?[\]:]/u.test(file) || typeof record.gitPath !== "string" || !Array.isArray(record.ids)) return false
+  if (typeof file !== "string" || /[\\\0\r\n*?[\]:]/u.test(file) || typeof record.gitPath !== "string") return false
+  if (!Array.isArray(record.ids) || !record.ids.length || !record.ids.every(id => typeof id === "string" && /^\d+-[a-f0-9]{16}\.json$/u.test(id))) return false
+  if (record.target !== undefined && (typeof record.target !== "string" || !/^[\w./-]+$/u.test(record.target) || record.target.includes(".."))) return false
   const { desk, task } = attributeDeskPath(file)
   const parts = file.split("/").slice(desk ? 2 : 0)
   if (parts[0] === "_archive") parts.shift()
@@ -39,11 +41,21 @@ async function comparison(root, stages, signal) {
   const diffs = await Promise.all([diff(base ?? theirs, ours), diff(base ?? ours, theirs)])
   if (diffs.includes(null)) return null
   const [left, right] = diffs.map(changes)
+  let at = 0
   for (const a of left) {
-    const b = right.find(item => (!base || (a.start < item.end && item.start < a.end)) && item.lines.join("\n") !== a.lines.join("\n"))
-    if (!b) continue
-    const excerpt = hunk => JSON.stringify(hunk.lines.map(line => scrubPublicGitText(line)).join("\n").trim().slice(0, 400))
-    return ` Current branch (Git stage 2): ${excerpt(a)}; incoming change (stage 3): ${excerpt(b)}.`
+    if (base) while (at < right.length && right[at].end <= a.start) at++
+    const b = right[at]
+    if (!b) break
+    if (base && b.start >= a.end) continue
+    if (!base) at++
+    // Scrub before clipping: a window through the middle of a secret can lose the label that identifies it.
+    const [mine, incoming] = [a, b].map(hunk => hunk.lines.map(line => scrubPublicGitText(line, { maxLength: Infinity })).join("\n").trim())
+    if (mine === incoming) continue
+    let offset = 0
+    while (mine[offset] === incoming[offset]) offset++
+    const start = Math.max(0, offset - 48)
+    const excerpt = text => JSON.stringify((start ? "…" : "") + text.slice(start, start + 400) + (text.length > start + 400 ? "…" : ""))
+    return ` Current branch (Git stage 2): ${excerpt(mine)}; incoming change (stage 3): ${excerpt(incoming)}.`
   }
   return ""
 }
@@ -53,37 +65,47 @@ const unavailable = record => ({ ...record, unavailable: true })
 // A log record can outlive the conflict, including when the next attempt fails for an unrelated reason.
 async function current(root, record, excerpts, signal) {
   if (record.unavailable) return record
-  const { path: file, cause, target } = record
-  if (cause === "link" || cause === "remote_type") {
-    if (typeof target !== "string" || !/^[\w./-]+$/u.test(target) || target.includes("..")) return null
-    const tree = ref => readLogGit(root, ["ls-tree", "-z", ref, "--", file], signal)
-    const [remote, local] = await Promise.all([tree(`refs/remotes/origin/${target}`), tree("HEAD")])
-    if (remote === null || local === null) return unavailable(record)
-    if (!remote || remote.startsWith("100")) return null
-    const result = { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
-    if (!local.startsWith("100")) return result
-    const head = await readLogGit(root, ["cat-file", "blob", local.split(" ")[2].split("\t")[0]], signal)
-    if (head === null) return unavailable(record)
-    const { missing } = compareLog(Buffer.from(head).toString("latin1"), record.disk, record.entries.map(entry => entry.text))
-    const ids = record.entries.filter(entry => missing.includes(entry.text)).map(entry => entry.id)
-    return ids.length ? { ...result, ids } : null
-  }
-  const listed = await readLogGit(root, ["ls-files", "-s", "-z", "--", file], signal)
+  const { path: file, target } = record
+  // Workers can finish out of order. Their reason is not evidence of what blocks this path now.
+  const tree = ref => readLogGit(root, ["ls-tree", "-z", ref, "--", file], signal)
+  const [listed, remote, local] = await Promise.all([
+    readLogGit(root, ["ls-files", "-s", "-z", "--", file], signal),
+    target && tree(`refs/remotes/origin/${target}`), target && tree("HEAD"),
+  ])
   if (listed === null) return unavailable(record)
-  if (!listed) return null
   const stages = listed.split("\0").filter(Boolean).map(line => line.slice(0, line.indexOf("\t")).split(" "))
   if (stages.some(entry => entry[2] !== "0")) {
     const text = excerpts ? await comparison(root, stages, signal) : ""
     return text === null ? unavailable(record) : { ...record, cause: "unmerged", comparison: text }
   }
-  if (!stages[0][0].startsWith("100")) return { ...record, cause: "index_type" }
-  if (cause === "unmerged") return null
+  if (stages.length && !stages[0][0].startsWith("100")) return { ...record, cause: "index_type" }
+  if (remote === null || local === null) return unavailable(record)
+  if (remote && !remote.startsWith("100")) {
+    const result = { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
+    if (!local.startsWith("100")) return result
+    const head = await readLogGit(root, ["cat-file", "blob", local.split(" ")[2].split("\t")[0]], signal)
+    if (head === null) return unavailable(record)
+    if (Buffer.byteLength(head) * record.entries.length > LOG_CHECK_BYTES) return { ...unavailable(record), limited: true }
+    const { missing } = compareLog(Buffer.from(head).toString("latin1"), record.disk, record.entries.map(entry => entry.text))
+    const ids = record.entries.filter(entry => missing.includes(entry.text)).map(entry => entry.id)
+    return ids.length ? { ...result, ids } : null
+  }
+  if (!listed || remote || local) return null
+  if (target) {
+    const staged = await readLogGit(root, ["cat-file", "blob", stages[0][1]], signal)
+    if (staged === null) return unavailable(record)
+    if (Buffer.byteLength(staged) * record.entries.length > LOG_CHECK_BYTES) return { ...unavailable(record), limited: true }
+    const { rest } = compareLog("", Buffer.from(staged).toString("latin1"), record.entries.map(entry => entry.text))
+    return rest ? { ...record, cause: "staged" } : null
+  }
   const added = await readLogGit(root, ["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z", "--", file], signal)
   if (added === null) return unavailable(record)
   return added ? { ...record, cause: "staged" } : null
 }
 
-function notice(root, { path: file, cause, target, comparison = "", unavailable }) {
+function notice(root, { path: file, cause, target, comparison = "", unavailable, limited }) {
+  if (!file) return [{ status: "unknown", reason: "Desk could not read its log status. Check access to the Desk state folder and call desk_ready before repeating any write." }]
+  if (limited) return [{ path: file, status: "unknown", reason: `Desk could not verify ${file} within the reply's size limit. Check the log and its commit history before repeating any write.` }]
   if (unavailable) return [{ path: file, status: "unknown", reason: `Desk could not verify whether ${file} still waits. Check access to the log and its Git folder, then call desk_ready before repeating any write.` }]
   const remote = typeof target === "string" && /^[\w./-]+$/u.test(target) && redactCredentialLikeText(target) === target
     ? `origin/${target}` : "the default branch"
@@ -109,34 +131,41 @@ function notice(root, { path: file, cause, target, comparison = "", unavailable 
 }
 
 async function active(root, env, include, excerpts, signal) {
-  const records = readSyncStatus({ root, env })?.log_conflicts
-  if (!Array.isArray(records)) return []
-  const scoped = records.filter(record => validLog(record) && include(record))
-  if (!scoped.length) return []
+  const read = readCheckedObject(syncStatusPath({ root, env }))
+  const records = read.value?.log_conflicts
+  if (read.state === "unreadable" || (records !== undefined && !Array.isArray(records))) return [unavailable({})]
+  if (!records?.length) return []
+  const valid = records.filter(validLog)
+  const unknown = valid.length === records.length ? [] : [unavailable({})]
+  const scoped = valid.filter(include).map(({ path, gitPath, ids, target }) => ({ path, gitPath, ids, target }))
+  if (!scoped.length) return unknown
   try {
-    const held = heldLogEntries(root, scoped)
-    return (await Promise.all(held.map(record => current(root, record, excerpts, signal).catch(() => unavailable(record))))).filter(Boolean)
+    const held = await heldLogEntries(root, scoped, signal)
+    const checked = await Promise.all(held.map(record => current(root, record, excerpts, signal).catch(() => unavailable(record))))
+    return checked.filter(Boolean).concat(unknown)
   } catch {
-    return scoped.map(unavailable)
+    return scoped.map(unavailable).concat(unknown)
   }
 }
 
 /** A sibling's files stay in that desk. Only the session that queued this particular entry gets a pointer back. */
 export async function logConflictFields({ root, env, person = null, siblingLogs, excerpts = false, signal }) {
   if (!root || isHosted(env) || startupChangesNothing(env)) return {}
-  const own = await active(root, env, record => attributeDeskPath(record.path).desk === person && (person || !isCrewWorkspace(root)), excerpts, signal)
+  let solo
+  const own = await active(root, env, record => attributeDeskPath(record.path).desk === person && (person || (solo ??= !isCrewWorkspace(root))), excerpts, signal)
   const conflicts = own.flatMap(record => notice(root, record))
   for (const [sibling, { name, ids }] of siblingLogs ?? []) {
     if (signal?.aborted) break
     const ours = await active(sibling, env, record => record.ids.some(id => ids.has(id)), false, signal)
-    const ownRecords = ours.filter(record => record.ids.some(id => ids.has(id)))
+    const ownRecords = ours.filter(record => record.ids?.some(id => ids.has(id)))
     if (ownRecords.length) {
       const waiting = ownRecords.some(record => !record.unavailable)
       const desk = redactCredentialLikeText(name)
       conflicts.push({ status: waiting ? "waiting" : "unknown", reason: waiting
         ? `A log entry you queued in ${desk} is still waiting. Open that desk and call desk_status to see why.`
         : `Desk could not check the entry you queued in ${desk}. Open that desk and call desk_ready before repeating any write.` })
-    } else if (!logsMayBePending({ root: sibling, env })) siblingLogs.delete(sibling)
+    } else if (ours.some(record => !record.path)) conflicts.push(...notice(root, unavailable({})))
+    else if (!logsMayBePending({ root: sibling, env })) siblingLogs.delete(sibling)
   }
   return conflicts.length ? { desk_log_conflicts: conflicts } : {}
 }

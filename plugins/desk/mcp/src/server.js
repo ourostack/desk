@@ -19,8 +19,7 @@
 // from this server and none to be added without its own approval.
 
 import { withStuckSaves } from "./runtime/unmerged-saves.js"
-import { logConflictFields } from "./runtime/log-conflicts.js"
-export { logConflictFields }
+import { logConflictFields as checkLogConflicts } from "./runtime/log-conflicts.js"
 import { withQueuedLogs } from "./runtime/log-entries.js"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -59,7 +58,7 @@ import {
 import { desk_ready } from "./tools/ready.js"
 import { desk_context } from "./tools/context.js"
 import { deskSkill } from "./runtime/skills.js"
-import { desk_status } from "./tools/status.js"
+import { desk_status, trackStatusCall } from "./tools/status.js"
 export { waitForStatusInspection } from "./tools/status.js"
 export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
@@ -300,6 +299,10 @@ function emitNativeStageSummary(summary, requestId, write) {
 }
 
 
+export function logConflictFields(options) {
+  return trackStatusCall(options.signal, checkLogConflicts(options))
+}
+
 /**
  * Dispatch a single MCP call. Pulled out from startServer so tests can
  * exercise the dispatch table directly (no stdio transport needed).
@@ -391,7 +394,8 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
         for (const id of queued) siblingLogs.get(target.deskRoot).ids.add(id)
       }
       const check = statusContext.checkLogs ?? logConflictFields
-      result = { ...result, ...await check({ root: target.deskRoot, env, person: targetPerson, signal, excerpts: name !== "desk_status", siblingLogs: target.deskRoot === deskRoot ? siblingLogs : undefined }) }
+      // Selecting another desk authorizes this write, not a report on that desk's other logs.
+      result = { ...result, ...await check({ root: deskRoot, env, person, signal, excerpts: name !== "desk_status", siblingLogs }) }
     }
     return {
       content: [{ type: "text", text: JSON.stringify(result) }],

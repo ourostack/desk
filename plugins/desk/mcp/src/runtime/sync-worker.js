@@ -72,7 +72,7 @@ import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
-import { adoptOlderEntries, checkoutOf } from "./log-entries.js"
+import { adoptOlderEntries, checkoutOf, LOG_CHECK_BYTES } from "./log-entries.js"
 import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
@@ -169,7 +169,10 @@ export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
         const next = new Map(kept.map(item => [item.path, item]))
         for (const item of held) {
           const concurrent = next.get(item.path)
-          next.set(item.path, concurrent ? { ...item, ids: [...new Set([...(concurrent.ids ?? []), ...item.ids])] } : item)
+          next.set(item.path, concurrent ? {
+            ...item, target: item.target ?? concurrent.target,
+            ids: [...new Set([...(concurrent.ids ?? []), ...item.ids])],
+          } : item)
         }
         return { log_conflicts: next.size ? [...next.values()] : undefined }
       })
@@ -229,7 +232,7 @@ const gitReads = createGitReader({ onError: reportGitReadFailure })
 export async function readLogGit(root, args, signal) {
   const result = await gitReads.read({
     root, args: ["--no-optional-locks", "--literal-pathspecs", ...args],
-    env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS,
+    env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
   }, { signal })
   return result.status === 0 ? result.stdout : null
 }

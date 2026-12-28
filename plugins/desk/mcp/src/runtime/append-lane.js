@@ -198,7 +198,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
       } else {
         const ready = waiting.filter((log) => {
           const reason = waitReason(git, log, indexed(log))
-          if (reason) hold(log, reason)
+          if (reason) hold(log, reason, target)
           return !reason
         })
         if (ready.length === 0) return "stage_failed"

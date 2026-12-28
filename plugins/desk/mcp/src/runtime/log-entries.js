@@ -7,7 +7,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomBytes } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, promises as fs, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
@@ -166,24 +166,26 @@ export function recordLogEntry(root, rel, texts) {
   }
 }
 
+function parseRecord(file, data) {
+  const { path: log, at, texts } = JSON.parse(data)
+  return { file, path: log, at, texts: texts.map((text) => Buffer.from(text, "utf8").toString("latin1")) }
+}
+
 /** The records in this checkout: `[{ file, path, at, texts }]`, `texts` as `logGit` reads bytes. */
-export function readLogRecords({ dir }, ids, unread) {
+export function readLogRecords({ dir }) {
   const folder = path.join(dir, FOLDER)
   let names
   try {
     names = readdirSync(folder)
-  } catch (error) {
-    if (unread && error.code !== "ENOENT") throw error
+  } catch {
     return []
   }
-  return names.filter((name) => name.endsWith(".json") && (!ids || ids.has(name))).flatMap((name) => {
+  return names.filter((name) => name.endsWith(".json")).flatMap((name) => {
     const file = path.join(folder, name)
     try {
-      const { path: log, at, texts } = JSON.parse(readFileSync(file, "utf8"))
-      return [{ file, path: log, at, texts: texts.map((text) => Buffer.from(text, "utf8").toString("latin1")) }]
-    } catch (error) {
+      return [parseRecord(file, readFileSync(file, "utf8"))]
+    } catch {
       // Another process finished with it between the listing and the read.
-      if (error.code !== "ENOENT") unread?.add(name)
       return []
     }
   })
@@ -198,31 +200,72 @@ function logOnDisk(top, rel) {
   return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "latin1") : null
 }
 
-/** A notice applies only while its original record and its entry are both still here. This read never settles a record. */
-export function heldLogEntries(root, holds) {
+// Only the optional reply check has a work limit. The publisher still reads every entry, whatever its size.
+export const LOG_CHECK_BYTES = 4 * 1024 * 1024
+
+async function readForNotice(file, limit, signal) {
+  signal?.throwIfAborted()
+  const info = await fs.lstat(file).catch(error => {
+    if (error.code !== "ENOENT") throw error
+    return null
+  })
+  if (!info?.isFile()) return null
+  if (info.size > limit) return undefined
+  const handle = await fs.open(file, "r")
+  try {
+    const opened = await handle.stat()
+    if (opened.dev !== info.dev || opened.ino !== info.ino || opened.size !== info.size) return undefined
+    signal?.throwIfAborted()
+    const buffer = Buffer.alloc(info.size + 1)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    return bytesRead === info.size ? buffer.subarray(0, bytesRead) : undefined
+  } finally {
+    await handle.close()
+  }
+}
+
+/** Check only the receipts named by this notice. Never enumerate the queue or settle a record on the reply path. */
+export async function heldLogEntries(root, holds, signal) {
   const checkout = checkoutOf(root)
   if (!checkout) return []
-  const unread = new Set()
-  const records = readLogRecords(checkout, new Set(holds.flatMap(hold => hold.ids)), unread)
   const top = realpathSync.native(checkout.top)
   const desk = realpathSync.native(root)
-  return holds.flatMap(hold => {
+  const held = []
+  for (const hold of holds) {
+    signal?.throwIfAborted()
     try {
-      if (path.relative(desk, path.resolve(top, hold.gitPath)).split(path.sep).join("/") !== hold.path) return []
-      if (hold.ids.some(id => unread.has(id))) return [{ ...hold, unavailable: true }]
-      const matching = records.filter(record => hold.ids.includes(path.basename(record.file)) &&
-        (record.path === hold.gitPath || samePlace(top, record.path, hold.gitPath)))
-      if (!matching.length || !stillInPlace(checkout, hold.gitPath)) return []
-      const disk = logOnDisk(checkout.top, hold.gitPath)
-      if (disk === null) return []
+      const file = path.resolve(top, hold.gitPath)
+      if (path.relative(desk, file).split(path.sep).join("/") !== hold.path || !stillInPlace(checkout, hold.gitPath)) continue
+      const candidates = []
+      let budget = LOG_CHECK_BYTES
+      for (const id of hold.ids) {
+        const receipt = path.join(checkout.dir, FOLDER, id)
+        const bytes = await readForNotice(receipt, budget, signal)
+        if (bytes === null) continue
+        if (!bytes) { budget = 0; break }
+        budget -= bytes.length
+        const record = parseRecord(receipt, bytes.toString("utf8"))
+        if (record.path !== hold.gitPath && !samePlace(top, record.path, hold.gitPath)) continue
+        for (const text of record.texts) if (text && !HEADER.test(lf(text))) candidates.push({ id, text })
+      }
+      if (budget && !candidates.length) continue
+      // Bound the matching work as well as the read: each recorded entry can cost one pass over the log.
+      const bytes = budget ? await readForNotice(file, budget / candidates.length, signal) : undefined
+      if (bytes === null) continue
+      if (!bytes) {
+        held.push({ ...hold, unavailable: true, limited: true })
+        continue
+      }
+      signal?.throwIfAborted()
+      const disk = bytes.toString("latin1")
       const normalized = lf(disk)
-      const entries = matching.flatMap(record => record.texts.filter(text => text && !HEADER.test(lf(text)) && normalized.includes(lf(text)))
-        .map(text => ({ id: path.basename(record.file), text })))
-      return entries.length ? [{ ...hold, ids: entries.map(entry => entry.id), entries, disk }] : []
+      const entries = candidates.filter(entry => normalized.includes(lf(entry.text)))
+      if (entries.length) held.push({ ...hold, ids: entries.map(entry => entry.id), entries, disk })
     } catch {
-      return [{ ...hold, unavailable: true }]
+      held.push({ ...hold, unavailable: true })
     }
-  })
+  }
+  return held
 }
 
 function placesOf(text, part) {
