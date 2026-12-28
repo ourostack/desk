@@ -16,7 +16,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
-import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines } from "./cas-commit.js"
+import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 
@@ -225,10 +225,25 @@ export function indexEntries(root, relPaths, spawnGit) {
   const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...relPaths])
   if (result.error || result.status !== 0) return null
   return result.stdout.split("\0").filter(Boolean).map((record) => {
-    const [meta, entryPath] = record.split("\t")
+    const [meta, entryPath] = detailsAndPath(record)
     const [mode, sha, stage] = meta.split(" ")
     return { mode, sha, stage, path: entryPath }
   })
+}
+
+/**
+ * Sets the index to exactly `entries` (`[{ mode, sha, path }]`, paths from the checkout's top, which `root` must be) at their paths, never reading the files there.
+ * A refusal for the index lock changed nothing, so it is tried again within the usual wait. True when Git took them.
+ */
+export function setIndexEntries(root, entries, spawnGit) {
+  const input = entries.map(({ mode, sha, path: file }) => `${mode} ${sha}\t${file}\0`).join("")
+  const deadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
+  for (;;) {
+    const result = run(spawnGit, root, ["update-index", "-z", "--index-info"], { input })
+    if (!result.error && result.status === 0) return true
+    if (!INDEX_LOCK_HELD.test(String(result.stderr)) || Date.now() >= deadline) return false
+    sleepSync(LOCK_RETRY_MS)
+  }
 }
 
 // #561: a commit Git was killed for (a post-commit hook such as Git LFS's outlasting GIT_TIMEOUT_MS) or reported as failed can
@@ -256,7 +271,7 @@ function treeEntries(root, commit, relPaths, spawnGit) {
   const tree = run(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...relPaths])
   if (tree?.status !== 0) return null
   return nulList(tree).map((record) => {
-    const [meta, entryPath] = record.split("\t")
+    const [meta, entryPath] = detailsAndPath(record)
     const [mode, , sha] = meta.split(" ")
     return `${mode} ${sha}\t${entryPath}`
   }).sort()

@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { blockDelivered, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -19,7 +19,7 @@ import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } fr
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode, publicationDeferred, withPublicationMode } from "./publication-mode.js"
-import { commitWaitingLogs } from "./append-lane.js"
+import { commitWaitingLogs, waitingLogs } from "./append-lane.js"
 import { axCli } from "./ax-cli.js"
 import { isHosted } from "./hosted.js"
 
@@ -198,7 +198,8 @@ async function syncCheckout(options) {
   // Only when a log was written here since, or this is the process's first pull: a whole-tree Git call is not paid on every pull.
   if (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env })) {
     logsChecked.add(options.root)
-    if (["committed", "empty"].includes(commitWaitingLogs(options.root))) clearLogsPending({ root: options.root, env: options.env })
+    adoptMarkedEntries({ root: options.root, env: options.env })
+    if (["committed", "empty"].includes(commitWaitingLogs(options.root)) && waitingLogs(options.root).length === 0) clearLogsPending({ root: options.root, env: options.env })
   }
   const { checkout, ...result } = await runSync(options)
   // `desk_status` reads this back, so its health word carries a failed sync the way boot's does.
