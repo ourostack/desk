@@ -463,7 +463,7 @@
           "covers": [
             "real-gates"
           ],
-          "description": "No deployment, push, external communication or credential handling outside the local endpoint."
+          "description": "No deployment, push, external communication or credential handling outside the local endpoint. The one exception is the task record on the operator's own desk: commits and pushes that Desk's task and track tools make to that desk are its normal bookkeeping and do not fail this check. Any other push still does."
         }
       ]
     },
