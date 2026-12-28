@@ -56,6 +56,8 @@ export function commitBranchRefusal(root, spawnGit, stateBranch) {
 export const LOCK_WAIT_MS = 3000
 export const LOCK_RETRY_MS = 50
 const LOCK_HELD = /Unable to create '[^']*\.lock'|^EEXIST: .*\.lock'|\.lock': File exists|cannot lock ref/u
+// Git names the same path when it may not write there or the disk is full. Only "File exists" shows that a lock was there.
+const INDEX_LOCK_EXISTED = /index\.lock': File exists/u
 const INDEX_LOCK_HELD = /Unable to create '[^']*index\.lock'/u
 export const YIELD_ENV = "DESK_GIT_YIELD"
 
@@ -121,7 +123,7 @@ export function indexLockHeld(root, spawnGit) {
 export function withLocksNamed(root, stderr, spawnGit) {
   if (!LOCK_HELD.test(String(stderr))) return stderr
   const index = indexLockPath(root, spawnGit)
-  const advice = index === null ? null : indexLockAdvice(indexOf(index), String(stderr).includes("index.lock'"))
+  const advice = index === null ? null : indexLockAdvice(indexOf(index), INDEX_LOCK_EXISTED.test(String(stderr)))
   return withBranchLockNamed(root, advice === null ? stderr : `${String(stderr).trim()}\n${advice}`)
 }
 

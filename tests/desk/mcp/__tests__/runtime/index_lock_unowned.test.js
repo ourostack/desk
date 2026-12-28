@@ -186,6 +186,20 @@ test("#4121: a lock that goes just after it refused a save gets the same steps, 
   assert.equal(indexLockAdvice(index, true), null)
 })
 
+test("#4121: a save that may not write to .git isn't told to save again", { skip: windows || process.getuid() === 0 }, async () => {
+  const desk = await fresh()
+  const { mode } = lstatSync(path.join(desk, ".git"))
+  chmodSync(path.join(desk, ".git"), 0o555)
+  try {
+    const refused = await saveTo(desk, "saved.md")
+    assert.match(refused.commit.reason, /index\.lock': Permission denied/u)
+    assert.equal(namesIndexLock(refused.commit.reason), false, refused.commit.reason)
+    assert.ok(refused.commit.route_around.held)
+  } finally {
+    chmodSync(path.join(desk, ".git"), mode)
+  }
+})
+
 test("#4101: the advice fits the lock and the system, and a lock that names a Desk gets none", async () => {
   const index = path.join(await mkTempRoot("desk-index-lock-"), "index")
   const lock = `${index}.lock`
