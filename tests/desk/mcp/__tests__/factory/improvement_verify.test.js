@@ -9,7 +9,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
 
-import { cardFile, cardKey, claimNext, MEASURE_IDS, openImprovement, readCards, RECONCILE_REASONS } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
+import { cardFile, cardKey, claimNext, MEASURE_IDS, openImprovement, readCards, RECONCILE_REASONS, updateCard, updateCardsBatch } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import { readStatus, setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import {
   CHECK_GAP_HOURS, CONFIRMED_COMMENT, DESK_PROBLEM_QUIET_DAYS, MAX_CHECKS_PER_RUN, MAX_READING_AGE_HOURS, RECURRING_VERIFYING_CHECKS, THIN_CHECKS_BEFORE_ESCALATION, UNVERIFIED_COMMENT,
@@ -774,4 +774,128 @@ test("at the 14th shipped check with no release yet, the merge state is read and
   await edit(ctx, key, { last_check_at: null })
   assert.deepEqual((await go(ctx, world({ issues, found: { state: "not_released_yet" }, mergedState: "merged_green" }))).counts, { closed_unverified: 1, thin_data_after_14_checks: 1 })
   assert.equal((await byKey(ctx, key)).close_reason, "thin_data_after_14_checks")
+}))
+
+const wontFix = { state: "closed_unverified", close_reason: "wont_fix" }
+const days = (n) => new Date(NOW.getTime() + n * DAY)
+const NOT_PLANNED = [11, { state: "closed", state_reason: "not_planned" }]
+
+test("a card an agent closed, alone or in a batch, has its issue closed as not planned on the next check, and is never looked at again", () => scratch(async (ctx) => {
+  const where = { deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, now: NOW }
+  for (const closing of [(key) => updateCard({ ...where, key, patch: wontFix }), (key) => updateCardsBatch({ ...where, leadKey: key, keys: [], patch: wontFix })]) {
+    // A check made earlier the same day doesn't put the issue off.
+    const key = await make(ctx, "friction_candidate", FR, "open", { ...mirrored, last_check_at: NOW.toISOString(), last_check_result: "waiting" })
+    assert.equal((await closing(key)).result, "updated")
+    const w = world({ issues: { 11: { body: BODY() } } })
+    assert.deepEqual(await go(ctx, w), { ok: true, result: "verified", counts: { issue_closed: 1 } })
+    assert.deepEqual(w.writes, [NOT_PLANNED])
+    assert.deepEqual(w.comments, [[11, UNVERIFIED_COMMENT]])
+    const card = await byKey(ctx, key)
+    assert.deepEqual([card.state, card.close_reason, card.last_check_result], ["closed_unverified", "wont_fix", "issue_closed"])
+    // Writing to the card again doesn't bring its issue back.
+    assert.equal((await updateCard({ ...where, key, patch: { evidence: [`job:${JOB}`] } })).result, "updated")
+    w.issues[11].state = "open"
+    assert.equal((await go(ctx, w, { now: days(2) })).result, "nothing_to_verify")
+    assert.equal(w.accessCalls, 1)
+    await fs.rm(cardFile(ctx.deskRoot, ctx.personPrefix, key))
+  }
+}))
+
+test("an issue somebody already closed is left alone, and cards closed before the mark or by the check itself are not looked at", () => scratch(async (ctx) => {
+  const key = await make(ctx, "friction_candidate", FR, "open", mirrored)
+  await updateCard({ deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, key, patch: wontFix, now: NOW })
+  const w = world({ issues: { 11: { state: "closed", body: BODY() } } })
+  assert.deepEqual((await go(ctx, w)).counts, { issue_closed: 1 })
+  assert.deepEqual([w.writes, w.comments], [[], []])
+  await edit(ctx, key, { last_check_at: null, last_check_result: null })
+  await make(ctx, "friction_candidate", FR2, "verifying", mirrored)
+  const judged = world({ issues: { 11: { body: BODY(PR, "3.2.0"), labels: ["confirmed"] } } })
+  assert.deepEqual((await go(ctx, judged)).counts, { closed_confirmed: 1, confirmed: 1 })
+  assert.equal((await go(ctx, judged, { now: days(2) })).result, "nothing_to_verify")
+}))
+
+test("a failed close is tried again the next day and comments once, even when the card could not record it", () => scratch(async (ctx) => {
+  const key = await make(ctx, "friction_candidate", FR, "open", mirrored)
+  await updateCard({ deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, key, patch: wontFix, now: NOW })
+  const issues = { 11: { body: BODY() } }
+  assert.deepEqual((await go(ctx, world({ issues, failClose: true }))).counts, { issue_failed: 1 })
+  assert.equal((await go(ctx, world({ issues }))).result, "nothing_to_verify")
+  const w = world({ issues })
+  assert.deepEqual((await go(ctx, w, { now: days(1), writeCardCommitted: async () => { throw new Error("git") } })).counts, { card_write_failed: 1 })
+  assert.deepEqual((await go(ctx, w, { now: days(1) })).counts, { issue_closed: 1 })
+  assert.deepEqual([w.writes, w.comments], [[NOT_PLANNED], [[11, UNVERIFIED_COMMENT]]])
+}))
+
+test("an issue another unfinished card shares stays open until that card is closed too", () => scratch(async (ctx) => {
+  const where = { deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, now: NOW }
+  const key = await make(ctx, "friction_candidate", FR, "open", mirrored)
+  const other = await make(ctx, "friction_candidate", FR2, "open", mirrored)
+  await updateCard({ ...where, key, patch: { ...wontFix, close_reason: "duplicate" } })
+  const w = world({ issues: { 11: { body: BODY() } } })
+  assert.equal((await go(ctx, w)).result, "nothing_to_verify")
+  assert.deepEqual(w.writes, [])
+  await updateCard({ ...where, key: other, patch: wontFix })
+  assert.deepEqual((await go(ctx, w)).counts, { issue_closed: 2 })
+  assert.deepEqual([w.writes, w.comments], [[NOT_PLANNED], [[11, UNVERIFIED_COMMENT]]])
+}))
+
+test("at most MAX_CHECKS_PER_RUN issues of closed cards are tried a run, and ones that keep failing starve none", () => scratch(async (ctx) => {
+  const total = MAX_CHECKS_PER_RUN + 1
+  const issues = {}
+  for (let n = 1; n <= total; n += 1) {
+    const key = await make(ctx, "friction_candidate", n.toString(16).padStart(32, "0"), "open", { ...mirrored, kaizen_url: `https://github.com/ourostack/factory/issues/${n}` })
+    await updateCard({ deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, key, patch: wontFix, now: NOW })
+    issues[n] = { body: BODY() }
+  }
+  assert.deepEqual((await go(ctx, world({ issues, failClose: true }))).counts, { deferred: 1, issue_failed: MAX_CHECKS_PER_RUN })
+  assert.deepEqual((await go(ctx, world({ issues }))).counts, { issue_closed: 1 })
+}))
+
+test("a store that can't be reached holds up only the closed card's issue, and the run says so", () => scratch(async (ctx) => {
+  const key = await make(ctx, "friction_candidate", FR, "open", mirrored)
+  await updateCard({ deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, key, patch: wontFix, now: NOW })
+  const recovered = await make(ctx, "andon", ANDON, "open")
+  const w = world({ status: conditions(cond(recovered)) })
+  assert.deepEqual(await go(ctx, w, { access: async () => ({ ok: false, code: "auth_failed" }) }), { ok: false, result: "auth_failed", counts: { closed_unverified: 1, source_recovered: 1 } })
+  assert.equal((await byKey(ctx, recovered)).state, "closed_unverified")
+  assert.equal((await byKey(ctx, key)).last_check_result, "issue_open")
+}))
+
+test("a card an agent closes while the check is looking at it still has its issue closed next time", () => scratch(async (ctx) => {
+  const key = await make(ctx, "friction_candidate", FR, "shipped", mirrored)
+  const issues = { 11: { body: BODY() } }
+  const shipped = async () => {
+    await updateCard({ deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, key, patch: wontFix, now: NOW })
+    return { state: "unavailable" }
+  }
+  await go(ctx, world({ issues }), { shipped })
+  assert.equal((await byKey(ctx, key)).last_check_result, "issue_open")
+  assert.deepEqual((await go(ctx, world({ issues }), { now: days(1) })).counts, { issue_closed: 1 })
+  assert.equal(issues[11].state, "closed")
+}))
+
+test("no issue is closed for a closed card until every card has been read, and the run says so", () => scratch(async (ctx) => {
+  const key = await make(ctx, "andon", ANDON, "open", mirrored)
+  await updateCard({ deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, key, patch: wontFix, now: NOW })
+  const filler = await make(ctx, "andon", "ourostack/factory#1000", "open")
+  const text = await fs.readFile(cardFile(ctx.deskRoot, ctx.personPrefix, filler), "utf8")
+  for (let n = 1001; n <= 1200; n += 1) await fs.writeFile(cardFile(ctx.deskRoot, ctx.personPrefix, cardKey("andon", `ourostack/factory#${n}`)), text.replaceAll("factory#1000", `factory#${n}`))
+  const last = await make(ctx, "store_build", "ourostack/factory#5", "open", mirrored)
+  const w = world({ issues: { 11: { body: BODY() } } })
+  assert.equal((await go(ctx, w)).result, "nothing_to_verify", "the card that shares the issue is past the 200th file")
+  await edit(ctx, last, { kaizen_url: null })
+  for (const partial of [{ truncated: true }, { skipped: { unreadable: 1 } }]) {
+    const readCardsImpl = async (input) => ({ ...(await readCards(input)), ...partial })
+    assert.deepEqual(await go(ctx, w, { readCardsImpl }), { ok: false, result: "cards_not_all_read", counts: {} })
+  }
+  // Work that doesn't need every card still goes on.
+  const recovered = { ...w, status: conditions(cond(filler)) }
+  const readCardsImpl = async (input) => ({ ...(await readCards(input)), truncated: true })
+  assert.deepEqual(await go(ctx, recovered, { readCardsImpl }), { ok: false, result: "cards_not_all_read", counts: { closed_unverified: 1, source_recovered: 1 } })
+  assert.deepEqual(w.writes, [])
+  // Files that aren't cards hold nothing up.
+  const folder = path.dirname(cardFile(ctx.deskRoot, ctx.personPrefix, key))
+  await fs.writeFile(path.join(folder, ".DS_Store"), "")
+  await fs.mkdir(`${cardFile(ctx.deskRoot, ctx.personPrefix, key)}.0123.tmp`)
+  assert.deepEqual(await go(ctx, w), { ok: true, result: "verified", counts: { issue_closed: 1 } })
 }))
