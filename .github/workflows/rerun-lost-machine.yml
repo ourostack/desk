@@ -1,0 +1,34 @@
+name: Rerun a job whose machine was lost
+
+# A hosted machine can stop answering in the middle of a step (#4001). Its own watchdog stops with it, and GitHub closes the
+# job without a log. Only another machine can recover, so this one reruns that job once.
+
+on:
+  workflow_run:
+    workflows: ["desk MCP tests", "desk MCP tests on Windows"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+jobs:
+  rerun:
+    name: Rerun the lost job
+    # GitHub calls a run that lost a machine cancelled, even when its gate failed. The script skips a run whose other jobs were cancelled too.
+    # Only the first attempt: a job that loses two machines stays red for someone to read.
+    if: contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out trusted main only
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Rerun a job whose machine stopped answering
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: node .github/scripts/rerun-lost-machine.mjs
