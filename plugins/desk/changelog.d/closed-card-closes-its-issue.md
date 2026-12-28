@@ -1,0 +1,1 @@
+When an agent closes an improvement card, Desk's next daily check now closes the card's public issue too, so finished work is no longer handed out as unfinished. If closing fails, Desk tries again the next day. The issue stays open while another unfinished card shares it. Issues left open by cards closed before this version aren't changed.

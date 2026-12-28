@@ -119,6 +119,22 @@ test("a claimed card is mirrored, and a duplicate answer stores the existing URL
   assert.equal(out.result, "mirrored")
 }))
 
+test("a card closed while its issue was being filed is linked to it and marked, so the check closes the issue", () => scratch(async (ctx) => {
+  const where = { deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix }
+  for (const [id, claimed] of [[RECONCILE_REASONS[0], false], [RECONCILE_REASONS[1], true]]) {
+    const key = cardKey("reconcile_class", id)
+    await open(ctx, "reconcile_class", id, { signal: SIGNAL })
+    if (claimed) assert.equal((await claimNext({ env: ctx.env, ...where, now: NOW })).card.key, key)
+    const fileCard = async () => {
+      await updateCard({ ...where, key, patch: { state: "closed_unverified", close_reason: "wont_fix" }, now: NOW })
+      return filed
+    }
+    assert.equal((await run(ctx, { fileCard })).result, "mirrored")
+    const card = await byKey(ctx, key)
+    assert.deepEqual([card.state, card.kaizen_url, card.last_check_at, card.last_check_result], ["closed_unverified", URL1, null, "issue_open"])
+  }
+}))
+
 test("held_cap leaves the card unmirrored, the result counts it, and the next run retries", () => scratch(async (ctx) => {
   await open(ctx, "reconcile_class", RECONCILE_REASONS[0], { signal: SIGNAL })
   const held = filer({ result: "held_cap", store: "ourostack/factory" })
