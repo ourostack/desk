@@ -461,7 +461,11 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, keepNewer: changes.flatMap((change) => change.paths).filter(isLiveCardPath) })
   if (!committed.ok) {
-    return commitNotMade(commitFailure({ root: deskRoot, paths: listed, message, committed }))
+    // Only what this save commits: Git holds an unchanged file already. The whole desk is named by its changed files.
+    const names = listed.filter((_, i) => changed.includes(paths[i]))
+    const files = names.includes("") ? [...new Set(changes.flatMap((change) => change.paths))] : names
+    if (names.includes("") && committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => files.includes(line.slice(line.indexOf("\t") + 1)))
+    return commitNotMade(commitFailure({ root: deskRoot, paths: files, message, committed }))
   }
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   const published = committed.published === true

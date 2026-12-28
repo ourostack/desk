@@ -2796,6 +2796,14 @@ test("real: Linux can click Join from browser once after an app link and on the 
         for (let tries = 0; !joined.length && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 50))
         assert.deepEqual(joined, ["/joined" + route], `${browser} ${route}: the new tab reached the server once`)
         joined.length = 0
+        // The server can be asked for the page before the browser lists its tab.
+        const listed = /- 1: |"index":1\b/u
+        let tabs = await run("tab-list")
+        for (let tries = 0; !listed.test(tabs) && tries < 50; tries++) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          tabs = await run("tab-list")
+        }
+        assert.match(tabs, listed, `${browser} ${route}: the new tab is listed`)
         await run("tab-close", "1")
       }
       json(await controller.call("browser_context", { action: "close", contextId }))

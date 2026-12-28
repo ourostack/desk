@@ -564,6 +564,7 @@
   "tests/desk/mcp/__tests__/runtime/unmerged_saves.test.js": 13.6,
   "tests/desk/mcp/__tests__/runtime/unmerged_saves_more.test.js": 19.7,
   "tests/desk/mcp/__tests__/runtime/unmerged_saves_recovery.test.js": 7.4,
+  "tests/desk/mcp/__tests__/runtime/waiting_saves.test.js": 22.5,
   "tests/desk/mcp/__tests__/runtime/workspace_tidy.test.js": 7.7,
   "tests/desk/mcp/__tests__/runtime/workspace_tidy_boot.test.js": 7.1,
   "tests/desk/mcp/__tests__/runtime/workspace_tidy_receipts.test.js": 8,
