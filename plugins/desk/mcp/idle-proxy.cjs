@@ -502,7 +502,7 @@ function createIdleProxy(options) {
     if (exited !== child || finished !== null) return;
     var g = gen;
     g.left = true;
-    if (g.snapId !== null && !clientEnded) {
+    if (g.snapId !== null && !clientEnded && !signalled) {
       // The exit can be seen before an answer the server had already sent, so read what has arrived first.
       setImmediate(function () {
         if (g.snapId !== null && finished === null) snapshotFailed(g, "no answer before the server left");
@@ -523,6 +523,7 @@ function createIdleProxy(options) {
       if (g.retired) handoff = { unknown: "restore_timeout" };
       options.compact();
       if (clientEnded) return finish(code || 0);
+      if (signalled) return finish(code === null || code === undefined ? 1 : code);
       if (queue.length > 0) ensureChild();
       return;
     }

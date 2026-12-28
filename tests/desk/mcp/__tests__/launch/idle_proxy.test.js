@@ -898,6 +898,27 @@ test("a signal or the end of the host's stream just after an unanswered server l
   assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u)
 })
 
+test("a signal during an idle stop reaches the server, then ends the proxy without starting another", async () => {
+  for (const focus of ["answered", "unanswered"]) {
+    for (const waiting of [false, true]) {
+      for (const [code, signal, exit] of [[null, "SIGTERM", 1], [0, null, 0]]) {
+        const h = harness({ ipc: true })
+        const old = focus === "answered" ? await idleWithFocus(h) : await idleWithFocus(h, null)
+        if (waiting) await h.host(CALL(3))
+        h.signals.emit("SIGTERM")
+        assert.deepEqual(old.killed, ["SIGTERM"])
+        assert.deepEqual(h.exits, [])
+        old.leave(code, signal)
+        await h.flush()
+        const name = `${focus}, ${waiting ? "a call waiting" : "nothing waiting"}, exit ${exit}`
+        assert.deepEqual(h.exits, [exit], name)
+        assert.equal(h.children.length, 1, name)
+        assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u, name)
+      }
+    }
+  }
+})
+
 test("a channel that closed before the idle stop is named in the log, and the next server is told the focus is unknown (#4115)", async () => {
   for (const [name, calls, hostLeft, reports] of [["served a call", true, false, true], ["served none", false, false, false], ["host left", true, true, false]]) {
     const h = harness({ ipc: true })
