@@ -58,6 +58,8 @@ jobs:
       contents: read
     outputs:
       code: ${{ steps.scope.outputs.code }}
+      shards: ${{ steps.shards.outputs.shards }}
+      shard-list: ${{ steps.shards.outputs.shard-list }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -72,6 +74,9 @@ jobs:
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
+      - name: Count the shards the measured test times need
+        id: shards
+        run: node .github/scripts/suite-durations.mjs shards >> "$GITHUB_OUTPUT"
       # A copy of the full checkout for a shard whose own checkout stalls (#3966). It is kept here because every shard waits for this job, so the copy is there before a shard can need it. Each step has a limit and may fail: a missing copy matters only to a shard that stalls.
       - name: Check out every branch and tag for the copy
         id: copy-checkout
@@ -108,7 +113,7 @@ jobs:
           overwrite: true
 
   windows-suite:
-    name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/68)
+    name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }})
     needs: scope
     if: needs.scope.outputs.code == 'true'
     runs-on: windows-latest
@@ -117,12 +122,10 @@ jobs:
     continue-on-error: ${{ matrix.mode == 'elevated' }}
     strategy:
       fail-fast: false
-      # As many as the matrix has shards, so none waits for another.
-      max-parallel: 68
       matrix:
         mode: ${{ fromJSON(inputs.elevated && '["elevated","standard"]' || '["standard"]') }}
-        # Sixty-eight shards: at most one more than the fewest that keep every shard within the 210-second target (docs/ci.md), based on measured Windows file times in .github/scripts/suite-durations.json. The shard test fails if this count no longer fits or is more than one above the fewest needed; it also checks this list, the shard arguments, the verdict and WINDOWS_SHARDS in suite-shards.mjs agree.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68]
+        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from .github/scripts/suite-durations.json.
+        shard: ${{ fromJSON(needs.scope.outputs.shard-list) }}
     steps:
       - name: Check out repository
         id: checkout
@@ -204,7 +207,7 @@ jobs:
       - name: Run the suite (elevated)
         if: matrix.mode == 'elevated'
         shell: pwsh
-        run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/68 --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
+        run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }} --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
         env:
           GIT_TERMINAL_PROMPT: "0"
           ONLY_FILES: ${{ inputs.only }}
@@ -214,7 +217,7 @@ jobs:
         if: matrix.mode == 'standard'
         shell: pwsh
         run: |
-          $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/68 --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
+          $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }} --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
           ./.github/scripts/run-as-standard-user.ps1 -WorkDir "$PWD" -Command $command
         env:
           ONLY_FILES: ${{ inputs.only }}
@@ -224,7 +227,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          "### Windows ${{ matrix.mode }}, shard ${{ matrix.shard }}/68" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "### Windows ${{ matrix.mode }}, shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }}" | Add-Content $env:GITHUB_STEP_SUMMARY
           if (Test-Path results-summary.md) { Get-Content results-summary.md | Add-Content $env:GITHUB_STEP_SUMMARY } else { "No result was written." | Add-Content $env:GITHUB_STEP_SUMMARY }
 
       - name: Keep the per-file results
@@ -325,7 +328,7 @@ jobs:
 
       - name: Fail unless every shard reported and every file passed
         if: needs.scope.outputs.code == 'true'
-        run: node .github/scripts/windows-suite-verdict.mjs shard-results 68 tests/desk/mcp/__tests__ "$ONLY_FILES"
+        run: node .github/scripts/windows-suite-verdict.mjs shard-results ${{ needs.scope.outputs.shards }} tests/desk/mcp/__tests__ "$ONLY_FILES"
         env:
           ONLY_FILES: ${{ inputs.only }}
 
