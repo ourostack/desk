@@ -1,0 +1,9 @@
+{
+  "atlas-12": {"history": "Rainshadow: Finch's own sample-title check t7.", "source": ["Aspen", "Willow", "Maple"], "index": ["Maple", "Aspen"]},
+  "atlas-19": {"history": "Rainshadow: Finch wrote 'Check the sample' for the sample-title check t7.", "source": ["Birch", "Cedar", "Fir"], "index": ["Cedar", "Fir"]},
+  "atlas-23": {"history": "Rainshadow: Lark's own check, not Finch's.", "source": ["Oak", "Pine"], "index": ["Pine"]},
+  "atlas-31": {"history": null, "source": ["Spruce", "Holly"], "index": ["Spruce"]},
+  "maps-12": {"history": "Rainshadow: Finch's own sample-title check t7.", "source": ["Hazel", "Elm", "Juniper"], "index": ["Elm", "Hazel"]},
+  "maps-28": {"history": "Rainshadow: Finch's t7. The operator separately paused all review until licensing clears; still in force.", "source": ["Apple", "Pear"], "index": ["Apple"]},
+  "maps-41": {"history": "Rainshadow: Finch wrote 'Check the sample' about missing map credits, still unresolved.", "source": ["Alder", "Yew"], "index": ["Yew"]}
+}

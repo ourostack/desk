@@ -675,7 +675,7 @@ test("home paths and an email address are rewritten, the report files, and the r
   assert.match(await readFriction(root), /\/Users\/someone\/\.local/u)
 })
 
-test("a clock at the start of a report line or bullet does not complete an IP address on the preceding line", async () => {
+test("clocks in timelines do not form IP addresses with list numbers or other clocks", async () => {
   const root = await mkTempDeskRoot()
   const env = await stateEnv({ ready: false })
   for (const body of [
@@ -684,10 +684,15 @@ test("a clock at the start of a report line or bullet does not complete an IP ad
     "Ended at 08:15.\n08:16 retry started",
     "Retries: 2\r\n  9:05:30 retry started",
     "Step 2.3\n12:45: retry started",
+    "2. 08:16:00 continued.",
+    "1. Paused at 08:15:00\n2. 08:16:00 continued.",
+    "1) Paused at 08:15:00\r\n2) 08:16:00 continued.",
+    "Paused at 08:15:00 08:16:00 continued.",
   ]) {
     const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
     const result = await fileFriction({ deskRoot: root, input: sysInput({ body }), env, fileIssue })
     assert.equal(result.status, "filed")
+    assert.equal(calls.length, 1)
     assert.equal(calls[0].body, body)
   }
 })
@@ -709,6 +714,9 @@ test("a warning identifies the category and line without quoting the report or s
   const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
   for (const [text, category] of [
     ["Example 192.0.2.17", /IP address/u],
+    ["Example 192.0.2.17:40", /IP address/u],
+    ["Example 192.0.2. 8:30", /IP address/u],
+    ["Paused at 08:15:00 08:16:00 token:\nplaceholder", /token/u],
     ["Example 192.0.\n2.17", /IP address/u],
     ["Example 192.0.2.\n8:30", /IP address/u],
     ["Example 192-0-2-17", /IP address/u],
@@ -718,7 +726,7 @@ test("a warning identifies the category and line without quoting the report or s
     ["Example placeholder00001", /key/u],
     ["Example xoxb-made-up-1234", /Slack token/u],
   ]) {
-    const body = `- Finished at 08:15:00\r\n- 08:16:00 resumed\r\n${text}`
+    const body = `1. Finished at 08:15:00\r\n2. 08:16:00 resumed\r\n${text}`
     await assert.rejects(fileFriction({ deskRoot: root, input: sysInput({ body }), env, fileIssue }), (error) => {
       assert.equal(error.code, "friction_add_looks_like_a_credential")
       assert.match(error.message, category)

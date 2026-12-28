@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
-import { readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { deskPushReceipt, readSyncStatus, runPushWorker, runSyncPushCli, staleCheckoutWarning, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { catchUpBehind, deliver, deliveryPaths, removeWorktree, replay, runner, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, dirtyOtherWork, intercept, mkDiverged, snapshot, write, card } from "./_sync_delivery.js"
 
@@ -72,6 +72,23 @@ test("sync-push asks Git, not a sibling's stale record, before it says the check
   git(desk, ["fetch", "-q"])
   assert.equal(await cli({ result: "ok" }), 1)
   assert.match(said, /checkout is still behind: the checkout changed during sync/u)
+  assert.equal(await cli({ result: "behind", reason: "index_unverified" }), 1)
+  assert.match(said, /may not have finished installing the checkout index[\s\S]*Preserve the index, index\.lock/u)
+})
+
+test("#3731: the stale checkout warning ends once Git shows the checkout is current, and says so when Git named no file", async () => {
+  const { desk, elsewhere } = await mkShared()
+  const since = new Date(Date.now() - 61 * 60_000).toISOString()
+  const recorded = { checkout: { state: "behind", reason: "local_changes", since } }
+  assert.equal(staleCheckoutWarning({ root: desk, env: process.env, recorded }), null)
+  await commit(elsewhere, "tasks/later.md", "later\n", "elsewhere later")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q"])
+  assert.match(staleCheckoutWarning({ root: desk, env: process.env, recorded }), /without naming a file/u)
+  updateSyncStatus(desk, process.env, { checkout: { ...recorded.checkout, paths: ["draft.md"] } })
+  const receipt = deskPushReceipt({ root: desk, published: true })
+  assert.equal(receipt.desk_push, "published")
+  assert.match(receipt.desk_note, /^Files read from this checkout are out of date\..*draft\.md/u)
 })
 
 // ---------------------------------------------------------------------------
@@ -162,7 +179,8 @@ test("another worker installing the same merge just before update-ref is a clean
 
 for (const [step, race] of [
   ["merge-base", "early draft"],
-  ["read-tree", "index busy"],
+  // The move locks the index, so another worker can finish only before it does.
+  ["index", "installed first"],
   ["update-ref", "dirty"],
   ["update-ref", "branch switch"],
   ["update-ref", "later fetch"],
@@ -182,7 +200,6 @@ for (const [step, race] of [
     if (!installed && args.includes(step)) {
       installed = true
       assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
-      if (race === "index busy") return { status: 128, stderr: "fatal: Unable to create index.lock" }
       if (race === "early draft") writeFileSync(path.join(desk, "another.md"), "untracked\n")
       if (race === "branch switch") git(desk, ["checkout", "-qb", "other", "--track", "origin/main"])
       if (race === "later fetch") git(desk, ["fetch", "-q"])
@@ -200,7 +217,7 @@ for (const [step, race] of [
   const result = catchUpBehind({ root: desk, spawnGit })
   assert.ok(installed)
   assert.equal(git(desk, ["rev-parse", "HEAD"]), target)
-  assert.equal(result.state, race === "index busy" ? "current" : "behind")
+  assert.equal(result.state, race === "installed first" ? "current" : "behind")
   if (race === "dirty") {
     assert.equal(git(desk, ["show", ":notes/shared.md"]), "staged\n")
     assert.equal(await fs.readFile(path.join(desk, "notes/shared.md"), "utf8"), "draft\n")

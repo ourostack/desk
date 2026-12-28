@@ -25,6 +25,32 @@ const TASK_EVIDENCE = /^task:([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-
 /** Does this evidence say where Desk can read the step's state (a GitHub pull request or a `task:` reference)? */
 export const isDerivable = (evidence) => findPullRequests(evidence).length > 0 || TASK_EVIDENCE.test(evidence)
 
+/** Read each URL once, with a shared deadline. A missing answer means the link could not be checked in time. */
+export async function readStepLinks(links, read, totalBudgetMs) {
+  const distinct = [...new Map(links.map((link) => [link.url, link])).values()]
+  const answers = new Map()
+  if (distinct.length === 0) return answers
+  const deadline = Date.now() + totalBudgetMs
+  let expired = false
+  let timer
+  const out = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      expired = true
+      resolve(null)
+    }, totalBudgetMs)
+  })
+  const worker = async () => {
+    while (distinct.length > 0 && !expired) {
+      const link = distinct.shift()
+      const answer = await Promise.race([read(link, Math.max(1, deadline - Date.now())), out])
+      if (answer !== null) answers.set(link.url, answer)
+    }
+  }
+  await Promise.race([Promise.all(Array.from({ length: CONCURRENCY }, worker)), out])
+  clearTimeout(timer)
+  return answers
+}
+
 /**
  * Derive each step's state. `rows` are the table's rows; `cardStatus(track, slug)` returns the status of a delegated card, or null when there is none (it may throw).
  * Returns `{ changes, notes, why, blocks, deliveredCards }`: `changes` maps a step name to `{ state, evidence }` for every step whose derived state differs from its cell;
@@ -41,26 +67,7 @@ export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardSta
   const live = rows.filter((row) => row.state !== "dropped")
   const taskOf = (row) => TASK_EVIDENCE.exec(row.evidence)
   const prsOf = (row) => (taskOf(row) !== null || row.state === "blocked" || offline || (mode === "ordinary" && row.state === "delivered" && !ask?.has(row.id)) ? [] : findPullRequests(row.evidence))
-
-  const distinct = [...new Map(live.flatMap(prsOf).map((pr) => [pr.url, pr])).values()]
-  const answers = new Map()
-  let expired = false
-  let timer
-  const out = new Promise((resolve) => {
-    timer = setTimeout(() => {
-      expired = true
-      resolve(null)
-    }, totalBudgetMs)
-  })
-  const worker = async () => {
-    while (distinct.length > 0 && !expired) {
-      const pr = distinct.shift()
-      const answer = await Promise.race([prDelivery({ repo: pr.repo, number: pr.number, env, fetchFn, ghApi, budgetMs }), out])
-      if (answer !== null) answers.set(pr.url, answer)
-    }
-  }
-  await Promise.race([Promise.all(Array.from({ length: CONCURRENCY }, worker)), out])
-  clearTimeout(timer)
+  const answers = await readStepLinks(live.flatMap(prsOf), ({ repo, number }) => prDelivery({ repo, number, env, fetchFn, ghApi, budgetMs }), totalBudgetMs)
   const unchecked = []
 
   for (const row of live) {
