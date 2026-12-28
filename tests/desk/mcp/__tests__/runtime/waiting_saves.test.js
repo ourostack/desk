@@ -18,6 +18,8 @@ import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitFailure } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
+import { finishCommit } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
+import { grownLogs } from "../../../../../plugins/desk/mcp/src/util/log-growth.js"
 import { CAPTURE_DIR, waitingCaptures } from "../../../../../plugins/desk/mcp/src/util/capture-record.js"
 
 const LOG = "tasks/ship/log.md"
@@ -579,6 +581,42 @@ test("a log Git can't read is tried again and still named", async () => {
   assert.equal(commitWaitingLogs(root), "committed")
   assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: cutAt("blob") }), true)
   assert.deepEqual(savesStillWaiting({ root, env: process.env, spawnGit: cutAt("blob") }).map((save) => save.path), [LOG])
+})
+
+test("whichever Git command fails while Desk reads a grown log, nothing is said to be ready", async () => {
+  const { root } = await desk()
+  await logSaveCutOff(root, { entry: "before" })
+  assert.equal(commitWaitingLogs(root), "committed")
+  const [record] = waitingCaptures({ stateDir: resolveDeskStateDir({ env: process.env }), deskRoot: root })
+  const asked = new Set()
+  const noting = (cmd, args, opts) => { asked.add(args.join("\0")); return spawnSync(cmd, args, opts) }
+  assert.equal(grownLogs({ ...record, root }, noting).length, 1)
+  assert.ok(asked.size >= 9, `${asked.size} Git commands`)
+  // Each fails every time, because some are asked again after a time-out.
+  const failing = (one) => (cmd, args, opts) => (args.join("\0") === one ? cutOff() : spawnSync(cmd, args, opts))
+  for (const one of asked) assert.equal(grownLogs({ ...record, root }, failing(one)), null, one)
+  const head = git(root, ["rev-parse", "HEAD"])
+  const answer = finishCommit({ ...record, root, commit: true, env: process.env, spawnGit: failing([...asked][0]) })
+  assert.equal(answer.state, "unknown")
+  assert.match(answer.reason, /committed nothing/u)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+})
+
+for (const [what, change] of [
+  ["taken out of the index", (root) => git(root, ["rm", "-q", "--cached", "--", LOG])],
+  ["staged again without the save's text", (root) => {
+    writeFileSync(path.join(root, LOG), "somebody's own log\n")
+    git(root, ["add", LOG])
+  }],
+]) test(`a cut-off save of a log ${what} isn't published`, async () => {
+  const { root } = await desk()
+  await logSaveCutOff(root, {})
+  change(root)
+  const head = git(root, ["rev-parse", "HEAD"])
+  const index = git(root, ["ls-files", "-s"])
+  await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.equal(git(root, ["ls-files", "-s"]), index)
 })
 
 test("a deletion taken back after its save was cut off is never published", async () => {
