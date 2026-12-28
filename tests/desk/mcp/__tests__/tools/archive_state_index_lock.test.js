@@ -146,6 +146,32 @@ test("#4031: an archive whose Git was killed can run again in the same process",
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
 
+test("#4031: an archive finishes installing the index of a sync that stopped after moving the branch",async () => {
+  const f = await taskWithLog()
+  const index = path.join(f.root,".git","index"), stopped = spawnSync(process.execPath,["-e",""]).pid
+  await fs.writeFile(path.join(f.root,"other.txt"),"staged\n")
+  await fs.copyFile(index,`${index}.before`)
+  git(f.root,"add","--","other.txt")
+  await fs.rename(index,`${index}.desk-${stopped}`)
+  await fs.rename(`${index}.before`,index)
+  await fs.writeFile(`${index}.lock`,`Desk process ${stopped} is repairing this checkout to ${git(f.root,"rev-parse","HEAD")}. Its prepared index is index.desk-${stopped}.\nBranch: main\n`)
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.commit?.reason)
+  assert.equal(git(f.root,"status","--porcelain"),"A  other.txt")
+})
+
+test("#4031: an archive that cannot take the index lock says why and can run again",async () => {
+  const f = await taskWithLog()
+  const head = git(f.root,"rev-parse","HEAD"), claim = path.join(f.root,".git",`index.desk-${process.pid}-claim`)
+  await fs.mkdir(claim)
+  const pending = await retry(f)
+  assert.equal(pending.status,"archive_pending")
+  assert.match(pending.commit.reason,/index\.desk-\d+-claim/u)
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  await fs.rmdir(claim)
+  assert.equal((await retry(f)).status,"archived")
+})
+
 test("#4031: a report on an archived card keeps a version staged at the last moment",async () => {
   const f = await taskWithLog()
   assert.equal((await retry(f)).status,"archived")
