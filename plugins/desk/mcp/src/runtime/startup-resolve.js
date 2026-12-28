@@ -9,7 +9,6 @@ import { CANNOT_BE_OPENED, folderProblem } from "../util/folder-problem.js"
 import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
 import { readCopilotSession } from "./copilot-session.js"
 import {
-  PROJECT_UNOPENABLE,
   REPO_OWNER_DESK,
   detectCwdBindingMismatch,
   expandHome,
@@ -61,7 +60,7 @@ const CERTAIN_SOURCES = new Set(["explicit-root", "host-session-root", "host-pro
 function uncheckedProject(project, { root, source }) {
   if (CERTAIN_SOURCES.has(source) || folderProblem(project) !== CANNOT_BE_OPENED) return null
   return {
-    kind: PROJECT_UNOPENABLE,
+    kind: "project_unopenable",
     cwd: project,
     bound_root: root,
     bound_source: source,

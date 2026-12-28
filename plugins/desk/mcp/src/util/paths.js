@@ -55,8 +55,6 @@ export const DESK_ROOT_NOT_FOUND = "DESK_ROOT_NOT_FOUND"
 // An explicit binding (--root, the host/session root, the activation config's
 // desk.root or $DESK) whose folder is missing, not a folder or unreadable.
 export const DESK_ROOT_UNAVAILABLE = "DESK_ROOT_UNAVAILABLE"
-// No source names a desk, and the project folder, which might have named one, cannot be opened: not a first run.
-export const PROJECT_UNOPENABLE = "project_unopenable"
 // An activation config that cannot be read, is not JSON, or has the wrong schema.
 const ACTIVATION_CONFIG_INVALID = "ACTIVATION_CONFIG_INVALID"
 // The source of a personal home-folder fallback ($HOME/desk, $HOME/worker-workspace).
@@ -265,13 +263,13 @@ function selectDesk({
     }
   }
 
+  // The project folder might have named a desk, so this is not a first run.
   if (sessionFolder !== null) {
     const folder = resolveRootPath(sessionFolder, { cwd, homeDir })
     if (folderProblem(folder) === CANNOT_BE_OPENED) {
-      throw codedError(
-        `Allow access to the project folder ${folder}, or pass --root <path> to name a desk: Desk cannot open that folder, so it cannot tell which desk the project belongs to.`,
-        PROJECT_UNOPENABLE,
-        { tried },
+      throw Object.assign(
+        new Error(`Allow access to the project folder ${folder}, or pass --root <path> to name a desk: Desk cannot open that folder, so it cannot tell which desk the project belongs to.`),
+        { code: "project_unopenable", tried },
       )
     }
   }

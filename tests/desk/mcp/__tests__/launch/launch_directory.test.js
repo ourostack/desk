@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { awaitBoot, bootKey, bootPaths, defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { bootOnce, resolveBootRoot, runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { deskStartupDirection, resolveStartupRoot } from "../../../../../plugins/desk/mcp/src/util/startup-direction.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { git, makeGitDesk, settled, writeActivation } from "../runtime/_admission_fixtures.js"
 import { waitForProcessesGone } from "../runtime/_controller_exit.js"
@@ -193,6 +194,9 @@ test("a session that starts in a folder it can't open says which desk it uses un
   assert.deepEqual([boot.status, boot.reason, boot.path], ["degraded", "project_unopenable", null])
   const { instructions } = await bootOnce({ env: input().env, cwd: fixture.home, homeDir: fixture.home })
   assert.ok(instructions[0].includes(rootError.message))
+  assert.doesNotMatch(instructions[0], /Never use a different desk/u, "naming a desk is the way on here")
+  const line = deskStartupDirection(resolveStartupRoot({ env: input().env, homeDir: fixture.home, hostProjectRoot: inner }))
+  assert.ok(line.startsWith(`Desk startup: no desk is bound. ${rootError.message}`))
   const session = await startInProcess({ argv: [], cwd: fixture.home, homeDir: fixture.home, env: { ...input().env, DESK_NEWEST_RELEASE: "0" } })
   t.after(() => session.close())
   const status = await session.statusUntil(settled)

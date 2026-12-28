@@ -1634,7 +1634,7 @@ function boundRoot(error) {
 function rootUnavailableFix(error) {
   const missing = typeof error?.path === "string" ? error.path : "the desk root"
   const recheck = "then call desk_status: Desk rechecks the root in place, with no restart."
-  if (error?.code === "project_unopenable") return `Allow access to the project folder, or name the desk with --root; ${recheck}`
+  if (error?.code === "project_unopenable") return `Allow access to the project folder, ${recheck} To name a desk instead, start Desk with --root <path> and reconnect the Desk MCP server.`
   if (error?.source === "activation-config") {
     return `The saved desk binding ${error.activation_config} names ${missing}, which could not be validated. Restore access to that existing desk or correct the saved association through its authorized configuration; ${recheck}`
   }
