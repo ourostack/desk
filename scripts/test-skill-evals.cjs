@@ -1757,7 +1757,7 @@ if (!judging) {
         const judged = JSON.parse(read(rawOf(keep, judgedName)));
         assert.deepEqual(Object.keys(judged).sort(), ["case", "checks", "evidence", "messages", "response", "tools"], "judged JSON fields are unchanged");
         const rawDir = rawOf(keep, `${base}.raw`);
-        assert.deepEqual(entries(rawDir), ["run.json", "stderr.txt", "stdout.jsonl"]);
+        assert.deepEqual(entries(rawDir), ["evidence.txt", "run.json", "stderr.txt", "stdout.jsonl"]);
         const stdout = read(path.join(rawDir, "stdout.jsonl"));
         const stderr = read(path.join(rawDir, "stderr.txt"));
         const line = (event) => `${JSON.stringify(event)}\n`;

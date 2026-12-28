@@ -2191,13 +2191,26 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     context.log(`  LIVE-PAGE ${testCase.id} ${attempt} ${attemptId}: ${livePageLine(livePageRecord)}`);
     if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "live-page.json"), `${JSON.stringify(livePageRecord, null, 2)}\n`, { mode: 0o600 });
   }
+  // What the attempt did is gone with its workspace, so --keep saves it as soon as it is read, whether or not a judge ever sees it.
+  const gatherEvidence = () => {
+    const found = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
+    if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "evidence.txt"), found, { mode: 0o600 });
+    return found;
+  };
   // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
   // yes/no reading the public repo must never carry the kept transcript for — on every outcome, a crash, a timeout, no final response and
-  // a judged pass or fail alike. A crashed or timed-out attempt gathered no evidence, so its change fields read unknown.
+  // a judged pass or fail alike. A crashed or timed-out attempt is traced before its evidence is read, so its change fields read unknown.
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
     if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
+    if (attemptId !== null) {
+      try {
+        gatherEvidence();
+      } catch (error) {
+        context.log(`  ${context.suiteId}/${testCase.id}: could not keep what the stopped attempt did: ${error.message}`);
+      }
+    }
     const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun, ", so the case didn't run")}`;
     if (subjectRun.timedOut) throw Object.assign(new Error(message), { busy: subjectRun.busy });
     throw harnessError(message);
@@ -2206,10 +2219,10 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   // The subject's own git state, read as the subject so it sees files the runner may not; the judge below reads the same string. If
   // gathering it throws, the verify line still prints (its change fields unknown) and the no-response retry below still runs.
   let evidence = null, evidenceError = null;
-  if (context.isolated === null) evidence = workspaceEvidence(workspace, baselines, held);
+  if (context.isolated === null) evidence = gatherEvidence();
   else {
     try {
-      evidence = context.isolated.evidence(workspace, baselines, held, env);
+      evidence = gatherEvidence();
     } catch (error) {
       evidenceError = error;
     }

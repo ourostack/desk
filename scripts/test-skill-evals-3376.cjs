@@ -169,6 +169,7 @@ else {
     if (prompt !== "exact words" || !fs.existsSync(${JSON.stringify(path.join(inputRoot, "quiet"))})) fs.appendFileSync(commands, JSON.stringify({ command: "gh", args: ["for", prompt] }) + "\\n");
   }
   if (prompt === "stop here") process.exit(3);
+  if (prompt === "garble the log") { fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, "{\\n"); process.exit(3); }
   if (prompt === "say nothing") process.exit(0);
   console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer to " + prompt } }));
 }
@@ -244,6 +245,25 @@ else {
   assert.match(fs.readFileSync(path.join(raw, "turn-1.stdout.jsonl"), "utf8"), /Answer to first wake/u);
   assert.match(fs.readFileSync(path.join(raw, "turn-2.stdout.jsonl"), "utf8"), /Answer to second wake/u);
   assert.equal(fs.readFileSync(path.join(raw, "turn-1.stderr.txt"), "utf8"), "");
+  assert.match(fs.readFileSync(path.join(raw, "evidence.txt"), "utf8"), /argv as JSON\):\n\(none\)/u);
+
+  // An attempt that stops is never judged, and its workspace is deleted, so --keep is the only record of what it did.
+  const stopped = path.join(inputRoot, "stopped"), garbled = path.join(inputRoot, "garbled");
+  const rawOf = (folder) => fs.readdirSync(folder).filter((name) => name.endsWith(".raw")).map((name) => path.join(folder, name));
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["stop here", "second wake"])));
+  assert.notEqual(run("evals/private-trial.json", "--keep", stopped).status, 0);
+  assert.ok(rawOf(stopped).length > 0);
+  for (const attempt of rawOf(stopped)) {
+    assert.match(fs.readFileSync(path.join(attempt, "evidence.txt"), "utf8"), /argv as JSON\):\n- gh \["for","stop here"\]/u);
+    assert.equal(fs.existsSync(path.join(attempt, "turn-1.stdout.jsonl")), false, "the turn that stopped is stdout.jsonl, and only finished ones are numbered");
+  }
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["garble the log", "second wake"])));
+  const unread = run("evals/private-trial.json", "--keep", garbled);
+  assert.notEqual(unread.status, 0);
+  assert.match(unread.stdout + unread.stderr, /could not keep what the stopped attempt did/u);
+  assert.match(unread.stdout + unread.stderr, /exited 3/u, "the attempt's own failure is still the one reported");
+  assert.equal(fs.existsSync(path.join(rawOf(garbled)[0], "evidence.txt")), false);
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake", "second wake"])));
   fs.rmSync(quiet);
 
   const order = path.join(inputRoot, "evals/worlds/private-trial/beside-project/command-order.json");
