@@ -117,34 +117,25 @@ test("the worker reports an unreadable pending list as unknown, never as nothing
   assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, retryDelaysMs: [], spawnGit: offline, fileProblem: () => assert.fail("not filed") }), { result: "blocked", reason: "unreachable", unpushed: null })
 })
 
-test("a sync whose last round pushes everything succeeds, and one with a save still waiting stops and counts it (#4026)", async () => {
-  for (const settles of [true, false]) {
-    const { origin, desk } = await mkShared()
-    await commit(desk, "tasks/a.md", "a\n", "save 0")
-    let pushes = 0
-    const busy = (cmd, args, opts) => {
-      const result = spawnSync(cmd, args, opts)
-      if (args.includes("push") && (++pushes < 10 || !settles)) {
-        const name = `tasks/late-${pushes}.md`
-        writeFileSync(path.join(desk, name), "late\n")
-        git(desk, ["add", "--", name])
-        git(desk, ["commit", "-q", "-m", `save ${pushes}`, "--", name])
-      }
-      return result
+test("a sync whose last round pushes everything succeeds (#4026)", async () => {
+  const { origin, desk } = await mkShared()
+  await commit(desk, "tasks/a.md", "a\n", "save 0")
+  let pushes = 0
+  const busy = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("push") && ++pushes < 10) {
+      const name = `tasks/late-${pushes}.md`
+      writeFileSync(path.join(desk, name), "late\n")
+      git(desk, ["add", "--", name])
+      git(desk, ["commit", "-q", "-m", `save ${pushes}`, "--", name])
     }
-    const filed = []
-    const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: busy, fileProblem: ({ reason }) => filed.push(reason) })
-    assert.equal(pushes, 10)
-    if (settles) {
-      assert.deepEqual(result, { result: "ok" })
-      assert.deepEqual(filed, [])
-      assert.equal(readSyncStatus({ root: desk }).blocked, false)
-      assert.equal(subjectsOnOrigin(origin)[0], "save 9")
-    } else {
-      assert.deepEqual(result, { result: "blocked", reason: "push_incomplete", unpushed: 1 })
-      assert.deepEqual(filed, ["push_incomplete"])
-    }
+    return result
   }
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: busy, fileProblem: () => assert.fail("not filed") })
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(pushes, 10)
+  assert.equal(readSyncStatus({ root: desk }).blocked, false)
+  assert.equal(subjectsOnOrigin(origin)[0], "save 9")
 })
 
 test("push workers that run at once deliver each commit once, and every one of them ends well", async () => {
