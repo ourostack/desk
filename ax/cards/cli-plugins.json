@@ -837,6 +837,16 @@
       ]
     },
     {
+      "id": "cli:node plugins/desk/mcp/scripts/sync-push-turn.js",
+      "group": "desk-cli-desk-delivery",
+      "when": "Started detached by Desk's server on Windows after a save, to wait for the push before it and then push. To push by hand, use sync-push.js",
+      "effect": "consequential",
+      "confirm": "This waits for the push before it, then pushes the desk's waiting commits to its remote; go ahead?",
+      "errors": [
+        { "code": "worker-not-loaded", "means": "Desk's files were moved or removed while the push waited, so nothing was pushed and the save is only on this machine.", "fix": "Restart the session to use the Desk installed now, then run sync-push.js with --root." }
+      ]
+    },
+    {
       "id": "cli:node plugins/desk/hooks/factory-end.cjs",
       "group": "desk-cli-factory-workers",
       "when": "For a host that registers it as its own session-end and stop hook: it records the session's facts in the background",
