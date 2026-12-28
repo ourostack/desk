@@ -7,6 +7,7 @@ import { createRequire } from "node:module"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
+import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
@@ -105,7 +106,7 @@ test("a Windows shard whose checkout stalls restores the run's kept copy, leavin
 test("the kept checkout copy restores the tested commit, its history, branches and tags without the network", { timeout: 60_000 }, (t) => {
   const { jobs } = read("desk-windows-suite.yml")
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "desk-checkout-copy-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => removeTreeSync(root))
   const [source, copy, shard, bundle] = ["source", "copy", "shard", "bundle"].map(name => path.join(root, name))
   for (const dir of [source, shard, bundle]) fs.mkdirSync(dir)
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
