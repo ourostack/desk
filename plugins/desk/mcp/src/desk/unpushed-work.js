@@ -7,7 +7,7 @@
 // GitHub's `refs/pull/<n>/head`, which outlives a branch that was squash-merged and deleted.
 
 import { execFile } from "node:child_process"
-import { existsSync } from "node:fs"
+import { realpathSync } from "node:fs"
 import { scan } from "../tools/task-body.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { canonicalIdentity, readResources } from "./resources.js"
@@ -25,7 +25,7 @@ const LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_C
 const REFUSAL = /\b(?:(?:do not|don['’]t)(?! (?:wait|forget|hesitate))|(?:must|should|may|can) ?not|(?:must|should|ca)n['’]t|never|not to|no|without|avoid|stop|pause|(?<!n['’]t |not )wait|refrain|(?<!n['’]t |not )hold(?:ing|s)?)\b/iu
 const PUSH = /(?<!force[- ])\b(?:push(?:ing|es)?|(?:be|get) pushed)\b/giu
 // What only limits how or where to push: never by force, never to the default branch.
-const NARROW = /^\W*(?:(?:with|by|using)\W+)?(?:force\b|-f\b|(?:(?:straight|directly|anything|it|this)\s+)*(?:in)?to\s+\W*(?:origin\/)?(?:main|master|the (?:default|main|protected))\b)(?!.*\b(?:anywhere|elsewhere|until|yet)\b)/iu
+const NARROW = /^\W*(?:(?:with|by|using)\W+)?(?:force\b|-f\b|(?:(?:straight|directly|anything|it|this)\s+)*(?:in)?to\s+\W*(?:origin\/)?(?:main|master|the (?:default|main|protected))\b)(?!.*\b(?:any|other|anywhere|elsewhere|until|yet)\b)/iu
 const HOLDS = [
   /\bpush(?:ing|es)?\b.{0,30}\b(?:on hold|waits?|only (?:after|once|when)|(?:not|isn['’]t|aren['’]t) allowed)\b/iu,
   /\b(?:keep|stay|stays|leave|hold)\b.*\blocal(?:ly)?(?=\W*$|\s*[,:)]|\s+until\b|\s+for now\b)/iu,
@@ -49,11 +49,14 @@ export function pushHold(body) {
   return line.length > MAX_QUOTE ? `${line.slice(0, MAX_QUOTE - 1)}…` : line
 }
 
-function gitRunner(env) {
+function gitRunner(env, signal) {
   const childEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_SSH_COMMAND: `${env.GIT_SSH_COMMAND || "ssh"} -o BatchMode=yes`, LC_ALL: "C" }
   for (const name of LOCATION_VARIABLES) delete childEnv[name]
-  return (cwd, args, timeout) => new Promise((resolve) => {
-    execFile("git", ["-C", cwd, ...args], { env: childEnv, windowsHide: true, timeout, killSignal: "SIGKILL", maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : stdout.trim()))
+  return (cwd, args, timeout, input = "") => new Promise((resolve) => {
+    const child = execFile("git", ["-C", cwd, ...args], { env: childEnv, windowsHide: true, timeout, signal, killSignal: "SIGKILL", maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : stdout.trim()))
+    // A Git that ends before it reads its input answers through its exit code.
+    child.stdin?.on("error", () => {})
+    child.stdin?.end(input)
   })
 }
 
@@ -78,13 +81,15 @@ async function lookAt(dir, { git, slug, readRemote }) {
   const [remoteNames, branch] = await Promise.all([git(dir, ["remote"], LOCAL_MS), git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"], LOCAL_MS)])
   const remotes = listed(remoteNames ?? "")
   if (remotes.length === 0) return null
-  const answers = await Promise.all(remotes.map(async (name) => [name, await readRemote(dir, name)]))
-  if (answers.some(([, refs]) => refs === null)) return null
-  const refsOf = new Map(answers)
+  const answers = await Promise.all(remotes.map(async (name) => [name, ...await Promise.all([readRemote(dir, name), readRemote(dir, name, ["--push"])])]))
+  if (answers.some(([, refs, pushRefs]) => refs === null || pushRefs === null)) return null
+  const refsOf = new Map(answers.map(([name, refs]) => [name, refs]))
+  // A remote can push somewhere other than where it fetches.
+  const pushRefsOf = new Map(answers.map(([name, , pushRefs]) => [name, pushRefs]))
 
-  const missing = new Set(listed(local))
-  const published = [...new Set([...refsOf.values()].flatMap((refs) => [...refs.values()]))].filter((sha) => missing.has(sha))
-  const left = published.length === 0 ? local : await git(dir, ["rev-list", "HEAD", "--not", "--remotes", ...published], LOCAL_MS)
+  // Through standard input, because a remote can list more refs than a command line holds. A tip this clone doesn't have is passed over.
+  const tips = new Set([...refsOf.values(), ...pushRefsOf.values()].flatMap((refs) => [...refs].filter(([name]) => name !== "default").map(([, sha]) => sha)))
+  const left = await git(dir, ["rev-list", "--ignore-missing", "--stdin", "HEAD", "--not", "--remotes"], LOCAL_MS, [...tips].map((sha) => `^${sha}\n`).join(""))
   if (left === null || left === "") return null
 
   const config = (name) => git(dir, ["config", "--get", name], LOCAL_MS)
@@ -97,7 +102,7 @@ async function lookAt(dir, { git, slug, readRemote }) {
   const ownRef = remotes.includes(tracked) && trackedRef !== null && !isDefaultRef(refsOf.get(tracked), trackedRef) ? trackedRef : null
   // Null when several remotes could take it and nothing says which.
   const remote = [pushRemote, pushDefault, ownRef === null ? null : tracked].find((name) => remotes.includes(name)) ?? (remotes.length === 1 ? remotes[0] : null)
-  const refs = refsOf.get(remote)
+  const refs = pushRefsOf.get(remote)
   const has = async (sha) => await git(dir, ["cat-file", "-e", `${sha}^{commit}`], LOCAL_MS) !== null
   const goesTo = branch === null ? null : ownRef !== null && remote === tracked ? ownRef : `refs/heads/${branch}`
   const same = goesTo === null ? undefined : refs?.get(goesTo)
@@ -132,48 +137,62 @@ async function lookAt(dir, { git, slug, readRemote }) {
 
 /**
  * The commits no remote has, over `cards` (`{ name, slug, body, says? }`, `says` being what else the card holds): `[{ card, worktree, branch, commits, push_command }]`,
- * with `held` (the card's own line) in place of `push_command` when a card that lists the worktree says not to push. Never throws. What isn't known by `budgetMs` is left out.
+ * with `held` (the card's own line) in place of `push_command` when a card that lists the worktree says not to push. Never throws. What isn't known by `budgetMs`, or when `stop` aborts, is left out.
  */
-export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET_MS, git = gitRunner(env) } = {}) {
+export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET_MS, stop, git: givenGit } = {}) {
+  const ended = new AbortController()
+  const git = givenGit ?? gitRunner(env, ended.signal)
   const jobs = new Map()
   for (const { name, slug, body, says = "" } of cards) {
     const { rows = [] } = readResources(body)
     let held
     for (const row of rows) {
       const dir = canonicalIdentity(row.identity)?.match(/^worktree:(.+)$/u)?.[1]
-      if (dir === undefined || /^(?:removed-and-absent|named transfer)\b/iu.test(row.terminal) || !existsSync(dir)) continue
+      if (dir === undefined || /^(?:removed-and-absent|named transfer)\b/iu.test(row.terminal)) continue
+      // Two cards can spell one folder differently.
+      let place
+      try {
+        place = realpathSync(dir)
+      } catch {
+        continue
+      }
       if (held === undefined) held = pushHold(says) ?? pushHold(body)
       // Another card's hold on the same worktree counts too, and is the one to name.
-      if (!jobs.has(dir) || (held !== null && jobs.get(dir).held === null)) jobs.set(dir, { card: name, slug, dir, held })
+      if (!jobs.has(place) || (held !== null && jobs.get(place).held === null)) jobs.set(place, { card: name, slug, dir, held })
     }
   }
   if (jobs.size === 0) return []
 
   // Worktrees of one clone share its remotes, so each address is read once.
   const reads = new Map()
-  const readRemote = async (dir, name) => {
-    const url = await git(dir, ["remote", "get-url", name], LOCAL_MS)
+  const readRemote = async (dir, name, which = []) => {
+    const url = await git(dir, ["remote", "get-url", ...which, name], LOCAL_MS)
     if (url === null) return null
     if (!reads.has(url)) {
-      reads.set(url, git(dir, ["ls-remote", "--symref", name, "HEAD", "refs/heads/*", "refs/pull/*/head"], REMOTE_MS)
+      reads.set(url, git(dir, ["ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/pull/*/head"], REMOTE_MS)
         .then((text) => text === null ? null : remoteRefs(text)))
     }
     return reads.get(url)
   }
 
   const found = new Map()
-  const queue = [...jobs.values()]
+  const queue = [...jobs]
   let open = true
   const worker = async () => {
-    for (let job = queue.shift(); open && job !== undefined; job = queue.shift()) {
+    for (let next = queue.shift(); open && next !== undefined; next = queue.shift()) {
+      const [place, job] = next
       const seen = await lookAt(job.dir, { git, slug: job.slug, readRemote })
       if (seen === null) continue
       const { push_command: command, ...rest } = seen
-      found.set(job.dir, { card: job.card, ...rest, ...(job.held !== null ? { held: job.held } : command === undefined ? {} : { push_command: command }) })
+      found.set(place, { card: job.card, ...rest, ...(job.held !== null ? { held: job.held } : command === undefined ? {} : { push_command: command }) })
     }
   }
   let timer
-  const limit = new Promise((resolve) => { timer = setTimeout(resolve, budgetMs) })
+  const limit = new Promise((resolve) => {
+    timer = setTimeout(resolve, budgetMs)
+    if (stop?.aborted) resolve()
+    stop?.addEventListener("abort", resolve, { once: true })
+  })
   try {
     await Promise.race([Promise.all(Array.from({ length: AT_ONCE }, worker)), limit])
   } catch {
@@ -181,8 +200,9 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
   } finally {
     open = false
     clearTimeout(timer)
+    ended.abort()
   }
-  return [...jobs.keys()].filter((dir) => found.has(dir)).map((dir) => found.get(dir))
+  return [...jobs.keys()].filter((place) => found.has(place)).map((place) => found.get(place))
 }
 
 const count = (commits) => `${commits} commit${commits === 1 ? "" : "s"}`

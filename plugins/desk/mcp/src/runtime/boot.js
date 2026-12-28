@@ -365,6 +365,8 @@ export async function checkPrereqs({ gh = ghRunner(), jq = commandRunner("jq"), 
 
 const MAX_CARD_BYTES = 64 * 1024
 const UNPUSHED_BUDGET_MS = 10_000
+// How much longer it may take once everything else is ready, so a remote that never answers doesn't hold up the report.
+const UNPUSHED_LAST_WAIT_MS = 1500
 const VALID_STATUSES = new Set(LIFECYCLE_STATES)
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
 const REQUIRED_TEXT_FIELDS = ["title", "status", "created", "updated", "track"]
@@ -1764,7 +1766,8 @@ export async function bootOnce({
   }
   const own = member?.crew === false ? cards : ownDesk === null ? [] : cards.filter(isOwn)
   // Runs alongside the rest of boot, with its own limit; it never rejects.
-  const unpushed = headless ? Promise.resolve([]) : Promise.resolve().then(() => unpushedFn(openCardBodies(own), { env, budgetMs: UNPUSHED_BUDGET_MS })).catch(() => [])
+  const unpushedStop = new AbortController()
+  const unpushed = headless ? Promise.resolve([]) : Promise.resolve().then(() => unpushedFn(openCardBodies(own), { env, budgetMs: UNPUSHED_BUDGET_MS, stop: unpushedStop.signal })).catch(() => [])
   try {
     if (!root.worktree) await localOnlyFn({ cards: own, deskRoot: root.path, spawnGit, homeDir, stateBranch: stateBranchFn({ args: launch?.args, env, cwd, homeDir }) })
   } catch {
@@ -1813,7 +1816,9 @@ export async function bootOnce({
   const pluginUpdate = headless ? null : (() => { try { return pluginUpdateFn({ env, pluginRoot, agentHost: host.agent, homeDir, skip: staleFinding === null ? [] : ["desk"] }) ?? null } catch { return null } })()
   const otherWork = await others
   const releaseFinding = await releaseAlert
+  const lastWait = setTimeout(() => unpushedStop.abort(), UNPUSHED_LAST_WAIT_MS)
   const unpushedFound = await unpushed
+  clearTimeout(lastWait)
   const status = healthWord(degraded)
   const instructionContext = { root, prereqResults: prereqs, pushAccounts, cardValidationResult, sync, task, host, migrationEntries, pluginRoot, platform, env, taskQuery, agentHost: host.agent, noninteractive: isNoninteractive(env), repoStateList, syncSummaryText, unsigned, signoffSeen, notes }
   const instructions = buildInstructions(instructionContext)

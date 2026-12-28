@@ -157,11 +157,37 @@ test("the command follows where the branch is set to push, and there is none whe
   assert.equal(await command(), `git -C ${shellQuote(dir)} push -u origin HEAD`)
 })
 
+test("a remote that pushes somewhere else is read there", async () => {
+  const { dir } = clone()
+  const fork = path.join(path.dirname(dir), "fork.git")
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", fork])
+  git(dir, "remote", "set-url", "--push", "origin", fork)
+  git(dir, "push", "-q", "origin", "HEAD:refs/heads/work")
+  git(dir, "update-ref", "-d", "refs/remotes/origin/work")
+  assert.deepEqual(await look(dir), [])
+  git(dir, "commit", "-q", "--amend", "-m", "reworded")
+  const [{ push_command: command }] = await look(dir)
+  assert.match(command, /HEAD:refs\/heads\/work-/u)
+})
+
+test("commits under a newer tip on the remote are not counted", async () => {
+  const { remote, dir } = clone({ commits: 1 })
+  git(dir, "checkout", "-q", "-b", "other")
+  commit(dir, "theirs")
+  git(dir, "push", "-q", remote, "HEAD:refs/heads/other")
+  git(dir, "checkout", "-q", "work")
+  assert.deepEqual(await look(dir), [])
+  commit(dir, "mine")
+  assert.equal((await look(dir))[0].commits, 1)
+})
+
 test("a hold counts from another card on the same worktree and from the reason for a pause", async () => {
   const { dir } = clone()
   const card = (name, extra) => ({ name, slug: "fix", body: body([dir]), ...extra })
   const [shared] = await unpushedWork([card("t/one"), card("t/two", { body: body([dir], { note: "Do not push." }) })], BUDGET)
   assert.deepEqual([shared.card, shared.held, shared.push_command], ["t/two", "Do not push.", undefined])
+  const [spelled] = await unpushedWork([card("t/one"), card("t/two", { body: body([`${path.dirname(dir)}/./${path.basename(dir)}`], { note: "Do not push." }) })], BUDGET)
+  assert.deepEqual([spelled.card, spelled.push_command], ["t/two", undefined])
   const [paused] = await unpushedWork([card("t/one", { says: "pause this, and don't push until Thursday" })], BUDGET)
   assert.equal(paused.held, "pause this, and don't push until Thursday")
 })
@@ -175,7 +201,7 @@ test("a card that says not to push is quoted and gets no command", async () => {
 })
 
 test("only lines that keep the work local count as told not to push", () => {
-  for (const line of ["No push until the read is done", "Do not push.", "Commit without pushing", "Local-only for now", "Keep this branch local.", "Finish as a local handoff", "Do not commit or push", "Do not merge or push yet", "Do not open a PR or push", "Do not `git push`", "Do not **push**", "Hold the push until Thursday", "Hold off on pushing", "Wait to push until Ari reads it", "This must not be pushed", "You should not push", "We can't push", "no commits, pushes or comments", "Don't push to main or anywhere else until Ari says", "Pushing is on hold", "Do not force-push or push"]) assert.equal(pushHold(line), line)
+  for (const line of ["No push until the read is done", "Do not push.", "Commit without pushing", "Local-only for now", "Keep this branch local.", "Finish as a local handoff", "Do not commit or push", "Do not merge or push yet", "Do not open a PR or push", "Do not `git push`", "Do not **push**", "Hold the push until Thursday", "Hold off on pushing", "Wait to push until Ari reads it", "This must not be pushed", "You should not push", "We can't push", "no commits, pushes or comments", "Don't push to main or anywhere else until Ari says", "Pushing is on hold", "Do not force-push or push", "Do not push to main or to any other branch."]) assert.equal(pushHold(line), line)
   for (const line of ["Never push to main", "Don't push straight to `main`", "Never push --force", "do not push directly to the default branch", "Not pushed yet", "Keep the local copy of the log", "Push at the first commit", "Never force-push", "Never push by force", "Never force-push or push to main", "Hold: no new pull requests until the release is out", "No pull request yet. Push the branch.", "No pull request yet, but push the branch", "A waiting pull request doesn't hold up the push", "Don't wait to push"]) assert.equal(pushHold(line), null, line)
 })
 
@@ -183,19 +209,29 @@ test("the time limit leaves out what isn't known yet", async () => {
   const { dir } = clone()
   const stuck = () => new Promise((resolve) => { setTimeout(resolve, 500, null) })
   assert.deepEqual(await unpushedWork([{ name: "t/fix", slug: "fix", body: body([dir]) }], { git: stuck, budgetMs: 10 }), [])
+  const stop = new AbortController()
+  const started = Date.now()
+  const waiting = unpushedWork([{ name: "t/fix", slug: "fix", body: body([dir]) }], { git: () => new Promise(() => {}), budgetMs: 60_000, stop: stop.signal })
+  stop.abort()
+  assert.deepEqual(await waiting, [])
+  assert.ok(Date.now() - started < 30_000)
 })
 
 test("session start says it for an open card", async () => {
   const { dir } = clone()
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "fix", title: "T", body: body([dir]), repos: [] } })
-  const start = () => bootOnce({
+  const start = (unpushedFn = (cards) => unpushedWork(cards, BUDGET)) => bootOnce({
     env: { DESK: root }, cwd: root, homeDir: root, gh: async () => ({ code: 1, stdout: "", stderr: "" }), jq: async () => ({ code: 0, stdout: "jq-1.7\n", stderr: "" }),
     syncFn: async () => ({ state: "synced" }), repoFn: () => ({ states: [], pending: [] }),
-    unpushedFn: (cards) => unpushedWork(cards, BUDGET),
+    unpushedFn,
   })
   const started = await start()
   assert.match(formatBootText(started), /Commits on this machine only[^\n]*\n- t\/fix: 1 commit on work in .*Push: `git -C /u)
+
+  // A remote that never answers: session start ends the wait itself.
+  const stalled = await start((cards, { stop }) => new Promise((resolve) => { stop.addEventListener("abort", () => resolve([])) }))
+  assert.doesNotMatch(formatBootText(stalled), /Commits on this machine only/u)
 
   const file = path.join(root, "t", "fix", "task.md")
   appendFileSync(file, `\n${"A long log line.\n".repeat(5000)}\nDo not push.\n`)
