@@ -4591,10 +4591,89 @@ for (const exhausted of ["/user", "/rate_limit"]) test(`unverified GH_TOKEN quot
   assert.deepEqual(result.errors.map(error => error.code), [exhausted === "/user" ? "drains_gh_token_account" : "drains_rate_limited"])
   assert.deepEqual(lists, ["/repos/acme/sibling/issues"])
   assert.equal(w.state().quota, undefined)
+  assert.equal(w.state().tokenPause, undefined)
   assert.equal(w.state().calls.total, exhausted === "/user" ? 1 : 0)
   const rows = readFileSync(path.join(dir, "calls.log"), "utf8")
   if (exhausted === "/user") assert.match(rows, /\tunresolved\tapi user\t/u)
   assert.doesNotMatch(rows, /synthetic-only/u)
+})
+
+// One drain reads with GH_TOKEN, whose hourly limit is used up before GitHub says whose it is. Its sibling uses the same account's saved login.
+async function exhaustedToken({ reset = (NOW + HOUR) / 1000 } = {}) {
+  const token = { ...DRAIN, useGhToken: true }
+  const sibling = { ...DRAIN, repo: "acme/sibling" }
+  const w = await world([])
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [token, sibling] }))
+  const env = { GH_TOKEN: "synthetic-only", MS_DESK_QUOTA: "off" }
+  Object.assign(w, { env, limited: ["synthetic-only"], issues: [issue(1, T(0))] })
+  w.poll = async at => {
+    const asked = { token: [], saved: [] }
+    const connect = (account, options) => connectGithub(account, { ...options, env, clock: () => at,
+      spawn: () => ({ status: 0, stdout: "saved" }),
+      fetchImpl: async (url, { headers }) => {
+        const { pathname } = new URL(url)
+        const used = headers.Authorization.split(" ")[1]
+        asked[used === "saved" ? "saved" : "token"].push(pathname)
+        if (w.limited.includes(used)) return Response.json({ message: "API rate limit exceeded" }, { status: 403,
+          headers: { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", ...(reset && { "x-ratelimit-reset": String(reset) }) } })
+        return Response.json(pathname === "/user" ? { login: account } : w.issues)
+      } })
+    const out = await pollDrains({ paths: w.paths, connect, now: at, ackCommand: ["node", "drains.js"], env })
+    return { ...out, asked, line: out.status.find(line => line.startsWith(`issue drain ${DRAIN.repo} `)) }
+  }
+  return w
+}
+
+test("a GH_TOKEN whose hourly limit is used up pauses its own drain until the reset, and no other", async () => {
+  const w = await exhaustedToken()
+  const first = await w.poll(NOW)
+  assert.deepEqual(first.asked.token, ["/user"])
+  assert.equal(first.errors[0].code, "drains_rate_limited")
+  for (const minute of [1, 2, 59]) {
+    const paused = await w.poll(NOW + minute * 60_000)
+    assert.deepEqual(paused.asked.token, [], `minute ${minute}`)
+    assert.deepEqual(paused.asked.saved, ["/repos/acme/sibling/issues"], `minute ${minute}`)
+    assert.match(paused.line, /held: GH_TOKEN's hourly GitHub limit is used up, paused until 2026-11-13T07:00:00\.000Z/u)
+  }
+  assert.equal(w.state().quota, undefined)
+  assert.equal(readDrainStates(w.paths.state)["acme/sibling"].hold, undefined)
+  assert.doesNotMatch(readFileSync(w.paths.state, "utf8"), /synthetic-only/u)
+  w.limited = []
+  const back = await w.poll(NOW + HOUR)
+  assert.deepEqual(back.asked.token, ["/user", `/repos/${DRAIN.repo}/issues`])
+  assert.deepEqual(back.errors, [])
+  assert.doesNotMatch(back.line, /held|last error/u)
+  assert.equal(w.state().tokenPause, undefined)
+})
+
+test("a paused GH_TOKEN drain polls again at once with another token, and says so when the token is gone", async () => {
+  const w = await exhaustedToken()
+  await w.poll(NOW)
+  delete w.env.GH_TOKEN
+  const missing = await w.poll(NOW + 60_000)
+  assert.equal(missing.errors[0].code, "drains_gh_token_missing")
+  w.env.GH_TOKEN = "synthetic-only"
+  await w.poll(NOW + 120_000)
+  assert.deepEqual((await w.poll(NOW + 180_000)).asked.token, [])
+  w.env.GH_TOKEN = "synthetic-second"
+  const changed = await w.poll(NOW + 240_000)
+  assert.deepEqual(changed.asked.token, ["/user", `/repos/${DRAIN.repo}/issues`])
+  assert.deepEqual(changed.errors, [])
+})
+
+test("a paused drain that goes back to its saved login polls at once", async () => {
+  const w = await exhaustedToken()
+  await w.poll(NOW)
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN] }))
+  const saved = await w.poll(NOW + 60_000)
+  assert.deepEqual(saved.asked.saved.at(-1), `/repos/${DRAIN.repo}/issues`)
+  assert.deepEqual(saved.errors, [])
+})
+
+test("a used-up GH_TOKEN limit without a reset time doesn't pause its drain", async () => {
+  const w = await exhaustedToken({ reset: null })
+  await w.poll(NOW)
+  assert.deepEqual((await w.poll(NOW + 60_000)).asked.token, ["/user"])
 })
 
 test("useGhToken requires an explicit account and one unambiguous GH_TOKEN, including on Windows", async () => {

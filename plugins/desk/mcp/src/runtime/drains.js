@@ -1032,6 +1032,18 @@ export function quotaHold(quota, lastPollAt, now) {
   return null
 }
 
+/** GitHub can refuse a used-up GH_TOKEN before saying whose it is. That pauses only its own drain, until the reset or another token. */
+function tokenHold({ useGhToken }, { tokenPause }, env, now) {
+  if (!useGhToken || !tokenPause || now >= tokenPause.until) return null
+  try {
+    if (tokenMark(environmentToken(env, process.platform)) !== tokenPause.token) return null
+  } catch {
+    // The poll says what is wrong with the token.
+    return null
+  }
+  return `GH_TOKEN's hourly GitHub limit is used up, paused until ${new Date(tokenPause.until).toISOString()}`
+}
+
 // Budget a whole history page or pickup check at the slowest pace seen this turn. Leave time to save the result, including a journal swap.
 function readBudget(remaining) {
   let start
@@ -1161,6 +1173,8 @@ function finishPoll(state, api, now) {
   if (graphqlQuota) state.graphqlQuota = graphqlQuota
   state.calls = api?.calls?.() ?? { total: 0, notModified: 0 }
   delete state.hold
+  delete state.tokenPause
+  if (api?.tokenPause) state.tokenPause = api.tokenPause
   state.lastPollAt = new Date(now).toISOString()
 }
 
@@ -1925,7 +1939,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     const state = structuredClone(stored[repo]) ?? blank()
     polled[repo] = state
     const last = state.lastPollAt
-    const hold = quotaHold(accountQuota(drains, polled, drain.account, now), last, now)
+    const hold = tokenHold(drain, state, env, now) ?? quotaHold(accountQuota(drains, polled, drain.account, now), last, now)
     // A drain with `everySeconds` is polled no more often than that; its last answers and state stay as they were.
     if (drain.everySeconds && last && now - Date.parse(last) < drain.everySeconds * 1000 - POLL_SLACK_MS) skipped.add(repo)
     else if (hold) Object.assign(state, { hold, calls: { total: 0, notModified: 0 } })
@@ -2294,6 +2308,9 @@ function environmentToken(env, platform) {
   return token
 }
 
+// Tells one token from the next without keeping it.
+const tokenMark = token => createHash("sha256").update(token).digest("hex")
+
 /** Only saved logins may use the daily login cache. An opted-in drain verifies this run's token against its configured account. */
 export async function connectGithub(account, { spawn = spawnSync, fetchImpl: rawFetch = fetch, env = process.env, platform = process.platform, useGhToken, login: knownLogin, verifyLogin, pauseMs = TOKEN_PAUSE_MS, clock = Date.now, signal, remaining = () => TOKEN_MS } = {}) {
   const token = useGhToken ? environmentToken(env, platform) : await savedToken(account, { spawn, env, pauseMs, signal, remaining })
@@ -2460,7 +2477,8 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       if (!isText(login) || login.toLowerCase() !== account?.toLowerCase()) throw new GhTokenError("account", "GH_TOKEN did not identify the configured account. Set that account’s user token and retry drains poll.")
     } catch (error) {
       // Count the attempt, but never put a different or unidentified user's quota on this account.
-      throw Object.assign(error, { usage: { calls: usage.calls } })
+      const tokenPause = error.exhausted && error.resetAt ? { until: error.resetAt, token: tokenMark(token) } : undefined
+      throw Object.assign(error, { usage: { calls: usage.calls, tokenPause } })
     }
   } else {
     login = verifyLogin ? (await get("/user", { observe: true })).body.login :
