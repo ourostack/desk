@@ -2068,6 +2068,43 @@ test("a publisher builds its staging tree only while the destination is missing,
   }
 })
 
+test("#3979: a kept folder survives when another server publishes first, and one that can't be kept doesn't fail the publication", { timeout: 60_000 }, async () => {
+  const { publishDirectoryAtomically } = await loadBootstrap()
+  const root = makeTempDir()
+  const destinationDir = path.join(root, "cache")
+  const stagingDir = path.join(root, "cache.stage-a")
+  const complete = path.join(destinationDir, "complete")
+  const publish = (rename) => publishDirectoryAtomically({
+    destinationDir,
+    stagingDir,
+    validateDestination: (candidate) => existsSync(path.join(candidate, "complete")),
+    build: () => writeText(path.join(stagingDir, "complete"), "ours\n"),
+    keepFolder: "copies",
+    ...(rename === undefined ? {} : { rename }),
+  })
+  try {
+    writeText(path.join(destinationDir, "copies", "older", "code.js"), "older\n")
+    writeText(path.join(destinationDir, "copies", "both", "code.js"), "ours\n")
+    const lost = publish((from, to) => {
+      if (from === destinationDir) return renameSync(from, to)
+      writeText(complete, "theirs\n")
+      writeText(path.join(destinationDir, "copies", "both", "code.js"), "theirs\n")
+      throw Object.assign(new Error("destination exists"), { code: "ENOTEMPTY" })
+    })
+    assert.equal(lost.reused, true)
+    assert.equal(readFileSync(path.join(destinationDir, "copies", "older", "code.js"), "utf8"), "older\n")
+    assert.equal(readFileSync(path.join(destinationDir, "copies", "both", "code.js"), "utf8"), "theirs\n", "a copy already there stays")
+
+    rmSync(complete)
+    removeTreeSync(path.join(destinationDir, "copies"))
+    writeText(path.join(destinationDir, "copies"), "not a folder\n")
+    assert.equal(publish().published, true)
+    assert.deepEqual(readdirSync(root), ["cache"])
+  } finally {
+    removeTreeSync(root)
+  }
+})
+
 test("a build that leaves an incomplete tree, or throws, fails the publication and cleans up", { timeout: 60_000 }, async () => {
   const { publishDirectoryAtomically } = await loadBootstrap()
   const root = makeTempDir()

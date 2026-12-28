@@ -486,25 +486,32 @@ export function publishDirectoryAtomically({
       rmSync(destinationDir, { recursive: true, force: true })
       throw Object.assign(new Error(`Run the bootstrap again: atomic publication produced an incomplete directory: ${destinationDir}`), { code: "bootstrap_run_the_bootstrap_again_atomic_3" })
     }
-    if (hadDestination && keepFolder !== null) moveMissingEntries(path.join(backupDir, keepFolder), path.join(destinationDir, keepFolder))
     return { destinationDir, published: true, reused: false }
   } catch (error) {
     if (hadDestination && !existsSync(destinationDir)) renameSync(backupDir, destinationDir)
     throw error
   } finally {
     rmSync(stagingDir, { recursive: true, force: true })
+    // Here, so that it also happens when another server's copy won.
+    if (hadDestination && keepFolder !== null) moveEntries(path.join(backupDir, keepFolder), path.join(destinationDir, keepFolder))
     rmSync(backupDir, { recursive: true, force: true })
   }
 }
 
-function moveMissingEntries(from, to) {
-  if (!existsSync(from)) return
-  mkdirSync(to, { recursive: true })
-  for (const name of readdirSync(from)) {
+// Never throws: the new destination is already in use, so an entry that can't move must not fail its publication.
+function moveEntries(from, to) {
+  let names
+  try {
+    names = readdirSync(from)
+    mkdirSync(to, { recursive: true })
+  } catch {
+    return
+  }
+  for (const name of names) {
     try {
-      if (!existsSync(path.join(to, name))) renameSync(path.join(from, name), path.join(to, name))
+      renameSync(path.join(from, name), path.join(to, name))
     } catch {
-      // The new destination is already in use, so one entry that can't move must not undo it.
+      // The new destination already has this one, or it can't move; the others may.
     }
   }
 }
