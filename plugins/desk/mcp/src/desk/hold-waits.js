@@ -2,33 +2,38 @@
 
 // "Hold" as a thing someone called, not the verb ("the conditions hold", "a release holds it").
 const HOLD = String.raw`(?:on hold|(?:the|a|this|that|any|\w+['’]s?)\s+(?:[\w'’-]+[^\Ws]\s+|(?:records|logs|builds)\s+)?hold|\w+ation hold|evidence hold)\b`
+// Up to `most` characters of one clause. A dot inside a path or a number doesn't end it.
+const clause = (most) => String.raw`(?:[^.;]|\.(?=\S)){0,${most}}`
 const WAITS_FOR_HOLD = new RegExp([
+  String.raw`^(?:the |an? )?\w+ hold:`,
   String.raw`\bon hold\b(?!\s+(?:of|to)\b)`,
-  String.raw`\b(?:until|once|when|while|before|after|only|waits?|waiting|blocked|paused|kept|keep|stays)\b[^.;]{0,100}\b${HOLD}`,
-  String.raw`\b\w+ hold\b[^.;]{0,60}\b(?:since|lifts|ends|stands|applies|means|is (?:lifted|(?:still )?on)|(?:still )?waits?)\b`,
+  String.raw`\b(?:until|once|when|while|before|after|only|waits?|waiting|blocked|paused|kept|keep|stays)\b${clause(100)}\b${HOLD}`,
+  String.raw`\b\w+ hold\b${clause(60)}\b(?:since|lifts|ends|stands|applies|means|is (?:lifted|(?:still )?on)|(?:still )?waits?)\b`,
   // "Wait only for the word that files may go. Alex ended the rest of the hold": a part that outlived the hold.
-  String.raw`\bwaits?\b[^;]{0,160}\bended\b[^.;]{0,30}\b${HOLD}`,
+  String.raw`\bwaits?\b[^;]{0,160}\bended\b${clause(30)}\b${HOLD}`,
 ].join("|"), "iu")
 // Words that aren't a wait: a hold already over, a phone call or key press, and a note about when a fact was checked.
 const NOT_WAITING = /\s*\(checked \d{4}-\d\d-\d\d:[^)]*\)|\b(?:no longer|not|when|while) on hold\b|\bnow that\b[^,.;:]*|\bhold (?:is|was) over\b|\ba hold of\b/giu
+// The words of a line without its bold and code marks, and without what it strikes out.
+const plain = (text) => text.replace(/~~.*?~~|[*`]/gu, "")
 const QUOTE_CHARS = 160
 const SHOWN = 10
 
 export const HOLD_FIX = "Nothing tells a card that its hold is over, so after what the operator asked for, read each of yours and find who called the hold. If they or the operator have ended it, all of it is over, except a part they said stays: do what the card waited to do. If an open session has the card, message it, since it may never see this list, or take the card over if that session is idle. If no person called it, follow preflight-actions, \"Told to stop, or about to tell others to\". Then rewrite the card's next step, or the line, section or resource row that waits, with task_update. Tell a teammate about theirs instead."
 
 /** Whether a line says that something waits for a hold. */
-export const waitsForHold = (text) => WAITS_FOR_HOLD.test(text.replace(NOT_WAITING, ""))
+export const waitsForHold = (text) => WAITS_FOR_HOLD.test(plain(text).replace(NOT_WAITING, ""))
 
-// In a card's body these are talk of holds in general, or of something once put on hold.
-const BODY_NOT_WAITING = /\ba (?:real )?hold\b|\bput\b[^.;]{0,60}\bon hold\b/giu
+// In a card's body these are talk of holds in general, of something once put on hold, or of a hold that is over.
+const BODY_NOT_WAITING = /\ba (?:real )?hold\b|\bput\b[^.;]{0,60}\bon hold\b|\bhold\b[^.;:]{0,30}\b(?:ended|no longer|never)\b|.*\bnothing is held\b.*/giu
 
 /** Whether a line of a card's body, below its next step, says that something waits for a hold. */
-export const bodyWaitsForHold = (text) => waitsForHold(text.replace(BODY_NOT_WAITING, ""))
+export const bodyWaitsForHold = (text) => !/^\[x\]/iu.test(text) && waitsForHold(plain(text).replace(BODY_NOT_WAITING, ""))
 
 /** The words in which a task waits for a hold, or null. Reads its next step, its blocker, its blocked steps' reasons and the first line of its body that waits. */
 export function holdWait({ next_step: next, blocker, steps, hold_line: line }) {
   for (const text of [next, blocker, ...(steps?.blocked ?? []).map(({ reason }) => reason), line]) {
-    const words = (text ?? "").replace(NOT_WAITING, "")
+    const words = plain(text ?? "").replace(NOT_WAITING, "")
     const found = WAITS_FOR_HOLD.exec(words)
     if (found === null) continue
     const start = found.index <= 30 ? 0 : words.indexOf(" ", found.index - 30) + 1

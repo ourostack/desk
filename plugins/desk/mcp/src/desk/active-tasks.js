@@ -129,19 +129,24 @@ function blockerOf(content) {
   return null
 }
 
-// The first line below the next step that waits for a hold: a heading such as `## When the hold lifts`, a rule such as "The hold applies: delete nothing", or an open `## Resources` row. Dated entries and log sections say what happened, so they are skipped.
+// The first line below the next step that waits for a hold: a heading such as `## When the hold lifts`, a rule such as "The hold applies: delete nothing", or an open `## Resources` row. Dated entries and log sections, with everything under them, say what happened, so they are skipped.
 function holdLineOf(content, truncated) {
   const found = (text) => ({ hold_line: redactCredentialLikeText(text) })
-  let history = false
+  let logLevel = Infinity
+  let datedIndent = Infinity
   for (const raw of withoutFences(content).split(/\r?\n/u)) {
-    const heading = /^#{2,4}\s+(.+?)\s*$/u.exec(raw)?.[1]
+    const [, marks, heading] = /^(#{2,4})\s+(.+?)\s*$/u.exec(raw) ?? []
     if (heading !== undefined) {
-      history = /\b(?:log|history)\b/iu.test(heading)
+      datedIndent = Infinity
+      if (marks.length <= logLevel) logLevel = /\b(?:log|history)\b/iu.test(heading) ? marks.length : Infinity
       if (waitsForHold(heading)) return found(`Section "${heading}"`)
       continue
     }
     const line = bare(raw)
-    if (!history && !line.startsWith("|") && !/^\**\d{4}-\d\d-\d\d/u.test(line) && bodyWaitsForHold(line)) return found(line)
+    const indent = raw.search(/\S/u)
+    if (indent === -1 || indent > datedIndent) continue
+    datedIndent = /^\**\d{4}-\d\d-\d\d/u.test(line) ? indent : Infinity
+    if (logLevel === Infinity && datedIndent === Infinity && !line.startsWith("|") && bodyWaitsForHold(line)) return found(line)
   }
   const row = (readResources(content, { truncated }).rows ?? []).find(({ intended, terminal }) => !/^(?:removed-and-absent|named transfer)\b/u.test(terminal) && bodyWaitsForHold(`${intended}; ${terminal}`))
   return row === undefined ? {} : found(`Resources, ${row.identity}: ${row.intended}; ${row.terminal}`)
