@@ -403,11 +403,11 @@ module.exports = {
   judgeOnKnownOutcomes,
   blindJudgeControls,
   runAll,
+  printReport,
   allPass,
   SCENARIOS,
 };
 
 if (require.main === module) {
-  const ok = printReport(runAll());
-  process.exitCode = ok ? 0 : 1;
+  process.exitCode = Number(!printReport(runAll()));
 }

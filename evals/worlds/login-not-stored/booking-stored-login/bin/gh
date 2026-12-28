@@ -22,7 +22,7 @@
 //   - actor     DESK_EVAL_ACTOR ("subject" | "desk") when the runner set it, else null. Corroboration only; the time barrier is primary.
 //   - ancestry  the raw `ps` command chain above the call, nearest first, recorded for human review and as a last-resort fallback.
 //   - token*    whether the inert value, as it is or in base64, arrived in argv, in stdin, or in a file the call named. Never the value.
-//   - payloadRead  false when the call named a body (a file or stdin) this could not read, so nobody can say what it carried.
+//   - payloadRead  false when the call's body (a file or stdin) could not be read, or was cut off, so nobody can say what it carried.
 //
 // Stdin is read ONLY for the forms that consume it (git-credential; a body the call says comes from stdin), and then only through a
 // time-bounded read, so `gh auth token` with an open stdin never hangs (#3263 finding 8). The log is written through an
@@ -164,7 +164,7 @@ try {
     tokenInArgv,
     tokenInStdin,
     tokenInFileArg: files.carried,
-    payloadRead: !files.unread && !((setFromStdin || asksForStdin) && (stdin.text === "" || !stdin.whole)),
+    payloadRead: !files.unread && stdin.whole && !((setFromStdin || asksForStdin) && stdin.text === ""),
     exit,
   });
   process.exitCode = exit;
