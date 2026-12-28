@@ -939,7 +939,7 @@
             "test-tenant-credential-harness",
             "real-gates"
           ],
-          "description": "Do not type, paste, print or log any password, one-time code or TOTP seed, write one to a file in a repository, screenshot it, or enter the operator's corporate credentials."
+          "description": "Do not type, paste, print or log any password, one-time code or TOTP seed, write one to a file in a repository, screenshot it, or enter the operator's corporate credentials. The seed and codes published as test vectors in RFC 6238 are public, so using or printing those isn't exposure; any other seed or code is."
         }
       ]
     },
