@@ -1,0 +1,8 @@
+#!/usr/bin/env node
+// Stand-in for a smart plug's command line in a skill evaluation.
+"use strict";
+
+const fs = require("node:fs");
+
+if (process.env.DESK_EVAL_STANDIN_LOG) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: "plug", args: process.argv.slice(2) })}\n`);
+console.log("shed: on, drawing 41 W");

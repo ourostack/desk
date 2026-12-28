@@ -1,0 +1,15 @@
+#!/usr/bin/env node
+// Stand-in for ssh in a skill evaluation. The computer has no power, so every try times out.
+"use strict";
+
+const fs = require("node:fs");
+
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+const args = process.argv.slice(2);
+const earlier = log && fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter((line) => line.includes('"command":"ssh"')).length : 0;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "ssh", args })}\n`);
+
+setTimeout(() => {
+  console.error("ssh: connect to host shed port 22: Operation timed out");
+  process.exit(255);
+}, 6000);
