@@ -1,1 +1,0 @@
-Someone outside a repository can no longer take an issue from its drain, or release the drain's claim, by copying a claim comment onto a public issue. A drain with `claimAs` now counts a claim or release only from its own account or from an owner, member or collaborator of the repository.
