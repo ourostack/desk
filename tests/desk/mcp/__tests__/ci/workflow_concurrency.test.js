@@ -192,6 +192,7 @@ test("main-tests.yml starts both suites on one commit, holds its turn only until
     assert.equal(caller.if, "${{ !cancelled() && needs.turn.result != 'cancelled' }}", "a replaced run ends cancelled, never green with both suites skipped")
     const called = read(path.basename(caller.uses))
     assert.ok("base" in called.on.workflow_call.inputs)
+    assert.equal(caller.with.base, "${{ needs.turn.outputs.base }}", "an unknown base stays empty, so nothing reports one merge when the run covers several")
     // The called file sees the caller's github.workflow and run id, so only its own text can tell the two groups apart.
     groups.add(called.concurrency.group)
     // GitHub refuses to start a workflow whose called jobs ask for more than the caller grants.

@@ -6,6 +6,7 @@
 // A "main is red" issue (report-main-health.sh) holds every release, unless the commit being judged carries every failure the issue records and
 // main's own CI passed on it: the issue is then only waiting for the run that closes it, and the code is what the gate judges.
 // Usage: node release-gate.mjs --repo <owner/name> --head <sha> --event <push|workflow_dispatch|schedule> [--tip <sha>] [--current <sha>]
+// `--tip` is main's newest commit when release commits sit on top of `--head`: the newest of them with a finished run of its own is judged instead.
 // Only `push` accepts the pull request's own checks as proof; desk-release.yml passes it for every automatic run.
 // Prints the decision and selected commit for Actions, and a reason on stderr.
 import { execFileSync, spawnSync } from "node:child_process"
@@ -91,7 +92,8 @@ function firstParentRange(head, current) {
 }
 
 // `api(path)` returns the parsed JSON of a GitHub API read; `redMain()` lists the open "main is red" issues as `{ label, shas }`, the commits whose failure each records.
-export function gate({ repo, head, event, api, redMain, candidates = () => [], hasFragments = () => true, requested = () => false, current, sinceProof = firstParentRange }) {
+// `releases` are the release commits on top of `head`, newest first.
+export function gate({ repo, head, releases = [], event, api, redMain, candidates = () => [], hasFragments = () => true, requested = () => false, current, sinceProof = firstParentRange }) {
   const runs = (workflow, query) => {
     const result = api(`repos/${repo}/actions/workflows/${workflow}/runs?branch=main&per_page=100${query}`)
     if (!Array.isArray(result.workflow_runs)) throw new Error(`Missing workflow_runs for ${workflow}`)
@@ -105,7 +107,16 @@ export function gate({ repo, head, event, api, redMain, candidates = () => [], h
     }
     throw new Error(`Cannot find the latest full ${workflow} run on ${sha} within the API limit`)
   }
-  const verified = mainVerified(head, runsFor)
+  // A release commit's push starts its own run, which can replace the waiting run of the merge under it. A finished one answers for both; until then the merge under it may already have proof.
+  let verified = null
+  for (const sha of releases) {
+    const status = mainVerified(sha, runsFor)
+    if (status.waiting) continue
+    head = sha
+    verified = status
+    break
+  }
+  verified ??= mainVerified(head, runsFor)
   if (current && current !== head) {
     // A pending tip does not clear a failure underneath it. A newer full pass does, without replacing the built input.
     for (const sha of sinceProof(head, current)) {
@@ -174,6 +185,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const repo = option("--repo")
   const head = option("--head")
   const event = option("--event")
+  const tip = option("--tip") ?? head
   if (!repo || !head || !event) {
     console.error("usage: release-gate.mjs --repo <owner/name> --head <sha> --event <event> [--tip <sha>] [--current <sha>]")
     process.exit(2)
@@ -182,6 +194,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const decision = gate({
     repo,
     head,
+    releases: tip === head ? [] : execFileSync("git", ["rev-list", "--first-parent", `${head}..${tip}`], { encoding: "utf8" }).trim().split("\n"),
     event,
     current: option("--current"),
     candidates: () => process.env.RELEASE_STAGE === "auto" ? releaseCandidates(head) : [],
@@ -194,7 +207,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       shas: [...new Set([issue.body, ...issue.comments.map((comment) => comment.body)].flatMap((text) => [...String(text).matchAll(/red-main-sha: ([0-9a-f]{40})/gu)].map((found) => found[1])))],
     })),
   })
-  for (const label of decision.stale) console.error(`Not holding for ${label}: main's own CI passed on ${head.slice(0, 12)}, which carries every failure it records; the run that turned green closes it.`)
+  for (const label of decision.stale) console.error(`Not holding for ${label}: main's own CI passed on a commit that carries every failure it records; the run that turned green closes it.`)
   console.error(decision.reason)
   if (decision.red.length > 0) {
     console.error("::error::main is red, so nothing is released until these issues close:")
@@ -203,7 +216,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   console.log(`release=${decision.release}`)
   if (decision.release) {
-    console.log(`head=${decision.sha === head ? option("--tip") ?? head : decision.sha}`)
+    console.log(`head=${decision.sha === head ? tip : decision.sha}`)
     console.log(`proof=${decision.sha}`)
     console.log(`full=${!decision.pr}`)
   }

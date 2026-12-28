@@ -1,6 +1,6 @@
 // Decides when a push to main starts the full suites (main-tests.yml). Starts are at least PACE_MS apart, so a day has at most 48 of them however
 // many merges land. The caller holds the only turn while this waits, and the newest merge waits behind it.
-// Writes `base=<sha>` to $GITHUB_OUTPUT: the last commit whose tests started before this one, so `base..this commit` is what this run covers.
+// Writes `base=<sha>` to $GITHUB_OUTPUT: the last commit whose tests started before this one, so `base..this commit` is what this run covers. It is empty when that commit could not be found.
 import { appendFileSync } from "node:fs"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
@@ -32,9 +32,11 @@ export async function takeTurn({ repo, runId, runNumber, sha, before, attempt = 
     if (!Array.isArray(runs)) throw new Error("Missing workflow_runs")
     return runs.sort((a, b) => b.run_number - a.run_number)
   }
-  let base = before
+  let base = ""
   try {
     const runs = list()
+    // The first run ever has nothing before it but the push itself.
+    if (runs.every((run) => run.id === runId)) base = before
     let last = null
     for (const run of runs) {
       if (run.id === runId) continue
@@ -75,6 +77,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     log: console.log,
   })
   console.log(reason)
-  console.log(`These tests cover ${base}..${sha}`)
+  console.log(base ? `These tests cover ${base}..${sha}` : `Could not find the last commit tested before ${sha}, so these tests may cover earlier merges too.`)
   appendFileSync(GITHUB_OUTPUT, `base=${base}\n`)
 }

@@ -239,6 +239,20 @@ test("main's shared run answers for both suites, a replaced one is no verdict, a
   assert.equal(judge(run("success"), { "desk-windows-suite.yml": [run("failure", { created_at: later })] }).ok, false)
 })
 
+test("a requested release on a release commit whose run replaced the merge's own is judged by the release commit's finished run", () => {
+  const tip = "f".repeat(40)
+  const judge = (own, merge) => decide({
+    event: "workflow_dispatch", releases: [tip],
+    api: fakeApi({ prs: mergedPr, mainRuns: { "main-tests.yml": [...own.map((extra) => run("success", { head_sha: tip, id: 2, ...extra })), run(merge, { id: 1 })] } }),
+  })
+  assert.equal(judge([{}], "cancelled").sha, tip)
+  assert.equal(judge([{ conclusion: "failure" }], "success").release, false, "a failed release commit is not stepped over")
+  for (const unfinished of [[], [{ conclusion: "cancelled" }], [{ status: "in_progress", conclusion: null }]]) {
+    assert.equal(judge(unfinished, "success").sha, SHA)
+    assert.equal(judge(unfinished, "cancelled").release, false)
+  }
+})
+
 test("the newest commit whose shared run passed is released over replaced ones, without a lookup per suite for each merge", () => {
   const replaced = ["1", "2", "3"].map((digit) => digit.repeat(40))
   const ready = "4".repeat(40)

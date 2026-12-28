@@ -96,7 +96,7 @@ test("a re-run starts at once and still looks underneath its own commit, and a l
   assert.equal((await w.take(w.runs[1], { attempt: 2 })).base, shaOf(1))
   assert.equal(w.time, before)
   const failed = await w.take(w.merge(), { api: () => { throw new Error("unavailable") } })
-  assert.equal(failed.base, shaOf(3))
+  assert.equal(failed.base, "", "the push's own parent would hide the merges this run also covers")
   assert.match(failed.reason, /unavailable/u)
   const holder = w.runs[3]
   w.merge()

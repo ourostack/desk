@@ -859,7 +859,7 @@ test("CI runs the merge after a failed shard, so the aggregate check fails inste
   const merge = job("desk-mcp-tests")
   for (const [block, name] of [[job("desk-mcp-coverage-shards"), "Run desk MCP coverage shard"], [merge, "Run desk MCP coverage gate"]]) {
     const coverage = step(block, name)
-    assert.match(coverage, /DESK_COVERAGE_BASE_REF: \$\{\{ github\.event_name == 'pull_request' && 'HEAD\^1' \|\| github\.event\.before \}\}/u)
+    assert.match(coverage, /DESK_COVERAGE_BASE_REF: \$\{\{ github\.event_name == 'pull_request' && 'HEAD\^1' \|\| inputs\.base \|\| github\.event_name == 'push' && 'HEAD~150' \|\| '' \}\}/u, "an unknown base must not leave the gate comparing main with itself")
     assert.match(coverage, /git rev-parse --verify (?:--quiet )?HEAD\^2/u)
   }
   assert.match(merge, /^    needs: \[quick-checks, desk-mcp-coverage-shards\]$/mu)

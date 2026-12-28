@@ -34,7 +34,7 @@ jobs:
       contents: read
     outputs:
       base: ${{ steps.turn.outputs.base }}
-    # A failed step leaves the job green with no base, so a fault here can neither skip the suites nor turn a passing run red.
+    # A failed step leaves the job green with no base, which the suites read as "unknown", so a fault here can neither skip the suites nor turn a passing run red.
     steps:
       - name: Check out the turn script
         continue-on-error: true
@@ -61,7 +61,7 @@ jobs:
       issues: write
     uses: ./.github/workflows/desk-mcp-tests.yml
     with:
-      base: ${{ needs.turn.outputs.base || github.event.before }}
+      base: ${{ needs.turn.outputs.base }}
 
   windows:
     name: Windows
@@ -73,4 +73,4 @@ jobs:
       issues: write
     uses: ./.github/workflows/desk-windows-suite.yml
     with:
-      base: ${{ needs.turn.outputs.base || github.event.before }}
+      base: ${{ needs.turn.outputs.base }}

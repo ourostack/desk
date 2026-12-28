@@ -4,6 +4,7 @@
 # badly with another; this issue is how a red main reaches its owner, the PR clock, the next agent and the Desk release, which refuses to build while it is open. Run only on pushes to main, with GH_TOKEN allowed to write issues.
 # Usage: report-main-health.sh "<check name>" <success|failure|cancelled|skipped> <run url> <commit sha> [workflow] [base sha]
 # `base` is the commit main's previous test run started on: the issue lists every merge after it, because this run tested them together.
+# An empty `base` means the turn script could not find it, so the issue says earlier merges may be included; leave it out when a run tests one merge.
 set -euo pipefail
 check="$1"
 result="$2"
@@ -98,6 +99,20 @@ if [ -n "$base" ]; then
     | "This run tested \(length) merge\(if length == 1 then "" else "s together, newest first" end):\n",
       (.[] | "- `\(.sha[0:12])` \(.commit.message | split("\n")[0]) (by \(.author.login // .commit.author.name))")
   ' 2> /dev/null)" || covered="This run tested every merge in https://github.com/$repo/compare/$base...$sha"
+  covered="$covered
+
+"
+elif [ $# -ge 6 ]; then
+  covered="This run may have tested earlier merges too, because the last commit tested before it could not be found when it started."
+  # Finished runs only: one still going may have started after this one, and an older commit only makes the comparison longer.
+  earlier="$(gh api "repos/$repo/actions/workflows/$workflow/runs?branch=main&event=push&status=completed&per_page=50" 2> /dev/null | jq -r --arg sha "$sha" '
+    [.workflow_runs[] | select(.head_sha != $sha and (.conclusion == "success" or .conclusion == "failure"))] | sort_by(.run_number) | reverse | .[:10][].head_sha' 2> /dev/null || true)"
+  for tested in $earlier; do
+    if [ "$(gh api "repos/$repo/compare/$tested...$sha" --jq .status 2> /dev/null || true)" = "ahead" ]; then
+      covered="$covered The last commit known to be tested before it is \`${tested:0:12}\`: https://github.com/$repo/compare/$tested...$sha"
+      break
+    fi
+  done
   covered="$covered
 
 "

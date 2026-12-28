@@ -306,3 +306,26 @@ test("the issue lists every merge the failing run tested, and links the comparis
     assert.match(body(broken), new RegExp(`every merge in https://github\\.com/o/r/compare/${base}\\.\\.\\.${SHA_C}`, "u"))
   }
 })
+
+test("a failing run that does not know its base says earlier merges may be included and links the last commit known to be tested", { skip: !hasJq && "needs bash and jq, as on the health job's Linux runner" }, () => {
+  const runs = `repos/${REPO}/actions/workflows/main-tests.yml/runs?branch=main&event=push&status=completed&per_page=50`
+  const ran = (run_number, head_sha, conclusion) => ({ run_number, head_sha, conclusion })
+  const body = (base, api = {}) => {
+    const out = runHealth({ sha: SHA_C, base, fixture: { api } })
+    assert.equal(out.status, 0, out.stderr)
+    const create = out.calls.find((args) => args[0] === "issue" && args[1] === "create")
+    return create[create.indexOf("--body") + 1]
+  }
+  const newer = "d".repeat(40)
+  const known = body("", {
+    [runs]: { body: { workflow_runs: [ran(5, newer, "success"), ran(4, SHA_C, "failure"), ran(3, SHA_B, "cancelled"), ran(2, SHA_A, "failure")] } },
+    [`repos/${REPO}/compare/${newer}...${SHA_C}`]: { body: { status: "behind" } },
+    [`repos/${REPO}/compare/${SHA_A}...${SHA_C}`]: { body: { status: "ahead" } },
+  })
+  assert.match(known, new RegExp(`may have tested earlier merges too.*\\ba{12}\\b.*compare/${SHA_A}\\.\\.\\.${SHA_C}\\n`, "u"))
+  assert.doesNotMatch(known, /This run tested/u)
+  const unknown = body("")
+  assert.match(unknown, /may have tested earlier merges too/u)
+  assert.doesNotMatch(unknown, /compare\//u)
+  assert.doesNotMatch(body(null), /earlier merges/u, "a check that runs on every merge passes no base")
+})
