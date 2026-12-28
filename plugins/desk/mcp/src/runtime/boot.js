@@ -1267,10 +1267,8 @@ function syncInstruction(sync, root) {
 function pushInstruction(entry, where) {
   const store = entry.store
   if (entry.result === "no_account_can_deliver") {
-    const reasons = Array.isArray(entry.accounts) && entry.accounts.length > 0
-      ? ` (${entry.accounts.map((item) => `${item.account}: ${item.reason}`).join("; ")})`
-      : ""
-    return `Do not push ${store} (${where}): no signed-in account can${reasons}. Ask the operator which account to use, or fork, and say so in one line when you report on the task.`
+    const reasons = entry.accounts.map((item) => `${item.account}: ${item.reason}`).join("; ")
+    return `Do not push ${store} (${where}): no signed-in account can (${reasons}). Ask the operator which account to use, or fork, and say so in one line when you report on the task.`
   }
   if (entry.result === "account_found") {
     const active = entry.accounts[0].account
