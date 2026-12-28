@@ -120,7 +120,7 @@ function withBranchLockNamed(root, stderr) {
   if (found === null) return stderr
   const next = found.holder === null
     ? "Desk can't tell that whoever made it has finished, so it left it alone. If no Git or Desk is using this checkout, move that file out of the .git folder and save again."
-    : `Desk process ${found.holder} took it, and a process with that number is still running, so wait a few seconds and save again. If the lock stays, look up process ${found.holder}: if it is a Node process, leave the file there, and if it is another program, that number was reused, so move the file out of the .git folder.`
+    : `Desk process ${found.holder} took it, and a process with that number is still running, so wait a few seconds and save again. If the lock stays, look up the command process ${found.holder} was started with: if it is Desk's, leave the file there, and if it is anything else, that number was reused, so move the file out of the .git folder.`
   return `${String(stderr).trim()}\nThe branch is locked by '${found.lock}', last changed at ${found.at.toISOString()}, so nothing can be committed until it goes. ${next}`
 }
 

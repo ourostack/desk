@@ -629,7 +629,9 @@ function moveBranch(root, dirs, branch, args, env, active) {
   const told = spawnSync("git", ["-C", root, "var", "-l"], { windowsHide: true, encoding: "utf8", env, timeout: IDENT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 })
   const lines = told.status === 0 ? told.stdout.split(/\r?\n/u) : []
   const who = lines.findLast((line) => line.startsWith("GIT_COMMITTER_IDENT="))?.slice("GIT_COMMITTER_IDENT=".length)
-  if (who === undefined || lines.some((line) => OWN_REF_RULES.test(line))) return null
+  // Git leaves out the settings of a repository it doesn't trust, such as another user's.
+  const all = lines.some((line) => line.startsWith("core.repositoryformatversion="))
+  if (who === undefined || !all || lines.some((line) => OWN_REF_RULES.test(line))) return null
   return withBranchLock({ commonDir: dirs.commonDir, file, commit }, (install) => {
     const now = refValue(dirs.commonDir, ref)
     if (now !== from) return { ...answer(""), status: 128, stdout: "", stderr: `fatal: cannot lock ref '${ref}': is at ${now} but expected ${from}\n` }
