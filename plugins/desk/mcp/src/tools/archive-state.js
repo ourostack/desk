@@ -12,11 +12,13 @@ import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, com
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { archivedTrackTexts, planRetryTrackLinks, retryLinkState, stagedArchiveLinks } from "./archive-links.js"
+import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args, options.input, options.env) : null
-  return fast ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000, maxBuffer: GIT_MAX_OUTPUT, ...options })
+  const call = (argv, env) => spawnGit("git", ["-C", root, ...argv], { windowsHide: true, encoding: "utf8", timeout: 10000, maxBuffer: GIT_MAX_OUTPUT, ...options, ...(env ? { env } : {}) })
+  return fast ?? (readsWorktreeNames(args) ? changedNames(args, call) : call(args))
 }
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex")

@@ -39,6 +39,7 @@ import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { handoffReference, isHandoffPath } from "../desk/handoff-reference.js"
 import { readableFile, readablePath } from "../indexer/discover.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
+import { readOnlyEnv } from "../util/read-only-git.js"
 
 // `desk` is resolved by callTool. Keep the fields next to the handler so a
 // field added to its reads is a field added here in the same diff.
@@ -523,7 +524,7 @@ function savedCards(deskRoot, changes, spawnGit) {
 
 // Staging a card Git holds in conflict would mark it resolved and publish its markers, and Desk couldn't read the card again.
 function assertNoCardConflict(deskRoot, paths, spawnGit) {
-  const held = spawnGit("git", ["-C", deskRoot, "diff", "--name-only", "--relative", "--diff-filter=U", "-z", "--", ...paths], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
+  const held = spawnGit("git", ["-C", deskRoot, "diff", "--name-only", "--relative", "--diff-filter=U", "-z", "--", ...paths], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 10_000 })
   const card = String(held.stdout).split("\0").find((name) => isLiveCardPath(name))
   if (card !== undefined) throw Object.assign(new Error(`desk_save: Resolve the merge conflict in ${card}, then save again: Git holds the card in conflict, so nothing was committed`), { code: "desk_save_card_in_conflict" })
 }

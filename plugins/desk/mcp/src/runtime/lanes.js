@@ -14,6 +14,7 @@ import { readResources } from "../desk/resources.js"
 import { readSteps, SETTLED } from "../desk/steps.js"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { insidePath, samePath } from "./native-path.js"
+import { readOnlyEnv } from "../util/read-only-git.js"
 
 const AGENT = /(?:^|[\\/])(?:claude|codex|copilot|agency)(?:\.exe)?(?:\s|$)/u
 const SHELL = /^-?(?:\S*[\\/])?(?:zsh|bash|sh|fish|login|pwsh|powershell)(?:\.exe)?(?:\s|$)/u
@@ -224,7 +225,7 @@ async function judgeLane(lane, { git, gh, cards, memo, exists, readText }) {
   }
   const fetch = await once(memo, `fetch ${lane.common}`, () => git(lane.worktree, ["fetch", "--quiet", "--prune"]))
   if (!fetch.ok) return hold(`git fetch failed, so its remote state is unknown (${fetch.stderr})`, "Fix the fetch (network, credentials or remote) and plan again.")
-  const status = await git(lane.worktree, ["status", "--porcelain=v2", "--branch", "--untracked-files=all"])
+  const status = await git(lane.worktree, ["status", "--porcelain=v2", "--branch", "--untracked-files=all"], { env: readOnlyEnv(env) })
   if (!status.ok) return hold(`git status failed (${status.stderr})`, "Check the worktree with git status yourself.")
   const header = (key) => status.stdout.split("\n").find((line) => line.startsWith(`# branch.${key} `))?.slice(`# branch.${key} `.length)
   const changes = status.stdout.split("\n").filter((line) => line && !line.startsWith("#"))

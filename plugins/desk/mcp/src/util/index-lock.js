@@ -7,6 +7,7 @@ import { uptime } from "node:os"
 import { processIsAlive } from "../readiness/leftovers.js"
 import { removeWithRetry } from "./remove-retry.js"
 import { renameWithRetry } from "./rename-retry.js"
+import { shellQuote } from "./shell-quote.js"
 
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 // Five times the longest a checkout's Git call may run.
@@ -85,6 +86,31 @@ function writingUntil(held) {
 export function deadLockClearsAt(index) {
   const held = deskLock(index)
   return held && !holderIsAlive(held) ? writingUntil(held) : null
+}
+
+function age(ms) {
+  const minutes = Math.floor(ms / 60_000)
+  const [count, unit] = minutes < 1 ? [Math.max(0, Math.floor(ms / 1000)), "second"] : minutes < 120 ? [minutes, "minute"] : minutes < 2880 ? [Math.floor(minutes / 60), "hour"] : [Math.floor(minutes / 1440), "day"]
+  return `${count} ${unit}${count === 1 ? "" : "s"}`
+}
+
+const MOVE_LOCK = "a stopped Git left it: move that file out of the .git folder and save again."
+
+/** Whether a failure's text already says how to get past an unowned index lock and save again. */
+export const saysToSaveAgain = (text) => String(text).includes(MOVE_LOCK)
+
+/**
+ * What to tell the caller about an `index.lock` that names no Desk, or null for one that does, or none. Git writes no owner in its lock. That no process
+ * here has it open can't show it is left over either: another computer or container on the same disk can hold it, and so can anyone who made the file
+ * to hold the checkout. So Desk never clears it (#4101).
+ */
+export function unownedLockAdvice(index, platform = process.platform) {
+  const lock = `${index}.lock`
+  const found = lstatSync(lock, { throwIfNoEntry: false })
+  if (found === undefined || deskLock(index) !== null) return null
+  const look = platform === "win32" ? "tasklist /FI \"IMAGENAME eq git.exe\"" : `lsof ${shellQuote(lock)}`
+  const none = platform === "win32" ? "lists no git.exe" : "prints nothing"
+  return `The index is locked by '${lock}', ${found.size === 0 ? "an empty file" : `a file of ${found.size} bytes`} last changed ${age(Date.now() - found.mtimeMs)} ago, at ${found.mtime.toISOString()}. It names no process, so Desk left it alone. A Git that is still working removes it by itself, so wait a minute and save again. If it is still there, run ${look}. If that ${none} and no Git or Desk on any computer is using this checkout, ${MOVE_LOCK}`
 }
 
 // Only the one process that claims a dead lock may take it away, so a lock taken right after it is never mistaken for it.

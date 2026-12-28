@@ -7,6 +7,7 @@ import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { setTaskArchiveLinks } from "./track-row.js"
+import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache", "_worktrees"])
 const MAX_EXAMPLES = 5
@@ -39,7 +40,8 @@ function gitHasOutsideEdits(root, rel, spawnGit) {
     ["diff", "--cached", "--name-only", "--", rel],
     ["ls-files", "--others", "--exclude-standard", "--", rel],
   ].some((args) => {
-    const answer = spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+    const call = (argv, env = process.env) => spawnGit("git", ["-C", root, ...argv], { windowsHide: true, encoding: "utf8", timeout: 10000, env })
+    const answer = readsWorktreeNames(args) ? changedNames(args, call) : call(args)
     return answer.status !== 0 || String(answer.stdout).trim() !== ""
   })
 }

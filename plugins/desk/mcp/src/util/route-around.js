@@ -19,6 +19,7 @@
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { writeCaptureRecord } from "./capture-record.js"
+import { saysToSaveAgain } from "./index-lock.js"
 import { finishesSavesLater } from "./main-publish.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
@@ -343,6 +344,8 @@ export function unfinishedNext(route, where, kind = UNFINISHED.COMMIT) {
  */
 export function withNext(answer, kind = UNFINISHED.COMMIT) {
   if (answer.route_around) return { next: unfinishedNext(answer.route_around, "route_around", kind), ...answer }
+  if (answer.commit?.route_around?.held && saysToSaveAgain(answer.commit.reason))
+    return { next: "The change is on disk but not committed, because the index is locked. Follow what commit.reason says about the lock, then make the same call again: that commits it.", ...answer }
   if (answer.commit?.route_around) return { next: unfinishedNext(answer.commit.route_around, "commit.route_around"), ...answer }
   return answer
 }
