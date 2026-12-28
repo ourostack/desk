@@ -391,8 +391,8 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
 
 /**
  * Brings the log `file` on disk up to the version in `onto`, which Desk has just published with this checkout's entries in it. Text nobody has
- * saved stays in the file around it. A file that can't be joined with it is left as it is, and keeps the version it was made from: both changed the
- * same lines, or this branch has committed text of its own in it, which looks the same as text the default branch had and took out. The index follows only when the file is then exactly `onto`'s and nobody has staged another
+ * saved stays in the file around it. A file that can't be joined with it, because both changed the
+ * same lines, is left as it is and keeps the version it was made from. The index follows only when the file is then exactly `onto`'s and nobody has staged another
  * version, so that the checkout can move to `onto`. The answer, `{ path, sha, was }`, then says what is staged now and what was before. Otherwise it is null.
  */
 export function takeInLog({ top, gitDir, file, onto, spawnGit }) {

@@ -3,5 +3,3 @@ Desk's background writer now publishes only the log entries Desk wrote (#3644). 
 If you write in a log by hand, nothing commits it for you any more. Save it with `desk_save`. When a `task_update` only adds an entry to a log that holds such text, the reply says so in `uncommitted_text`.
 
 A chat still running an earlier Desk marks its entries in a way this version understands, so this version still commits them. In those chats, text written directly under one of Desk's entries can still go out with it until the server picks up this release.
-
-On a checkout that's on another branch, a log that also holds text you committed there stays as it is on disk after Desk publishes its entry from it, so your text can't drop out of the file.
