@@ -70,7 +70,7 @@ export function settleCapture({ stateDir, record, now = Date.now() }) {
 const isText = (value) => typeof value === "string" && value.length > 0
 const isRecord = (record) => record !== null && typeof record === "object" && record.schema_version === 1 && ID.test(record.id ?? "") &&
   isText(record.root) && Array.isArray(record.paths) && record.paths.length > 0 && record.paths.every(isText) &&
-  typeof record.message === "string" && isText(record.before) && isText(record.branch) &&
+  typeof record.message === "string" && typeof record.before === "string" && isText(record.branch) &&
   Array.isArray(record.expected) && record.expected.every(isText)
 
 /** The record for `id`: `{ record }`, or `{ error }` saying why Desk cannot use it. */

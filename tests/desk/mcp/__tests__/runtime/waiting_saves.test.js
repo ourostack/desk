@@ -3,9 +3,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, instantClock, mkShared, write } from "./_sync_delivery.js"
+import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { logHeader, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
@@ -185,23 +186,139 @@ test("a save cut off where Desk publishes through a pull request promises no ret
   }
 })
 
-test("a save that cannot be read is tried again, one that a later save took along is settled, and one somebody changed is left alone", async () => {
+test("a save that cannot be read is tried again, and one whose files somebody staged again is theirs", async () => {
   const { root } = await desk()
   const env = process.env
   await savedCutOff(root)
   assert.equal(await finishWaitingSaves({ root, env, spawnGit: cutAt("symbolic-ref") }), true)
 
-  // Somebody staged another version: it stays theirs, and still counts as waiting.
-  await write(root, CARD, "somebody else\n")
-  git(root, ["add", CARD])
-  assert.equal(await finishWaitingSaves({ root, env, spawnGit: spawnSync }), false)
-  assert.equal(git(root, ["show", `:${CARD}`]), "somebody else\n")
-  assert.equal(hasWaitingSaves({ root }), true)
   assert.deepEqual(savesStillWaiting({ root, env, spawnGit: cutOff }).map((save) => save.path), [CARD], "a Git that cannot answer hides nothing")
 
-  git(root, ["commit", "-qm", "their save"])
+  await write(root, CARD, "somebody else\n")
+  git(root, ["add", CARD])
+  assert.deepEqual(savesStillWaiting({ root, env }), [])
+  assert.equal(await finishWaitingSaves({ root, env, spawnGit: spawnSync }), false)
+  assert.equal(git(root, ["show", `:${CARD}`]), "somebody else\n")
+  assert.equal(hasWaitingSaves({ root }), false)
+})
+
+const NEW = "tasks/ship/new.md"
+const saveCutOff = (root, paths) => desk_save({ deskRoot: root, input: { paths, message: "Save them" }, spawnGit: cutAt("commit"), schedulePush: () => {} })
+const onMain = (root, file) => {
+  git(root, ["fetch", "-q", "origin"])
+  return spawnSync("git", ["-C", root, "show", `origin/main:${file}`], { encoding: "utf8" }).stdout
+}
+
+for (const [change, take] of [
+  ["put back as it was", (root) => write(root, CARD, "card\n")],
+  ["deleted", (root) => rmSync(path.join(root, NEW))],
+  ["ignored since", (root) => appendFileSync(path.join(root, ".git/info/exclude"), `${NEW}\n`)],
+]) test(`text taken back after its save was cut off is never published: ${change}`, async () => {
+  const { root } = await desk()
+  const file = change.startsWith("put") ? CARD : NEW
+  await write(root, file, "password=synthetic\n")
+  assert.ok((await saveCutOff(root, [file])).commit.meanwhile)
+  await take(root)
+  await worker(root, { retryDelaysMs: [1] })
+  assert.doesNotMatch(onMain(root, file), /password/u)
+  assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path), [file], "Git still has it staged, so it is still named")
+})
+
+test("a Git cut off while it compares the files on disk is asked again", async () => {
+  const { root } = await desk()
+  await write(root, NEW, "new\n")
+  await saveCutOff(root, [NEW])
+  for (const verb of ["--quiet", "--ignored"]) assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: cutAt(verb) }), true, verb)
+  assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync }), false)
+  assert.equal(git(root, ["show", `HEAD:${NEW}`]), "new\n")
+})
+
+test("a cut-off save lands though it also named an unchanged file, or the whole desk", async () => {
+  const { root } = await desk()
+  for (const [paths, text] of [[[CARD, LOG], "one\n"], [["."], "two\n"]]) {
+    await write(root, CARD, text)
+    const result = await saveCutOff(root, paths)
+    assert.ok(result.commit.meanwhile, JSON.stringify(result))
+    assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path), [CARD])
+    // The steps for doing it by hand name the same files, so they agree.
+    const [check] = result.commit.route_around.steps
+    assert.equal(JSON.parse(spawnSync(check.argv[0], check.argv.slice(1), { encoding: "utf8" }).stdout).state, "ready")
+    await worker(root)
+    assert.equal(onMain(root, CARD), text)
+    assert.equal(hasWaitingSaves({ root }), false)
+  }
+})
+
+test("when one of a cut-off save's files is saved again, the others still land, a deletion among them", async () => {
+  const { root } = await desk()
+  const gone = "tasks/ship/gone.md"
+  await commit(root, gone, "gone\n", "seed another file")
+  await write(root, CARD, "old\n")
+  await write(root, NEW, "new\n")
+  rmSync(path.join(root, gone))
+  await saveCutOff(root, [CARD, NEW, gone])
+  await write(root, CARD, "newer\n")
+  assert.equal((await desk_save({ deskRoot: root, input: { paths: [CARD], message: "Again" }, schedulePush: () => {} })).status, "committed")
+  await write(root, CARD, "a draft\n")
+  assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path).sort(), [gone, NEW], "a later draft is not a waiting save")
+  await worker(root)
+  assert.equal(onMain(root, NEW), "new\n")
+  assert.equal(onMain(root, CARD), "newer\n")
+  assert.equal(onMain(root, gone), "")
+  assert.equal(hasWaitingSaves({ root }), false)
+})
+
+test("a save is no longer waiting once its card's folder was archived", async () => {
+  const { root } = await desk()
+  const env = process.env
+  await write(root, CARD, "cancelled\n")
+  git(root, ["add", CARD])
+  const folder = path.join(root, path.dirname(CARD))
+  const capture = { before: git(root, ["rev-parse", "HEAD"]).trim(), branch: "main", expected: [`100644 ${git(root, ["rev-parse", `:${CARD}`]).trim()}\ttask.md`] }
+  commitFailure({ root: folder, paths: ["task.md"], message: "Cancel", committed: { ok: false, stderr: "timeout", readback: "absent", capture }, deskRoot: root })
+  assert.deepEqual(savesStillWaiting({ root, env }).map((save) => save.path), [CARD])
+  removeTreeSync(folder)
+  assert.equal(await finishWaitingSaves({ root, env, spawnGit: spawnSync }), false, "nothing to try again while the folder is gone")
+  git(root, ["add", "-A"])
+  git(root, ["commit", "-qm", "Archive"])
+  assert.deepEqual(savesStillWaiting({ root, env }), [])
   assert.equal(await finishWaitingSaves({ root, env, spawnGit: spawnSync }), false)
   assert.equal(hasWaitingSaves({ root }), false)
+})
+
+for (const [hook, body] of [["refuses", "exit 1"], ["changes the commit", "echo x > extra && git add extra"]]) test(`a hook that ${hook} is run once by each worker`, async () => {
+  const { root } = await desk()
+  await savedCutOff(root)
+  mkdirSync(path.join(root, ".git/hooks"), { recursive: true })
+  writeFileSync(path.join(root, ".git/hooks/pre-commit"), `#!/bin/sh\necho ran >> "${path.join(root, ".git/ran")}"\n${body}\n`, { mode: 0o755 })
+  await worker(root, { retryDelaysMs: [1, 1, 1] })
+  assert.equal(readFileSync(path.join(root, ".git/ran"), "utf8"), "ran\n")
+  assert.equal(hasWaitingSaves({ root }), true)
+})
+
+test("a save in a repository with no commit yet is finished too", async () => {
+  process.env.XDG_STATE_HOME = await mkTempRoot("desk-waiting-state-")
+  const root = await mkTempRoot("desk-waiting-unborn-")
+  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "test@example.com"], ["config", "user.name", "Test"]]) git(root, args)
+  await write(root, CARD, "first\n")
+  const result = await saveCutOff(root, [CARD])
+  assert.ok(result.commit.meanwhile, JSON.stringify(result))
+  assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync }), false)
+  assert.equal(git(root, ["show", `HEAD:${CARD}`]), "first\n")
+  assert.equal(hasWaitingSaves({ root }), false)
+})
+
+test("a state folder that cannot be written does not stop the push", { skip: process.platform === "win32" || process.getuid() === 0 }, async () => {
+  const { root } = await desk()
+  await savedCutOff(root)
+  const folder = path.join(resolveDeskStateDir({ env: process.env }), CAPTURE_DIR)
+  chmodSync(folder, 0o500)
+  try {
+    await worker(root)
+  } finally {
+    chmodSync(folder, 0o700)
+  }
+  assert.equal(onMain(root, CARD), "saved\n")
 })
 
 test("records are read oldest first, for this desk only, and a damaged one is passed over", async () => {

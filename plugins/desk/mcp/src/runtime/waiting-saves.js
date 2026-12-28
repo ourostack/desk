@@ -1,9 +1,11 @@
 // Saves and log entries that are written but not committed, usually because a busy machine cut Git off (#3731). One of them stops the
 // whole checkout from catching up as soon as the remote changes the same file, so the push worker tries each again until it lands,
 // and desk_status names the ones still waiting. A save is finished from Desk's own record of it (`util/capture-record.js`): exactly the
-// change the call meant to commit, and only while nothing else has touched those files.
+// change the call meant to commit, file by file, and only while the file on disk is still what was captured: nobody watches this commit, so text that was
+// taken back after the save failed must never go out.
 
 import { spawnSync } from "node:child_process"
+import { existsSync } from "node:fs"
 import * as path from "node:path"
 
 import { settleCapture, waitingCaptures } from "../util/capture-record.js"
@@ -32,23 +34,49 @@ export function hasWaitingSaves({ root, env = process.env }) {
   return recordsFor(root, env).length > 0
 }
 
-// Whether these files hold nothing uncommitted, so a later save took the change along or somebody dropped it. False when Git cannot say.
-function nothingLeft(record, spawnGit) {
-  const status = spawnGit("git", ["--no-optional-locks", "--literal-pathspecs", "-C", record.root, "status", "--porcelain", "--untracked-files=all", "--", ...record.paths], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS })
-  return !status.error && status.status === 0 && status.stdout === ""
+/**
+ * The part of a recorded change that still waits: `{ root, paths, expected }` with only the files where Git has exactly what Desk staged and HEAD
+ * does not. A file that was committed, saved again, moved or unstaged since is not in it. Null when Git cannot say.
+ */
+function stillWaiting(record, spawnGit) {
+  // The folder goes when its card is archived.
+  let folder = record.root
+  while (!existsSync(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder)
+  const under = path.relative(folder, record.root).split(path.sep).join("/")
+  const paths = record.paths.map((file) => path.posix.join(under, file))
+  const diff = spawnGit("git", ["--no-optional-locks", "--literal-pathspecs", "-C", folder, "diff-index", "--cached", "--raw", "--no-abbrev", "--no-renames", "--relative", "-z", "HEAD", "--", ...paths], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS, maxBuffer: 64 * 1024 * 1024 })
+  if (diff.error || diff.status !== 0) return null
+  const captured = new Map(record.expected.map((line) => [line.slice(line.indexOf("\t") + 1), line]))
+  const found = [...diff.stdout.matchAll(/:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) \w\0([^\0]+)\0/gu)]
+    .map(([, mode, sha, file]) => ({ staged: `${mode} ${sha}`, file: path.posix.relative(under, file) }))
+    // A captured deletion has no entry, and Git lists it with mode 000000.
+    .filter(({ staged, file }) => (captured.has(file) ? captured.get(file) === `${staged}\t${file}` : staged.startsWith("000000 ")))
+    .map(({ file }) => file)
+  return { root: record.root, paths: found, expected: found.filter((file) => captured.has(file)).map((file) => captured.get(file)) }
 }
 
-/** Commits every recorded save that can still be committed as it was captured. True when one is worth trying again soon: it can still be committed, or Git could not say. */
+function settle(record, env) {
+  try {
+    settleCapture({ stateDir: resolveDeskStateDir({ env }), record })
+  } catch {
+    // The next look finds nothing waiting in it and tries again. A state folder that can't be written must not stop the push.
+  }
+}
+
+/** Commits what every recorded save still waits for, if it is on disk as it was captured. True when one is worth trying again soon: it can still be committed, or Git could not say. */
 export async function finishWaitingSaves({ root, env, spawnGit }) {
   const records = recordsFor(root, env)
   if (records.length === 0) return false
   const { finishCommit } = await import("../util/finish-commit.js")
   let again = false
   for (const record of records) {
-    const finish = (commit) => finishCommit({ ...record, commit, recorded: true, spawnGit, env }).state
-    if (["committed", "finished"].includes(finish(true)) || nothingLeft(record, spawnGit)) settleCapture({ stateDir: resolveDeskStateDir({ env }), record })
+    const left = stillWaiting(record, spawnGit) ?? record
+    const finish = (commit) => finishCommit({ ...record, ...left, commit, recorded: true, asOnDisk: true, spawnGit, env })
+    const answer = left.paths.length === 0 ? { state: "committed" } : finish(true)
+    if (["committed", "finished"].includes(answer.state)) settle(record, env)
     // `held` covers both a Git call cut off before the branch moved and files somebody else has changed since. Only the first still reads as ready.
-    else if (["ready", "unknown"].includes(finish(false))) again = true
+    // A hook that said no gets one try from each worker.
+    else if (!answer.refused && existsSync(record.root) && ["ready", "unknown"].includes(finish(false).state)) again = true
   }
   return again
 }
@@ -57,8 +85,8 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
 export function savesStillWaiting({ root, env, spawnGit = spawnSync, now = Date.now() }) {
   const quick = (command, args, options) => spawnGit(command, args, { ...options, windowsHide: true, timeout: STATUS_GIT_MS })
   try {
-    const found = recordsFor(root, env).filter((record) => !nothingLeft(record, quick))
-      .flatMap((record) => record.paths.map((file) => ({ file: path.join(record.root, file), at: Date.parse(record.created) })))
+    const found = recordsFor(root, env)
+      .flatMap((record) => (stillWaiting(record, quick) ?? record).paths.map((file) => ({ file: path.join(record.root, file), at: Date.parse(record.created) })))
     const checkout = checkoutOf(root)
     const due = checkout === null ? [] : readLogRecords(checkout).filter((record) => now - record.at > LOG_DUE_MS)
     const logs = due.length === 0 ? [] : waitingLogs(root, quick)

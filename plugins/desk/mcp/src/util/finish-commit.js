@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process"
 import { indexEntries, QUALIFY_AGAIN, readBackCommit } from "./git-stage.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
-import { commitCaptured, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
+import { commitCaptured, detailsAndPath, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { readCaptureRecord, removeCaptureRecord } from "./capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { defineExitCodes, BASE_EXIT_CODES } from "../lib/ouro-ui/registry/ouro/ax/exit-codes.ts"
@@ -49,15 +49,15 @@ import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
  * relative to (any folder inside the checkout), `paths` exactly the paths the call committed, `expected` the captured entries
  * there as sorted `mode sha\tpath` lines (a path with no line is meant to be absent), `before` the HEAD the call read before
  * it dispatched (`""` for unborn), `branch` the branch it committed on. Returns `{ state, reason, ... }`, `state` one of
- * `committed`, `ready`, `finished` (this call made the commit), `held` or `unknown`. Never throws on a Git failure.
+ * `committed`, `ready`, `finished` (this call made the commit), `held` or `unknown`. With `asOnDisk` a file that is not on disk as it was captured, or was put on Git's ignore list since, is `held`. Never throws on a Git failure.
  */
-export function finishCommit({ root, paths, expected, before, branch, message, commit = false, checkArchive = false, recorded = false, spawnGit = spawnSync, env = process.env }) {
+export function finishCommit({ root, paths, expected, before, branch, message, commit = false, checkArchive = false, recorded = false, asOnDisk = false, spawnGit = spawnSync, env = process.env }) {
   if (env[TOOL_COMMIT_ENV]) return held("the card guard's own override is set in this environment; this check runs only without it, so the card guard keeps its say")
   if (checkArchive && commit) return held("The archive check only reads. Follow the task_archive step if the check reports ready.")
   if (!Array.isArray(paths) || paths.length === 0 || !Array.isArray(expected) || typeof before !== "string" || !branch || !message)
     return held("the route does not carry the captured change (paths, entries, HEAD, branch and message), so nothing can be checked")
   const wanted = [...expected].sort()
-  const capture = { root, paths, wanted, before, branch, message, spawnGit, checkArchive }
+  const capture = { root, paths, wanted, before, branch, message, spawnGit, checkArchive, asOnDisk }
   let checked = qualify(capture, before)
   if (!commit || checked.state !== "ready") return checked
   // Keep the original capture for every read-back, including the shared index check. Only the private index gets a new parent.
@@ -104,7 +104,7 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit }, head, now)
 }
 
 function qualify(capture, parent) {
-  const { root, paths, wanted, before, branch, message, spawnGit, checkArchive } = capture
+  const { root, paths, wanted, before, branch, message, spawnGit, checkArchive, asOnDisk } = capture
   const operation = operationAnswer(spawnGit, root)
   if (operation) return operation
   const onBranch = readCurrentBranch(spawnGit, root)
@@ -135,6 +135,15 @@ function qualify(capture, parent) {
   if (index.some((entry) => entry.stage !== "0")) return held("the index holds a merge conflict at these paths")
   const staged = index.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
   if (!same(staged, wanted)) return held("the shared index holds something other than the captured change at these paths (another session's staged work, or a later edit); it is left exactly as it is")
+  if (asOnDisk) {
+    const disk = git(spawnGit, root, ["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--", ...paths])
+    if (!disk.ok && disk.status !== 1) return { state: "unknown", reason: `Git could not compare the files on disk: ${disk.stderr}` }
+    if (!disk.ok) return held("the files on disk are not what was captured any more")
+    const ignored = git(spawnGit, root, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--ignored", "--exclude-standard", "--", ...paths])
+    if (!ignored.ok) return { state: "unknown", reason: `Git could not say which files are ignored: ${ignored.stderr}` }
+    const known = new Set(now.map((line) => detailsAndPath(line)[1]))
+    if (ignored.stdout.split("\0").some((file) => file !== "" && !known.has(file))) return held("a new file was put on Git's ignore list after it was captured")
+  }
   return { state: "ready", reason: "the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths", head }
 }
 
