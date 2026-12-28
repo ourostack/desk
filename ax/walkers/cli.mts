@@ -15,7 +15,8 @@
 //     a Python script (a `.py` file with a `#!` line or an `if __name__ == "__main__":` guard, not test_*.py) is one
 //     door, `cli:python3 <path>`.
 // A script that a hooks file under the source registers (hooks/hooks.json, hooks/copilot-hooks.json), directly or
-// through a dispatcher such as `run-hook.cmd session-start`, is the hooks walker's door, so it is claimed here.
+// through a dispatcher such as `run-hook.cmd session-start` or `desk_host=claude; . hooks/session-start.sh` (which runs
+// `claude-session-start.cjs`), is the hooks walker's door, so it is claimed here.
 // Vendored kits (lib/ouro-ui, lib/ouro-actions), tests and fixtures are not walked. A source with no doors at all
 // is a census error, so the walker can't go blind unnoticed.
 //
@@ -345,10 +346,13 @@ function hookScripts(all: readonly string[]): Set<string> {
     const pluginRoot = dirname(dirname(path));
     const visit = (value: unknown): void => {
       if (typeof value === "string") {
-        // Every hooks/<file> a command names, and the script a dispatcher runs (`run-hook.cmd session-start`).
+        // Every hooks/<file> a command names, and the script a dispatcher runs: `run-hook.cmd session-start`, or
+        // `<host>-<name>.cjs` when a command sets `desk_host` and sources `<name>.sh`.
+        const host = /\bdesk_host=([a-z]+)/.exec(value)?.[1];
         for (const m of value.matchAll(/hooks[\\/]+([A-Za-z0-9._-]+)"?(?:\s+([a-z][a-z0-9-]*))?/g)) {
           scripts.add(join(pluginRoot, "hooks", m[1]!));
           if (m[1]!.endsWith(".cmd") && m[2]) scripts.add(join(pluginRoot, "hooks", m[2]));
+          if (m[1]!.endsWith(".sh") && host) scripts.add(join(pluginRoot, "hooks", `${host}-${m[1]!.slice(0, -3)}.cjs`));
         }
       } else if (value && typeof value === "object") for (const v of Object.values(value)) visit(v);
     };

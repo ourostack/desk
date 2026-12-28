@@ -5,7 +5,7 @@
 # Node ends, or a short text of its own when Node has not answered at all. Node carries on after that: it records the session and starts the boot.
 # Node takes `<file>.taken` before it claims the boot's result (lib/staged-answer.cjs), and the shell takes it before it gives up, so the
 # result is never claimed for an answer nobody reads.
-# Where that can't be done (lib/save-input.sh), Node runs in the foreground.
+# Where that can't be done (lib/save-input), Node runs in the foreground.
 # The waits below, with the time to save the input, stay inside the host's 20 s.
 # A headless evaluator session gets no startup output (mcp/src/factory/headless-flag.cjs).
 if [ -n "$DESK_FACTORY_HEADLESS" ] && [ "$DESK_FACTORY_HEADLESS" != 0 ]; then exit 0; fi
@@ -13,7 +13,7 @@ desk_wait=10
 desk_hook=$desk_root/hooks/$desk_host-session-start.cjs
 desk_run=session-start-$$
 desk_read=3
-. "$desk_root/hooks/lib/save-input.sh"
+. "$desk_root/hooks/lib/save-input"
 if [ -z "$desk_in" ]; then exec node "$desk_hook"; fi
 desk_out=$desk_runs/$desk_run
 if ! { rm -f "$desk_out" "$desk_out.taken" && true > "$desk_out"; } 2>/dev/null; then umask "$desk_umask"; exec node "$desk_hook" < "$desk_in"; fi

@@ -4,9 +4,9 @@
 // Runs the newest Desk release on disk when this session started on an older one (lib/current-release.cjs).
 if (require("./lib/current-release.cjs").delegate(__filename)) return;
 
-// desk worker: the SessionStart hook Claude Code runs (hooks.json). It is Node, never a shell script: on Windows
-// a bare `bash` resolves through PATH, and a standard user can have the WSL relay bash.exe first with no distro installed,
-// where it exits 1. Foundation plus bounded local boot checks; repairs run detached. MUST always exit 0, because a nonzero
+// desk worker: what Claude Code's SessionStart hook runs. The host's own shell starts it through session-start.sh (hooks.json), never
+// a bare `bash`: on Windows that resolves through PATH, and a standard user can have the WSL relay bash.exe first with no distro
+// installed, where it exits 1. Foundation plus bounded local boot checks; repairs run detached. MUST always exit 0, because a nonzero
 // SessionStart hook blocks the session from starting. It keeps to Node 16 syntax, and loads Desk's modules with dynamic
 // import() inside try/catch, so an older Node still prints the fallback line and exits 0.
 

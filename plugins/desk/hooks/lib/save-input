@@ -1,4 +1,5 @@
-# Sourced by turn-end.sh and session-start.sh, which run Node in the background and so save the host's input for it first. They set
+# Sourced by turn-end.sh and session-start.sh, which run Node in the background and so save the host's input for it first. It is never
+# run by itself, so its name has no `.sh`: the door census (ax/walkers/cli.mts) counts those as commands. They set
 # `desk_run` (this run's file name) and `desk_read` (how many seconds the host gets to finish its input). This sets `desk_in` to the
 # saved input, or to nothing when Node must run in the foreground: on Windows, where a background process holds the host's pipe open, or
 # when Desk's state folder can't be written. `desk_umask` is the host's own umask, which this makes private.

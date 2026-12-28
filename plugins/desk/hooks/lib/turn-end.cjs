@@ -36,7 +36,7 @@ function leaveNote(env, session, { diagnostic, note = null, card = null, status 
 
 const sessionOf = (host, payload) => payload.agentId || payload.agent_id ? null : host === "copilot" ? payload.sessionId : payload.session_id;
 
-// Deletes what a hook stopped halfway left in the folder where hooks save the host's input (save-input.sh). A run's own files live for seconds.
+// Deletes what a hook stopped halfway left in the folder where hooks save the host's input (save-input). A run's own files live for seconds.
 function sweepRuns(env) {
   try {
     const folder = path.join(env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(env.HOME, ".local", "state"), "ouroboros-skills", "desk", "hook-runs");
