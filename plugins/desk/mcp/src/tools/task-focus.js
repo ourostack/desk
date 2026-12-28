@@ -121,7 +121,7 @@ export async function shelvedLessons({ deskRoot, person, task }) {
 
 // evals/handover-matches-the-ask.json measures this line; run it before changing the words.
 const BEFORE_HANDOVER =
-  "The next step is an earlier note, not a check of the work. Before you send the person word that it's ready, log (task_update) each thing they asked for, in their own words (later ones replace earlier; \"Done means\" may have dropped some), beside what they will really get. Where the two differ, fix it, or tell them plainly in that message that it isn't what they asked for yet."
+  "Check the work itself, not just the next step or \"Done means\". Log (task_update) each request in their own words (later changes win) beside what they get. If they must do any part of a job they wanted automated, even once at setup, that's a gap. Fix each gap or start your first message to them with what they asked for and what they get instead. If it matches, hand it over."
 
 // evals/ordinary-findings.json measures this line; run it before changing the words.
 const STILL_WAITING =

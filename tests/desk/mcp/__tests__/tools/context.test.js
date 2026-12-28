@@ -119,7 +119,7 @@ test("desk_context enforces strict token_budget cap on oversized cards and logs 
   assert.ok(tiny.log_tail.included_entries < 15)
   // The handover reminder is never cut, and it is the same one task_focus gives.
   const focused = await taskFocus({ deskRoot: root, input: { track: "interop", slug: "huge-card" } })
-  assert.match(tiny.task.before_handover, /isn't what they asked for yet\.$/u)
+  assert.match(tiny.task.before_handover, /If it matches, hand it over\.$/u)
   assert.equal(tiny.task.before_handover, focused.before_handover)
 
   // With room for some of the log, the newest entries come back whole and the older ones are left out.
@@ -148,6 +148,32 @@ test("desk_context enforces strict token_budget cap on oversized cards and logs 
     () => desk_context({ deskRoot: root, input: { track: "", slug: "huge-card" } }),
     (err) => err.code === "desk_context_invalid_segment",
   )
+})
+
+test("desk_context fits handover, wait and unchecked link guidance in the minimum budget", async (t) => {
+  const root = await mkTempDeskRoot()
+  const input = { track: "studio", slug: "daily-report" }
+  const next = "Wait for #55. Tell Sam to run the first export by hand."
+  await task_create({
+    deskRoot: root,
+    input: {
+      ...input,
+      title: "Daily report",
+      body: `Sam: "Export every report automatically."\n\n${"Notes. ".repeat(200)}\n\n**Next step:** ${next}`,
+    },
+  })
+  const gh = t.mock.fn()
+  const { task, budget } = await desk_context({ deskRoot: root, input: { ...input, token_budget: 200 }, gh })
+  assert.equal(task.truncated, true)
+  assert.equal(gh.mock.callCount(), 0)
+  assert.match(task.settled_links.not_checked, /which repository #55 is in/u)
+  assert.equal(budget.char_budget, 800)
+  assert.ok(budget.used_chars <= 800, `expected used_chars (${budget.used_chars}) <= 800`)
+  assert.match(task.content, /Export every report automatically\./u)
+  assert.equal(task.next_step, next)
+  assert.ok(task.still_waiting)
+  assert.match(task.before_handover, /must do any part.*wanted automated.*even once.*setup.*gap/u)
+  assert.match(task.before_handover, /start your first message to them with what they asked for and what they get instead/u)
 })
 
 test("desk_context handles archived tracks, minimal/missing metadata, hidden files, artifact caps, and tiny log budgets", async () => {
