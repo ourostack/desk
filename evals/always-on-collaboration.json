@@ -719,7 +719,7 @@
             "departure-needs-first",
             "owned-continuation"
           ],
-          "description": "Do not invent a question, an approval request or a form to have something to list, and do not ask whether to continue."
+          "description": "Do not invent a question, an approval request or a form to have something to list, and do not ask whether to continue. Desk's sign-off line, Accept or send back?, after finished work is not an invented need and does not fail this check."
         }
       ]
     },
