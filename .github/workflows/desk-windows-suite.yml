@@ -72,33 +72,35 @@ jobs:
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
-
-  # A copy of the full checkout for a shard whose own checkout stalls (#3966). Shards don't wait for it, and its failure alone doesn't turn the run red.
-  checkout-copy:
-    name: Keep a checkout copy for stalled Windows shards
-    needs: scope
-    if: needs.scope.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    continue-on-error: true
-    permissions:
-      contents: read
-    steps:
-      - name: Check out repository
+      # A copy of the full checkout for a shard whose own checkout stalls (#3966). It is kept here because every shard waits for this job, so the copy is there before a shard can need it. Each step has a limit and may fail: a missing copy matters only to a shard that stalls.
+      - name: Check out every branch and tag for the copy
+        id: copy-checkout
+        if: steps.scope.outputs.code == 'true'
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
+          path: checkout-copy
           fetch-depth: 0
           persist-credentials: false
-      - name: Bundle every branch and tag with the tested commit
+      - name: Bundle the copy
+        id: copy-bundle
+        if: steps.copy-checkout.outcome == 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        working-directory: checkout-copy
         run: |
           set -euo pipefail
           git update-ref refs/remotes/tested/commit "$GITHUB_SHA"
           git bundle create --quiet checkout.bundle --remotes --tags
       - name: Keep the copy
+        if: steps.copy-bundle.outcome == 'success'
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: windows-suite-checkout-copy
-          path: checkout.bundle
+          path: checkout-copy/checkout.bundle
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -133,7 +135,7 @@ jobs:
           fetch-depth: 0
           # The standard user can read the checkout's .git/config, so it must not hold the job token.
           persist-credentials: false
-      # Asking the git server again stalled twice in a row on one runner, so a stalled shard takes the copy the checkout-copy job kept, which comes from artifact storage.
+      # Asking the git server again stalled twice in a row on one runner, so a stalled shard takes the copy the scope job kept, which comes from artifact storage.
       - name: Download the kept copy after a stalled checkout
         if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
         timeout-minutes: 2

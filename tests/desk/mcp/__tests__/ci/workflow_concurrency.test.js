@@ -92,12 +92,15 @@ test("a Windows shard whose checkout stalls restores the run's kept copy, leavin
     assert.equal(step["continue-on-error"], undefined, "a failed recovery must stop the shard")
   }
 
-  const copy = jobs["checkout-copy"]
-  const upload = copy.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"))
+  const { scope } = jobs
+  const from = scope.steps.findIndex(step => step.with?.["fetch-depth"] === 0)
+  const [checkout, bundle, upload] = scope.steps.slice(from)
+  assert.deepEqual(checkout.with, { path: bundle["working-directory"], ...first.with }, "the copy holds the history a shard's own checkout would")
   assert.equal(upload.with.name, download.with.name)
-  assert.deepEqual(copy.steps[0].with, first.with, "the copy holds the history a shard's own checkout would")
-  assert.equal(copy["continue-on-error"], true, "a copy no shard needed must not turn the run red")
-  assert.equal(job.needs, "scope", "shards don't wait for the copy")
+  assert.equal(job.needs, "scope", "every shard starts after the copy is kept")
+  for (const step of [checkout, bundle, upload]) assert.equal(step["continue-on-error"], true, "a copy no shard needed must not turn the run red")
+  const limit = checkout["timeout-minutes"] + bundle["timeout-minutes"] + upload["timeout-minutes"]
+  assert.ok(limit < scope["timeout-minutes"], "a stalled copy ends as a failed step; reaching the job's limit would cancel the run")
 })
 
 test("the kept checkout copy restores the tested commit, its history, branches and tags without the network", { timeout: 60_000 }, (t) => {
@@ -122,7 +125,7 @@ test("the kept checkout copy restores the tested commit, its history, branches a
   // Reach neither GitHub nor the source: only the bundle is available to the shard.
   const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", BUNDLE_DIR: bundle }
   const run = (cwd, script) => execFileSync("bash", ["-c", script], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
-  run(copy, jobs["checkout-copy"].steps.find(step => step.run).run)
+  run(copy, jobs.scope.steps.find(step => step.id === "copy-bundle").run)
   fs.renameSync(path.join(copy, "checkout.bundle"), path.join(bundle, "checkout.bundle"))
   fs.mkdirSync(path.join(shard, ".git"))
   fs.writeFileSync(path.join(shard, ".git", "shallow.lock"), "")
