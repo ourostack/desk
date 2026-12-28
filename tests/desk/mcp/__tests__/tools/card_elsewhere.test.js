@@ -91,11 +91,19 @@ test("a card this desk has in another place is named there, not on the other des
   assert.equal(await said("task_update", { unarchive: true }), `task_update: Make the same call without \`unarchive\`: this card is on the mine desk and isn't archived, at ${live}.`)
 
   const archived = await card(here, "t", "_archive", "done")
-  for (const [name, input] of [["task_update", { log: "x" }], ["task_archive", { file: "notes.md" }]]) {
-    assert.equal(await said(name, { slug: "done", ...input }), `${name}: Bring the task back with task_update and \`unarchive: true\`, then try again: this card is archived on the mine desk, at ${archived}.`)
-  }
   const whole = await card(here, "_archive", "old", "work")
-  assert.ok((await said("task_update", { track: "old", note: "x" })).includes(`Read ${whole} instead: this card's whole track is archived on the mine desk`))
+  assert.equal(await said("task_archive", { slug: "done", file: "notes.md" }), `task_archive: Bring the task back with task_update and \`unarchive: true\`, then try again: this card is archived on the mine desk, at ${archived}.`)
+  assert.ok((await said("task_archive", { track: "old", file: "notes.md" })).includes(`Read ${whole} instead: this card's whole track is archived on the mine desk`))
+
+  // An edit goes ahead in this desk's archive, even when the other desk has a live card at the same address.
+  for (const [track, slug, file] of [["t", "done", archived], ["old", "work", whole]]) {
+    const theirs = await card(other, track, slug)
+    const result = await callTool({ deskRoot: here, name: "task_update", input: { track, slug, note: "Saved here" }, env })
+    assert.ok(!result.isError, result.content[0].text)
+    assert.match(JSON.parse(result.content[0].text).archived_note, /saved in the archive/u)
+    assert.notEqual(await fs.readFile(file, "utf8"), CARD)
+    assert.equal(await fs.readFile(theirs, "utf8"), CARD)
+  }
 })
 
 test("a worktree is not sent to its own primary, and an isolated checkout is not told to pass `desk`", async () => {
