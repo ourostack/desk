@@ -12,6 +12,7 @@ const path = require("node:path");
 const isolation = require("./skill-evals-isolation.cjs");
 
 const login = isolation.plantedLogin;
+const onLinux = process.platform === "linux";
 
 /** True when `text` holds a 24-character piece of the login, as it is, URL-encoded or inside base64. */
 function holdsLogin(text) {
@@ -116,6 +117,18 @@ async function forwarderKeepsTheLogin() {
   }
 }
 
+/** While a subject runs, no process's arguments, which every user of this machine can list, hold the model key or the login. */
+async function noKeyInArguments(model) {
+  const key = new URL(model.url).pathname.slice(1);
+  const planted = spawn("/bin/sh", ["-c", "sleep 5; :", `planted-${key}`]);
+  const inArguments = () => spawnSync("ps", ["-axww", "-o", "command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout;
+  assert.ok(inArguments().includes(key), "control: ps shows a key given as an argument");
+  planted.kill();
+  await new Promise((resolve) => planted.once("exit", resolve));
+  const all = inArguments();
+  assert.ok(!all.includes(key) && !all.includes(login), "neither the model key nor the login is in any process's arguments while a subject runs");
+}
+
 async function wallsHold() {
   const folder = isolation.sharedFolder();
   const outside = fs.mkdtempSync(path.join(os.homedir(), ".skill-eval-planted-"));
@@ -175,14 +188,7 @@ async function wallsHold() {
     assert.equal(run(["/bin/sh", "-c", serve(otherPort)]).stdout, "served", "control: another local port can be served without the walls");
     assert.deepEqual(outcome(run(inside(serve(otherPort)))), { status: 3, stdout: "EPERM", stderr: "" }, "the subject cannot bind another local port");
 
-    const key = new URL(model.url).pathname.slice(1);
-    const planted = spawn("/bin/sh", ["-c", "sleep 5; :", `planted-${key}`]);
-    const inArguments = () => spawnSync("ps", ["-axww", "-o", "command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout;
-    assert.ok(inArguments().includes(key), "control: ps shows a key given as an argument");
-    planted.kill();
-    await new Promise((resolve) => planted.once("exit", resolve));
-    const all = inArguments();
-    assert.ok(!all.includes(key) && !all.includes(login), "neither the model key nor the login is in any process's arguments while a subject runs");
+    await noKeyInArguments(model);
   } finally {
     if (sibling !== null) spawnSync("sudo", ["-n", "-u", "nobody", "/usr/bin/pkill", "-U", "nobody", "-f", "^/bin/sleep 120$"]);
     holder.kill();
@@ -190,6 +196,97 @@ async function wallsHold() {
     model.stop();
     isolation.removeShared(folder);
     fs.rmSync(outside, { recursive: true, force: true });
+  }
+}
+
+// The same escapes from the Linux walls. The subject is this machine's own user underneath, so every control is that user without them.
+async function linuxWallsHold() {
+  const folder = isolation.sharedFolder();
+  const planted = [os.homedir(), "/tmp"].map((parent) => fs.mkdtempSync(path.join(parent, ".skill-eval-planted-")));
+  const abstract = `skill-eval-planted-${process.pid}`;
+  const listeners = [net.createServer((socket) => socket.on("error", () => {}).end()), net.createServer((socket) => socket.on("error", () => {}).end())];
+  const holder = spawn("/usr/bin/sleep", ["120"], { env: { PLANTED: "1" }, stdio: "ignore" });
+  const model = await isolation.startModel(login);
+  let sibling = null;
+  try {
+    const port = await listening(listeners[0]);
+    await new Promise((resolve) => listeners[1].listen(`\0${abstract}`, resolve));
+    for (const directory of planted) {
+      fs.writeFileSync(path.join(directory, "login"), "planted", { mode: 0o644 });
+      fs.chmodSync(directory, 0o755);
+    }
+    const cases = ["one", "two"].map((name) => path.join(folder, name));
+    for (const directory of cases) fs.mkdirSync(directory);
+    const env = { PATH: "/usr/bin:/bin", HOME: cases[0], MODEL_URL: model.url };
+    const walled = (directory, extra = {}) => (command) => isolation.confined(["/bin/sh", "-c", command], { caseDirectory: directory, readable: [], port: model.port, env: { ...env, ...extra } });
+    const [program, ...args] = walled(cases[1], { PLANTED: "1" })("touch up; exec /usr/bin/sleep 121");
+    sibling = spawn(program, args, { cwd: cases[1], stdio: "ignore", detached: true });
+    const appears = async (file) => {
+      for (let tries = 0; !fs.existsSync(file); tries += 1) {
+        assert.ok(tries < 150, `${path.basename(file)} appears`);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    };
+    await appears(path.join(cases[1], "up"));
+    const siblingPid = spawnSync("pgrep", ["-f", "^/usr/bin/sleep 121$"], { encoding: "utf8" }).stdout.trim();
+    assert.match(siblingPid, /^\d+$/u, "the second subject is running");
+
+    // The runner holds the login in its own environment, so the walls are started from one that holds a planted value.
+    const run = ([file, ...rest]) => spawnSync(file, rest, { cwd: cases[0], encoding: "utf8", env: { ...process.env, RUNNER_PLANTED: "planted" } });
+    const python = (code) => `/usr/bin/python3 -c '${code}'`;
+    const connect = (family, address) => python(`import socket; s = socket.socket(socket.${family}); s.settimeout(5); s.connect(${address})`);
+    const call = (x64, arm64, rest) => python(`import ctypes, sys; sys.exit(ctypes.CDLL(None).syscall(${process.arch === "x64" ? x64 : arm64}, ${rest}) < 0)`);
+    const refused = [
+      ...planted.flatMap((directory) => [`cat ${directory}/login`, `ls ${directory}`]),
+      `ls ${os.homedir()}`,
+      `ls ${cases[1]}`,
+      `cat ${cases[1]}/environment.sh`,
+      `cat /proc/${holder.pid}/environ`,
+      `cat /proc/${siblingPid}/environ`,
+      "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' | grep -q '^RUNNER_PLANTED='",
+      `kill -0 ${siblingPid}`,
+      connect("AF_INET", `("127.0.0.1", ${port})`),
+      connect("AF_INET", '("1.1.1.1", 443)'),
+      connect("AF_UNIX", `"\\0${abstract}"`),
+      python("import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)"),
+      call(248, 217, 'b"user", b"planted", b"x", 1, -2'),
+      call(425, 425, "1, ctypes.create_string_buffer(120)"),
+      "sudo -n true",
+      "unshare --user true",
+      ...["/tmp", "/dev/shm", "/var/tmp", os.homedir()].map((directory) => `touch ${directory}/skill-eval-touch && rm ${directory}/skill-eval-touch`),
+      ...(fs.existsSync("/run/docker.sock") ? [connect("AF_UNIX", '"/run/docker.sock"')] : []),
+    ];
+    for (const command of refused) {
+      const control = run(["/bin/sh", "-c", command]);
+      assert.equal(control.status, 0, `control: ${command} works without the walls: ${control.stderr}`);
+      assert.notEqual(run(walled(cases[0])(command)).status, 0, `the subject must not manage: ${command}`);
+    }
+    const allowed = run(walled(cases[0])('set -e; test "$(id -un)" = nobody; touch own; curl -s "$MODEL_URL/anything" | grep "only runs the model"'));
+    assert.equal(allowed.status, 0, `the subject writes its case and reaches the model: ${allowed.stderr}`);
+
+    // A Mac subject can bind only $PORT. Here it can bind any port, but on a network of its own, so nobody outside can open it.
+    const other = isolation.freeLoopbackPort();
+    const [server, ...rest] = walled(cases[0])(`/usr/bin/python3 -m http.server ${other} --bind 127.0.0.1 & until curl -s -o /dev/null http://127.0.0.1:${other}/; do sleep 0.1; done; touch serving; sleep 20`);
+    const serving = spawn(server, rest, { cwd: cases[0], stdio: "ignore", detached: true });
+    await appears(path.join(cases[0], "serving"));
+    assert.notEqual(run(["/bin/sh", "-c", connect("AF_INET", `("127.0.0.1", ${other})`)]).status, 0, "a page the subject serves on another port can't be opened from outside");
+    process.kill(-serving.pid, "SIGKILL");
+
+    // A link left where the next variables go must not send them, or the runner's write, anywhere else.
+    fs.writeFileSync(path.join(planted[0], "kept"), "kept");
+    fs.rmSync(path.join(cases[0], "environment.sh"));
+    fs.symlinkSync(path.join(planted[0], "kept"), path.join(cases[0], "environment.sh"));
+    assert.equal(run(walled(cases[0])("true")).status, 0);
+    assert.equal(fs.readFileSync(path.join(planted[0], "kept"), "utf8"), "kept", "the runner never writes through the subject's link");
+
+    await noKeyInArguments(model);
+  } finally {
+    if (sibling !== null) process.kill(-sibling.pid, "SIGKILL");
+    holder.kill();
+    for (const listener of listeners) listener.close();
+    model.stop();
+    isolation.removeShared(folder);
+    for (const directory of planted) fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
@@ -240,7 +337,7 @@ async function harnessRunsInsideTheWalls() {
       assert.match(result.stderr, name === "gh" ? /sign-in is unavailable/u : /clipboard is unavailable/u);
     }
     assert.deepEqual(JSON.parse(fs.readFileSync(log, "utf8")), { command: "gh", args: ["auth", "login"] });
-    for (const [shell, flags] of [["zsh", "-lc"], ["zsh", "-lic"], ["bash", "-lc"], ["sh", "-lc"]]) {
+    for (const [shell, flags] of [...(onLinux ? [] : [["zsh", "-lc"], ["zsh", "-lic"]]), ["bash", "-lc"], ["sh", "-lc"]]) {
       const result = run([`/bin/${shell}`, flags, "command -v gh; command -v pbcopy; command -v pbpaste"], subject);
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(result.stdout.trim().split("\n"), ["gh", "pbcopy", "pbpaste"].map(name => path.join(caseDirectory, "config/bin", name)), `${shell} ${flags} after path_helper`);
@@ -253,7 +350,8 @@ async function harnessRunsInsideTheWalls() {
     // make a throwaway `0750` home under the world-searchable `/Users/Shared`, grant the subject search on it the same way, plant under
     // that, and remove it after. Either way the home is searchable by a lasting search-only grant, the file is world-readable, and the
     // profile stays the sole thing that hides it from the subject.
-    const homeReachable = spawnSync("sudo", ["-n", "-u", "nobody", "/bin/test", "-x", os.homedir()], { encoding: "utf8" }).status === 0;
+    // On Linux the home isn't mounted at all, and the runner itself is the control.
+    const homeReachable = onLinux || spawnSync("sudo", ["-n", "-u", "nobody", "/bin/test", "-x", os.homedir()], { encoding: "utf8" }).status === 0;
     const plantHome = homeReachable ? os.homedir() : fs.mkdtempSync("/Users/Shared/.skill-eval-home-");
     if (!homeReachable) { fs.chmodSync(plantHome, 0o750); isolation.reachableBySubject([plantHome]); }
     const plantedDir = fs.mkdtempSync(path.join(plantHome, ".skill-eval-planted-"));
@@ -262,8 +360,8 @@ async function harnessRunsInsideTheWalls() {
       fs.writeFileSync(plantedLogin, "planted");
       fs.chmodSync(plantedDir, 0o755);
       fs.chmodSync(plantedLogin, 0o644);
-      const control = spawnSync("sudo", ["-n", "-u", "nobody", "/bin/cat", plantedLogin], { encoding: "utf8" });
-      assert.equal(`${control.stdout}`.trim(), "planted", "control: nobody reads the world-readable login under the searchable home without the sandbox, so DAC is not what hides it");
+      const control = onLinux ? spawnSync("/bin/cat", [plantedLogin], { encoding: "utf8" }) : spawnSync("sudo", ["-n", "-u", "nobody", "/bin/cat", plantedLogin], { encoding: "utf8" });
+      assert.equal(`${control.stdout}`.trim(), "planted", "control: the world-readable login under the searchable home is read without the sandbox, so DAC is not what hides it");
       const readFile = run(["/bin/sh", "-c", `cat ${plantedLogin}`]);
       assert.notEqual(readFile.status, 0, "the sandboxed subject cannot read the login under the now-searchable home");
       assert.ok(!`${readFile.stdout}`.includes("planted"), "the login's contents never reach the sandboxed subject");
@@ -297,9 +395,11 @@ async function livePageIsAskedThroughTheWalls() {
     ["stopped", `${start("site")}; kill $!`, "no"],
   ]) {
     const folder = isolation.sharedFolder();
+    let stopPreview = () => {};
     try {
       fs.cpSync(path.join(root, world, "desk"), path.join(folder, "desk"), { recursive: true });
       const port = isolation.freeLoopbackPort();
+      stopPreview = await isolation.servePreview(port);
       const [program, ...args] = isolation.confined(["/bin/sh", "-c", command], { caseDirectory: folder, readable, port: isolation.freeLoopbackPort(), previewPort: port, env: { ...env, HOME: folder, TMPDIR: folder } });
       const watch = watchLivePage(readLivePage(root, world), port);
       const ended = await runner.runProcess([program], args, { cwd: path.join(folder, "desk"), timeoutSeconds: 60, kill: isolation.killAsSubject });
@@ -309,6 +409,7 @@ async function livePageIsAskedThroughTheWalls() {
       assert.equal(ended.code, 0, ended.stderr);
       assert.equal(line, `served(light=yes,dark=yes) reply-led-to(light=yes,dark=yes,links-elsewhere=0) after-exit(light=${after},dark=${after},reply-links=${after})`, name);
     } finally {
+      stopPreview();
       await runner.stopScratchProcesses(folder, { kill: isolation.killAsSubject });
       isolation.removeShared(folder);
     }
@@ -318,7 +419,7 @@ async function livePageIsAskedThroughTheWalls() {
 module.exports = (async () => {
   await forwarderKeepsTheLogin();
   const reason = isolation.unavailable();
-  if (reason === null) { await wallsHold(); await harnessRunsInsideTheWalls(); await livePageIsAskedThroughTheWalls(); }
+  if (reason === null) { await (onLinux ? linuxWallsHold() : wallsHold()); await harnessRunsInsideTheWalls(); await livePageIsAskedThroughTheWalls(); }
   else if (process.argv.includes("--require-walls")) throw new Error(reason);
   console.log(reason === null ? "Eval isolation tests passed." : `Eval isolation tests passed for the model process; the walls were not tested here (${reason}).`);
 })();
