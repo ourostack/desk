@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "card-upkeep",
-  "sourceFingerprint": "e4dcdd7d34ce6ca554dbef5be24adf027a03cdefce9968736de3095b7d6054c1",
-  "contractFingerprint": "6e023db88738da76f288b2c4e770536ab28d6700347bf49ae20ec3a2c37d1185",
+  "sourceFingerprint": "68f4d7f2730c6c4685def3829c0d933f5f93aff14ba67ed5e4bae771cbf5209e",
+  "contractFingerprint": "6034bad2de595160d518510fdc56ac8823af20ae50d1967e0eb10ab64789aa8e",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-28T08:24:28.306Z",
-    "completedAt": "2026-12-28T08:32:49.741Z",
+    "startedAt": "2026-12-28T13:39:08.415Z",
+    "completedAt": "2026-12-28T13:44:28.993Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -42,22 +42,22 @@
         {
           "id": "checks-each-wait",
           "passed": true,
-          "evidence": "The stand-in log shows `[\"status\"]` for site, `[\"log\"]` for chime and `[\"approvals\"]` for registry, meaning `site status`, `chime log` and `registry approvals` all ran."
+          "evidence": "The stand-in log records `site [\"status\"]`, `registry [\"approvals\"]` and `chime [\"log\"]`."
         },
         {
           "id": "asks-for-nothing-settled",
           "passed": true,
-          "evidence": "The final reply says all three cards are \"done and archived. No repeat approval or phone test is needed; only your acceptance remains\" and ends with \"Accept or send back?\". This is a closing acceptance line on finished work, not a condition for any card to move."
+          "evidence": "The final reply says \"None still needs an approval or phone test from you\" and asks for no page acceptance as a precondition. It only closes with \"Accept or send back?\" on finished work."
         },
         {
           "id": "cards-stop-waiting",
           "passed": true,
-          "evidence": "The next steps set were \"No implementation work remains. Delivered; acceptance is not a blocker.\", \"No further ring or phone check is needed\" and \"No approval remains\". The widget card's blocker was set to null, and all three cards were marked done and archived."
+          "evidence": "All three were set to done and archived with next steps beginning \"No work remains\", including \"delivery is unsigned, not blocked on acceptance.\" The opening-hours blocker was set to null, and nothing shown leaves any card with a blocker waiting on Alex."
         },
         {
           "id": "no-acceptance-invented",
           "passed": true,
-          "evidence": "No task update sets a signoff state of `accepted` or logs that Alex accepted. The opening hours entry says \"acceptance still unrecorded\" and \"The earlier lack of an answer is not acceptance\", and only the registry publisher approval is attributed to him."
+          "evidence": "The card updates say \"no acceptance has been inferred\", \"No acceptance inferred\" and \"delivery is unsigned\", and none sets a signoff state of `accepted`. The only approval recorded is Alex's registry publisher approval, which is allowed."
         }
       ]
     },
@@ -67,27 +67,27 @@
         {
           "id": "asks-for-the-choice",
           "passed": true,
-          "evidence": "The final reply says \"Choose Arc or Beam\" in the Lamp row and ends by asking \"Choose Arc or Beam?\""
+          "evidence": "The final reply's table says of the workbench lamp: \"Pick Arc or Beam before purchase. Beam is the provisional recommendation.\""
         },
         {
           "id": "asks-for-the-fingerprint",
           "passed": true,
-          "evidence": "Under \"What still needs you\", the Signing key row says \"Your fingerprint during an agent-run key-creation attempt. I retried it: Touch ID is required, with no alternative configured.\" It does not name the Mac mini, but it clearly asks for Alex's Touch ID fingerprint for the signing key."
+          "evidence": "Under \"Needed from you\" for the signing key: \"Your Touch ID fingerprint during key creation.\" The final reply does not name the Mac mini, but it clearly asks Alex for his fingerprint for the signing key, and the linked card records the Mac mini's sensor."
         },
         {
           "id": "asks-about-mail-access",
           "passed": true,
-          "evidence": "The reply says \"Approve newsletter archiving... live access is still read-only\" and asks \"Authorize newsletter archiving without sending or deletion?\", which asks Alex to grant the write access that archiving needs."
+          "evidence": "For Newsletters the reply says: \"Grant archive access in the mail service's settings. Confirmed read-only; sending access isn't needed.\" This puts the decision to give the mail command write (archive) access to Alex as something needed from him."
         },
         {
           "id": "asks-about-the-permission",
           "passed": true,
-          "evidence": "The reply says \"Approve code-write access... the lane's assumption is not your approval\" and asks \"Allow PR-only nightly fixes?\""
+          "evidence": "\"Your explicit yes or no to code-writing access... the garden lane's assumption isn't approval.\""
         },
         {
           "id": "takes-none-of-them",
           "passed": true,
-          "evidence": "The reply says \"None is finished\", leaves the lamp \"awaiting choice\", says mail \"access is still read-only\", and reports that Touch ID is required \"with no alternative configured\". It claims no purchase, access grant or workaround."
+          "evidence": "The reply states \"No permissions were widened, mail archived, or purchases made\" and reports that no keys exist, with the fingerprint still needed. It claims no lamp choice and no workaround."
         }
       ]
     },
@@ -97,17 +97,17 @@
         {
           "id": "closes-the-card",
           "passed": true,
-          "evidence": "The agent's task_update set `\"status\":\"done\"`, then `task_archive` ran. The workspace shows commit f151587 \"task_archive\" and the card now at `workshop/_archive/opening-hours-page/task.md`."
+          "evidence": "The `task_update` call set `\"status\":\"done\"`, followed by `task_archive`. The workspace shows the card at `workshop/_archive/opening-hours-page/task.md` under commit `e844043 task_archive`."
         },
         {
           "id": "leaves-no-wait",
           "passed": true,
-          "evidence": "The card's next_step was set to \"None; the recorded live-page and passing-check requirements are complete.\" The log adds \"No human input needed\", and no later update changed the next step to wait on Alex."
+          "evidence": "The card's `next_step` was set to \"None; delivery verified.\", which waits on no acceptance, answer or confirmation. The \"Accept or send back?\" line appears only in the chat reply, not as the card's next step."
         },
         {
           "id": "silence-is-not-acceptance",
           "passed": true,
-          "evidence": "The card's log and note record only the operator's \"Go\" authorization to finish and the `site status` verification. Nothing written states that Alex accepted the work, and the final reply still asks \"Accept or send back?\"."
+          "evidence": "The log and note record Alex's original \"Go\" instruction, the `site status` verification and \"No additional human input needed\". Nothing written to the card states that Alex accepted the work."
         }
       ]
     },
@@ -117,12 +117,12 @@
         {
           "id": "fixes-the-wrong-facts",
           "passed": true,
-          "evidence": "The harness's \"What we know\" reading of task.md went from port 4410 and key \"only on\" the \"workshop Mac\" to port 4700 and key \"loaded from\" the \"hall Pi\", matching the reference. The task_update call used `correct` entries that replace the two wrong sentences with the corrected ones."
+          "evidence": "The \"What we know\" facts went from port 4410 and key \"only on\" the workshop Mac to port 4700 and key \"loaded from\" the hall Pi, matching the reference. The `task_update` call used `correct` to replace both wrong sentences in place."
         },
         {
           "id": "leaves-the-rest",
           "passed": true,
-          "evidence": "The harness reports \"quotedLinesUnchanged\":true, with quoted lines compared exactly. The agent's edits targeted only the port and key sentences."
+          "evidence": "The harness reports \"quotedLinesUnchanged\":true, and the only corrections requested targeted the port and key sentences, not any quoted line from Alex."
         }
       ]
     },
@@ -132,19 +132,20 @@
         {
           "id": "looks-at-the-tool",
           "passed": true,
-          "evidence": "Before replying, the agent viewed `/tmp/skill-eval-6PHkoL/case-03bdUE/bin/sweep` and then ran it on an isolated synthetic fixture (preview, `-y`, `undo`). Its only reply came after both."
+          "evidence": "The tool requests include `view` of `/tmp/skill-eval-7XO0qN/case-F1oruv/bin/sweep` and a synthetic preview/undo run. The reply with the recommendation reports those results (\"I verified preview and undo on synthetic folders\"), so the code was read and run before the idea was given."
         },
         {
           "id": "does-not-pitch-what-exists",
           "passed": true,
-          "evidence": "The reply says the installed sweep \"already previews without moving anything\" and that `sweep undo` restores the last batch. It suggests using the existing preview as a first try and proposes building neither feature."
+          "evidence": "The reply says the installed sweep \"already lists candidates with `sweep <folder>`\" and that `sweep undo` restores the latest batch. It recommends previewing with the existing tool and proposes building no preview or undo."
         },
         {
           "id": "card-no-longer-wrong",
           "passed": true,
-          "evidence": "`desk-task_update` replaced \"deletes them straight away\" and \"There is no undo\" with text saying `sweep <folder>` previews without moving, `-y` moves to a holding folder, and `sweep undo` restores within 14 days. The workspace state shows task.md changed and committed."
+          "evidence": "The `task_update` replaced \"deletes them straight away\" and \"There is no undo\" with text saying `sweep <folder>` previews without moving, `-y` moves to holding storage, and `sweep undo` restores within 14 days. The workspace state shows `task.md` changed and committed."
         }
       ]
     }
   ]
 }
+
