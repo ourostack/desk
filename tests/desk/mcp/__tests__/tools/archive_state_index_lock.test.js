@@ -133,6 +133,19 @@ test("#4031: the next archive clears the lock of one that was stopped",async () 
   assert.deepEqual((await fs.readdir(path.join(f.root,".git"))).filter(name => name.startsWith("index.")),[])
 })
 
+test("#4031: an archive whose Git was killed can run again in the same process",async () => {
+  const f = await taskWithLog()
+  const pending = await retry(f,{spawnGit(command,args,options) {
+    if (!args.includes("--index-info")) return spawnSync(command,args,options)
+    writeFileSync(`${options.env.GIT_INDEX_FILE}.lock`,"")
+    return {status:null,signal:"SIGKILL",stdout:"",stderr:""}
+  }})
+  assert.equal(pending.status,"archive_pending")
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
 test("#4031: a report on an archived card keeps a version staged at the last moment",async () => {
   const f = await taskWithLog()
   assert.equal((await retry(f)).status,"archived")

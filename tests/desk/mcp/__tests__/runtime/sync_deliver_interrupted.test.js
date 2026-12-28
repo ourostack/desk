@@ -378,6 +378,28 @@ test("#3745: a current checkout stays current beside a running Desk's lock, or a
   assert.equal(catchUpBehind({ root: desk, spawnGit: lost, inspectOnly: true }).reason, "index_unverified")
 })
 
+const archiving = pid => `Desk process ${pid} is archiving in this checkout. Its prepared index is index.desk-${pid}.\n`
+
+test("#4031: sync leaves a running archive's lock and clears a dead one's without taking it for a stopped move", async () => {
+  const { desk } = await mkShared()
+  writeFileSync(path.join(desk, "staged.md"), "staged\n")
+  git(desk, ["add", "staged.md"])
+  writeFileSync(lockOf(desk), archiving(DEAD))
+  assert.deepEqual(catchUpBehind({ root: desk, inspectOnly: true }), { state: "current" })
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
+  assert.equal(existsSync(lockOf(desk)), false)
+  assert.equal(git(desk, ["diff", "--cached", "--name-only"]), "staged.md\n")
+
+  const behind = await usual()
+  writeFileSync(lockOf(behind), archiving(process.ppid))
+  assert.equal(catchUpBehind({ root: behind }).state, "behind")
+  assert.equal(readFileSync(lockOf(behind), "utf8"), archiving(process.ppid))
+  writeFileSync(lockOf(behind), archiving(DEAD))
+  assert.equal(catchUpBehind({ root: behind }).state, "caught_up")
+  assert.equal(existsSync(lockOf(behind)), false)
+  assert.equal(existsSync(path.join(behind, ".git", "index.desk-unfinished")), false)
+})
+
 test("#3745: a dead repair's lock stays when Git cannot say whether its branch moved, and goes when no prepared index is left", async () => {
   const desk = await usual()
   const head = git(desk, ["rev-parse", "HEAD"])

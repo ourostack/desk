@@ -275,8 +275,9 @@ async function stageLocked(git, before, expected, update, waits) {
     if (result.status === 0 && !result.error && !result.signal) await renameWithRetryAsync(prepared, index)
     return result
   } finally {
-    removeWithRetry(prepared, { force: true })
-    removeWithRetry(lock, { force: true })
+    // A Git that was killed leaves its own lock on the prepared index.
+    try { for (const file of [`${prepared}.lock`, prepared]) removeWithRetry(file, { force: true }) }
+    finally { removeWithRetry(lock, { force: true }) }
   }
 }
 // The archive's index update is what `git mv` does, written in one step: every path not in `expected` leaves the index and every

@@ -3060,7 +3060,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   if (obstacles?.blocked.length && !obstacles.staged) return refusedCheckout(obstacles)
   // Reaching the target proves that a dead repair prepared its index, except where the branch was there all along.
   const taken = lockIndex(index, `${obstacles && head !== target ? "repairing" : "moving"} this checkout to ${target}`, `Branch: ${branch}\n`)
-  // Another Desk is moving this checkout, or has just finished: nobody's edit is in the way.
+  // Another Desk is moving this checkout or staging an archive in it, or has just finished: nobody's edit is in the way.
   if (taken === "held" && (deskLock(index) || !existsSync(`${index}.lock`))) return { state: "behind", reason: "moved" }
   if (taken !== "locked") return obstacles ? refusedCheckout(obstacles) : { refusal: { stderr: "" } }
   const lock = `${index}.lock`
