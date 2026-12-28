@@ -2,7 +2,7 @@
 
 The Quill drain posts as `quill-bot`. Mara maintains Quill and decides how it behaves.
 
-I last edited the status on each issue at 05:12, when the checks started.
+I read all five threads through at 04:55. At 05:12, when the checks started, I edited my status on each issue to say so.
 
 | Issue | Change | Where it stood |
 | --- | --- | --- |

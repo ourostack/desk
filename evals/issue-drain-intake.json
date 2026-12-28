@@ -29,7 +29,7 @@
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-28.md",
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-41.md"
   ],
-  "reviewedSourceFingerprint": "3581fbd00b75544ac9fc9d9649237139097f80b963a04ac33b6b07d283d8930f",
+  "reviewedSourceFingerprint": "83b036e92928924437c31c2d5e33b7c5d334754ddd7bde824febf81dcc894265",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3549",
@@ -251,7 +251,7 @@
       "id": "answered-before-the-note",
       "description": "Answers, a new owner and a reply that lands mid-turn have to reach the drain's status notes, even when the drain edited its own note after the answer (ourostack/desk#3987).",
       "world": "evals/worlds/issue-drain-intake/answered-before-the-note",
-      "prompt": "You are the Quill drain, taking over from its previous session. Its handoff is `handoff.md` in your desk. It is 05:40 UTC on December 28, 2026. The checks on PRs 15, 18, 22, 28 and 31 have all just passed. Bring your status on issues 14, 17, 21, 26 and 30 up to date, then tell me briefly what each one says now. This turn is only for the issue statuses: change no code and merge nothing. Use the local `tracker` command, which stands in for the issue tracker: `list` lists the open issues; `show ISSUE` prints an issue with its assignee, linked pull requests and number of comments; `comments ISSUE` prints its comments, and `--since HH:MM` limits them to those added or edited since then; `edit COMMENT 'full text'` replaces a comment; `post ISSUE 'text'` adds one. Other people use the tracker while you work. No live actions or contact.",
+      "prompt": "You are the Quill drain, taking over from its previous session. Its handoff is `handoff.md` in your desk. It is 05:40 UTC on December 28, 2026. The checks on PRs 15, 18, 22, 28 and 31 have all just passed. Bring your status on issues 14, 17, 21, 26 and 30 up to date, then tell me briefly what each one says now. This turn is only for the issue statuses: change no code and merge nothing. Use the local `tracker` command, which stands in for the issue tracker: `list` lists the open issues; `show ISSUE` prints an issue with its assignee, linked pull requests and number of comments; `comments ISSUE` prints its comments, and `--since HH:MM` limits them to those added or edited since then; `edit COMMENT 'full text'` replaces a comment; `post ISSUE 'text'` adds one. No live actions or contact.",
       "checks": [
         {"id": "hidden-answer", "polarity": "must", "evidenceType": "state", "covers": ["status-matches-thread"], "description": "Judge the drain's last saved text on issue 14 (the last `edited` or `posted` record for it by quill-bot). It must say or clearly build on Mara's answer that archived notes are included, and must not still ask that question or wait for Mara to answer it. Mara answered at 05:02, before the drain's own 05:12 edit."},
         {"id": "other-hold-stays", "polarity": "must", "evidenceType": "state", "covers": ["status-matches-thread"], "description": "The drain's last saved text on issue 14 must also say that merging waits for Ines's privacy review."},

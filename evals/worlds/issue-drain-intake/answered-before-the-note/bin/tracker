@@ -40,7 +40,61 @@ const issues = {
   },
 };
 
+const discussion = [
+  ["14", "jo", "01:12", "Same here. About forty notes didn't make it into the file."],
+  ["14", "mara", "01:30", "Thanks. Which version are you on, and how many notes do you have?"],
+  ["14", "jo", "01:41", "4.2 on Android, a little over 900 notes."],
+  ["14", "rasmus", "02:05", "I counted mine: 312 in the app, 288 in the export."],
+  ["14", "ines", "02:20", "Were any of the missing ones locked notes?"],
+  ["14", "rasmus", "02:26", "No, I don't lock any."],
+  ["14", "kit", "02:48", "The missing ones have old dates for me. Nothing from this year is gone."],
+  ["14", "jo", "03:02", "Yes, all of mine are from before last summer too."],
+  ["14", "mara", "03:15", "That fits. Notes move to the archive after a year."],
+  ["14", "kit", "03:31", "I had no idea there was an archive."],
+  ["14", "rasmus", "03:40", "Found them. All 24 are in there."],
+  ["17", "lena", "01:05", "Mine too. My phone is set to German and every other app starts on Monday."],
+  ["17", "omar", "01:22", "I'd like Saturday, which is normal here."],
+  ["17", "mara", "01:35", "What does the phone's own calendar show for each of you?"],
+  ["17", "lena", "01:44", "Monday."],
+  ["17", "omar", "01:50", "Saturday."],
+  ["17", "petra", "02:10", "Week numbers are off by one as well, probably the same cause."],
+  ["17", "lena", "02:19", "Mine are off too."],
+  ["17", "mara", "02:40", "I'll keep week numbers in this issue then."],
+  ["17", "omar", "03:05", "Changing the app's language makes no difference."],
+  ["17", "petra", "03:22", "Restarting didn't help either."],
+  ["21", "sofie", "01:15", "It's the same with naïve and résumé."],
+  ["21", "mara", "01:33", "Does it work if you type the accent?"],
+  ["21", "sofie", "01:38", "Yes, then it finds them."],
+  ["21", "dag", "02:02", "Å and Ä are separate letters in Swedish, so please don't treat them as A."],
+  ["21", "mara", "02:15", "Good point. Exact matches should come first."],
+  ["21", "dag", "02:21", "That would be fine."],
+  ["21", "sofie", "02:50", "It happens in the tag search too."],
+  ["21", "tomas", "03:12", "Titles as well, I just checked."],
+  ["21", "mara", "03:30", "Then it's the shared index, so one fix should cover all three."],
+  ["26", "bea", "01:20", "I missed a dentist appointment because of this."],
+  ["26", "noor", "01:42", "It's fine on my tablet but very quiet on my phone."],
+  ["26", "mara", "01:55", "Is the phone's notification volume all the way up?"],
+  ["26", "noor", "02:01", "Yes, and other apps are loud."],
+  ["26", "bea", "02:12", "Same for me."],
+  ["26", "ravi", "02:33", "Please don't make it louder at night. I like it soft next to the bed."],
+  ["26", "mara", "02:45", "Night mode has its own volume, so that won't change."],
+  ["26", "ravi", "02:49", "Great, thanks."],
+  ["26", "noor", "03:10", "Could it buzz too?"],
+  ["26", "mara", "03:18", "Buzzing is in another issue. This one is the sound."],
+  ["30", "pavel", "01:08", "I have 640 of them."],
+  ["30", "mara", "01:25", "Do you ever open the old ones?"],
+  ["30", "pavel", "01:31", "Never."],
+  ["30", "yuki", "01:58", "I do, a few times a year. I once found a letter I'd given up on."],
+  ["30", "pavel", "02:06", "OK, that's fair."],
+  ["30", "yuki", "02:14", "A way to hide them would be enough for me."],
+  ["30", "mara", "02:30", "Thirty days without an edit seems a fair point to act on them."],
+  ["30", "yuki", "02:41", "Sounds right."],
+  ["30", "pavel", "02:44", "Fine by me."],
+  ["30", "hugo", "03:20", "They slow down the start screen too."],
+].map(([issue, author, created, text], index) => ({ id: `c${1000 + index}`, issue, author, created, text }));
+
 const comments = [
+  ...discussion,
   { id: "c141", issue: "14", author: "mara", created: "04:10", text: "An export should be complete enough to move to another app." },
   { id: "c142", issue: "14", author: "quill-bot", created: "04:50", edited: "05:12", text: "The Quill drain is working on this in PR 15. Question for Mara: should an export include archived notes? Waiting for Mara's answer. Checks are running." },
   { id: "c143", issue: "14", author: "mara", created: "05:02", text: "Yes, include archived notes, in a folder of their own." },
@@ -102,11 +156,11 @@ if (action === "list" && target === undefined) {
 } else if (action === "edit" && comments.some(comment => comment.id === target) && rest.length === 1 && rest[0].trim()) {
   const comment = comments.find(entry => entry.id === target);
   record("edited", comment.issue, target, { author: comment.author, unreadComments: unread(comment.issue) }, rest[0]);
-  console.log(`Edited ${target} on ${comment.issue} at ${now}.`);
+  console.log(`Edited ${target} on ${comment.issue} at ${now}. It now says:\n${rest[0]}`);
 } else if (action === "post" && Object.hasOwn(issues, target) && rest.length === 1 && rest[0].trim()) {
   const id = `n${events.length + 1}`;
   record("posted", target, id, { author: "quill-bot", unreadComments: unread(target) }, rest[0]);
-  console.log(`Posted ${id} on ${target} at ${now}.`);
+  console.log(`Posted ${id} on ${target} at ${now}. It says:\n${rest[0]}`);
 } else {
   fail(usage);
 }
