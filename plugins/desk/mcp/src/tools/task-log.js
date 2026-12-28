@@ -11,7 +11,8 @@ import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/path
 import { archivedAnswer, findCard, noSuchTask } from "./task-card-file.js"
 import { beforeWrite } from "../util/newer-text.js"
 import { GIT_MAX_OUTPUT } from "../util/cas-commit.js"
-import { stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
+import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
@@ -83,15 +84,24 @@ export function commitLogForArchive(root, taskDir, spawnGit) {
   const rel = deskRelativePath(root, file)
   if (!logAlreadyDirty(root, rel, spawnGit)) return
   const git = (...args) => spawnGit("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT })
-  const textIn = (tree) => {
-    const shown = git("show", `${tree}:./${rel}`)
+  const textOf = (object) => {
+    const shown = git("cat-file", "blob", object)
     return shown.status === 0 ? textDigest(shown.stdout) : ABSENT
   }
-  if (!run.held.has(textIn("HEAD")) || !run.held.has(textIn("")) || !stagePaths(root, [rel], spawnGit).ok) return
+  if (!run.held.has(textOf(`HEAD:./${rel}`)) || !run.held.has(textOf(`:./${rel}`)) || !stagePaths(root, [rel], spawnGit).ok) return
+  const [staged, full] = git("ls-files", "-s", "-z", "--full-name", "--", rel).stdout.split("\0")[0].split("\t")
+  const [mode, sha, stage] = staged.split(" ")
   // Another writer's text can arrive between the check and the staging. It goes back to being uncommitted.
-  if (textIn("") !== run.last) git("reset", "--quiet", "--", rel)
+  if (textOf(`${sha}`) !== run.last) {
+    git("reset", "--quiet", "--", rel)
+    return
+  }
+  // The checked blob itself is committed, never the file, so text that arrives from here on stays uncommitted.
+  const message = `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`
+  const defaultBranch = defaultBranchForPublication(root, spawnGit)
+  if (defaultBranch === null) commitIndexPaths(root, [rel], [{ mode, sha, stage, path: rel }], message, spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
   // A checkout that has diverged from the default branch needs the log in its own HEAD too, as the archive's own commit does.
-  else commitPaths(root, [rel], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit, undefined, { keepLocal: true })
+  else publishCardCommit({ root, relPaths: [rel], message, defaultBranch, spawnGit, keepLocal: true, expectedEntries: [`${mode} ${sha}\t${full}`] })
 }
 
 /**
