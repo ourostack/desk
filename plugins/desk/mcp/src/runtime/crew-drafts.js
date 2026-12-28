@@ -36,6 +36,28 @@ export function sameCrewBytes(top, originals, name) {
   return before && original && before.mode === original.mode && before.bytes.equals(original.bytes)
 }
 
+// When Desk first saved each file's present edit. Another file's edit or a new
+// local commit starts a new draft ref, so look through every ref, not just this one.
+function firstSaves(read, tip) {
+  const saves = read(["for-each-ref", "--sort=committerdate", "--format=%(objectname) %(committerdate:unix) %(parent)", "refs/desk/crew-recovery/drafts-*"])
+    .split(/\r?\n/u).map(line => line.split(" ")).filter(save => save.length === 3 && save[2])
+  const changes = new Map()
+  let commit
+  const fields = read(["diff-tree", "--stdin", "--raw", "--no-abbrev", "--no-renames", "-r", "-z"], saves.map(([id, , parent]) => `${parent}\n${id}\n`).join("")).split("\0")
+  for (let i = 0; i < fields.length; i++) {
+    if (fields[i].startsWith(":")) changes.set(`${commit}:${fields[++i]}`, fields[i - 1])
+    else commit = fields[i]
+  }
+  const edit = ([id, , parent], name) => [changes.get(`${parent}:${name}`), changes.get(`${id}:${name}`)].join()
+  const own = saves.find(([id]) => id === tip)
+  return name => {
+    const present = edit(own, name)
+    // A filter can make Git report an edit that these raw trees don't show, which would match every ref.
+    const first = saves.find(save => save === own || (present !== "," && edit(save, name) === present))
+    return new Date(Number(first[1]) * 1000).toISOString()
+  }
+}
+
 // Use the index exactly as staged, then replace only its edited paths with
 // raw blobs. Even an apparently staged-only path can differ after a clean filter.
 export function preserveCrewDrafts({ top, git, local, head, status, current }) {
@@ -54,7 +76,7 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
       const kinds = [staged && "staged", line[1] !== " " && "unstaged"].filter(Boolean).join(" and ")
       // A tool can keep or set a file's time, and git status alone can renew the index's, so neither dates an edit.
       const seen = removed ? "deletion" : edit ? `unverified file time ${edit.at}` : "file missing"
-      files.push({ name, edit, removed, staged, description: `${JSON.stringify(name)} (${kinds}; ${seen})` })
+      files.push({ name, edit, removed, staged, label: `${JSON.stringify(name)} (${kinds}; ${seen}` })
     }
     const stable = () => current() && unchanged(index, contents(top, ".git/index")) &&
       files.every(file => file.removed || unchanged(file.edit, contents(top, file.name)))
@@ -112,16 +134,17 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
       }
       if (file.edit && !file.edit.bytes.equals(read(["cat-file", "blob", `${ref}:${file.name}`], undefined, true))) throw unverifiable()
     }
-    const firstSeen = new Date(Number(read(["for-each-ref", "--format=%(committerdate:unix)", ref])) * 1000).toISOString()
+    const firstSaved = firstSaves(read, tip)
+    const described = files.map(file => `${file.label}; Desk first saved this exact edit at ${firstSaved(file.name)})`).join(", ")
     if (!stable() || !verified()) throw unverifiable()
     const deleted = files.filter(file => file.removed).map(file => file.name)
     return {
       drafts: { ref, files: files.map(file => file.name) },
-      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${files.map(file => file.description).join(", ")}. Desk first saved these exact staged and working versions at ${firstSeen}; it cannot tell when the edits were made${deleted.length ? `. Any untracked replacement for ${JSON.stringify(deleted)} is not included in the backup and remains in the checkout` : ""}`,
+      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${described}. Desk cannot tell when the edits were made${deleted.length ? `. Any untracked replacement for ${JSON.stringify(deleted)} is not included in the backup and remains in the checkout` : ""}`,
       fix: "preserve this checkout and use a separate checkout for current work. Have the owner reconcile the drafts before retrying recovery on a clean checkout",
     }
   } catch {
-    return { detail: `Desk could not verify the tracked edits or the checkout changed: ${files.map(file => file.description).join(", ")}`,
+    return { detail: `Desk could not verify the tracked edits or the checkout changed: ${files.map(file => `${file.label})`).join(", ")}`,
       fix: "preserve the edits, check git status --short and git for-each-ref refs/desk/crew-recovery, then retry with the current token" }
   } finally {
     if (scratch) removeWithRetry(scratch, { recursive: true, force: true })

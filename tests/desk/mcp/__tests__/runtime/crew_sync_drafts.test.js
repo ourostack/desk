@@ -13,7 +13,7 @@ import { preserveCrewDrafts } from "../../../../../plugins/desk/mcp/src/runtime/
 import { readSyncStatus, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 function draftRef(result) {
   assert.equal(result.code, 1, result.output)
-  assert.match(result.output, /writer.*reserve.*first saved these exact.* at \d{4}-\d\d-\d\dT/iu)
+  assert.match(result.output, /writer.*reserve.*first saved this exact edit at \d{4}-\d\d-\d\dT/iu)
   const ref = result.output.match(/refs\/desk\/crew-recovery\/drafts-[0-9a-f]+/u)?.[0]
   assert.ok(ref, result.output)
   return ref
@@ -74,11 +74,17 @@ test("an author who closed the file but is still working stops Crew recovery, wi
   })
   await once(author, "message")
   const started = Math.floor(Date.now() / 1000) * 1000
-  const held = await pushCli(root, { ...env, GIT_COMMITTER_DATE: "2001-01-01T00:00:00Z" }, { recover })
+  // Recovery's Git calls inherit the process environment.
+  const inherited = process.env.GIT_COMMITTER_DATE
+  process.env.GIT_COMMITTER_DATE = "2001-01-01T00:00:00Z"
+  const held = await pushCli(root, env, { recover }).finally(() => {
+    if (inherited === undefined) delete process.env.GIT_COMMITTER_DATE
+    else process.env.GIT_COMMITTER_DATE = inherited
+  })
   const ref = draftRef(held)
-  assert.ok(held.output.includes(`${JSON.stringify(mine)} (unstaged; unverified file time 2001-09-09T01:46:40.000Z)`), held.output)
+  assert.ok(held.output.includes(`${JSON.stringify(mine)} (unstaged; unverified file time 2001-09-09T01:46:40.000Z;`), held.output)
   assert.doesNotMatch(held.output, /(?:modified|unchanged) since/u)
-  const seen = Date.parse(held.output.match(/versions at (\S+Z)/u)[1])
+  const seen = Date.parse(held.output.match(/exact edit at (\S+Z)/u)[1])
   assert.ok(seen >= started && seen <= Date.now(), held.output)
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   author.send("Saved after the check")
@@ -104,8 +110,17 @@ test("a retry reports when Desk first saved the same Crew edits, whatever the in
   fs.utimesSync(join(root, ".git/index"), now, now)
   const retry = await pushCli(root, env, { recover })
   assert.equal(draftRef(retry), ref)
-  assert.match(retry.output, /versions at 2020-02-03T04:05:06\.000Z/u)
-  assert.ok(retry.output.includes(`${JSON.stringify(mine)} (staged and unstaged; unverified file time ${now.toISOString()})`), retry.output)
+  assert.ok(retry.output.includes(`${JSON.stringify(mine)} (staged and unstaged; unverified file time ${now.toISOString()}; Desk first saved this exact edit at 2020-02-03T04:05:06.000Z)`), retry.output)
+  // Someone else's edit starts a new backup, but this edit is no newer for it.
+  write(root, shared, "Another author")
+  const both = await pushCli(root, env, { recover })
+  assert.notEqual(draftRef(both), ref)
+  const saved = [...both.output.matchAll(/"([^"]+)" \([^)]*first saved this exact edit at (\S+Z)\)/gu)].map(([, file, at]) => [file, at.startsWith("2020-")])
+  assert.deepEqual(Object.fromEntries(saved), { [mine]: true, [shared]: false })
+  write(root, mine, "Working again")
+  const changed = await pushCli(root, env, { recover })
+  draftRef(changed)
+  assert.doesNotMatch(changed.output, /at 2020-/u)
 })
 
 test("a staged-only status cannot hide working bytes normalized by a clean filter (#3826)", async () => {
