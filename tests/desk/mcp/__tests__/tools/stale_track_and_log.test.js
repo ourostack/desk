@@ -572,6 +572,7 @@ test("edits main has after a squash merge don't stop a save when main then moves
   assert.equal(saved.status, "committed", JSON.stringify(saved))
   assert.match(main(TRACK), /Their note\.[\s\S]*## Findings[\s\S]*Branch paragraph[\s\S]*Saved later/u)
   assert.doesNotMatch(main(TRACK), /Why it exists|## Notes/u)
+})
 
 test("text a branch committed and this session took out again doesn't stop a save", async () => {
   const { mine, theirs, main } = await fixture()

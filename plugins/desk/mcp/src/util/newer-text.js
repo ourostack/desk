@@ -224,7 +224,9 @@ function undoneChange({ git, gitDir, file, onto, fork }, texts) {
   try {
     // The save as it is when the change is the branch's edit, and when it is the version the save started from.
     const [edited, started] = [before, head].map((base) => joinEdits({ base, main, mine, git, scratch }).text)
-    if (edited !== undefined && edited === started) return null
+    // The order of a log's entries says nothing.
+    const said = (text) => (path.posix.basename(file) === "log.md" ? entriesOf(text).map(bare).sort().join("\n") : text)
+    if (edited !== undefined && started !== undefined && said(edited) === said(started)) return null
     return everPublished({ git, file, onto, fork, scratch }, before, head) ? null : changeIn({ git, scratch }, before, head)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
