@@ -122,9 +122,9 @@ test("a resume distinguishes new, revised and retired tools and inputs without r
 })
 
 function currentList(env, text) {
-  const locator = text.slice(0, 2000).match(/(\$XDG_STATE_HOME|~)\/([^`\n]*?\.json)/u)
-  assert.ok(locator, "the preview gives a path relative to the state home")
-  const file = path.join(locator[1] === "~" ? env.HOME : env.XDG_STATE_HOME, locator[2])
+  const place = text.slice(0, 2000).match(/`([^`\n]*claude-tools[^`\n]*?\.json)`/u)?.[1]
+  assert.ok(place, "the preview names the current list")
+  const file = path.normalize(place.replace(/^\$XDG_STATE_HOME(?=\/)/u, () => env.XDG_STATE_HOME).replace(/^~(?=\/)/u, () => env.HOME))
   const tools = JSON.parse(readFileSync(file, "utf8"))
   assert.deepEqual(tools.task_update.inputSchema.properties.correct.items.required, ["wrong", "right", "checked"])
   return file
@@ -267,7 +267,8 @@ test("a prior descriptor without declared properties still leads to the current 
   const earlier = FRONT_DOOR_TOOLS.map(tool => tool.name === "task_update" ? { ...tool, inputSchema: { type: "object" } } : tool)
   sessionStart(withTools(run, earlier), "startup")
   const text = sessionStart(run.env, "resume")
-  currentList(run.env, text)
+  const file = currentList(run.env, text)
+  assert.ok(text.includes(`\`${file.split(path.sep).join("/")}\``), "Claude's file tools can open the path as printed")
   assert.equal(sessionStart(run.env, "resume"), text)
 })
 

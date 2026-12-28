@@ -93,7 +93,8 @@ function summary(label, names) {
 }
 
 function changes(before, current, file) {
-  const lookup = `Before using a Desk tool you loaded earlier, read its current description and inputs in \`${file}\`. Expand the path locally and read only that tool's entry, for example with \`jq .task_update\`.`;
+  // Claude's own file tools, not a shell command: a session that asks before commands could not follow this pointer.
+  const lookup = `Before using a Desk tool you loaded earlier, read its current description and inputs in \`${file}\`: Grep that file for the tool's name, such as \`"task_update": \\{\`, then Read it from that line. Its inputs there are the ones Desk takes, even if the description you have doesn't list them.`;
   if (!before) return `${lookup} Desk has no reliable earlier list for this session.\n\n`;
   const names = [];
   const lines = [];
@@ -189,9 +190,11 @@ async function toolUpdates(pluginRoot, { source, session_id: id }) {
     fs.rmSync(alternate, { force: true });
     return "";
   }
-  // Use a location the agent can expand without printing a private or redacted folder name.
-  const env = { HOME: "~", XDG_STATE_HOME: process.env.XDG_STATE_HOME?.trim() ? "$XDG_STATE_HOME" : undefined };
-  const location = path.join(resolveDeskStateDir({ env }), "claude-tools", path.basename(current.file)).split(path.sep).join("/");
+  // The full path, because Claude's file tools expand no variables. A folder name that looks like a secret stays out, and the agent expands that one itself.
+  const { redactCredentialLikeText } = await import("../../mcp/src/util/redact.js");
+  const hidden = { HOME: "~", XDG_STATE_HOME: process.env.XDG_STATE_HOME?.trim() ? "$XDG_STATE_HOME" : undefined };
+  const folder = redactCredentialLikeText(dir) === dir ? dir : path.join(resolveDeskStateDir({ env: hidden }), "claude-tools");
+  const location = path.join(folder, path.basename(current.file)).split(path.sep).join("/");
   // Compare what the wire carries: JSON omits undefined properties from a descriptor.
   return changes(earlierList(dir, compare), JSON.parse(current.text), location);
 }
