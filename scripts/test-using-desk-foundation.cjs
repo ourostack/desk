@@ -283,7 +283,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "bc71c10084bf45e78c5efac384cc4b45f0c04f44815dccfdfe1a383e59071e2c",
+    "fc6105d19b61cb0dec78c3b003218fef0ff6be670fe26ec0f6d4263ce876677e",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);
@@ -518,8 +518,10 @@ function main() {
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
-    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that and let it fix the real case: that's the proof.",
-    "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: just do it, no go needed.",
+    "About to look for faults, list fixes or push something through, yourself or by another agent? You're being the line. So first: what would get it right without us?",
+    // #3999: an agent told that failures kept coming built one more piece to catch the misses each time, and the shared cause stayed.
+    "Compare recent cases, fix their biggest shared cause once, no new catcher or gate. Let that fix the real ones, then retire old catchers.",
+    "Stop harm by hand first; say so. Typos, unrelated slips, a requested review, hunt or drain: just do it, no go needed.",
     "That turn, unasked, start a lane to fix it for everyone",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
