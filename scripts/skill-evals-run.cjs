@@ -974,6 +974,7 @@ function environmentWithoutLoginTokens(env) {
 
 function prepareTemplate(suite, root, log, isolated) {
   const directory = isolated ? isolation.sharedFolder() : fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-"));
+  require("./skill-evals-scratch.cjs").markScratch(directory, Boolean(isolated));
   const desk = path.join(directory, "desk");
   for (const folder of ["_meta", "_archive"]) {
     fs.mkdirSync(path.join(desk, folder), { recursive: true });
@@ -2521,6 +2522,12 @@ function markHostedRound(options, result) {
   }
 }
 
+async function stopAbandoned(directory, isolated) {
+  await stopScratchProcesses(directory, {});
+  /* istanbul ignore if -- macOS only: the macOS checks job runs the walls. */
+  if (isolated) await stopScratchProcesses(directory, { kill: isolation.killAsSubject });
+}
+
 async function runCommand(args, api) {
   const options = parseOptions(args, api);
   const root = path.resolve(process.cwd());
@@ -2593,6 +2600,15 @@ async function runCommand(args, api) {
       api.fail(`--keep ${options.keep} is not a writable directory: ${error.message}`);
     }
   }
+  const scratch = require("./skill-evals-scratch.cjs");
+  const scratchRoots = new Set([os.tmpdir(), ...(process.platform === "darwin" ? ["/private/tmp"] : [])]);
+  for (const scratchRoot of scratchRoots) {
+    await scratch.removeAbandoned(scratchRoot, {
+      keep: options.keep,
+      stop: stopAbandoned,
+      removeIsolated: isolation.removeShared,
+    });
+  }
   const status = options.keep === null ? null : git(root, ["status", "--porcelain"]);
   const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
@@ -2637,7 +2653,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
