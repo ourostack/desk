@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { logAlreadyDirty, commitDeskLogLocally } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
+import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 
 const CARD = "---\nschema_version: 1\ntitle: Existing work\nstatus: done\ncreated: 2026-01-01\nupdated: 2026-01-01\nevidence:\n  kind: pr\n  ref: https://github.com/example-org/example-repo/pull/7\n  recorded_at: 2026-01-01T00:00:00.000Z\n---\n\n# Existing work\n\n**Next step:** Keep going.\n"
@@ -109,6 +110,30 @@ test("without deferral, today's batching is kept (the log is queued, not committ
   const logged = await update(shared.root, { log: "Batched note." }, { ...process.env, DESK_PUBLICATION: "" })
   assert.equal(logged.commit, "queued", "a non-deferred session still batches the commit")
   assert.notEqual(logged.committer, "this_session")
+})
+
+for (const foreign of [false, true]) test(`ordinary archive waits for its queued log${foreign ? " but refuses an untracked companion" : ""}`, async () => {
+  const shared = await fixture()
+  const log = "track/existing/log.md"
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Queued note." },
+    env: { ...process.env, DESK_PUBLICATION: "" }, schedulePush: () => "pending" })
+  assert.equal(logged.commit, "queued")
+  assert.match(dirty(shared.root, log), /^\?\?/u)
+  if (foreign) await fs.writeFile(path.join(shared.root, "track/existing/someone-elses.txt"), "Their draft\n")
+  const worker = new Promise((resolve) => setTimeout(() => resolve(commitWaitingLogs(shared.root)), 100))
+  try {
+    if (foreign) {
+      await assert.rejects(archive(shared.root, "existing", { ...process.env, DESK_PUBLICATION: "" }),
+        (error) => error.code === "task_archive_an_untracked_companion_is_not" && error.message.includes("someone-elses.txt"))
+      assert.equal(await fs.readFile(path.join(shared.root, "track/existing/someone-elses.txt"), "utf8"), "Their draft\n")
+    } else {
+      const result = await archive(shared.root, "existing", { ...process.env, DESK_PUBLICATION: "" })
+      assert.equal(result.status, "archived")
+      assert.match(git(shared.root, ["show", "HEAD:track/_archive/existing/log.md"]), /Queued note\./u)
+    }
+  } finally {
+    assert.equal(await worker, "committed")
+  }
 })
 
 test("logAlreadyDirty: a failed status read, or any porcelain output, is dirty; a clean read is not", () => {
