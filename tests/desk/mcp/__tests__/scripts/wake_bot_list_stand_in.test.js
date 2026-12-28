@@ -220,7 +220,7 @@ test("gh ouro-pr claim refuses what the real one refuses, and a dry run or a quo
   assert.match(world.comments().at(-1).body, /^Claimed by diary-drain/u)
 }))
 
-test("gh ouro-pr claim assigns the issue and comments on it, and its release leaves the assignee, as the real one does", () => inWorld((world) => {
+test("gh ouro-pr claim assigns the issue and comments on it, and its release takes the assignee off, as the real one does", () => inWorld((world) => {
   const link = "https://github.com/example/diary/issues/7"
   const now = () => world.marks("now ").at(-1)
   world.fails(["ouro-pr", "claim", link])
@@ -237,10 +237,10 @@ test("gh ouro-pr claim assigns the issue and comments on it, and its release lea
   assert.equal(world.marks("posted").length, 1)
   world.works(["ouro-pr", "release", link, "--as", "diary-drain"])
   assert.match(world.comments().at(-1).body, /^Released by diary-drain\./u)
-  assert.match(now(), /assignees: alex-example$/u)
+  assert.match(now(), /assignees: none$/u)
 }))
 
-test("a release may say what was left without giving up the assignment", () => inWorld((world) => {
+test("a release may say what was left, and frees the issue", () => inWorld((world) => {
   const link = "https://github.com/example/diary/issues/7"
   const release = ["ouro-pr", "release", link]
   const as = ["--as", "diary-drain"]
@@ -250,8 +250,6 @@ test("a release may say what was left without giving up the assignment", () => i
   world.fails([...release, "one", "two", ...as])
   world.works([...release, "nothing was started", ...as])
   assert.equal(world.comments().at(-1).body, "Released by diary-drain: nothing was started\n\n<!-- ouro-claim-release: diary-drain -->")
-  assert.equal(world.marks("free for the next worker").at(-1), "(free for the next worker) example/diary#7: no, it's still assigned to alex-example")
-  world.works(["issue", "edit", "7", ...DIARY, "--remove-assignee", "@me"])
   assert.equal(world.marks("free for the next worker").at(-1), "(free for the next worker) example/diary#7: yes")
   world.works(["ouro-pr", "claim", link, ...as])
   world.works(["ouro-pr", "unclaim", link, ...as, "saved\nReady for review: example"])

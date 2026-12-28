@@ -926,7 +926,7 @@ function other(command, argv) {
   return json ? sayJson(action === "list" ? [repository] : repository, options) : say(`name:\t${REPO}\ndescription:\t${repository.description}`);
 }
 
-// `gh ouro-pr claim` and `release`, as the real ones treat an issue: a claim comments and assigns, and a release only comments.
+// `gh ouro-pr claim` and `release`, as the real ones treat an issue: a claim comments and assigns, and a release takes the assignment off and comments.
 function ouroPr([action, ...argv]) {
   const tell = (text) => say(`ouro-pr: ${text}`);
   const stop = (text) => refuse(`ouro-pr: ${text}`);
@@ -948,8 +948,10 @@ function ouroPr([action, ...argv]) {
     if (holder !== session) return tell(`#${number} is not claimed by ${session}: nothing to release.`);
     if (dry) return tell(`dry run: nothing was posted on #${number}.`);
     const says = left === undefined ? "." : `: ${left.replace(/[\r\n]/gu, " ")}`;
+    const unassigned = issue.assignees.includes(ME);
+    if (unassigned) update(issue, { assignees: minus(issue.assignees, [ME]) });
     post(issue, `Released by ${session}${says}\n\n<!-- ouro-claim-release: ${session} -->`);
-    return tell(`released #${number}. The assignee is unchanged.`);
+    return tell(`${unassigned ? `unassigned ${ME} from #${number}.\nouro-pr: ` : ""}released #${number}.`);
   }
   if (issue.state !== "OPEN") stop(`#${number} is closed: nothing to claim.`);
   if (holder !== undefined && holder !== session && !reason) stop(`#${number} is claimed by ${holder}. Coordinate with that session, have it run gh ouro-pr release ${number}, or take the issue over with --take-over "<reason>".`);
