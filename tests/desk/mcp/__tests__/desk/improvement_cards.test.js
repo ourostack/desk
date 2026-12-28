@@ -1159,8 +1159,10 @@ test("triage_alarm_strict_new_write_and_legacy_read", async () => {
   assert.deepEqual(legacy.module.LOOP_ALARMS.filter((name) => !LOOP_ALARMS.includes(name)), [])
   assert.deepEqual(CLOSE_REASONS.filter((name) => !legacy.module.CLOSE_REASONS.includes(name)), ["reconciled", "fixed_without_pr"], "the two close-reason additions")
   assert.deepEqual(legacy.module.CLOSE_REASONS.filter((name) => !CLOSE_REASONS.includes(name)), [])
-  for (const name of ["SOURCES", "STATES", "MOVES", "MAX_CARD_FILES", "CHECK_RESULTS"]) {
-    assert.deepEqual({ SOURCES, STATES, MOVES, MAX_CARD_FILES, CHECK_RESULTS }[name], legacy.module[name], `${name} is unchanged`)
+  assert.deepEqual(CHECK_RESULTS.filter((name) => !legacy.module.CHECK_RESULTS.includes(name)), ["issue_open", "issue_closed"], "the two check-result additions")
+  assert.deepEqual(legacy.module.CHECK_RESULTS.filter((name) => !CHECK_RESULTS.includes(name)), [])
+  for (const name of ["SOURCES", "STATES", "MOVES", "MAX_CARD_FILES"]) {
+    assert.deepEqual({ SOURCES, STATES, MOVES, MAX_CARD_FILES }[name], legacy.module[name], `${name} is unchanged`)
   }
   const older = await desk()
   assert.equal((await legacy.module.openImprovement({ ...older, key: KEY, source: "loop_alarm", evidence: [], plugin: "desk", signal: null, now: at(1) })).result, "invalid_source")
@@ -1175,6 +1177,12 @@ test("triage_alarm_strict_new_write_and_legacy_read", async () => {
   assert.deepEqual(seen.skipped, {})
   assert.deepEqual(seen.cards.find((card) => card.key === KEY), await triage, "the prior reader reads every field of the new card")
   assert.deepEqual(seen.cards.find((card) => card.key === PIN), pin)
+  // A closed card that still owes its issue a close is read whole by the prior version too.
+  const VERIFY = "loop_alarm:step_stale:verify"
+  await updateCard({ ...where, key: VERIFY, now: at(1), patch: { kaizen_url: "https://github.com/ourostack/factory/issues/7" } })
+  const { card: owing } = await updateCard({ ...where, key: VERIFY, now: at(1), patch: { state: "closed_unverified", close_reason: "reconciled" } })
+  assert.equal(owing.last_check_result, "issue_open")
+  assert.deepEqual((await legacy.module.readCards(where)).cards.find((card) => card.key === VERIFY), (await read(where)).find((card) => card.key === VERIFY))
   // The prior version claims and updates it under its own unchanged limits, and nothing is moved aside.
   const held = await legacy.module.claimNext({ ...where, now: at(2) })
   assert.equal(held.result, "claimed")
