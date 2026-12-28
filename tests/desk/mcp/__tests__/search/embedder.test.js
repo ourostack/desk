@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { loadEmbedder, MODEL, tokenize } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -79,6 +79,35 @@ test("a session keeps embedding after another installs its own identical copy", 
   assert.ok(Math.hypot(...loaded.embed("garden")) > 0.99)
   installAgain()
   assert.ok(Math.hypot(...loaded.embed("soup")) > 0.99)
+})
+
+test("a download uses the copy another session installed meanwhile", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const otherSessionFinishes = async (url) => {
+    const name = path.posix.basename(url)
+    writeFileSync(path.join(stateDir, "embedding-model", "fixture-model-1", name), fixture.files[name])
+    return fixture.fetch(url)
+  }
+  const loaded = await loadEmbedder({ stateDir, fetch: otherSessionFinishes, model: fixture.model, rename: () => assert.fail("no replacement expected") })
+  assert.ok(Math.hypot(...loaded.embed("car")) > 0.99)
+})
+
+test("a model file that is refused is closed again", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const loaded = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model })
+  const file = path.join(stateDir, "embedding-model", "fixture-model-1", "model.safetensors")
+  rmSync(file)
+  mkdirSync(file)
+  const nextDescriptor = () => {
+    const fd = openSync(path.join(path.dirname(file), "tokenizer.json"), "r")
+    closeSync(fd)
+    return fd
+  }
+  const before = nextDescriptor()
+  assert.throws(() => loaded.embed("garden"))
+  assert.equal(nextDescriptor(), before)
 })
 
 test("a download damaged on its way to disk is refused", async () => {

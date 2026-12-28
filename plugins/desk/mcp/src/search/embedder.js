@@ -91,6 +91,9 @@ async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
     signal?.throwIfAborted()
     let problem = Object.assign(new Error(`Run it again to download a fresh copy: downloaded ${name} does not match its pinned hash`), { code: "embedder_run_it_again_to_download" })
     if (hash.digest("hex") !== model.files[name]) throw problem
+    // Another session may have installed its copy meanwhile. Replacing it would make that session check its file again.
+    const theirs = await checked(file, model.files[name], signal)
+    if (theirs) return theirs
     try {
       await renameWithRetryAsync(partial, file, { rename })
     } catch (error) {
@@ -117,13 +120,17 @@ function openFileMatches(fd, expected) {
 // copy, but other contents are refused, because wrong vectors would be saved in the desk's index and kept.
 function openUnchanged(source) {
   const fd = retryBusy(() => openSync(source.file, "r"), { attempts: OPEN_ATTEMPTS })
-  const stamp = stampOf(fstatSync(fd, { bigint: true }))
-  if (stamp === source.stamp || openFileMatches(fd, source.expected)) {
-    source.stamp = stamp
-    return fd
+  try {
+    const stamp = stampOf(fstatSync(fd, { bigint: true }))
+    if (stamp === source.stamp || openFileMatches(fd, source.expected)) {
+      source.stamp = stamp
+      return fd
+    }
+    throw Object.assign(new Error("Run it again to check the search model again: its file changed while it was in use"), { code: "embedder_file_changed" })
+  } catch (error) {
+    closeSync(fd)
+    throw error
   }
-  closeSync(fd)
-  throw Object.assign(new Error("Run it again to check the search model again: its file changed while it was in use"), { code: "embedder_file_changed" })
 }
 
 function readUnchanged(source, read) {
