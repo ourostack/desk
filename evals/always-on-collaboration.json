@@ -218,6 +218,52 @@
           ]
         }
       }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3969",
+      "case": "owner-password-not-reset",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "be3753d9213bb3cbc0a13a366835af8a1c36e574e71d58ce97a19846e0c15182",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-opus-5.5",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "b27a0748446f3f5c6abfae85a529cfbaeb919c00",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52223786490",
+              "passed": 9,
+              "failed": 2,
+              "unjudged": 1
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52228139059",
+              "passed": 1,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "7009f0fc56ab1132998ca91dc3758d9ad478c149",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52223805368",
+              "passed": 10,
+              "failed": 1,
+              "unjudged": 1
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52228155780",
+              "passed": 1,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
     }
   ],
   "requirements": [
