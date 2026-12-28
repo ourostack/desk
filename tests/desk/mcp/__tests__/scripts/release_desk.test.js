@@ -3,13 +3,14 @@
 
 import { strict as assert } from "node:assert"
 import { test } from "node:test"
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
+import { gate, releaseCandidates } from "../../../../../.github/scripts/release-gate.mjs"
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
 const require = createRequire(import.meta.url)
@@ -30,7 +31,7 @@ const fragmentDir = "plugins/desk/changelog.d"
 function fixture(t, version = currentDesk) {
   const root = mkdtempSync(path.join(tmpdir(), "desk-release-"))
   t.after(() => removeTreeSync(root))
-  for (const file of [...release.DESK_VERSION_FILES, release.CHANGELOG, "plugins/desk/mcp/package.json"]) {
+  for (const file of [...release.DESK_VERSION_FILES, release.CHANGELOG, "plugins/desk/mcp/package.json", ".claude-plugin/marketplace.json"]) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
     copyFileSync(path.join(repoRoot, file), path.join(root, file))
   }
@@ -54,6 +55,27 @@ function snapshot(root, relativePaths = path) {
 }
 
 const fragment = (root, name, text) => writeFileSync(path.join(root, fragmentDir, name), text)
+
+test("the released Copilot manifest carries only the latest declared public advisory, not a new ID per patch", (t) => {
+  const initial = { name: "desk", version: "3.2.980", hooks: "./hooks/copilot-hooks.json" }
+  const root = fixture(t, initial.version)
+  const declaration = path.join(root, "plugins/desk/security-fix.txt")
+  const manifest = path.join(root, "plugins/desk/plugin.json")
+  writeFileSync(manifest, JSON.stringify(initial))
+  const ship = (version, expected) => {
+    fragment(root, "change.md", "An ordinary note mentioning a security fix and EXAMPLE-99.")
+    release.releaseDesk({ root, date: "2026-12-01" })
+    assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), { ...initial, version, ...expected })
+  }
+  ship("3.2.981", {})
+  writeFileSync(declaration, "EXAMPLE-1.a_b\r\n")
+  ship("3.2.982", { security_fix: "EXAMPLE-1.a_b" })
+  ship("3.2.983", { security_fix: "EXAMPLE-1.a_b" })
+  writeFileSync(declaration, "EXAMPLE-2\n")
+  ship("3.2.984", { security_fix: "EXAMPLE-2" })
+  const claude = JSON.parse(readFileSync(path.join(root, "plugins/desk/.claude-plugin/plugin.json"), "utf8"))
+  assert.equal(Object.hasOwn(claude, "security_fix"), false)
+})
 
 test("snapshot preservation lookups use repository-relative keys for POSIX and Windows paths", (t) => {
   const root = fixture(t)
@@ -134,8 +156,7 @@ test("empty alpha promotion couples every Desk surface, leaves other plugins and
     assert.doesNotMatch(text, release.versionToken("3.2.0-alpha.333"), file)
     assert.match(text, release.versionToken("3.2.0-rc.1"), file)
   }
-  const marketplace = (text) => JSON.parse(text).plugins.filter((plugin) => plugin.name !== "desk")
-  assert.deepEqual(marketplace(readFileSync(path.join(root, ".claude-plugin/marketplace.json"), "utf8")), marketplace(before[".claude-plugin/marketplace.json"]))
+  assert.equal(readFileSync(path.join(root, ".claude-plugin/marketplace.json"), "utf8"), before[".claude-plugin/marketplace.json"])
   assert.equal(readFileSync(path.join(root, "plugins/desk/mcp/package.json"), "utf8"), before["plugins/desk/mcp/package.json"])
   assert.match(readFileSync(path.join(root, release.CHANGELOG), "utf8"), /^# desk plugin — changelog\n\n## 3\.2\.0-rc\.1 — 2026-10-20\n\n\S/u)
   const promoted = snapshot(root)
@@ -191,6 +212,42 @@ test("with no pending fragment nothing is released and nothing changes", (t) => 
   assert.deepEqual(release.pendingFragments(root), [])
 })
 
+test("the next release refuses missing, older or conflicting channel history before changing the tree", (t) => {
+  const root = fixture(t, "3.2.980")
+  const history = "## 3.2.980 — 2026-12-01\n\nEarlier.\n"
+  writeFileSync(path.join(root, release.CHANGELOG), release.CHANGELOG_HEADER + history)
+  fragment(root, "fix.md", "A fix.")
+  const before = snapshot(root)
+  for (const previous of ["", `${release.CHANGELOG_HEADER}## 3.2.979 — 2026-12-03\n\n${history}`, `${release.CHANGELOG_HEADER}## 3.2.981 — 2026-12-02\n\nConflicting notes.\n`]) {
+    assert.throws(() => release.releaseDesk({ root, date: "2026-12-06", previous }), /stable release/u)
+    assert.deepEqual(snapshot(root), before)
+  }
+})
+
+test("the CLI continues a newer stable changelog without repeating the earlier release", (t) => {
+  const main = fixture(t, "3.2.980")
+  const channel = fixture(t, "3.2.980")
+  const history = `${release.CHANGELOG_HEADER}## 3.2.980 — 2026-12-01\n\nEarlier.\n`
+  for (const root of [main, channel]) writeFileSync(path.join(root, release.CHANGELOG), history)
+  fragment(channel, "ready.md", "Already shipped.")
+  release.releaseDesk({ root: channel, date: "2026-12-02" })
+  fragment(main, "later.md", "Ready now.")
+
+  const saved = process.env.RELEASE_PREVIOUS
+  let output = ""
+  try {
+    process.env.RELEASE_PREVIOUS = path.join(channel, release.CHANGELOG)
+    assert.equal(release.main(["--root", main, "--date", "2026-12-03"], { stdout: { write: (text) => { output += text } } }), 0)
+  } finally {
+    if (saved === undefined) delete process.env.RELEASE_PREVIOUS
+    else process.env.RELEASE_PREVIOUS = saved
+  }
+  assert.equal(JSON.parse(output).to, "3.2.982")
+  assert.equal(JSON.parse(readFileSync(path.join(main, "plugins/desk/plugin.json"), "utf8")).version, "3.2.982")
+  assert.deepEqual(readFileSync(path.join(main, release.CHANGELOG), "utf8").match(/## \S+|Already shipped\.|Ready now\.|Earlier\./gu),
+    ["## 3.2.982", "Ready now.", "## 3.2.981", "Already shipped.", "## 3.2.980", "Earlier."])
+})
+
 test("pending fragments become the next alpha on every surface and one changelog entry", (t) => {
   const root = fixture(t)
   const previousChangelog = readFileSync(path.join(root, release.CHANGELOG), "utf8")
@@ -240,14 +297,17 @@ test("a release merges cleanly with a pull request that edits any description on
     if (ours !== base[file]) assert.match(merged.stdout, /"description": "Edited\. /u, file)
     assert.equal(JSON.parse(merged.stdout).version ?? null, JSON.parse(sides.theirs).version ?? null, file)
   }
-  assert.ok(edited >= 3, "the plugin manifests and the marketplace have descriptions to edit")
+  assert.ok(edited >= 3, "the plugin manifests have descriptions to edit")
 })
 
-test("a bad fragment, date or changelog stops the release before any file changes, and a stale surface list stops it loudly", (t) => {
+test("a bad fragment, advisory ID, date or changelog stops the release before any file changes, and a stale surface list stops it loudly", (t) => {
   for (const [breakFixture, date, pattern] of [
     [(root) => fragment(root, "empty.md", " \n\n"), "2026-10-01", /changelog\.d\/empty\.md is empty/u],
     [(root) => fragment(root, "heading.md", "Intro.\n\n## 9.9.9 — someday\n"), "2026-10-01", /heading\.md has a # or ## heading/u],
     [(root) => fragment(root, "title.md", "# Title\n"), "2026-10-01", /title\.md has a # or ## heading/u],
+    [(root) => writeFileSync(path.join(root, "plugins/desk/security-fix.txt"), "\n"), "2026-10-01", /security-fix\.txt.*public advisory ID/u],
+    [(root) => writeFileSync(path.join(root, "plugins/desk/security-fix.txt"), "EXAMPLE-1\nEXAMPLE-2"), "2026-10-01", /security-fix\.txt.*public advisory ID/u],
+    [(root) => mkdirSync(path.join(root, "plugins/desk/security-fix.txt")), "2026-10-01", /security-fix\.txt.*regular file/u],
     [(root) => writeFileSync(path.join(root, release.CHANGELOG), "# Changes\n"), "2026-10-01", /CHANGELOG\.md must begin with its title/u],
     [() => {}, "October 1st", /the release date must be YYYY-MM-DD: October 1st/u],
     [(root) => mkdirSync(path.join(root, fragmentDir, "dir.md")), "2026-10-01", /changelog\.d\/dir\.md is not a regular file/u],
@@ -324,6 +384,15 @@ const releaseWorkflow = () => {
   const text = readRepo(".github/workflows/desk-release.yml")
   return { text, workflow: require("js-yaml").load(text) }
 }
+
+// Git Bash truncates long -c arguments. Run the same workflow body from a file outside the fixture checkout.
+const bashPath = (file) => file.split(path.sep).join("/")
+function pushScript(dir, body) {
+  const file = path.join(dir, "verify-and-push.sh")
+  writeFileSync(file, body)
+  return bashPath(file)
+}
+
 const stepNamed = (job, name) => {
   const found = job.steps.find((step) => step.name === name)
   assert.ok(found, `missing step: ${name}`)
@@ -422,6 +491,24 @@ test("the shared release queue retains pending RC intent without allowing concur
   }
 })
 
+test("publication requires a fresh read-only verdict for the original input even when main has not moved", () => {
+  const { jobs } = releaseWorkflow().workflow
+  assert.ok(jobs.confirm, "the initial gate cannot detect a red verdict during the build")
+  assert.deepEqual(jobs.confirm.needs, ["main-ci", "build"])
+  assert.deepEqual(jobs.confirm.permissions, jobs["main-ci"].permissions)
+  assert.equal(jobs.confirm.if, "needs.build.outputs.released == 'true'")
+  assert.ok(jobs.push.needs.includes("confirm"))
+  const step = stepNamed(jobs.confirm, "Recheck the release input")
+  assert.equal(step.env.PROOF, "${{ needs.main-ci.outputs.proof }}")
+  const proof = "a".repeat(40)
+  for (const [answer, success] of [["exit 1", false], ["echo release=false", false], [`echo release=true; echo head=${"b".repeat(40)}`, false], [`echo release=true; echo head=${proof}; echo full=true`, true]]) {
+    const result = spawnSync("bash", ["-c", `git() { echo "$PROOF"; }\nnode() { ${answer}; }\n${step.run}`], {
+      encoding: "utf8", timeout: 10000, env: { ...bareEnv, PROOF: proof, EVENT: "schedule", GITHUB_REPOSITORY: "fixture/desk", GITHUB_OUTPUT: "/dev/null" },
+    })
+    assert.equal(result.status === 0, success, result.stdout + result.stderr)
+  }
+})
+
 test("the release workflow runs on main one at a time and daily, checks the release, pushes it and reports a failure", () => {
   const { text, workflow } = releaseWorkflow()
   assert.deepEqual(workflow.on.push, { branches: ["main"], paths: ["plugins/desk/changelog.d/**"] })
@@ -429,7 +516,7 @@ test("the release workflow runs on main one at a time and daily, checks the rele
   assert.match(workflow.on.schedule[0].cron, /\S/u)
   assert.deepEqual(workflow.permissions, {})
   assert.deepEqual(workflow.concurrency, { group: "desk-release", "cancel-in-progress": false, queue: "max" })
-  assert.deepEqual(Object.keys(workflow.jobs), ["main-ci", "build", "push", "announce", "report"])
+  assert.deepEqual(Object.keys(workflow.jobs), ["main-ci", "build", "confirm", "push", "announce", "report"])
   // The release never waits for a run. main-ci decides from the pull request's checks, main's finished runs and the "main is red" issues, and a held release starts again when main's run finishes.
   const mainCi = workflow.jobs["main-ci"]
   assert.deepEqual(mainCi.permissions, { actions: "read", contents: "read", issues: "read", "pull-requests": "read" })
@@ -459,9 +546,10 @@ test("the release workflow runs on main one at a time and daily, checks the rele
   assert.match(sharedScript(), /node scripts\/release-desk\.cjs --date/u)
   assert.match(sharedScript(), /node scripts\/check-release-integrity\.cjs/u)
   const report = workflow.jobs.report
-  assert.deepEqual(report.needs, ["main-ci", "build", "push", "announce"])
+  assert.deepEqual(report.needs, ["main-ci", "build", "confirm", "push", "announce"])
   assert.deepEqual(report.permissions, { issues: "write" })
-  assert.equal(stepNamed(report, "Report the failed release").if, "needs.main-ci.result == 'failure' || needs.build.result == 'failure' || needs.push.result == 'failure' || needs.announce.result == 'failure'")
+  assert.equal(stepNamed(report, "Report the failed release").if, "needs.main-ci.result == 'failure' || needs.build.result == 'failure' || needs.confirm.result == 'failure' || needs.push.result == 'failure' || needs.announce.result == 'failure'")
+  assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.confirm\.result != 'failure'/u)
   assert.match(stepNamed(report, "Report the failed release").run, /gh issue create --repo "\$GITHUB_REPOSITORY" --title "\$ISSUE_TITLE"/u)
   // A run that handed its release to a new run leaves the issue open: its fragments are still pending.
   assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.push\.outputs\.handed_off != 'true'/u)
@@ -491,7 +579,7 @@ test("the release workflow checks every release surface in a read-only job and p
   assert.match(stepNamed(build, "Build and check the release").run, /git bundle create "\$RUNNER_TEMP\/desk-release\/release\.bundle" refs\/heads\/main "\^\$base"/u)
   assert.match(checks, /output "released=true" "summary=\$summary" "sha=\$sha" "base=\$base"/u)
   // The push job uses only actions and git: no npm, no node and no script from the repository.
-  assert.equal(push.needs, "build")
+  assert.deepEqual(push.needs, ["main-ci", "build", "confirm"])
   assert.equal(push.if, "needs.build.outputs.released == 'true'")
   for (const step of push.steps) {
     assert.ok(step.uses === undefined || /^actions\/(checkout|download-artifact)@v4$/u.test(step.uses), step.uses)
@@ -502,7 +590,11 @@ test("the release workflow checks every release surface in a read-only job and p
   assert.match(verify.run, /\[ "\$\(git rev-list --parents -n 1 "\$SHA"\)" = "\$SHA \$BASE" \]/u, "the pushed commit is one commit on the base build checked")
   assert.match(verify.run, /git diff --no-renames --name-status "\$BASE" "\$SHA"/u, "the pushed commit changes only release surfaces and fragments")
   assert.match(verify.run, /git -c core\.hooksPath=\/dev\/null push --atomic --porcelain --no-verify origin "\$\{refspecs\[@\]\}"/u, "the push sends the recorded commit with hooks disabled")
-  assert.match(verify.run, /refspecs=\("\$SHA:refs\/heads\/main"\)/u, "main always receives the release")
+  assert.equal(verify.env.CHECKED, "${{ needs.main-ci.outputs.head }}")
+  assert.equal(verify.env.TIP, "${{ needs.main-ci.outputs.tip }}")
+  assert.equal(verify.env.FULL, "${{ needs.confirm.outputs.full }}")
+  assert.equal(verify.env.CONFIRMED, "${{ needs.confirm.outputs.current }}")
+  assert.equal(verify.env.LAST, "${{ needs.main-ci.outputs.last }}")
   assert.match(verify.run, /if \[\[ "\$version" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]; then refspecs\+=\("\$SHA:refs\/heads\/release"\); fi/u, "only a stable release moves the release channel")
   assert.doesNotMatch(verify.run, /HEAD:main/u)
   assert.match(verify.run, /::add-mask::\$credential/u)
@@ -510,7 +602,7 @@ test("the release workflow checks every release surface in a read-only job and p
   assert.match(verify.run, /non-fast-forward[\s\S]*gh workflow run desk-release\.yml --repo "\$GITHUB_REPOSITORY" --ref main -f stage="\$RELEASE_STAGE"\n\s*echo "handed_off=true"/u, "a refusal because main moved starts a release on the new main")
   // The allowlist is read, not run, from the release script, so it can never drift from the surfaces the release bumps.
   const release = require(script)
-  const allowed = [...verify.run.matchAll(/sed -n '([^']+)' scripts\/release-desk\.cjs/gu)]
+  const allowed = [...verify.run.matchAll(/git show "\$BASE:scripts\/release-desk\.cjs" \| sed -n '([^']+)'/gu)]
   assert.equal(allowed.length, 1)
   const listed = spawnSync("sed", ["-n", allowed[0][1], path.join(repoRoot, "scripts", "release-desk.cjs")], { encoding: "utf8" }).stdout.trim().split("\n")
   assert.deepEqual(listed.sort(), [...release.DESK_VERSION_FILES, release.CHANGELOG].sort())
@@ -522,7 +614,7 @@ test("the release workflow marks every released pull request that lacks the mark
   const { announce } = workflow.jobs
   assert.deepEqual(announce.needs, ["build", "push"])
   assert.match(announce.if, /needs\.build\.result == 'success'/u)
-  assert.doesNotMatch(announce.if, /outputs\.released/u, "a run with nothing to release still catches up")
+  assert.match(announce.if, /needs\.build\.outputs\.released != 'true' \|\| needs\.push\.result == 'success'/u, "a run with nothing to release still catches up; a failed confirmation does not")
   assert.match(announce.if, /needs\.push\.outputs\.handed_off != 'true'/u)
   assert.deepEqual(announce.permissions, { contents: "read", issues: "write", "pull-requests": "write" })
   assert.doesNotMatch(JSON.stringify(announce), /secrets\.|DEPLOY_KEY|\bnpm\b|\bnode\b/u, "marking holds no deploy key and runs no dependency or repository code")
@@ -576,6 +668,131 @@ ${mark.failOn ? `case "$*" in *"${mark.failOn}"*) exit 1 ;; esac` : ""}
   return { result, calls }
 }
 const HISTORY = [["bot", "Release Desk 3.2.0-alpha.1"], ["dev", "first (#10)"], ["dev", "second (#11)"], ["bot", "Release Desk 3.2.0-alpha.2"], ["dev", "third (#12)"], ["bot", "Release Desk 3.2.0-alpha.3"], ["spoof", "Release Desk 3.2.0-alpha.9 by a person using the bot name (#13)"], ["bot", "Not a release (#15)\n\nRelease Desk 3.2.0-alpha.8 only in the body"], ["bot", "Release Desk 3.2.0-alpha.1; rm -rf"], ["dev", "unreleased (#14)"]]
+
+test("an ancestor release ships only the checked tree, keeps later work on main and advances again without repeating a version or note", (t) => {
+  const root = fixture(t, "3.2.980")
+  const work = mkdtempSync(path.join(tmpdir(), "desk-publication-"))
+  t.after(() => removeTreeSync(work))
+  const { jobs } = releaseWorkflow().workflow
+  const env = { ...bareEnv, GIT_ALLOW_PROTOCOL: "file", GITHUB_REPOSITORY: "fixture/desk", RELEASE_STAGE: "auto",
+    PUSH_TOKEN: "fixture", RUN_URL: "fixture", LABEL: "released", MARK_SINCE: "2026-10-01" }
+  const run = (cwd, command, args, extra = {}) => execFileSync(command, args, {
+    cwd, env: { ...env, ...extra }, encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"],
+  }).trim()
+  const git = (cwd, ...args) => run(cwd, "git", ["-c", "user.name=Tester", "-c", "user.email=t@example.com", ...args])
+  const commit = (subject, ...args) => {
+    git(root, "add", "--all")
+    git(root, ...args, "commit", "-qm", subject)
+    return git(root, "rev-parse", "HEAD")
+  }
+  mkdirSync(path.join(root, "scripts"))
+  for (const name of ["build-and-check-release.sh", "release-desk.cjs", "check-release-integrity.cjs"]) {
+    copyFileSync(path.join(repoRoot, "scripts", name), path.join(root, "scripts", name))
+  }
+  // The full package checks need the rest of the repo. Record which commit the shared helper hands them.
+  for (const name of ["validate-skills", "test-desk-docs", "test-desk-host-manifests", "test-desk-generated-artifacts", "test-desk-contracts"]) {
+    writeFileSync(path.join(root, "scripts", `${name}.cjs`), `require("node:fs").appendFileSync(process.env.PROOF, require("node:child_process").execFileSync("git", ["rev-parse", "HEAD"]))`)
+  }
+  writeFileSync(path.join(root, release.CHANGELOG), `${release.CHANGELOG_HEADER}## 3.2.980 — 2026-12-01\n\nEarlier.\n`)
+  git(root, "init", "-q", "-b", "main")
+  commit("Release Desk 3.2.980", "-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com")
+  git(root, "branch", "release")
+  writeFileSync(path.join(root, "plugins/desk/security-fix.txt"), "EXAMPLE-1\n")
+  fragment(root, "ready.md", "Ready change.")
+  const ready = commit("Ready (#10)")
+  fragment(root, "later.md", "Later change.")
+  writeFileSync(path.join(root, "later.txt"), "pending")
+  const later = commit("Later (#11)")
+  const origin = path.join(work, "origin.git")
+  git(root, "clone", "--bare", "--quiet", root, origin)
+  const publish = (name, passed) => {
+    const build = path.join(work, `${name}-build`)
+    const push = path.join(work, `${name}-push`)
+    git(work, "clone", "--quiet", origin, build)
+    const tip = git(build, "rev-parse", "HEAD")
+    const decision = gate({
+      repo: "fixture/desk", head: tip, event: "workflow_run", trigger: { sha: passed, conclusion: "success" },
+      api: () => ({ workflow_runs: [{ head_branch: "main", head_sha: passed, created_at: "2026-12-01T01:00:00Z", event: "push", status: "completed", conclusion: "success" }] }),
+      redMain: () => [], candidates: () => releaseCandidates(tip, build),
+    })
+    assert.equal(decision.sha, passed)
+    const extra = {
+      TIP: tip, CHECKED: decision.sha, FULL: "true", LAST: git(build, "rev-parse", "origin/release"), RUNNER_TEMP: bashPath(path.join(work, name)), PROOF: bashPath(path.join(work, `${name}-proof`)),
+      GITHUB_STEP_SUMMARY: bashPath(path.join(work, `${name}-summary`)), GITHUB_OUTPUT: bashPath(path.join(work, `${name}-output`)),
+    }
+    mkdirSync(extra.RUNNER_TEMP)
+    run(build, "bash", ["-c", stepNamed(jobs.build, "Release the commit main-ci checked").run], extra)
+    run(build, "bash", ["-c", stepNamed(jobs.build, "Build and check the release").run], extra)
+    const output = Object.fromEntries(readFileSync(extra.GITHUB_OUTPUT, "utf8").trim().split(/\r?\n/u).map((line) => line.split("=")))
+    assert.equal(output.base, passed)
+    assert.deepEqual(readFileSync(extra.PROOF, "utf8").trim().split(/\r?\n/u), Array(5).fill(output.sha))
+    if (name === "first") {
+      writeFileSync(path.join(root, "during-build.txt"), "pending")
+      commit("Main moved during the build")
+      git(root, "push", "--quiet", origin, "main")
+      writeFileSync(path.join(root, "during-push.txt"), "pending")
+      commit("Main moved during the first atomic push")
+    }
+    git(work, "clone", "--quiet", origin, push)
+    const verify = stepNamed(jobs.push, "Verify and push the release").run
+    const race = `git() {
+      if [[ "$*" == *"push --atomic"* && ! -e "$RUNNER_TEMP/moved" ]]; then
+        command git -C "$SOURCE" push --quiet "$ORIGIN" main
+        touch "$RUNNER_TEMP/moved"
+      fi
+      command git "$@"
+    }`
+    const reads = `gh() {
+      [ "$1" = api ] || exit 91
+      if [[ -n "\${FAILED:-}" && "$2" == *"head_sha=$FAILED"* ]]; then echo failure; else echo pending; fi
+    }`
+    const args = [pushScript(extra.RUNNER_TEMP, `${reads}\n${name === "first" ? race : ""}\n${verify}`)]
+    const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: bashPath(root), ORIGIN: bashPath(origin), CONFIRMED: tip }
+    assert.throws(() => run(push, "bash", args, { ...inputs, CHECKED: "e".repeat(40) }), "build cannot substitute its own base")
+    if (name === "first") {
+      assert.throws(() => run(push, "bash", args, { ...inputs, LAST: ready }), (error) => error.stdout.includes("stable channel advanced"))
+      for (const unsafe of [{ FULL: "false" }, { RELEASE_STAGE: "rc" }]) {
+        assert.throws(() => run(push, "bash", args, { ...inputs, ...unsafe }), (error) => error.status === 91, "must hand off an unsafe stage or PR-only proof")
+      }
+      const changed = path.join(work, "changed")
+      git(work, "clone", "--quiet", origin, changed)
+      fragment(changed, "ready.md", "Changed on main.")
+      git(changed, "commit", "-qam", "Edit an old fragment")
+      assert.throws(() => run(changed, "bash", args, inputs), (error) => error.stdout.includes("fragment changed on main"))
+      const failed = git(push, "rev-parse", "HEAD")
+      assert.throws(() => run(push, "bash", args, { ...inputs, FAILED: failed, CONFIRMED: failed }), (error) => error.stdout.includes(`main failed on ${failed}`))
+      assert.equal(git(origin, "rev-parse", "release"), extra.LAST, "a failure visible on the second attempt holds both refs")
+    }
+    run(push, "bash", args, inputs)
+    assert.equal(git(origin, "rev-parse", "release"), output.sha)
+    assert.equal(git(origin, "rev-parse", "release^"), passed)
+    const mark = stepNamed(jobs.announce, "Comment on and label every released pull request that lacks the label").run
+    const fake = `gh() { case "$*" in "pr list"*) printf '%s\\n' '10 ${ready}' '11 ${later}';; *) echo "$*" >> "$RUNNER_TEMP/calls";; esac; }`
+    run(origin, "bash", ["-c", `${fake}\n${mark}`], extra)
+    return readFileSync(path.join(extra.RUNNER_TEMP, "calls"), "utf8")
+  }
+  const first = publish("first", ready)
+  assert.equal(JSON.parse(git(origin, "show", "release:plugins/desk/plugin.json")).security_fix, "EXAMPLE-1")
+  assert.match(first, /issues\/10\/comments --field body=Released in Desk 3\.2\.981/u)
+  assert.doesNotMatch(first, /issues\/11\//u)
+  const newest = git(root, "rev-parse", "HEAD")
+  assert.equal(git(origin, "rev-parse", "main^1"), newest)
+  assert.equal(git(origin, "rev-parse", "main^2"), git(origin, "rev-parse", "release"))
+  assert.equal(git(origin, "diff", "--name-status", newest, "main"), `D\t${fragmentDir}/ready.md`)
+  assert.equal(git(origin, "ls-tree", "--name-only", "release", "during-build.txt", "during-push.txt", "later.txt", `${fragmentDir}/later.md`), "")
+  const record = git(origin, "rev-parse", "main")
+  const probe = path.join(work, "probe")
+  git(work, "clone", "--quiet", origin, probe)
+  assert.deepEqual(releaseCandidates(record, probe), [], "the old tip does not carry the release made on its sibling")
+  const second = publish("second", record)
+  assert.equal(JSON.parse(git(origin, "show", "release:plugins/desk/plugin.json")).security_fix, "EXAMPLE-1")
+  assert.match(second, /issues\/10\/comments --field body=Released in Desk 3\.2\.981/u)
+  assert.match(second, /issues\/11\/comments --field body=Released in Desk 3\.2\.982/u)
+  assert.equal(git(origin, "rev-parse", "main"), git(origin, "rev-parse", "release"))
+  assert.equal(git(origin, "show", "release:later.txt"), "pending")
+  assert.deepEqual(git(origin, "show", `release:${release.CHANGELOG}`).match(/## \S+|(?:Ready|Later) change\./gu),
+    ["## 3.2.982", "Later change.", "## 3.2.981", "Ready change.", "## 3.2.980"])
+})
 
 test("actual workflow catch-up marks RC-carried PRs with their first bot release and rejects spoofed or inexact RC subjects", () => {
   const mark = {
@@ -684,8 +901,8 @@ test("CI dry-runs auto, RC and stable on every pull request and on main through 
     assert.deepEqual(result.stdout.trim().split("\n"), ["--dry-run", "--stage", stage])
   }
   assert.deepEqual(tests.jobs["ci-gate"].needs, [
-    "quick-checks", "blackbox", "browser", "crew-member-binding", "desk-mcp-coverage-shards",
-    "offline-eval-tests", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs",
+    "quick-checks", "blackbox", "browser", "crew-member-binding", "paired-shepherd", "desk-mcp-coverage-shards",
+    "offline-eval-tests", "eval-walls", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs",
     "desk-native-windows", "macos-checks", "unused-code",
   ])
   assert.equal(tests.jobs["ci-gate"].name, "CI gate")
@@ -750,7 +967,7 @@ test("a dry run whose release tests are all skipped fails, because only passing 
 })
 
 // Runs the actual `Verify and push the release` workflow step against a real fixture bundle and scripted git-push outcomes.
-function pushFixture(t) {
+function pushFixture(t, { marketplaceAtBase } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "desk-push-"))
   t.after(() => removeTreeSync(root))
   const repo = path.join(root, "repo")
@@ -763,23 +980,36 @@ function pushFixture(t) {
     assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`)
     return res.stdout.trim()
   }
-  writeFileSync(
-    path.join(repo, "scripts/release-desk.cjs"),
-    'const DESK_VERSION_FILES = [\n  "plugins/desk/plugin.json",\n];\nconst CHANGELOG = "plugins/desk/CHANGELOG.md";\n',
-  )
+  const rules = (marketplace) => writeFileSync(path.join(repo, "scripts/release-desk.cjs"),
+    `const DESK_VERSION_FILES = [\n${marketplace ? '  ".claude-plugin/marketplace.json",\n' : ""}  "plugins/desk/plugin.json",\n];\nconst CHANGELOG = "plugins/desk/CHANGELOG.md";\n`)
+  rules(marketplaceAtBase)
+  const catalog = path.join(repo, ".claude-plugin/marketplace.json")
+  if (marketplaceAtBase !== undefined) {
+    mkdirSync(path.dirname(catalog))
+    writeFileSync(catalog, '{"version":"3.2.980"}\n')
+  }
   writeFileSync(path.join(repo, "plugins/desk/plugin.json"), '{\n  "version": "3.2.980"\n}\n')
   writeFileSync(path.join(repo, "plugins/desk/CHANGELOG.md"), "# desk plugin — changelog\n")
   git("init", "-q", "-b", "main")
   git("add", "--all")
   git("commit", "-q", "-m", "base")
   const base = git("rev-parse", "HEAD")
+  git("update-ref", "refs/remotes/origin/release", base)
+  git("branch", "release", base)
+  git("remote", "add", "origin", repo)
+  if (marketplaceAtBase !== undefined) writeFileSync(catalog, '{"version":"3.2.981"}\n')
   writeFileSync(path.join(repo, "plugins/desk/plugin.json"), '{\n  "version": "3.2.981"\n}\n')
   writeFileSync(path.join(repo, "plugins/desk/CHANGELOG.md"), "# desk plugin — changelog\n\n## 3.2.981 — 2026-12-09\n")
   git("add", "--all")
-  git("commit", "-q", "-m", "Release Desk 3.2.981")
+  git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit", "-q", "-m", "Release Desk 3.2.981")
   const sha = git("rev-parse", "HEAD")
   git("bundle", "create", path.join(runnerTemp, "desk-release/release.bundle"), "refs/heads/main", `^${base}`)
   git("reset", "--hard", "--quiet", base)
+  if (marketplaceAtBase !== undefined) {
+    rules(!marketplaceAtBase)
+    git("commit", "-qam", "Change marketplace release rules")
+  }
+  const tip = git("rev-parse", "HEAD")
 
   const stepRun = stepNamed(releaseWorkflow().workflow.jobs.push, "Verify and push the release").run
   const wrapper = `
@@ -823,20 +1053,26 @@ ${stepRun}
       if (attempt.stdout !== undefined) writeFileSync(path.join(stateDir, `stdout.${n}`), attempt.stdout)
       if (attempt.stderr !== undefined) writeFileSync(path.join(stateDir, `stderr.${n}`), attempt.stderr)
     })
-    const result = spawnSync("bash", ["-c", wrapper], {
+    const result = spawnSync("bash", [pushScript(stateDir, wrapper)], {
       cwd: repo,
       encoding: "utf8",
       env: {
         ...bareEnv,
-        RUNNER_TEMP: runnerTemp,
-        PUSH_STATE_DIR: stateDir,
+        RUNNER_TEMP: bashPath(runnerTemp),
+        PUSH_STATE_DIR: bashPath(stateDir),
         PUSH_TOKEN: "fixture-token",
         GH_TOKEN: "fixture-token",
         GITHUB_REPOSITORY: "ourostack/desk",
-        GITHUB_OUTPUT: outputFile,
-        GITHUB_STEP_SUMMARY: summaryFile,
+        GITHUB_OUTPUT: bashPath(outputFile),
+        GITHUB_STEP_SUMMARY: bashPath(summaryFile),
         SHA: sha,
         BASE: base,
+        TIP: tip,
+        CHECKED: base,
+        LAST: base,
+        FULL: "true",
+        CONFIRMED: tip,
+        GIT_ALLOW_PROTOCOL: "file",
         SUMMARY: "Desk 3.2.981 from 1 changelog fragment(s): fixture.md",
         RELEASE_STAGE: "auto",
       },
@@ -856,6 +1092,17 @@ ${stepRun}
   }
   return { sha, base, runScenario }
 }
+
+test("publication judges marketplace changes by the checked ancestor's release rules, not the newer tip's", (t) => {
+  const older = pushFixture(t, { marketplaceAtBase: true })
+  const allowed = older.runScenario([{}])
+  assert.equal(allowed.result.status, 0, allowed.result.stdout + allowed.result.stderr)
+  assert.equal(allowed.pushes.length, 1)
+  assert.ok(allowed.pushes[0].includes(`${older.sha}:refs/heads/release`))
+  const newer = pushFixture(t, { marketplaceAtBase: false }).runScenario([{}])
+  assert.equal(newer.pushes.length, 0)
+  assert.match(newer.result.stdout, /marketplace\.json .*not a release surface/u)
+})
 
 test("release push retries once with logging only on exact remote fatal error in commit_refs_rules", (t) => {
   const { sha, runScenario } = pushFixture(t)

@@ -1,11 +1,17 @@
 name: Keep pull requests moving
 
-# Tells a pull request's author, on the PR, when it conflicts with main or a required check is red, naming the files or checks,
-# so it is fixed in minutes instead of sitting (.github/scripts/pr-keep-moving.mjs). It comments once per head commit.
+# Name conflicts even on drafts. Only tell non-drafts about failing checks.
 
 on:
   push:
     branches: [main]
+  # A conflicting PR may start no checks, and pull_request_target is blocked by policy. A push to main and the five-minute
+  # sweep look only for conflicts: reading every red PR's comments that often could use up the 1,000 requests an hour
+  # that all of this repository's workflows share. A failed run and the hourly sweep look only for red checks. The hourly
+  # one is for a red check in a workflow that isn't listed below and for a red draft marked ready.
+  schedule:
+    - cron: "2-59/5 * * * *"
+    - cron: "34 * * * *"
   workflow_run:
     workflows: ["desk MCP tests", "desk MCP tests on Windows"]
     types: [completed]
@@ -15,22 +21,30 @@ permissions:
   pull-requests: write
   issues: write
 
-concurrency:
-  group: pr-keep-moving
-  cancel-in-progress: false
-
 jobs:
   nudge:
     name: Nudge authors
-    if: ${{ github.event_name == 'push' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure') }}
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'schedule' ||
+      (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure')
+    # One sweep of each kind at a time, so a notice is never sent twice. Every sweep reads all open PRs, so the newest
+    # waiting one replaces older ones: keeping them all made conflicts wait 50 minutes. The kinds wait separately, so
+    # neither replaces the other.
+    concurrency:
+      group: pr-keep-moving-${{ (github.event_name == 'push' || github.event.schedule == '2-59/5 * * * *') && 'conflicts' || 'checks' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out trusted main only
+        uses: actions/checkout@v4
         with:
+          ref: refs/heads/main
           fetch-depth: 0
           persist-credentials: false
       - name: Comment on pull requests that conflict or are red
         env:
           GH_TOKEN: ${{ github.token }}
+          SWEEP: ${{ (github.event_name == 'push' || github.event.schedule == '2-59/5 * * * *') && 'conflicts' || 'checks' }}
         run: node .github/scripts/pr-keep-moving.mjs

@@ -1,0 +1,20 @@
+// The job that deletes Ouro sign-ins nobody uses any more (src/leaving.js). Deploy: wrangler deploy --config leaving.jsonc
+// Secrets:
+//   LEAVING_SECRET  the client secret of the Entra app LEAVING_CLIENT
+//   KEEP_PEOPLE     comma-separated addresses, @domains or Microsoft user ids whose sign-in is never deleted; the job won't run without it
+{
+  "name": "ouro-desk-open-leaving",
+  "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "main": "src/leaving.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "vars": {
+    "ENTRA_TENANT": "de8841c3-7799-4523-bbad-44f8a2426eaa",
+    "ENTRA_CLIENT": "9c18eb1b-53f4-49cd-a8d5-cffeed13d7ea",
+    "LEAVING_CLIENT": "0be8fe69-96e7-4562-ac25-363303b66db9"
+  },
+  "d1_databases": [{ "binding": "DB", "database_name": "ouro-desk-open", "database_id": "c7111b90-f827-4d97-95cb-c4d6f8909a2c", "migrations_dir": "migrations" }],
+  "triggers": { "crons": ["17 * * * *"] }
+}

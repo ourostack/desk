@@ -48,8 +48,8 @@ CREATE INDEX IF NOT EXISTS idx_chunks_text_hash ON chunks(text_hash);
 
 -- ---------------------------------------------------------------------------
 -- chunks_fts: FTS5 virtual table over chunks.text, content-linked to chunks
--- so we can search the text without duplicating it. Kept in sync by triggers
--- below.
+-- so we can search the text without duplicating it. The indexer adds new sections
+-- a transaction at a time; the triggers below follow a deletion or change.
 -- ---------------------------------------------------------------------------
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
   text,
@@ -57,10 +57,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
   content_rowid='id'
 );
 
--- Trigger fan-out: keep chunks_fts in lockstep with chunks.
-CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
-  INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text);
-END;
 
 CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
   INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES('delete', old.id, old.text);

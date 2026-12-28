@@ -6,11 +6,12 @@ import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { drainsHome } from "./drains.js"
+import { stripVTControlCharacters } from "node:util"
+import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { canonicalKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
 import { progressOf } from "./outcomes.js"
-import { readStates, writeStates } from "./poll-state.js"
-import { reconcileConfig, reconcileKeeperWork } from "./keeper-reconcile.js"
+import { drainsHome, readStates, writeStates } from "./poll-state.js"
+import { checkDeliveryConfig, deliverFindings, waitIdentity } from "./keeper-delivery.js"
 
 const PEER_QUIET_MS = 30 * 60_000
 const RENEWED_WAITS = 3
@@ -74,14 +75,17 @@ function matchingSlots(owned, targets) {
 }
 
 /** Last endings and outstanding owned-system waits, ordered by the ledger's times. */
-function lastPerCard(endings, { now, lookup, conditionLookup = ghConditionRecovery }) {
+function lastPerCard(endings, { now, lookup, conditionLookup = ghConditionRecovery, scoped }) {
   const cards = new Map()
   const checks = new Map()
   const conditionChecks = new Map()
   for (const e of [...endings].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
     if (typeof e.card !== "string" || !e.ending) continue
     const before = cards.get(e.card)
-    const chained = e.ending.kind === "waiting" && before?.ending.kind === "waiting" && before.ending.on === e.ending.on ? before.chained + 1 : e.ending.kind === "waiting" ? 1 : 0
+    const continues = before?.ending.kind === "waiting" && (scoped
+      ? waitIdentity(before.ending) === waitIdentity(e.ending)
+      : before.ending.on === e.ending.on)
+    const chained = e.ending.kind !== "waiting" ? 0 : continues ? before.chained + 1 : 1
     let owned = before?.owned ?? new Map()
     let doneProblem = null
     if (e.ending.kind === "done" && owned.size > 0) {
@@ -140,15 +144,16 @@ function lastPerCard(endings, { now, lookup, conditionLookup = ghConditionRecove
         latestExpiredStart,
       })
     }
-    cards.set(e.card, { ...e, chained, owned, doneProblem })
+    cards.set(e.card, { ...e, chained, waitStarted: chained > 1 ? before.waitStarted : e.at, owned, doneProblem })
   }
   return cards
 }
 
 /** What needs a job, from the ledger and the cards alone. A session's "busy" flag is not an input, so it can't hide anything. */
-export function findings({ endings = [], inputs = null, now, lookup, conditionLookup = ghConditionRecovery }) {
+export function findings({ endings = [], inputs = null, now, lookup, conditionLookup = ghConditionRecovery, scoped = false }) {
   const out = []
-  for (const [card, e] of lastPerCard(endings, { now, lookup, conditionLookup })) {
+  const ledger = (finding, event) => out.push(scoped ? { ...finding, ledgerEvent: event } : finding)
+  for (const [card, e] of lastPerCard(endings, { now, lookup, conditionLookup, scoped })) {
     const expiredGroups = new Set()
     const byGroup = new Map()
     for (const w of e.owned.values()) {
@@ -157,7 +162,7 @@ export function findings({ endings = [], inputs = null, now, lookup, conditionLo
       const conditionField = w.condition ? { condition: w.condition } : {}
       if (expired) {
         expiredGroups.add(w.groupKey)
-        out.push({ kind: "fix_system", card, on: w.on, blocks: w.blocks, ...conditionField, why: `its wait on ${w.on} expired ${expired}; ${w.on} is ours, so the job is to fix it and end \`done\` with a merged pull request and \`fixes: ${fixRef}\`` })
+        ledger({ kind: "fix_system", card, on: w.on, blocks: w.blocks, ...conditionField, why: `its wait on ${w.on} expired ${expired}; ${w.on} is ours, so the job is to fix it and end \`done\` with a merged pull request and \`fixes: ${fixRef}\`` }, w.startedAt)
       }
       const group = byGroup.get(w.groupKey)
       byGroup.set(w.groupKey, { count: (group?.count ?? 0) + w.chained, latest: w })
@@ -166,16 +171,23 @@ export function findings({ endings = [], inputs = null, now, lookup, conditionLo
       if (!expiredGroups.has(groupKey) && count >= RENEWED_WAITS) {
         const fixRef = latest.verifiedCondition ? latest.verifiedCondition.id : latest.on
         const conditionField = latest.condition ? { condition: latest.condition } : {}
-        out.push({ kind: "fix_system", card, on: latest.on, blocks: latest.blocks, ...conditionField, why: `it has waited on ${latest.on} ${count} times; ${latest.on} is ours, so the job is to fix it and end \`done\` with a merged pull request and \`fixes: ${fixRef}\`` })
+        ledger({ kind: "fix_system", card, on: latest.on, blocks: latest.blocks, ...conditionField, why: `it has waited on ${latest.on} ${count} times; ${latest.on} is ours, so the job is to fix it and end \`done\` with a merged pull request and \`fixes: ${fixRef}\`` }, latest.startedAt)
       }
     }
     const { kind, on, blocks, expires, condition } = e.ending
     const conditionField = condition ? { condition } : {}
     if (kind === "waiting" && isOwnedWait(e.ending)) continue
-    if (kind === "waiting" && Date.parse(expires) <= now) out.push({ kind: "wait_expired", card, on, blocks, ...conditionField, why: `its wait on ${on} expired ${expires}` })
-    else if (kind === "waiting" && e.chained >= RENEWED_WAITS) out.push({ kind: "wait_renewed", card, on, blocks, ...conditionField, why: `it has waited on ${on} ${e.chained} times in a row; a wait that keeps moving is not a wait` })
-    else if (kind === "unverified") out.push({ kind: "unverified_end", card, why: e.ending.why ?? "its last ending could not be verified" })
-    else if (kind === "done" && e.doneProblem) out.push({ kind: "unverified_end", card, why: `its claimed fix was not verified: ${e.doneProblem}; check the card with drains progress` })
+    if (kind === "waiting" && Date.parse(expires) <= now) ledger({ kind: "wait_expired", card, on, blocks, ...conditionField, why: `its wait on ${on} expired ${expires}` }, e.waitStarted)
+    else if (kind === "waiting" && e.chained >= RENEWED_WAITS) ledger({ kind: "wait_renewed", card, on, blocks, ...conditionField, why: `it has waited on ${on} ${e.chained} times in a row; a wait that keeps moving is not a wait` }, e.waitStarted)
+    else if (kind === "unverified") ledger({ kind: "unverified_end", card, why: e.ending.why ?? "its last ending could not be verified" }, e.at)
+    else if (kind === "done" && e.doneProblem) ledger({ kind: "unverified_end", card, why: `its claimed fix was not verified: ${e.doneProblem}; check the card with drains progress` }, e.at)
+  }
+  if (scoped) {
+    for (const finding of out) {
+      const hit = inputs && resolveCard(finding.card, inputs).hit
+      if (hit?.source) Object.assign(finding, { source: hit.source, card: hit.card, revision: hit.revision })
+      else finding.diagnosticOnly = true
+    }
   }
   return inputs === null ? out : [...out, ...inputFindings({ endings, inputs })]
 }
@@ -225,6 +237,11 @@ function inputFindings({ endings, inputs }) {
   for (const c of inputs.cards) {
     if (c.rest !== null || c.work === "none") continue
     const base = { desk: c.desk, card: c.card }
+    if (c.source) {
+      base.source = c.source
+      base.work = [c.work, c.nextHash, c.ready, c.in_progress]
+      base.revision = c.revision
+    }
     if (c.work === "unknown") {
       out.push({ ...base, id: `card_unverified|${c.desk}|${key(c)}`, kind: "card_unverified", why: `it could not be judged: ${c.partial ?? "unreadable"}; it is not counted as empty or as safe` })
       continue
@@ -251,25 +268,72 @@ export function beat({ dir, host, now, identity, context }) {
   return file
 }
 
-const git = (repo, args, input) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", input, timeout: 30_000, windowsHide: true })
+const GIT_TIMEOUT_MS = 30_000
+const git = (repo, args, input) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", input, timeout: GIT_TIMEOUT_MS, windowsHide: true })
+
+function publicationFailure(step, { status, error, stderr }, input) {
+  // Skip traces and echoed stdin. Spawn errors can include the command, and stdout carries object IDs.
+  const text = stripVTControlCharacters((stderr ?? "").slice(0, 4096))
+    .split(/\r\n?|\n/u)
+    .filter(line => !/\b(?:trace|run_command|packet):/iu.test(line) && !(input && line.includes(input.trim())))
+    // Git can print the destination or a blank hook line before the rejection.
+    .filter(line => !/^\s*(?:To\s+|remote:\s*$)/iu.test(line))
+    .join("\n")
+    .replace(/\b(?:authorization|cookie)\s*[:=].*|\b(?:bearer|basic)\s+\S+/giu, "<redacted>")
+  const message = scrubPublicGitText(text, { maxLength: 200 }) || "Git wrote no error message"
+  return { step, timedOut: error?.code === "ETIMEDOUT", exitCode: status ?? null, message }
+}
+
+function publicationReason({ step, timedOut, exitCode, message }) {
+  const exit = exitCode === null ? "no exit code" : `exit ${exitCode}`
+  const outcome = timedOut ? `timed out after ${GIT_TIMEOUT_MS / 1000} seconds (${exit})` : `failed (${exit}; no timeout)`
+  return `git ${step} ${outcome}: ${message}. Run drains keepers check to retry.`
+}
 
 /** Publishes the heartbeat as a one-file commit on `refs/heartbeats/<host>` of a shared remote (hosts such as GitHub refuse a bare blob there), so a peer reads it with no inbound ssh. Returns whether it landed. */
-export function publish({ repo, host, now, identity, context }) {
-  if (!repo || !identity || !/^[\w.-]+$/u.test(host)) return false
+export function publish(options) {
+  return publishResult(options).shared
+}
+
+// Git may lose the reply after the remote accepts the push. Only a single, exact ref at the push destination can settle that.
+function confirmsPush(repo, ref, commit) {
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(commit)) return false
+  const read = (args) => {
+    const run = git(repo, args)
+    return run.error || run.status !== 0 ? null : run.stdout.replace(/\r?\n$/u, "")
+  }
+  try {
+    const endpoint = read(["remote", "get-url", "--push", "--all", "origin"])
+    if (!endpoint || /[\0\r\n]/u.test(endpoint)) return false
+    // This local check catches a second URL rewrite before we query a different repository.
+    if (read(["ls-remote", "--get-url", "--", endpoint]) !== endpoint) return false
+    return read(["ls-remote", "--exit-code", "--refs", "--", endpoint, ref]) === `${commit}\t${ref}`
+  } catch {
+    return false // Keep the push diagnostic. A lookup error can include the private destination.
+  }
+}
+
+function publishResult({ repo, host, now, identity, context }) {
+  if (!repo || !identity || !/^[\w.-]+$/u.test(host)) return { shared: false }
+  const ref = `refs/heartbeats/${host}`
   // Each step reads the one before: the heartbeat's blob, a tree holding it, a commit of that tree, then the push. Any step failing stops the publish.
   const steps = [
-    () => [["hash-object", "-w", "--stdin"], heartbeatBody({ identity, host, now, context })],
-    (blob) => [["mktree"], `100644 blob ${blob}\theartbeat.json\n`],
-    (tree) => [["-c", "user.name=keeper", "-c", "user.email=keeper@localhost", "commit-tree", tree, "-m", `heartbeat ${host}`]],
-    (commit) => [["push", "-q", "origin", `+${commit}:refs/heartbeats/${host}`]],
+    () => ({ step: "hash-object", args: ["-w", "--stdin"], input: heartbeatBody({ identity, host, now, context }) }),
+    (blob) => ({ step: "mktree", args: [], input: `100644 blob ${blob}\theartbeat.json\n` }),
+    (tree) => ({ step: "commit-tree", config: ["-c", "user.name=keeper", "-c", "user.email=keeper@localhost"], args: [tree, "-m", `heartbeat ${host}`] }),
+    (commit) => ({ step: "push", args: ["-q", "origin", `+${commit}:${ref}`] }),
   ]
   let out = ""
-  for (const step of steps) {
-    const run = git(repo, ...step(out))
-    if (run.status !== 0) return false
-    out = run.stdout.trim()
+  for (const next of steps) {
+    const { step, config = [], args, input } = next(out)
+    const run = git(repo, [...config, step, ...args], input)
+    if (run.error || run.status !== 0) {
+      if (step === "push" && confirmsPush(repo, ref, out)) return { shared: true }
+      return { shared: false, failure: publicationFailure(step, run, input) }
+    }
+    out = run.stdout.replace(/\r?\n$/u, "")
   }
-  return true
+  return { shared: true }
 }
 
 /** Reads a peer's published heartbeat; null when it cannot be fetched. */
@@ -288,23 +352,29 @@ function sshRead(peer, name) {
 }
 
 /** Judges each peer from its signed heartbeat: verified (fresh), silent (signed by its pinned key but stale) or unverifiable (anything else, with the reason). A heartbeat nobody can verify is never health. */
-function peerStatuses({ peers, now, read, context }) {
+function peerStatuses({ peers, clock, read, context }) {
   return peers.map((peer) => {
     let raw = null
     try { raw = read(peer, peer.host) } catch { /* unreadable */ }
-    if (raw === null || raw === undefined) return { host: peer.host, state: "unverifiable", reason: "no heartbeat was found in the shared location, so this peer has not started or the shared location is unreachable" }
+    if (raw === null || raw === undefined) return { host: peer.host, state: "unverifiable", unavailable: true, reason: "no heartbeat was found in the shared location, so this peer has not started or the shared location is unreachable" }
+    const now = clock()
     const v = verifyHeartbeat({ raw, host: peer.host, publicKey: peer.publicKey, context })
     if (!v.ok) return { host: peer.host, state: "unverifiable", reason: v.reason }
     if (v.at > now) return { host: peer.host, state: "unverifiable", reason: "its signed heartbeat is dated in the future" }
-    if (now - v.at >= PEER_QUIET_MS) return { host: peer.host, state: "silent", reason: `its last signed heartbeat is ${new Date(v.at).toISOString()}` }
-    return { host: peer.host, state: "verified", reason: null }
+    if (now - v.at >= PEER_QUIET_MS) return { host: peer.host, state: "silent", signedAt: v.at, reason: `its last signed heartbeat is ${new Date(v.at).toISOString()}` }
+    return { host: peer.host, state: "verified", signedAt: v.at, reason: null }
   })
 }
 
 /** A peer is silent when its last verified heartbeat is half an hour old, and unverifiable when no heartbeat can be proven to come from it. */
-export function peerFindings({ peers = [], now, read, context }) {
+export function peerFindings({ peers = [], now, clock = () => now, read, context, shared, observedBeats }) {
   const out = []
-  for (const p of peerStatuses({ peers, now, read, context })) {
+  for (const [i, p] of peerStatuses({ peers, clock, read, context }).entries()) {
+    if (p.state !== "verified" && shared === false && (!peers[i].ssh || p.unavailable)) {
+      out.push({ kind: "peer_unverifiable", card: null, peer: p.host, diagnosticOnly: true, why: `this keeper could not publish to the shared repo; for ${p.host}, ${p.reason}. Check an independent heartbeat before concluding that peer is silent` })
+      continue
+    }
+    if (p.signedAt !== undefined) observedBeats?.set(p.host, p.signedAt)
     if (p.state === "silent") out.push({ kind: "peer_silent", card: null, peer: p.host, why: `the keeper on ${p.host} has not shown a verified heartbeat in ${Math.round(PEER_QUIET_MS / 60_000)} minutes (${p.reason})` })
     else if (p.state === "unverifiable") out.push({ kind: "peer_unverifiable", card: null, peer: p.host, why: `the keeper on ${p.host} cannot be verified: ${p.reason}; pin its public key as publicKey in keepers.json (drains keepers identity prints it on that host)` })
   }
@@ -329,8 +399,60 @@ export function keeperPaths(options) {
   return { config: path.join(home, "keepers.json"), state: path.join(home, "keepers-state.json") }
 }
 
-/** `keepers.json`: `{ "host": "<this host's name>", "repo": "<clone whose origin both hosts push to>", "context": "<optional deployment name every keeper here shares>", "session": "<optional owner session id that receives wakes from keepers poll>", "peers": [{ "host": "<name>", "publicKey": "<that host's keepers identity>" }], "desks": ["<absolute path of a Desk root to read for unfinished work>"] }`; a peer with an `ssh` alias is read over ssh instead. */
-export function readKeeperConfig(file) {
+// Shepherd accepts a full id or an unambiguous prefix of at least eight characters.
+export function sameSession(a, b) {
+  const left = a.toLowerCase()
+  const right = b.toLowerCase()
+  return left === right || (Math.min(left.length, right.length) >= 8 && (left.startsWith(right) || right.startsWith(left)))
+}
+
+// Shepherd's "archived or missing" can also mean a live session absent from the sidebar.
+export function goneReason(error, session) {
+  // Shepherd reports a short id, sometimes as `"title" (id, project-session alias)` or `id (project-session alias)`.
+  const refusal = error.split("; fallback ", 1)[0].replace(/^the prompt was not delivered: /u, "")
+    .replace(/^Failed to send message: (?:invalid argument: )?/iu, "")
+    .replace(/^no such session:? ([\w-]+)\.?$/iu, "session $1 does not exist")
+    .replace(/^session ".+" \(([^)]+)\) /iu, "session $1 ")
+    .replace(/^session \S+ \(?project-session ([^ )]+)\)? /iu, "session $1 ")
+  const match = /^session ([\w-]+) (?:is |was |has been )?(archived|deleted|does not exist|no longer exists)[.!]?$/iu.exec(refusal)
+  return match && sameSession(match[1], session) ? match[2] : null
+}
+
+// An unfamiliar error can be a refused receipt for a successful send, not a refused send.
+export function refusedBeforeDelivery(error, session) {
+  if (error.includes("; fallback ")) return false
+  return /^(?:not delivered|busy|session is busy|the app is closed)$/iu.test(error) ||
+    /^[\w.-]+ refused it, nothing was sent: /u.test(error) || goneReason(error, session)
+}
+
+export function alertDestination(home, alertSession) {
+  try {
+    return alertSession ?? readKeeperDefaults(path.join(home, "keepers.json")).session
+  } catch {
+    // An unreadable keeper config leaves the caller to request an explicit alertSession.
+    return null
+  }
+}
+
+function checkLegacyReconcileShape(setting) {
+  if (setting === undefined) return
+  if (!["off", "observe", "act"].includes(setting?.mode)) throw { keepersConfigInvalid: "Remove the reconcile section or set reconcile.mode to off" }
+  for (const key of ["launch", "restart"]) {
+    if (setting[key] !== undefined && typeof setting[key] !== "boolean") throw { keepersConfigInvalid: `Set reconcile.${key} to true or false` }
+  }
+}
+
+function checkLegacyReconcile(setting) {
+  if (setting?.mode === "observe" || setting?.mode === "act") {
+    throw {
+      keepersConfigInvalid: `reconcile.mode is ${setting.mode}, but the card restarter was removed`,
+      keepersConfigFix: "Remove the reconcile section from keepers.json, then run drains keepers check again.",
+    }
+  }
+  checkLegacyReconcileShape(setting)
+}
+
+function readKeeperFile(file) {
   try {
     const raw = JSON.parse(readFileSync(file, "utf8"))
     const peers = Array.isArray(raw.peers) ? raw.peers.filter((p) => typeof p?.host === "string") : []
@@ -338,35 +460,49 @@ export function readKeeperConfig(file) {
     ambiguous(host, peers)
     if (raw.desks !== undefined && (!Array.isArray(raw.desks) || raw.desks.some((d) => typeof d !== "string" || !path.isAbsolute(d)))) throw { keepersConfigInvalid: "desks must be a list of absolute Desk root paths" }
     if (raw.session !== undefined && (typeof raw.session !== "string" || raw.session.trim() === "")) throw { keepersConfigInvalid: "session must be a non-empty session id" }
-    reconcileConfig(raw.reconcile)
-    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}), ...(raw.reconcile === undefined ? {} : { reconcile: raw.reconcile }) }
+    if (raw.delivery !== undefined) checkDeliveryConfig({ ...raw, host })
+    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, reconcile: raw.reconcile, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(raw.delivery === undefined ? {} : { delivery: raw.delivery }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
   } catch (error) {
     if (error?.code === "ENOENT") return { host: null, repo: null, peers: [] }
-    throw { keepersConfigInvalid: error.keepersConfigInvalid ?? error.message } // an unreadable config must not read as "no peers", which would switch off the peer check
+    if (error.keepersConfigInvalid) throw error
+    throw { keepersConfigInvalid: error.message } // an unreadable config must not read as "no peers", which would switch off the peer check
   }
+}
+
+/** Drain and schedule alerts and lane plans share these defaults even when the keeper itself needs a config change. */
+export function readKeeperDefaults(file) {
+  const { desks, session, reconcile } = readKeeperFile(file)
+  checkLegacyReconcileShape(reconcile)
+  return { desks, session }
+}
+
+/** `keepers.json` can name one session or a shared delivery queue. A peer with an `ssh` alias is read over ssh instead of Git. */
+export function readKeeperConfig(file) {
+  const { reconcile, ...config } = readKeeperFile(file)
+  checkLegacyReconcile(reconcile)
+  return config
 }
 
 const findingLine = (f) => `${f.kind}${f.card ? ` ${f.desk ? `${f.desk}/` : ""}${f.card}` : ""}: ${f.why}`
 
 /** One keeper run: show this host's heartbeat, then list what needs a job. Idempotent, so a rerun reports the same findings until someone acts. */
-export async function keepersCheck({ config, heartbeatDir, endings, inputs = null, now, read: readSsh, identity = null, lookup, conditionLookup, observe = true, reconcileImpl = reconcileKeeperWork }) {
+export async function keepersCheck({ config, heartbeatDir, endings, inputs = null, now, clock = Date.now, read: readSsh, identity = null, lookup, conditionLookup, observedBeats }) {
+  checkLegacyReconcile(config.reconcile)
   const host = config.host
   ambiguous(host, config.peers ?? [], identity?.publicKey ?? null)
   if (host !== null) beat({ dir: heartbeatDir, host, now, identity, context: config.context })
-  const shared = host !== null && config.repo ? publish({ repo: config.repo, host, now, identity, context: config.context }) : null
+  const { shared, failure } = host !== null && config.repo ? publishResult({ repo: config.repo, host, now, identity, context: config.context }) : { shared: null }
   const read = readSsh ?? ((peer, name) => (peer.ssh ? sshRead(peer, name) : gitRead(config.repo, name)))
-  const own = host !== null && (!identity || shared === false) ? [{ kind: "own_heartbeat_unpublished", card: null, peer: host, why: identity ? `this keeper's signed heartbeat did not reach the shared repo, so its peer cannot see ${host}` : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity` }] : []
-  const reconciliation = await reconcileImpl({ config, inputs, now, observe })
-  const notices = findings({ endings, inputs, now, lookup, conditionLookup }).filter((finding) =>
-    !["unattended_work", "ready_work_open"].includes(finding.kind) ||
-    reconciliation?.mode !== "act" || !reconciliation.managed.some(({ root, card }) => finding.id?.endsWith(`|${root}|${card}`)))
-  const gates = (reconciliation?.entries ?? []).filter((entry) => entry.result === "human_gate").map((entry) => ({
-    id: `human_gate|${entry.card}|${entry.gate.kind}|${JSON.stringify(entry.gate.attempt.command)}|${entry.gate.attempt.error}`, kind: "human_gate", card: entry.card,
-    why: `${entry.gate.kind}: ${JSON.stringify(entry.gate.attempt.command)}: ${entry.gate.attempt.error}`,
-    attempt: entry.gate.attempt,
-  }))
-  const all = [...notices, ...gates, ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context })]
-  return { host, findings: all, ...(reconciliation === null ? {} : { reconciliation }), status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, ...(reconciliation === null ? [] : [`card reconciliation (${reconciliation.mode}): ${JSON.stringify(reconciliation.counts)}`, ...reconciliation.entries.map((entry) => `${entry.card ?? "card input"}: ${entry.result}${entry.error ? `: ${entry.error}` : ""}`)]), `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map(findingLine)] }
+  const own = []
+  if (host !== null && (!identity || shared === false)) {
+    const why = failure
+      ? `While publishing ${host}'s signed heartbeat to the shared repo, ${publicationReason(failure)}`
+      : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity`
+    own.push({ kind: "own_heartbeat_unpublished", card: null, peer: host, why, ...(failure ? { publicationFailure: failure } : {}) })
+  }
+  const notices = findings({ endings, inputs, now, lookup, conditionLookup, scoped: Boolean(config.delivery) })
+  const all = [...notices, ...own, ...peerFindings({ peers: config.peers, now, clock, read, context: config.context, shared, observedBeats })]
+  return { host, findings: all, status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map(findingLine)] }
 }
 
 const findingKey = (f) => f.id ?? [f.kind, f.desk ?? "", f.card ?? "", f.peer ?? "", f.on ?? "", f.condition?.id ?? ""].join("|")
@@ -384,16 +520,29 @@ function wakeMessage({ host, findings: list }) {
 }
 
 /**
- * One scheduled keeper poll: run `keepersCheck`, then emit at most one bounded wake for the configured owner `session`
+ * One scheduled keeper poll: run `keepersCheck`, then process the shared queue or emit at most one bounded wake for the configured owner `session`
  * when actionable findings are present and not yet acknowledged. Failed or unacknowledged wakes keep their wake id and
  * are retried on subsequent polls until `ackKeepers` records delivery.
  */
-export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs = null, now, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup, reconcileImpl = reconcileKeeperWork }) {
-  const checked = await keepersCheck({ paths, config, heartbeatDir, endings, inputs, now, read, identity, lookup, conditionLookup, observe: false, reconcileImpl })
+export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs = null, now, clock, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup }) {
+  const observedBeats = new Map()
+  const checked = await keepersCheck({ paths, config, heartbeatDir, endings, inputs, now, clock, read, identity, lookup, conditionLookup, observedBeats })
+  if (config.delivery) {
+    const result = await deliverFindings({ config, findings: checked.findings, inputs, observedBeats, limit: MAX_FINDINGS_PER_WAKE })
+    return { at: new Date(now).toISOString(), ...checked, wakes: [], ...result, status: [...checked.status, ...result.status] }
+  }
   const state = readStates(paths.state)
+  state.publicationFailure = checked.findings.find(f => f.kind === "own_heartbeat_unpublished")?.publicationFailure
   const wakes = []
   const status = [...checked.status]
-  if (checked.findings.length === 0) {
+  // A connectivity warning may replace an acknowledged batch. Keep its peer receipts until a conclusive check clears them.
+  const uncertain = checked.findings.filter(f => f.diagnosticOnly).map(f => f.peer)
+  const held = [...(state.heldPeers ?? []), ...(state.delivered?.peers ?? []).filter(peer => uncertain.includes(peer.host))]
+    .filter(peer => peer.session === config.session)
+    .filter(peer => uncertain.includes(peer.host) || checked.findings.some(f => findingKey(f) === peer.key))
+  state.heldPeers = [...new Map(held.map(peer => [peer.key, peer])).values()]
+  const actionable = checked.findings.filter(f => !f.diagnosticOnly && !held.some(peer => peer.key === findingKey(f)))
+  if (actionable.length === 0) {
     delete state.offered
     delete state.delivered
     delete state.lastError
@@ -401,19 +550,20 @@ export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs
     delete state.offered
     status.push('no owner session is set in keepers.json ("session"), so no wake was queued')
   } else {
-    const fingerprint = findingsFingerprint(checked.findings)
+    const fingerprint = findingsFingerprint(actionable)
     if (state.delivered?.fingerprint === fingerprint && state.delivered?.session === config.session) {
       status.push(`already delivered to ${config.session.slice(0, 8)} (${state.delivered.deliveredAt})`)
     } else {
       const id = state.offered?.fingerprint === fingerprint && state.offered?.session === config.session
         ? state.offered.id
         : createHash("sha1").update(JSON.stringify([config.session, fingerprint, now])).digest("hex").slice(0, 16)
-      state.offered = { id, session: config.session, fingerprint, count: checked.findings.length, offeredAt: new Date(now).toISOString() }
+      const peers = actionable.filter(f => f.kind.startsWith("peer_")).map(f => ({ host: f.peer, key: findingKey(f), session: config.session }))
+      state.offered = { id, session: config.session, fingerprint, count: actionable.length, peers, offeredAt: new Date(now).toISOString() }
       wakes.push({
         id,
         name: checked.host ? `keeper findings (${checked.host})` : "keeper findings",
         session: config.session,
-        message: wakeMessage({ host: checked.host, findings: checked.findings }),
+        message: wakeMessage({ host: checked.host, findings: actionable }),
         replaces: KEEPER_WAKE_PREFIX,
         done: [...ackCommand, "keepers", "ack", "--wake", id, ...ackFlags],
       })
@@ -421,7 +571,7 @@ export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs
   }
   writeStates(paths.state, state)
   const errors = state.lastError ? [{ error: state.lastError }] : []
-  return { at: new Date(now).toISOString(), host: checked.host, findings: checked.findings, ...(checked.reconciliation === undefined ? {} : { reconciliation: checked.reconciliation }), wakes, errors, status }
+  return { at: new Date(now).toISOString(), host: checked.host, findings: checked.findings, wakes, errors, status }
 }
 
 /** Record how a keeper wake went. Delivery suppresses unchanged findings until they clear or change; failure keeps the wake offered for retry. */
@@ -431,7 +581,7 @@ export function ackKeepers({ paths, wake, error, now }) {
   if (error) {
     state.lastError = `the keeper wake was not delivered: ${error}`
   } else {
-    state.delivered = { id: state.offered.id, session: state.offered.session, fingerprint: state.offered.fingerprint, count: state.offered.count, deliveredAt: new Date(now).toISOString() }
+    state.delivered = { id: state.offered.id, session: state.offered.session, fingerprint: state.offered.fingerprint, count: state.offered.count, peers: state.offered.peers, deliveredAt: new Date(now).toISOString() }
     delete state.offered
     delete state.lastError
   }

@@ -3,26 +3,36 @@
 //   KEY          random; turns email and network addresses into codes that can't be read back
 //   OUR_PEOPLE   comma-separated addresses and @domains that are ours: counted apart, and never news
 //   NEWS_SECRET  signs what is sent to NEWS_URL
+//   GITHUB_SECRET, GITHUB_KEY  the client secret and private key of the GitHub App GITHUB_APP
 {
   "name": "ouro-desk-open",
   "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "routes": [{ "pattern": "my.ouro.bot", "custom_domain": true }],
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
+  // One lock for every desk in a process fails saves made at the same moment.
+  "alias": { "async-lock": "./src/no-lock.js" },
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
   "assets": { "directory": "../public" },
+  // The first reading of a repository of 61,000 files took about 25 s of processor time, and Cloudflare stops a desk at 30 s unless it may take more. This is the most it allows.
+  "limits": { "cpu_ms": 300000 },
   // Cloudflare's own request logs hold addresses that can carry private names, so only this Worker's counts are kept.
   "observability": { "enabled": false },
   "vars": {
     "PUBLIC_URL": "https://my.ouro.bot",
     // "ours" lets only OUR_PEOPLE make a desk; "open" lets anyone.
     "SIGN_UPS": "ours",
-    // Where a sign-in may be sent. ChatGPT's callback joins this list once it has been proved.
-    "CALLBACKS": "https://claude.ai/api/mcp/auth_callback https://claude.com/api/mcp/auth_callback",
+    // Where a sign-in may be sent, besides ChatGPT and the person's own computer, which are always allowed.
+    "CALLBACKS": "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://vscode.dev/redirect,https://insiders.vscode.dev/redirect",
     "ENTRA_URL": "https://ourobot.ciamlogin.com/de8841c3-7799-4523-bbad-44f8a2426eaa",
     "ENTRA_TENANT": "de8841c3-7799-4523-bbad-44f8a2426eaa",
     "ENTRA_CLIENT": "9c18eb1b-53f4-49cd-a8d5-cffeed13d7ea",
+    "GITHUB_URL": "https://github.com",
+    "GITHUB_API": "https://api.github.com",
+    "GITHUB_APP": "desk-by-ouro",
+    "GITHUB_CLIENT": "Iv23liyQRcBD6z59Ft8D",
     "NEWS_URL": "https://events.ouro.bot/v1/hooks/slugger/desk"
   },
   "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },

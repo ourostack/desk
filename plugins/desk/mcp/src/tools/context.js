@@ -7,7 +7,7 @@
 
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
-import { findCard } from "./task-focus.js"
+import { beforeHandover, findCard } from "./task-focus.js"
 import { readMarkdown } from "../util/fm.js"
 import { fileRevision } from "../util/revision.js"
 import { deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
@@ -15,6 +15,10 @@ import { leftOutFiles } from "../util/left-out-files.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { nextStepOf } from "../desk/active-tasks.js"
+import { cardLinkDetails } from "./settled-links.js"
+import { readSteps, SETTLED } from "../desk/steps.js"
+import { withoutFences } from "../desk/card-text.js"
+import { readableFile } from "../indexer/discover.js"
 
 export const DESK_CONTEXT_FIELDS = ["track", "slug", "token_budget"]
 
@@ -24,7 +28,9 @@ const MAX_TOKEN_BUDGET = 32000
 const CHARS_PER_TOKEN = 4
 const MAX_ARTIFACT_FILES = 40
 
-const LOG_ENTRY_HEADING = /^## (\d{4}-\d\d-\d\d \d\d:\d\d)\s*$/u
+const LOG_ENTRY_HEADING = /^## (\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)\s*$/u
+// Include quoted replies regardless of wording. These are reading aids, never permission.
+const LOG_PASSAGE = /(?:^|:|\b(?:said|wrote|replied),?)[ \t]*["'“‘]|\b(?:go from|go[- ]ahead|no[- ]go|gave (?:the |their )?go|approv(?:al|ed|e)|permission|supersed(?:e|ed)|revok(?:e|ed)|withdraw(?:al|n)?|withdrew|rescinded|on hold|do not proceed|stop work|scope change|cancel)\b/imu
 
 function validateFolderSegment(field, value) {
   if (typeof value !== "string" || value.trim() === "") {
@@ -56,15 +62,61 @@ function truncateText(text, maxChars) {
 function parseLogEntries(raw) {
   const lines = raw.split(/\r?\n/u)
   const starts = []
-  for (let i = 0; i < lines.length; i += 1) {
-    const match = LOG_ENTRY_HEADING.exec(lines[i])
+  const prose = withoutFences(raw).split("\n")
+  for (let i = 0; i < prose.length; i += 1) {
+    const match = LOG_ENTRY_HEADING.exec(prose[i])
     if (match) starts.push({ index: i, stamp: match[1] })
   }
+  // A legacy log may give the date only in the words themselves.
+  if (LOG_PASSAGE.test(prose.slice(0, starts[0]?.index).join("\n"))) starts.unshift({ index: -1, stamp: null })
   return starts.map((entry, idx) => {
     const end = idx + 1 < starts.length ? starts[idx + 1].index : lines.length
     const body = redactCredentialLikeText(lines.slice(entry.index + 1, end).join("\n").trim())
     return { stamp: entry.stamp, text: body }
   })
+}
+
+function unfinishedSteps(content) {
+  const { rows, lines, fenced } = readSteps(content)
+  if (rows) return rows.filter(row => !SETTLED.includes(row.state)).map(row => row.id)
+  const items = lines.flatMap((line, i) => {
+    const item = !fenced[i] && /^\s*[-*+] \[ \]\s+(.+)$/u.exec(line)
+    return item ? [item[1]] : []
+  })
+  return items.length ? items : null
+}
+
+const LOG_REVIEW_NOTE = "Excerpts, not permission. Check task.frontmatter for pause_reason or pause_at_cancellation and use desk_search with read_full for the dated words, scope and later entries. The owner's changes or withdrawals override an earlier yes; guesses and archive status don't."
+const CARD_REVIEW_NOTE = "Excerpts from the part of the card left out below, not permission. Use desk_search with this card's path for the dated words, scope and later changes."
+
+// A `note` puts the owner's words on the card, below a plan that can be too long to return.
+function cutPassages(body, shown) {
+  if (!shown.truncated) return []
+  // Bullets and paragraphs, each with its own continuation lines. Fenced text is an example, not a decision.
+  return withoutFences(body).split(/\n(?=[-*+] |#|\s*\n)/u).map(part => ({ text: part.trim() })).filter(({ text }) => !shown.text.includes(text))
+}
+
+function decisionReview(entries, maxChars, note = LOG_REVIEW_NOTE) {
+  const matches = entries.filter(entry => LOG_PASSAGE.test(withoutFences(entry.text)))
+  if (!matches.length) return null
+  const review = {
+    note,
+    entries: [],
+    truncated: false,
+  }
+  let remaining = maxChars - JSON.stringify(review).length
+  if (remaining < 0) return null
+  // Keep the newest passages whole: cutting off a condition can reverse the meaning.
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const size = JSON.stringify(matches[i]).length + 1
+    if (size > remaining) {
+      review.truncated = true
+      break
+    }
+    remaining -= size
+    review.entries.unshift(matches[i])
+  }
+  return review
 }
 
 async function listArtifactFiles(taskDir, deskRoot) {
@@ -112,26 +164,31 @@ async function readTrackContext(deskRoot, person, track, trackArchived, maxChars
   }
 }
 
-async function readLogTail(deskRoot, taskDir, maxChars) {
-  const logFile = path.join(taskDir, "log.md")
+async function readLogTail(deskRoot, person, taskDir, maxChars) {
+  const rel = deskRelativePath(deskRoot, path.join(taskDir, "log.md"))
   let raw
   try {
+    const logFile = await readableFile(deskRoot, rel, { person })
+    if (!logFile) return null
     raw = await fs.readFile(logFile, "utf8")
-  } catch {
-    return null
+  } catch (error) {
+    if (!error.code) throw error
+    return { unavailable: "Desk couldn't read the log. Check that it's accessible, then retry desk_context. The owner's decision is unknown." }
   }
   const all = parseLogEntries(raw)
+  const review = decisionReview(all, maxChars)
   const selected = []
-  let used = 0
+  let used = review ? JSON.stringify(review).length : 0
   let truncated = false
   for (let i = all.length - 1; i >= 0; i -= 1) {
     const entry = all[i]
-    const entryChars = entry.stamp.length + entry.text.length + 8
+    const overhead = (entry.stamp?.length ?? 0) + 8
+    const entryChars = overhead + entry.text.length
     if (used + entryChars > maxChars) {
-      if (selected.length === 0 && maxChars > 40) {
-        const cut = truncateText(entry.text, maxChars - entry.stamp.length - 8)
+      if (selected.length === 0 && maxChars - used > 40 && !LOG_PASSAGE.test(entry.text)) {
+        const cut = truncateText(entry.text, maxChars - used - overhead)
         selected.push({ stamp: entry.stamp, text: cut.text })
-        used += entry.stamp.length + cut.text.length + 8
+        used += overhead + cut.text.length
       }
       truncated = true
       break
@@ -141,11 +198,15 @@ async function readLogTail(deskRoot, taskDir, maxChars) {
   }
   selected.reverse()
   return {
-    path: deskRelativePath(deskRoot, logFile),
-    total_entries: all.length,
-    included_entries: selected.length,
-    entries: selected,
-    truncated,
+    log: {
+      path: rel,
+      read_full: { desks: "current", path: rel },
+      ...(review ? { decision_review: review } : {}),
+      total_entries: all.length,
+      included_entries: selected.length,
+      entries: selected,
+      truncated,
+    },
     usedChars: used,
   }
 }
@@ -165,10 +226,62 @@ async function readMatchingLessons(deskRoot, person, taskQuery, maxChars) {
   }
 }
 
+// A missing lookup must not crowd a finished run out of a short answer. Keep each result and its URL together.
+function fitStepRuns(whole, charBudget, cardReserve, unchecked) {
+  const runs = whole.step_runs
+  if (!runs || JSON.stringify(whole).length <= charBudget) return
+  const completed = runs.filter((run) => run.status === "completed")
+  const unavailable = runs.filter((run) => run.status === "unavailable")
+  const left = { completed: completed.length, unavailable: unavailable.length }
+  whole.step_runs = []
+  whole.step_runs_not_shown = left
+  // At the smallest budget the reminders and a PR note alone can be too long. Keep the PR facts ahead of the note.
+  const settled = whole.settled_links
+  if (settled && JSON.stringify(whole).length > charBudget) {
+    delete settled.note
+    if (settled.not_checked) settled.not_checked = unchecked.join(", ")
+    if (settled.links && JSON.stringify(whole).length > charBudget) {
+      const links = settled.links
+      settled.links = []
+      settled.not_shown = links.length
+      let space = charBudget - JSON.stringify(whole).length
+      for (const link of links) {
+        space -= JSON.stringify(link).length + 1
+        if (space < 0) break
+        settled.links.push(link)
+        settled.not_shown -= 1
+      }
+    }
+    if (settled.not_checked && JSON.stringify(whole).length > charBudget) {
+      settled.not_checked = ""
+      settled.unchecked_omitted = unchecked.length
+      const space = charBudget - JSON.stringify(whole).length
+      for (const ref of unchecked) {
+        const next = settled.not_checked ? `${settled.not_checked}, ${ref}` : ref
+        if (next.length > space) continue
+        settled.not_checked = next
+        settled.unchecked_omitted -= 1
+      }
+      if (!settled.not_checked) delete settled.not_checked
+    }
+  }
+  let remaining = charBudget - JSON.stringify(whole).length
+  for (const run of [...completed, ...unavailable]) {
+    const size = JSON.stringify(run).length + 1
+    if (size > remaining || (whole.step_runs.length > 0 && size + cardReserve > remaining)) continue
+    whole.step_runs.push(run)
+    left[run.status] -= 1
+    remaining -= size
+  }
+}
+
 /**
  * desk_context({ deskRoot, input, person }) -> Promise<object>
  */
-export async function desk_context({ deskRoot, input = {}, person = null }) {
+export async function desk_context({ deskRoot, input = {}, person = null, env, gh }) {
+  if (Object.hasOwn(input, "desk") || Object.hasOwn(input, "desks")) {
+    throw Object.assign(new Error("desk_context: Use desk_search with `desks: [registered name]` to read the target task.md and log.md. desk_context only reads the current desk."), { code: "desk_context_current_only" })
+  }
   const track = validateFolderSegment("track", input.track)
   const slug = validateFolderSegment("slug", input.slug)
   const tokenBudget = validateBudget(input.token_budget)
@@ -180,6 +293,11 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
   }
 
   const [card, revision] = await Promise.all([readMarkdown(found.file), fileRevision(found.file)])
+  for (const reason of [card.data.pause_reason, card.data.pause_at_cancellation]) {
+    if (typeof reason?.operator_words === "string") reason.operator_words = redactCredentialLikeText(reason.operator_words)
+  }
+  const { answer, unchecked } = await cardLinkDetails({ card, env, gh })
+  const whole = { ...beforeHandover({ found, card }), ...answer }
   const taskDir = path.dirname(found.file)
   const relCard = deskRelativePath(deskRoot, found.file)
   const title = typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null
@@ -188,14 +306,21 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
   const nextStep = nextStepOf(card.content)
   const cleanBody = redactCredentialLikeText(card.content.trim())
 
-  let remaining = charBudget
-
-  // 1. Task card body (up to 55% of total budget).
   const cardCap = Math.floor(charBudget * 0.55)
   const frontmatterChars = Math.min(Math.floor(cardCap * 0.35), JSON.stringify(card.data).length)
-  const bodyCap = Math.max(80, Math.min(remaining - frontmatterChars, cardCap - frontmatterChars))
+  fitStepRuns(whole, charBudget, frontmatterChars + 80, unchecked)
+  const wholeUsed = JSON.stringify(whole).length
+  let remaining = Math.max(0, charBudget - wholeUsed)
+
+  // 1. Task card body (up to 55% of total budget).
+  const steps = unfinishedSteps(card.content)?.map(redactCredentialLikeText)
+  const stepChars = steps ? JSON.stringify(steps).length : 0
+  const stepsTruncated = stepChars > Math.min(remaining, Math.floor(charBudget * 0.15))
+  const fieldsUsed = frontmatterChars + (stepsTruncated ? 0 : stepChars)
+  const bodyCap = Math.max(whole.step_runs ? 0 : 80, Math.min(remaining, cardCap) - fieldsUsed)
   const budgetedBody = truncateText(cleanBody, bodyCap)
-  const cardUsed = frontmatterChars + budgetedBody.text.length
+  const cutReview = decisionReview(cutPassages(cleanBody, budgetedBody), Math.min(remaining - fieldsUsed - budgetedBody.text.length, Math.floor(charBudget * 0.15)), CARD_REVIEW_NOTE)
+  const cardUsed = fieldsUsed + budgetedBody.text.length + (cutReview ? JSON.stringify(cutReview).length : 0)
   remaining = Math.max(0, remaining - cardUsed)
 
   // 2. Parent track.md scope (up to 15% of total budget or remaining).
@@ -206,8 +331,7 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
 
   // 3. Tail of log.md (up to 60% of what remains).
   const logCap = Math.floor(remaining * 0.6)
-  const logRaw = await readLogTail(deskRoot, taskDir, logCap)
-  const logUsed = logRaw?.usedChars ?? 0
+  const { log, unavailable, usedChars: logUsed = 0 } = await readLogTail(deskRoot, person, taskDir, logCap) ?? {}
   remaining = Math.max(0, remaining - logUsed)
 
   // 4. Matching shelved lessons from LESSONS.md (up to 65% of what remains).
@@ -229,11 +353,12 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
   }
   const filesTruncated = boundedFiles.length < rawFiles.length
 
-  const usedChars = Math.min(charBudget, cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
+  const usedChars = wholeUsed + Math.min(charBudget - Math.min(charBudget, wholeUsed), cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
   const anyTruncated = Boolean(
-    budgetedBody.truncated ||
+    whole.step_runs_not_shown ||
+    budgetedBody.truncated || stepsTruncated ||
     trackContext?.truncated ||
-    logRaw?.truncated ||
+    log?.truncated || log?.decision_review?.truncated ||
     (lessonsRaw && lessonsRaw.not_shown > 0) ||
     filesTruncated,
   )
@@ -256,20 +381,16 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
       status,
       updated,
       next_step: nextStep,
+      ...(steps && !stepsTruncated ? { unfinished_steps: steps } : {}),
+      ...(cutReview ? { decision_review: cutReview } : {}),
+      ...whole,
       frontmatter: card.data,
       content: budgetedBody.text,
-      truncated: budgetedBody.truncated,
+      truncated: budgetedBody.truncated || stepsTruncated,
     },
     ...(trackContext ? { track_context: trackContext } : {}),
-    ...(logRaw ? {
-      log_tail: {
-        path: logRaw.path,
-        total_entries: logRaw.total_entries,
-        included_entries: logRaw.included_entries,
-        entries: logRaw.entries,
-        truncated: logRaw.truncated,
-      },
-    } : {}),
+    ...(log ? { log_tail: log } : {}),
+    ...(unavailable ? { log_unavailable: unavailable } : {}),
     ...(lessonsRaw ? {
       lessons: {
         path: lessonsRaw.path,

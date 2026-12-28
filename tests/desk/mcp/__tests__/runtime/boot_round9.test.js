@@ -13,6 +13,7 @@ import { bootOnce, hostLoadsAgentsMd, repoStates, runBootCli } from "../../../..
 import { BOOT_TEXT_MAX_CHARS, TASKS_SHOWN_CAP, AGENTS_MD_CAP_BYTES, NO_TASK_INSTRUCTION, UNMATCHED_TASK_INSTRUCTION, formatBootText, lastSyncedAt, readAgentsMd, syncSummary, syncWords } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { PERSON_AGENTS_MIN_BYTES } from "../../../../../plugins/desk/mcp/src/runtime/agents-md.js"
 import { activeTasks } from "../../../../../plugins/desk/mcp/src/desk/active-tasks.js"
+import { lesson_add } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
 import { DEFERRED_TOOLS_HINT, DEFERRED_TOOLS_LOAD_HINT, deferredToolsHint } from "../../../../../plugins/desk/mcp/src/util/deferred-tools.js"
 
 const jq = async () => ({ code: 0, stdout: "jq-1.7\n", stderr: "" })
@@ -140,6 +141,21 @@ test("boot carries the shelf of lessons beside the person's AGENTS.md, or the de
   assert.equal(throwing.lessons_shelf, null)
   await fs.rm(path.join(root, "LESSONS.md"))
   assert.equal((await boot(root)).lessons_shelf, null)
+})
+
+test("the next boot names a newly added lesson even when the shelf already fills the topic budget", async () => {
+  const root = await desk()
+  const older = Array.from({ length: 78 }, (_, i) => `- **Handling a late delivery ${String(i + 1).padStart(3, "0")}.** Keep the receipt. (2026-01-01)`)
+  await fs.writeFile(path.join(root, "LESSONS.md"), `## Lessons\n\n${older.join("\n")}\n`)
+  const topic = "Check the return address now"
+  const added = await lesson_add({ deskRoot: root, env: {}, input: { scope: "personal", topic, body: "Read the label." } })
+  assert.equal(added.status, "added")
+  const text = formatBootText(await boot(root))
+  const topics = /topics: (.+)\.\n$/u.exec(text)?.[1]
+  assert.equal(topics?.split("; ")[0], topic, "session start should name the new topic first")
+  assert.ok(topics.length <= 1500, "the omitted count must fit too")
+  assert.match(topics, /; and 30 more$/u)
+  assert.ok(text.length <= BOOT_TEXT_MAX_CHARS)
 })
 
 test("boot gives the desk's and the person's AGENTS.md one shared size budget, the desk's file first, with a floor for the person's", async () => {
@@ -345,7 +361,7 @@ test("formatBootText leads with the work: one status line, then the tasks by sta
   assert.doesNotMatch(text, /Desk synced|Desk could not sync/u, "a failed sync is never worded as a sync")
   assert.doesNotMatch(text, /Push routes:|Desk: \/work\/desk|\nHost: /u, "the push routes sit on their tasks, and desk and host are on the status line")
   assert.match(text, /\nprocessing \(1\)\n- ops\/flash-valves "Flash valves" \(updated 2026-09-28\)\n  next: Wire the relay, then run the suite\.\n  push: acme\/x: no signed-in account can push\. Do not push; ask the operator which account to use, or fork\. Say this route in one line when you report on the task\.\n  push: acme\/slow: push route not checked in time/u)
-  assert.match(text, /  push: acme\/odd: push access could not be checked \(gh_failed\); verify with `gh auth status` before pushing\.\n/u)
+  assert.match(text, /  push: acme\/odd: push access is unknown \(gh_failed\)\. Only if you come to push there, call task_focus again: it checks every account\.\n/u)
   assert.doesNotMatch(text, /no GitHub remote/u, "a repo with no GitHub remote has no route to print")
   assert.doesNotMatch(text, /acme\/valves|acme\/plain/u, "a plain direct push by the active account has no line")
   assert.match(text, /\nno status \(1\)\n- ops\/same\n  next: no next step recorded\n/u)
@@ -404,15 +420,15 @@ test("formatBootText prints the person's AGENTS.md after the desk's, with the sa
   assert.match(text.split("\n")[1], /^Session start cut \/work\/desk\/desks\/ari\/AGENTS\.md \(5 of 30000 bytes shown\)/u)
 })
 
-test("formatBootText names every shelved lesson's topic after the AGENTS.md files, within a bound that counts the rest", () => {
+test("formatBootText lists recent topics after the AGENTS.md files and counts the rest", () => {
   const text = formatBootText(sampleResult({ lessons_shelf: { path: "/work/desk/LESSONS.md", count: 2, topics: ["Old rule", "Other"] } }))
-  assert.match(text, /\n## The desk's AGENTS\.md[^]*\n## Your shelved lessons \(\/work\/desk\/LESSONS\.md\)\n\n2 lessons are shelved here because AGENTS\.md outgrew what session start prints\. Call task_focus to load the ones for your task, or read this file before work on any of these topics: Old rule; Other\.\n$/u)
+  assert.match(text, /\n## The desk's AGENTS\.md[^]*\n## Your shelved lessons \(\/work\/desk\/LESSONS\.md\)\n\n2 lessons are on this shelf\. Call task_focus for lessons related to your task, or read this file for the full list\. Newest topics: Other; Old rule\.\n$/u)
   const many = Array.from({ length: 400 }, (_, index) => `Topic number ${index}`)
   const long = formatBootText(sampleResult({ lessons_shelf: { path: "/work/desk/LESSONS.md", count: 400, topics: many } }))
   assert.match(long, /; and \d+ more\.\n$/u)
   assert.ok(long.length <= BOOT_TEXT_MAX_CHARS)
   assert.equal(formatBootText(sampleResult({ lessons_shelf: null })).includes("shelved"), false)
-  assert.match(formatBootText(sampleResult({ lessons_shelf: { path: "/work/desk/LESSONS.md", count: 1, topics: ["Only"] } })), /\n1 lesson is shelved here because/u)
+  assert.match(formatBootText(sampleResult({ lessons_shelf: { path: "/work/desk/LESSONS.md", count: 1, topics: ["Only"] } })), /\n1 lesson is on this shelf\./u)
 })
 
 test("formatBootText shortens a long task list, not the AGENTS.md files, to keep the output under what a host shows in full", () => {
@@ -592,10 +608,10 @@ test("a sync call that threw keeps its error on the status line, and a thrown re
 
 test("the headline names what failed, caps itself, and lists a long entry below; an auth warning prints as a warning", () => {
   const long = `auth: ${"x".repeat(90)}`
-  const text = formatBootText({ status: "degraded", degraded: ["a: 1", "b: 2", "c: 3", "d: 4", long], pending: ["auth: Could not verify GitHub sign-in (rate limited); continuing; pushes may fail until it clears"] })
+  const text = formatBootText({ status: "degraded", degraded: ["a: 1", "b: 2", "c: 3", "d: 4", long], pending: ["auth: Could not verify GitHub sign-in (rate limited); only steps that need GitHub are affected, so check it then"] })
   assert.match(text, /^Desk boot: degraded \(a: 1 and b: 2 and c: 3 and 2 more\)\n/u)
   assert.match(text, /\n- degraded: d: 4\n- degraded: auth: x{90}\n/u)
-  assert.match(text, /\n- warning: Could not verify GitHub sign-in \(rate limited\); continuing; pushes may fail until it clears\n/u)
+  assert.match(text, /\n- warning: Could not verify GitHub sign-in \(rate limited\); only steps that need GitHub are affected, so check it then\n/u)
   assert.match(formatBootText({ status: "degraded", sync_summary: "sync: the pull succeeded, but local changes conflict" }), /^Desk boot: degraded \| Desk pulled from origin, but local changes conflict\n/u)
   assert.match(formatBootText({ status: "ready", sync_summary: "sync ok" }), /^Desk boot: ready \| Desk synced with origin\n/u)
 })

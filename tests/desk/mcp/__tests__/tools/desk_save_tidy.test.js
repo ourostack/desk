@@ -75,7 +75,8 @@ test("a tidy that moved files other than task cards commits them with the untrac
   await fs.writeFile(path.join(root, "other.md"), "fixed by the tidy\n")
   const paths = ["old-track/track.md", "_archive/old-track/track.md", "status-notes.md", "_meta/status-notes.md", "_meta/organization.json", "other.md"]
   const result = await save(root, { paths, message: "File the notes and archive the old track", tidy: true })
-  assert.deepEqual(result, { status: "committed" })
+  assert.equal(result.status, "committed")
+  assert.equal(result.desk_push, "not_applicable")
   const files = git(root, ["show", "--name-status", "--format=", "-M", "HEAD"]).stdout
   assert.match(files, /R100\told-track\/track\.md\t_archive\/old-track\/track\.md/u)
   assert.match(files, /R100\tstatus-notes\.md\t_meta\/status-notes\.md/u)
@@ -106,20 +107,14 @@ test("other staged work stays staged and out of the tidy commit", async () => {
   assert.doesNotMatch(git(root, ["show", "--name-only", "--format=", "HEAD"]).stdout, /other\.md/u)
 })
 
-test("a card edit cannot ride through tidy: it is refused and nothing is committed", async () => {
+for (const staged of [true, false]) test(`a tidy commits a card edit and names it (staged: ${staged})`, async () => {
   const root = await makeDesk()
   await fs.writeFile(path.join(root, "old-track", "job", "task.md"), CARD.replace("active", "done"))
-  git(root, ["add", "old-track/job/task.md"])
-  const before = git(root, ["rev-parse", "HEAD"]).stdout
-  await assert.rejects(save(root, { paths: ["old-track/job/task.md"], message: "m", tidy: true }), /unstage old-track\/job\/task\.md.*task_update/u)
-  assert.equal(git(root, ["rev-parse", "HEAD"]).stdout, before)
-})
-
-test("an unstaged card edit is never staged by tidy", async () => {
-  const root = await makeDesk()
-  await fs.writeFile(path.join(root, "old-track", "job", "task.md"), CARD.replace("active", "done"))
-  await assert.rejects(save(root, { paths: ["old-track/job/task.md"], message: "m", tidy: true }), /unstaged change, is untracked/u)
-  assert.equal(git(root, ["diff", "--cached", "--name-only"]).stdout, "")
+  if (staged) git(root, ["add", "old-track/job/task.md"])
+  const saved = await save(root, { paths: ["old-track/job/task.md"], message: "m", tidy: true })
+  assert.equal(saved.status, "committed")
+  assert.match(saved.card_note, /old-track\/job\/task\.md now says done without evidence/u)
+  assert.match(git(root, ["show", "HEAD:old-track/job/task.md"]).stdout, /done/u)
 })
 
 test("tidy with nothing staged reports nothing_to_commit", async () => {
@@ -286,23 +281,24 @@ test("undo case 3, conflicted: a sequence whose revert stops on a conflict holds
 
 const TIDY_PATHS = ["old-track/job/task.md", "new-track/job/task.md", "_meta/organization.json"]
 
-test("an edit made after the move, still unstaged, never lands in the tidy commit (a)", async () => {
+test("an edit made after the move lands in the tidy commit, and the answer names the card (a)", async () => {
   const root = await makeDesk()
   await stageTidy(root)
   await fs.appendFile(path.join(root, "new-track", "job", "task.md"), "rewritten after the move\n")
-  const before = git(root, ["rev-parse", "HEAD"]).stdout
-  await assert.rejects(save(root, { paths: TIDY_PATHS, message: "m", tidy: true }), /unstaged change, is untracked/u)
-  assert.equal(git(root, ["rev-parse", "HEAD"]).stdout, before)
+  const saved = await save(root, { paths: TIDY_PATHS, message: "m", tidy: true })
+  assert.equal(saved.status, "committed")
+  assert.match(saved.card_note, /new-track\/job\/task\.md as written/u)
+  assert.match(git(root, ["show", "HEAD:new-track/job/task.md"]).stdout, /rewritten after the move/u)
 })
 
-test("a card deleted and recreated unstaged is refused (b)", async () => {
+test("a card deleted and recreated unstaged is committed and named (b)", async () => {
   const root = await makeDesk()
   git(root, ["rm", "-q", "old-track/job/task.md"])
   await fs.mkdir(path.join(root, "old-track", "job"), { recursive: true })
   await fs.writeFile(path.join(root, "old-track", "job", "task.md"), CARD.replace("active", "done"))
-  const before = git(root, ["rev-parse", "HEAD"]).stdout
-  await assert.rejects(save(root, { paths: ["old-track/job/task.md"], message: "m", tidy: true }), /unstaged change, is untracked/u)
-  assert.equal(git(root, ["rev-parse", "HEAD"]).stdout, before)
+  const saved = await save(root, { paths: ["old-track/job/task.md"], message: "m", tidy: true })
+  assert.equal(saved.status, "committed")
+  assert.match(saved.card_note, /old-track\/job\/task\.md/u)
 })
 
 test("a link at a card path is refused, unstaged or staged (c)", async () => {
@@ -310,10 +306,10 @@ test("a link at a card path is refused, unstaged or staged (c)", async () => {
   git(root, ["rm", "-q", "old-track/job/task.md"])
   await fs.mkdir(path.join(root, "old-track", "job"), { recursive: true })
   await fs.symlink("/etc/hosts", path.join(root, "old-track", "job", "task.md"))
-  await assert.rejects(save(root, { paths: ["old-track/job/task.md"], message: "m", tidy: true }), /unstaged change, is untracked/u)
+  await assert.rejects(save(root, { paths: ["old-track/job/task.md"], message: "m", tidy: true }), /not a regular file/u)
   git(root, ["add", "old-track/job/task.md"])
   const before = git(root, ["rev-parse", "HEAD"]).stdout
-  await assert.rejects(save(root, { paths: ["old-track/job/task.md"], message: "m", tidy: true }), /unstage old-track\/job\/task\.md|not a regular file/u)
+  await assert.rejects(save(root, { paths: ["old-track/job/task.md"], message: "m", tidy: true }), /not a regular file/u)
   assert.equal(git(root, ["rev-parse", "HEAD"]).stdout, before)
 })
 
@@ -335,8 +331,7 @@ test("a link staged as a moved card path is refused as not a regular file", asyn
   await fs.mkdir(path.join(root, "link-track", "job"), { recursive: true })
   await fs.symlink("/etc/hosts", path.join(root, "link-track", "job", "task.md"))
   git(root, ["add", "link-track/job/task.md"])
-  // Staged as an add the status is A, so the card check refuses it first; the mode check backs it for any status that slips past.
-  await assert.rejects(save(root, { paths: ["link-track/job/task.md"], message: "m", tidy: true }), /unstage link-track\/job\/task\.md/u)
+  await assert.rejects(save(root, { paths: ["link-track/job/task.md"], message: "m", tidy: true }), /not a regular file/u)
 })
 
 test("a folder or a pattern is refused before anything is staged", async () => {
@@ -387,7 +382,7 @@ test("git failures are reported, not thrown", async () => {
   // Since #632 the tidy commit is hooks, `git commit-tree` and one compare-and-swap `git update-ref`, never a `git commit`; each
   // failure says which step failed and why.
   assert.match((await routed(failing("read-tree"))).reason, /git read-tree failed: read-tree failed/u)
-  assert.match((await routed(failing("update-index"))).reason, /building the private index failed: update-index failed/u)
+  assert.match((await routed(failing("mktree"))).reason, /git mktree failed: mktree failed/u)
   const refused = (cmd, args, options) => (beforeLanding(args) ? { status: 1, stdout: "", stderr: "commit failed", error: undefined } : spawnSync(cmd, args, options))
   assert.match((await routed(refused)).reason, /pre-commit hook refused the commit: commit failed/u)
   const slow = (cmd, args, options) => (beforeLanding(args) ? { status: null, stdout: "", stderr: "", error: Object.assign(new Error("slow"), { code: "ETIMEDOUT" }) } : spawnSync(cmd, args, options))

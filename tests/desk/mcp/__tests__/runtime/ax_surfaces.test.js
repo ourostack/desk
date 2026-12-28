@@ -16,7 +16,7 @@ const repoRoot = path.resolve(here, "../../../../..")
 
 // Strings the extractor reads as errors that are not: they stay in the manifest as texts, which are still checked for
 // scripts, but are not held to "lead with the fix". A carrier wraps a message whose call sites are checked themselves.
-const NOT_ERRORS_AT_MOST = 159
+const NOT_ERRORS_AT_MOST = 158
 const NOT_ERRORS = {
   "plugins/desk/hooks/copilot-session-start.cjs#desk-memory-set-memory-false": "a hook's stderr line",
   "plugins/desk/hooks/lib/copilot-intake-context.cjs#desk-intake-context-unavailable-check": "a hook's stderr line",
@@ -47,9 +47,7 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/util/paths.js#desk-mcp-set-the-activation~2": "its code is an exported constant (such as DESK_ROOT_UNAVAILABLE) that callers compare with; renaming it would change behavior",
   "plugins/desk/mcp/web.cjs#call-the-browser-tool-again": "a browser reply whose text names its own code, BROWSER_INTERNAL_FAILURE",
   "plugins/desk/hooks/lib/boot-checks.cjs#usage-boot-checks-cjs-compatible": "a command-line usage line: the exit status is its code",
-  "plugins/desk/hooks/lib/factory-end.cjs#desk-delivery-unverified": "a log line the delivery hook writes",
-  "plugins/desk/hooks/lib/factory-end.cjs#desk-delivery-unverified~2": "a log line the delivery hook writes",
-  "plugins/desk/hooks/lib/factory-end.cjs#desk-turn-end-unverified": "a log line the turn-end gate writes",
+  "plugins/desk/mcp/src/runtime/session-trailer.js#make-sure-this-force-push": "a note beside a push that goes ahead, not a failure",
   "plugins/desk/hooks/lib/turn-end.cjs#desk-turn-end-unverified": "a log line the turn-end hook writes",
   "plugins/desk/hooks/lib/turn-end.cjs#desk-turn-end-unverified-unknown": "a log line the turn-end hook writes",
   "plugins/desk/mcp/src/search/engine.js#meaning-based-search-is-off": "a status note, not a failure",
@@ -65,17 +63,13 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/runtime/diagnostics.js#start-a-new-session-once": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/runtime/diagnostics.js#run-desk-first-run-bootstrap": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/runtime/diagnostics.js#run-now-the-active-overlay": "remediation text on a diagnostic record whose `code` names it",
-  "plugins/desk/mcp/src/runtime/diagnostics.js#check-write-permissions-and-free": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/runtime/diagnostics.js#refresh-or-reinstall-desk-from": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/factory/desk-problem-file.js#desk-problem-run-it-again~3": "a log line the filer writes",
   "plugins/desk/mcp/src/factory/desk-problem-file.js#desk-problem-run-it-again~2": "a log line the filer writes",
   "plugins/desk/mcp/src/factory/desk-problem-file.js#desk-problem-run-it-again": "a log line the filer writes",
   "plugins/desk/mcp/src/factory/headless-flag.js#use-a-read-tool-this": "a refusal reply that carries the exported headless code",
-  "plugins/desk/mcp/src/tools/task-archived-resource.js#task-update-pass-only-resource": "carrier: each call site passes its own code",
   // Tool replies that report an outcome, with their stable status beside them, not failures.
-  "plugins/desk/mcp/src/tools/lesson-team.js#in-effect-merged-in-from": "a status reply, not a failure",
   "plugins/desk/mcp/src/tools/lesson-team.js#wait-for-the-pull-request": "a status reply, not a failure",
-  "plugins/desk/mcp/src/tools/lesson-team.js#already-in-effect-the-default": "a status reply, not a failure",
   "plugins/desk/mcp/src/tools/lesson-team.js#fix-what-the-parentheses-name": "a status reply, not a failure",
   "plugins/desk/mcp/src/tools/move.js#track-update": "a progress line the tool reports",
   "plugins/desk/mcp/src/tools/move.js#task-update": "a progress line the tool reports",
@@ -162,13 +156,11 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/tools/desk-save.js#the-file-there-is-a": "reason in a checked refusal",
   "plugins/desk/mcp/src/tools/desk-save.js#what-is-there-is-not": "reason in a checked refusal",
   "plugins/desk/mcp/src/tools/desk-save.js#it-leads-through-a-symbolic": "reason in a checked refusal",
-  "plugins/desk/mcp/src/tools/lesson-team.js#already-in-effect-the-default": "success reply",
-  "plugins/desk/mcp/src/tools/lesson-team.js#in-effect-merged-in-from": "success reply",
   "plugins/desk/mcp/src/tools/move.js#task-update": "commit message",
   "plugins/desk/mcp/src/tools/move.js#track-update": "commit message",
   "plugins/desk/mcp/src/tools/note.js#left-for-merged-in-s": "success reply",
   "plugins/desk/mcp/src/tools/status.js#desk-search-is-starting": "status",
-  "plugins/desk/mcp/src/tools/task.js#task-update-set-in-status": "carrier of a checked message",
+  "plugins/desk/mcp/src/tools/task-card-file.js#task-update-set-in-status": "carrier of a checked message",
   "plugins/desk/mcp/src/desk/improvement-person.js#no-lookup-at-session-start": "internal sentinel, caught by its caller",
   "plugins/desk/mcp/src/desk/runtime-resolver.js#cannot-find-module-in-the": "mirrors Node's own failed require",
 }

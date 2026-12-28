@@ -147,42 +147,49 @@ let tempCount = 0
 const numbers = (line, separator) => line.split(separator).map((value) => (/^\d+$/u.test(value) ? Number(value) : null))
 const OBS = ".rate.obs."
 
-// The tightest numbers among observations in the latest window (grouping resets within WINDOW_JITTER):
+// GitHub keeps two core counts for one token, each with its own reset, and `/rate_limit` shows only one of them. Which one it enforces is
+// not known, so the lower decides: every window that has not reset yet counts, not only the one with the latest reset.
+const liveOf = (observations, now) => observations.filter((o) => o.reset > now)
+
+// The tightest numbers among observations, by window (grouping resets within WINDOW_JITTER). Windows past their reset count only when no
+// other is known.
 // - `rate` keeps the lowest raw remaining and the ceiling of the observation that gave it (for the `<pool>.rate` cache).
-// - `used` is the highest live `limit - remaining` across every token's ceiling in the window (all tokens of one login share one `used` counter).
-// - `effective` tightens each observed ceiling by that shared `used`, so a high `used` reported by a 15,000-limit token still moves a 5,000-limit floor.
-function tightestOf(observations) {
-  const latest = Math.max(...observations.map((o) => o.reset))
-  const windowObs = observations.filter((o) => latest - o.reset <= WINDOW_JITTER)
-  const rate = windowObs.reduce((low, o) => (o.remaining < low.remaining ? o : low))
-  const usedValues = windowObs.filter((o) => Number.isInteger(o.limit)).map((o) => Math.max(0, o.limit - o.remaining))
-  const used = usedValues.length > 0 ? Math.max(...usedValues) : null
-  const effective = windowObs
-    .map((o) => ({ remaining: used !== null && Number.isInteger(o.limit) ? Math.min(o.remaining, Math.max(0, o.limit - used)) : o.remaining, reset: o.reset, limit: o.limit }))
-    .reduce((low, o) => (o.remaining < low.remaining ? o : low))
-  return { rate, effective, used, reset: latest }
+// - `used` is the highest live `limit - remaining` across every token's ceiling in a window (all tokens of one login share one `used` counter), and `reset` is that window's.
+// - `effective` tightens each observed ceiling by its window's shared `used`, so a high `used` reported by a 15,000-limit token still moves a 5,000-limit floor.
+function tightestOf(observations, now) {
+  const live = liveOf(observations, now)
+  const windows = []
+  for (const o of [...(live.length > 0 ? live : observations)].sort((a, b) => a.reset - b.reset)) {
+    if (windows.length > 0 && o.reset - windows.at(-1)[0].reset <= WINDOW_JITTER) windows.at(-1).push(o)
+    else windows.push([o])
+  }
+  const lowest = (all) => all.reduce((low, o) => (o.remaining < low.remaining ? o : low))
+  const tight = windows.map((seen) => {
+    const used = Math.max(0, ...seen.filter((o) => Number.isInteger(o.limit)).map((o) => o.limit - o.remaining)) // a short rate file has no ceiling
+    const effective = lowest(seen.map((o) => ({ ...o, remaining: Number.isInteger(o.limit) ? Math.min(o.remaining, Math.max(0, o.limit - used)) : o.remaining })))
+    return { effective, used, reset: seen.at(-1).reset }
+  })
+  const { used, reset } = tight.reduce((top, w) => (w.used > top.used ? w : top))
+  return { rate: lowest(windows.flat()), effective: lowest(tight.map((w) => w.effective)), used, reset }
 }
 
-function rememberUnlogged(dir, pool, obs) {
+function rememberUnlogged(dir, pool, obs, now) {
   const key = `${dir}\0${pool}`
-  const all = [obs, ...(unlogged.get(key) ?? [])]
-  const latest = Math.max(...all.map((o) => o.reset))
-  const byLimit = new Map()
-  for (const o of all) {
-    if (latest - o.reset > WINDOW_JITTER) continue
-    const prev = byLimit.get(o.limit)
-    if (!prev || o.remaining < prev.remaining) byLimit.set(o.limit, o)
+  const kept = new Map()
+  for (const o of [obs, ...liveOf(unlogged.get(key) ?? [], now)]) {
+    const id = `${o.limit} ${o.reset}`
+    if (!kept.has(id) || o.remaining < kept.get(id).remaining) kept.set(id, o)
   }
-  unlogged.set(key, [...byLimit.values()])
+  unlogged.set(key, [...kept.values()])
 }
 
 // The quota numbers every process has observed so far, not what the cache file happens to hold at this instant: the stored `<pool>.rate`,
-// any per-token `<pool>.t<16hex>.rate` files written by the shim or Desk, and the whole observation log of the latest window
+// any per-token `<pool>.t<16hex>.rate` files written by the shim or Desk, and the whole observation log of each window not yet reset
 // (`<pool>.rate.obs.<reset>`, whose size is one window's sends, about 20 bytes each). A log is read whole, so the lowest remaining of
-// the window can never fall outside what is read; logs of earlier windows are never needed again and are removed. `own` are observations
-// the caller already holds. `unreadable` is true when the folder cannot be listed or a log of the latest window cannot be read: what
+// the window can never fall outside what is read; logs of windows past their reset are never needed again and are removed. `own` are observations
+// the caller already holds. `unreadable` is true when the folder cannot be listed or a log of a window not yet reset cannot be read: what
 // protects the floor is then unknown, and the stored numbers alone must not decide.
-function currentRate(dir, pool, own = [], retry = true) {
+function currentRate(dir, pool, now, own = [], retry = true) {
   const seen = [...own, ...(unlogged.get(`${dir}\0${pool}`) ?? [])]
   let unreadable = false
   const had = readRateFile(rateFile(dir, pool))
@@ -199,9 +206,8 @@ function currentRate(dir, pool, own = [], retry = true) {
     if (tokenRate.remaining !== null && tokenRate.reset !== null && Number.isInteger(tokenRate.limit)) seen.push({ remaining: tokenRate.remaining, reset: tokenRate.reset, limit: tokenRate.limit })
   }
   const windows = names.filter((name) => name.startsWith(`${pool}${OBS}`)).map((name) => ({ name, reset: numbers(name.slice(pool.length + OBS.length), " ")[0] })).filter((w) => w.reset !== null)
-  const latest = Math.max(0, ...seen.map((o) => o.reset), ...windows.map((w) => w.reset))
   for (const { name, reset } of windows) {
-    if (reset < latest - WINDOW_JITTER) {
+    if (reset <= now) {
       try {
         unlinkSync(path.join(dir, name))
       } catch {
@@ -216,14 +222,14 @@ function currentRate(dir, pool, own = [], retry = true) {
           if (Number.isInteger(remaining) && Number.isInteger(limit)) seen.push({ remaining, reset, limit })
         }
       } catch (error) {
-        // A newer window's writer may have removed this log since the listing: look again, and the newer window is then what counts. A log
-        // still missing (or unreadable) in the latest window is missing evidence, not a rotation, and leaves the floor unprotected.
-        if (error?.code === "ENOENT" && retry) return currentRate(dir, pool, own, false)
+        // Another process may have removed this log at its reset since the listing: look again. A log still missing (or unreadable) before
+        // its reset is missing evidence, not a rotation, and leaves the floor unprotected.
+        if (error?.code === "ENOENT" && retry) return currentRate(dir, pool, now, own, false)
         unreadable = true
       }
     }
   }
-  return { ...(seen.length > 0 ? tightestOf(seen) : { rate: null, effective: null, used: null, reset: null }), unreadable }
+  return { ...(seen.length > 0 ? tightestOf(seen, now) : { rate: null, effective: null, used: null, reset: null }), unreadable }
 }
 
 // Every observation is first appended to its window's log (a leading newline ends any line a killed writer left unfinished, so an observation is never glued onto one; one small O_APPEND write is atomic across processes; one that cannot be appended is kept in this process and warned about),
@@ -240,7 +246,7 @@ function mergeRate(dir, pool, tid, { remaining, reset, limit }, now, fresh) {
       appendFileSync(`${baseFile}.obs.${reset}`, `\n${remaining} ${reset} ${limit}\n`)
     } catch (error) {
       // The answer is still known to this process: keep it, and say so once, rather than lose a below-floor observation silently.
-      rememberUnlogged(dir, pool, { remaining, reset, limit })
+      rememberUnlogged(dir, pool, { remaining, reset, limit }, now)
       if (!warnedUnlogged.has(dir)) {
         warnedUnlogged.add(dir)
         process.emitWarning(`Make ${dir} and its ${pool}.rate.obs.* files writable: a quota observation could not be recorded (${error.code}), so only this process's reads see it`, { code: "DESK_SPEND_OBSERVATION_UNRECORDED" })
@@ -249,8 +255,8 @@ function mergeRate(dir, pool, tid, { remaining, reset, limit }, now, fresh) {
     const had = readRateFile(file)
     const obs = { remaining, reset, limit }
     const next = tid !== ""
-      ? tightestOf(had.remaining !== null && had.reset !== null && Number.isInteger(had.limit) ? [had, obs] : [obs]).rate
-      : currentRate(dir, pool, [obs]).rate
+      ? tightestOf(had.remaining !== null && had.reset !== null && Number.isInteger(had.limit) ? [had, obs] : [obs], now).rate
+      : currentRate(dir, pool, now, [obs]).rate
     if (!fresh && had.remaining === next.remaining && had.reset === next.reset && had.limit === next.limit) return
     tempCount += 1
     const temp = `${file}.${process.pid}.${tempCount}`
@@ -318,7 +324,7 @@ function heldReason({ dir, kind, pool, session, call, env, now }) {
       // No hold of this scope.
     }
   }
-  const { effective, used, reset: windowReset, unreadable } = currentRate(dir, pool)
+  const { effective, used, reset: windowReset, unreadable } = currentRate(dir, pool, now)
   if (unreadable) {
     if (!warnedUnreadable.has(dir)) {
       warnedUnreadable.add(dir)
@@ -427,7 +433,7 @@ async function loginOf({ digest, hint, fetchFn, init, dir, now }) {
  * session id. A send that gets no answer is recorded as `unknown`. A ledger that cannot be written never stops the call: it raises a
  * process warning (DESK_SPEND_UNRECORDED) and counts in `unrecordedSends()`.
  */
-export function ledgeredFetch(fetchFn, { env, login = () => "", label = "desk", now = () => Date.now(), pid = process.pid }) {
+export function ledgeredFetch(fetchFn, { env, login = () => "", verifyUser = false, label = "desk", now = () => Date.now(), pid = process.pid }) {
   const session = env.COPILOT_AGENT_SESSION_ID || env.AGENCY_SESSION_ID || `${label}-${pid}`
   return async (url, init) => {
     const call = describeCall(url, init?.method)
@@ -437,14 +443,18 @@ export function ledgeredFetch(fetchFn, { env, login = () => "", label = "desk", 
     const at = () => Math.floor(now() / 1000)
     const digest = createHash("sha256").update(token).digest("hex")
     const { login: account, probe, transient, response: userResponse } = await loginOf({ digest, hint: login(), fetchFn, init, dir, now: at() })
+    // For an explicit identity check the expected account still sets a floor, but its pool
+    // must not inherit /rate_limit or /user readings until the token proves it belongs there.
+    const checking = verifyUser && call.route === "user"
+    const isolated = `unresolved-${digest.slice(0, 12)}`
     const kind = account === "" ? "unresolved" : kindOf(account)
-    const pool = account === "" ? `unresolved-${digest.slice(0, 12)}` : kind
+    const pool = account === "" ? isolated : kind
     const ambient = env.GH_TOKEN || env.GITHUB_TOKEN
     const rateTid = kind === "work" && ambient && token === ambient ? tokenId(digest) : ""
-    const log = (mode, route = call.route, repo = call.repo) => {
+    const log = (mode, route = call.route, repo = call.repo, charged = kind) => {
       try {
-        if (kind === "unresolved") unattributed += 1
-        appendFileSync(path.join(dir, "calls.log"), `${at()}\t${kind}\tapi ${route.slice(0, 160)}\t${session}\t${repo}\t${mode}\n`)
+        if (charged === "unresolved") unattributed += 1
+        appendFileSync(path.join(dir, "calls.log"), `${at()}\t${charged}\tapi ${route.slice(0, 160)}\t${session}\t${repo}\t${mode}\n`)
       } catch (error) {
         unrecorded += 1
         if (!warned) {
@@ -460,10 +470,12 @@ export function ledgeredFetch(fetchFn, { env, login = () => "", label = "desk", 
         log("refused")
         throw new SpendHeld("Repeat once GitHub answers `GET /user`: Desk could not tell which account this token belongs to, so its read was held back rather than counted against a guessed quota floor")
       }
-      let held = heldReason({ dir, kind, pool, session, call, env, now: at() })
+      const hold = name => heldReason({ dir, kind, pool: name, session, call, env, now: at() })
+      const floor = () => hold(pool) ?? (checking ? hold(isolated) : null)
+      let held = floor()
       if (held === null) {
-        await refreshRate({ dir, pool, tid: rateTid, fetchFn, init, now: at() })
-        held = heldReason({ dir, kind, pool, session, call, env, now: at() })
+        await refreshRate({ dir, pool: checking ? isolated : pool, tid: rateTid, fetchFn, init, now: at() })
+        held = floor()
       }
       if (held !== null) {
         log("refused")
@@ -474,11 +486,16 @@ export function ledgeredFetch(fetchFn, { env, login = () => "", label = "desk", 
     try {
       response = await fetchFn(url, init)
     } catch (error) {
-      log("unknown")
+      log("unknown", call.route, call.repo, checking ? "unresolved" : kind)
       throw error
     }
-    if (!call.graphql) noteRate(dir, pool, rateTid, response, at())
-    log(response.status === 304 ? "etag" : call.read ? "apiget" : "write")
+    let matched = true
+    if (checking) {
+      const user = response.status === 200 && Number(response.headers.get("age")) === 0 ? await response.clone().json().catch(() => null) : null
+      matched = typeof user?.login === "string" && user.login.toLowerCase() === account.toLowerCase()
+    }
+    if (!call.graphql) noteRate(dir, matched ? pool : isolated, rateTid, response, at())
+    log(response.status === 304 ? "etag" : call.read ? "apiget" : "write", call.route, call.repo, matched ? kind : "unresolved")
     return response
   }
 }

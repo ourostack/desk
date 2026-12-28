@@ -33,6 +33,27 @@ Every relay has `name` (unique), `type`, and optionally `account` and `everySeco
 
 The first poll only records the runs that already succeeded. After that the relay fires at most once per watched `head_sha`, and it never fires again for a head it has fired for or passed over for a newer one, even when a second run on that head (another event's run, say) succeeds after a newer head has fired. A successful run on a head that has not fired yet starts a pending fire for that head. A newer head that succeeds within `settleSeconds` replaces it and starts the quiet period again, and another run on the same head only renames the run. Once the quiet period passes, the relay fires once for the newest head. The last fired head, the pending head and the run ids are kept in `relays-state.json`, so a restart neither fires a head twice nor drops a fire that is still settling. A failed or cancelled run never fires. If GitHub refuses the fire, the pending fire waits and the relay tries again after five minutes.
 
+#### Shared dispatch receipts
+
+Only opt in when every sender uses the same [journal](#running-a-relay-on-two-machines) and input mapping, and the receiver can confirm the exact publication. A repository event ignores `fire.ref`, so changing it does not create a separate route. Add `dispatchJournal` to the dispatch entry in `relays.json` with the same `clone`, `origin`, `initialCommit` and `trustedCommit` settings as a merge relay, plus `evidence`, the absolute path to this host's publication and receipt file. Set `account` to the authorized writer.
+
+Have your publisher and receiver supply a fresh JSON file like this. Replace it atomically. Set an unavailable side to `null`. The relay reads both sides before claiming a request and again before sending.
+
+```json
+{
+  "published": { "generation": 3, "artifact": "blue", "runId": 103, "headSha": "0123456789abcdef0123456789abcdef01234567" },
+  "confirmed": { "generation": 1, "artifact": "amber" }
+}
+```
+
+Use a positive, increasing generation and an immutable artifact identifier (up to 128 letters, digits, `_`, `.`, `:` or `-`). A rollback selects the old artifact in a **new** generation. A retry keeps its generation. The run ID and full head SHA must match one of the latest 30 successful runs on the watched workflow and branch. An older selection needs a fresh successful run. The receiver must still check the selection before applying it: the publisher can change it after the sender's last check.
+
+**Initialize a new route once, outside the poller**, when both sides agree and no request is outstanding. Use [dispatchCard](../mcp/src/runtime/dispatch-journal.js) on the parsed relay for the `card` passed to `createWorkJournal({ repo, card })`, where `repo` is the journal clone. For the agreed `{ generation, artifact }` pair, check that `await journal.swap(null, { card, published: pair, confirmed: pair, since: Date.now(), pending: null })` returned `true`. Record that commit as `initialCommit`. Never initialize to recover missing history.
+
+`relays status` and `why --relay <name>` show the published and last confirmed generations. `late` means a reading is older than the shared record. `accepted` means GitHub accepted the request and the receiver has yet to confirm. An uncertain send stays `unknown` across hosts and restarts. Check the receiver. No timeout allows a second send. Once the journal records a definite refusal, either runner can retry after five minutes.
+
+An embedded runner can instead supply `dispatchJournalOf({ relay, card })` on the client returned by `connect`. Return `{ ...journal, observe }`, where `observe()` returns the same readings, or `false` for unrelated local routes. The adapter must verify its destination and history. Only a new, reconciled route may return `initialize: true` on a single runner's first poll.
+
 ### `merge-when-green`
 
 ```json
@@ -42,7 +63,9 @@ The first poll only records the runs that already succeeded. After that the rela
 ```
 
 - `label`, `method` (`squash`, `merge` or `rebase`) and `deleteBranch` default to `merge-when-green`, `squash` and `true`.
-- The merge always sends an explicit message: the pull request title plus ` (#n)` and its body, with any AI or bot `Co-authored-by:` line removed (a `rebase` merge has no message). GitHub otherwise copies the co-author trailers of the branch's commits into the commit on the default branch, and the repository's squash-message setting does not stop that. A lane that merges by hand does the same: `gh pr merge <n> --squash --subject "<title> (#<n>)" --body "<body without AI trailers>"`, with `--auto` when it waits for checks.
+- For `squash`, the relay checks every commit between the pull request’s base and head. If one has [the exact credit line Copilot’s cloud requires](https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md#merge-with-an-explicit-message), the squash message carries that line once. `merge` and `rebase` keep the branch commits, line included, and skip this check.
+- All three methods honor a `gh ouro-pr` wait. Each comment from an owner, member or collaborator that starts `Waiting on …` pauses the relay until that hold ends. `gh ouro-pr merge <pr>` lists every hold that stands and the command that ends it, and merges when none is left. A comment written by hand that starts `No longer waiting` ends a hold only while a single one stands. Ending a wait clears only the wait. While a hold applies, the relay can update its status comment but cannot update the branch, dispatch a workflow or merge.
+- A squash uses the pull request title plus ` (#n)` and its body. A merge commit uses `Merge pull request #n from <branch>` and the same body. The relay removes other AI and bot credit lines, such as `Co-authored-by:`, from that message. A `rebase` sends no merge message.
 - `requiredChecks` is a non-empty list of check-run names; `*` matches any text. A pattern needs at least one match, and the newest attempt of every match must have completed with `success`: GitHub keeps a rerun's earlier attempts on the same head, and only the newest counts, as branch rules judge it. A missing, queued, skipped or failed check keeps the pull request waiting. Name a check exactly when its count matters. GitHub posts a matrix job that it skipped before the matrix expanded under its unexpanded name, such as `npm test (${{ matrix.os }}, ${{ matrix.shard }}/${{ strategy.job-total }})`. A skipped check like that satisfies each required pattern that starts with the text before its first `${{`, here `npm test (`, and it counts as skipped, so it passes only with `skippedPasses`. It stands in for a matrix that never ran: when the same pattern also matches jobs the matrix did expand, the skipped template is ignored and only the expanded jobs count.
 - `skippedPasses` (`true` or `false`, default off) lets a match that completed `skipped` or `neutral` count as green. Use it for a check that a repository's own path filters skip on a change that does not touch its area. `failure`, `cancelled`, `timed_out`, `action_required` and any other conclusion, a check still running, and a missing check keep the pull request waiting either way.
 - Every other check run and commit status on the head must be green too, whether or not `requiredChecks` names it: a path-filtered check that nobody listed still holds the pull request while its newest attempt is `failure`, `cancelled`, `timed_out`, `action_required`, `startup_failure` or `stale`, or while it is queued or running. A commit status holds while it is `failure`, `error` or `pending`. Only a skipped or neutral check that nothing requires is ignored, because that is what a path filter leaves behind. The relay posts no check run or status of its own (only its status comment, which is not one), so nothing is excluded by name. The status says which other checks hold a pull request, such as `1 other check on the head not green (weekly-page failure)`.
@@ -65,7 +88,49 @@ A labelled open pull request merges only when it is not a draft, GitHub reports 
 
 The relay keeps one comment per pull request, marked `<!-- desk-relay-status:<name> -->`, and edits it: what it waits on (at most every ten minutes, because each edit makes the next poll read the pull request again in full), then that it merged. A restart finds the comment again by its marker.
 
-Only check runs are read, so a check that reports as a commit status never counts and the pull request waits.
+### Running a relay on two machines
+
+Use a dedicated clone on each machine of the same trusted, writable journal origin. Every observer must use the same origin, policy, name and writing account. Protect `refs/heads/desk-factory/<hash>` against deletion and history rewrites. Never mix coordinated and ordinary writers. Omit the journal for a single runner. For a dispatch route, follow [shared dispatch receipts](#shared-dispatch-receipts).
+
+**Initialize a new queue once, outside the poller.** Only after confirming the repository has never used a shared queue, open Desk's [shared journal](../mcp/src/factory/work-journal.js) for `merge-when-green:github.com/<lowercase-owner>/<lowercase-repo>` and confirm `await journal.swap(null, { schema: "desk.merge-queue/1", pulls: {} })` returned `true`. Record that initial commit's full ID from the trusted origin. Never initialize on a missing read. If an established record goes missing, restore its history at the original destination before resuming.
+
+To opt in through `relays poll`, put `mergeJournal` on the individual `merge-when-green` entry in `relays.json`. Replace the example values with the authorized writer, the absolute path to this host's clone, the exact credential-free GitHub HTTPS URL ending in `.git` and the trusted initial commit. A canonical local `file:///` URL also works for isolated trials.
+
+```json
+{
+  "name": "sample merge",
+  "type": "merge-when-green",
+  "repo": "owner/sample",
+  "account": "approved-writer",
+  "requiredChecks": ["build"],
+  "mergeJournal": {
+    "clone": "/absolute/path/to/journal-clone",
+    "origin": "https://github.com/owner/shared-journal.git",
+    "initialCommit": "0123456789abcdef0123456789abcdef01234567",
+    "trustedCommit": "abcdef0123456789abcdef0123456789abcdef01"
+  }
+}
+```
+
+Before any relay acts, the poll checks that each dedicated clone has only `origin`, with no separate push URL, that Git resolves reads and writes to the exact configured destination and that the repository record descends from the pinned empty queue. If a binding disappears or changes in a previously coordinated runner's state, restore the original settings. Do not delete the state to bypass a refusal. Programs embedding `pollRelays` can instead pass `mergeJournalOf: ({ card }) => createWorkJournal({ repo, card })` and take responsibility for the same checks. Do not combine the two options or configure a second merge relay for the same repository.
+
+Use the repository name GitHub returns in the pull request's `base.repo.full_name`. A coordinated relay refuses to claim a pull if this name is missing or differs from `repo` beyond letter case. After a rename, stop the old writers and reconcile their outstanding receipts before using the new name.
+
+**Before adding another machine**, set `trustedCommit` to the latest full commit ID verified by a trusted observer or an independent backup. On a new queue it can equal `initialCommit`. A fresh clone with only the initial commit cannot distinguish an old backup from current history. No observer can detect a rollback of revisions it never saw and nobody pinned.
+
+Keep the clone and its `refs/desk-journal-seen/<hash>` ref, which records the latest commit that clone verified. Older or divergent history stops the poll. A previously configured runner also stops if its clone loses that ref. Restore the verified history at the original destination before retrying.
+
+Merge observers share one journal per repository. Each records a unique attempt for the pull request and checks that it still owns the attempt and no new retry deadline applies before each GitHub write. A serial branch update holds its place until the head changes or the pull request closes. Confirmed repairs and merge refusals follow the checked head across hosts. If an attempt has no start time, the highest run ID decides which attempt of that check counts.
+
+A refused merge waits five minutes. A rate limit on a read or write pauses polling for five minutes from the response, longer if GitHub's `Retry-After` or an exhausted quota's reset requires it. A throttled writer saves its deadline locally before publishing the receipt. If that fails, it still tries to share the deadline separately and stops before the next pull request. On `relays_retry_unconfirmed`, pause all observers until the shared deadline is recorded. A permission denial does not trigger a repair retry.
+
+Coordinated observers look up the writer's marked comment before every edit. If the reader cannot find a recorded comment or the search reaches five pages with more to read, `relays_status_missing` asks you to check the comment and account. An edit needs a reply naming the same comment ID. Before posting progress, the observer rechecks that the pull request is still open and labelled on the same head and base. Before merging, it also checks the base's requirements, head checks and commit statuses, and any main gate again. GitHub binds the merge to the checked head SHA. A label, check or journal record can still change after the last read.
+
+`relays_status_unverified` holds an open pull request when its shared receipt lacks a verified comment identity. Older receipts recorded only the time and a digest of the text. Even the same writer can post identical comments. Leave the receipt in place and review the pull request and journal manually. The relay will neither adopt a comment nor post a replacement.
+
+Once the journal confirms a progress comment, later edits must match that exact comment, even if the writer posted another with the same marker. If a lookup fails after the merge or a shared retry deadline stops the final edit before sending, the observer that still owns the claim records that the edit was never sent. After the deadline, either observer can check the closed pull, head and merge commit against the receipt and look for the same writer's unchanged comment. A fresh claim allows one edit with the merge method and commit IDs. The relay never creates a replacement comment. Older pending records lack proof that the edit was never sent, so they stay on hold.
+
+An observer that polls while another writer is waiting for a reply reports `relays_merge_unconfirmed` and leaves the ticket alone. The next poll clears the warning if the writer recorded completion. An interrupted attempt stays pending, even if the writer stopped before sending. If the warning persists, inspect the pull request, comments and workflow runs against the journal before resuming. A refused final comment stays visible as `relays_final_pending` after the pull request closes. Neither case automatically repeats a write. Never clear the record or retry on elapsed time. Repair a missing or inaccessible journal at the original destination.
 
 ## Visibility
 

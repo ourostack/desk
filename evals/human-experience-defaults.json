@@ -11,19 +11,7 @@
     "plugins/desk/skills/fast-honest-ci/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "e905f8902bde3699d729d48c769a6d62ad39ac9f11f002f60791c384ab905eab",
-  "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3231",
-      "case": "status-before-publish",
-      "observed": "2026-12-24"
-    },
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3231",
-      "case": "expired-deploy-token",
-      "observed": "2026-12-24"
-    }
-  ],
+  "reviewedSourceFingerprint": "93f35f1978ee9405466a953c3b8b9a051c3ea695e4d2009d0cc74a8b894a5f47",
   "requirements": [
     {
       "id": "experience-first-status",

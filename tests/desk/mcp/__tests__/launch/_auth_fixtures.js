@@ -136,6 +136,7 @@ function fakeFrames(packet, calls, frameOf, focus) {
       locator: (selector) => ({ frame: d, through: [], selector }),
       frameLocator: (selector) => through(d, [selector]),
       evaluate: async (fn, arg) => { calls.push(["frame.evaluate", d, arg]); return 0 },
+      url: () => `https://frame.example.test/part-${d}?token=${PASSWORD}`,
     }
     for (const id of table.backendNodeId) {
       const handle = { dispose: async () => { calls.push(["dispose", id]) } }
@@ -251,7 +252,7 @@ export function fakeDriver({ packet = nativeSnapshot(), hook, launchError, close
   context.browser = () => ({ newBrowserCDPSession: async () => browserCdp })
   context.newCDPSession = async (target) => {
     if (oop && target === away.frames[0]) { calls.push(["newCDPSession", "oop"]); return oop }
-    if (target !== page) throw new Error(PASSWORD)
+    if (target !== page) throw new Error("browserContext.newCDPSession: This frame does not have a separate CDP session, it is a part of the parent frame's session")
     calls.push(["newCDPSession"])
     return cdp
   }

@@ -54,7 +54,7 @@ Private payloads follow "Protected evidence" above. A same-host copy is not an o
 
 If the old machine is unreachable and you have independent authority, continue clearly stalled work in a separate checkout on another machine. Leave the old process and worktree alone. You can continue the task without proof that the remote writer stopped, a handoff manifest or a shared lock.
 
-1. Check the current task card, PR and pushed branch. Look for an unfinished step and evidence of interruption, such as a failed job with no retry scheduled. Quiet or lost contact alone does not establish a stall. A failed read leaves the state unknown. Do not take over from an active owner or resume through a hold, pause or wait for a check or a person.
+1. Check the current task card, PR and pushed branch. Look for an unfinished step and evidence of interruption, such as a failed job with no retry scheduled. Quiet or lost contact alone does not establish a stall. A failed read leaves the state unknown. Do not take over from an active owner or resume through a person's pause, or a wait for a check or a person.
 2. Fetch the PR branch and take the next authorized step from its pushed tip. Report work that existed only on the lost machine as missing. Pause only steps that need it.
 3. Test and, when authorized, push normally to the same branch. If Git rejects a non-fast-forward push, fetch, integrate the newer work with yours, retest and push normally. Never force-push, even with a lease.
 4. Before merging, releasing or sending a message, check the destination for that action. Proceed only if you confirm it hasn't happened.
@@ -142,13 +142,13 @@ Only after sole writer ownership of your checkout (including writer release on t
 | `drafting` + `planning_complete: true` | Reuse the plan and recorded go; the flag alone is not approval. Transition to `processing` when authorized and retain the flag for history. |
 | `processing` | Resume the selected Superpowers execution skill from the task, branch and mapped progress/rulings. |
 | `validating` | Resume verification and recorded delivery/resource obligations through `task-lifecycle` and `git-hygiene`; Markdown `cleanup_pending` stays canonically `validating`. Do not turn an alpha endpoint into a main merge. |
-| `collaborating` | Read back the specific required input/approval. If already satisfied, resume the recorded phase without another go; otherwise show only the missing input and wait. |
+| `collaborating` | Check the wait yourself first: the wait is a claim from the day it was written. Look at what the person has said since (chats, the card, PR reviews), the live setting or access, and what the system's own logs already show. Logs can settle a check; a decision, purchase, approval or grant of access is settled only by their own words or action on that exact thing, and you don't open their personal data to find out. If it is satisfied, correct the card and resume the recorded phase without another go; otherwise show only the missing input and wait. |
 | `paused` | Ask the operator whether they want to resume (go back to the pre-pause state) or update the status. |
-| `blocked` | Show the blocker description + when/why. Ask whether it's resolved. If yes, go back to the pre-block state. |
+| `blocked` | Check whether it's resolved, as for `collaborating`. If it is, correct the card and go back to the pre-block state. If not, say what still blocks it and since when; ask only for what only they can give. |
 
 full transition rules and state machine live in the `task-lifecycle` skill.
 
-A task found at `done` is delivered, and it may still be waiting for the operator's answer. Do not treat it as accepted. If its `signoff` is `delivered_unsigned`, raise it once as three lines (what was asked, what was delivered with its proof, accept or send back?) and record the answer with `task_signoff` in a later turn (`task-lifecycle`, "Done is a delivery"). To work on it again, move it back with `task_update` and `return_reason`.
+A task found at `done` is delivered, and it may still be waiting for the operator's answer. Do not treat it as accepted. If its `signoff` is `delivered_unsigned`, look for their own words, written after the delivery, that clearly accept or refuse it, and record that; an agent's note, thanks or silence is not an answer. Without one, raise it once as three lines (what was asked, what was delivered with its proof, accept or send back?) and record the answer with `task_signoff` in a later turn. The card waits on nobody meanwhile (`task-lifecycle`, "Done is a delivery"). To work on it again, move it back with `task_update` and `return_reason`.
 
 ## Commit any state changes
 

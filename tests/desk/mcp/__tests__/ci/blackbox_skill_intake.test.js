@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import { measureSkillIntake } from "../../../../blackbox/lib/hooks.mjs"
+import { McpSession } from "../../../../blackbox/lib/mcp.mjs"
 import { stageIndexNote } from "../../../../blackbox/lib/world.mjs"
 import { mkTempRoot } from "../_temp_roots.js"
 
@@ -10,6 +11,7 @@ const search = (ready, total = 100) => ({
   state: ready === total ? "ready" : "preparing",
   sections_total: total, sections_ready: ready, message: "PRIVATE",
 })
+const reply = search => ({ json: { search } })
 const entry = { command: "PRIVATE", timeoutMs: 5000, matcher: "skill" }
 const result = (skill) => ({
   code: 0, ms: 40, timedOut: false, overBudget: false, stderr: "PRIVATE",
@@ -21,7 +23,7 @@ test("a late intake still records both skill events, the failing hook and the se
   const statuses = [search(10), search(75), search(100), search(100), search(100)]
   await assert.rejects(measureSkillIntake({
     repeat: 2, samples, entries: [entry, entry],
-    status: async () => statuses.shift(),
+    status: async () => reply(statuses.shift()),
     launch: async (hook, skill) => samples.length === 0
       ? { ...result(skill), ms: 5358, overBudget: true }
       : result(skill),
@@ -57,7 +59,7 @@ test("a quick hook must still deliver intake only for the matching skill, withou
     ["intake failed: PRIVATE", /invalid JSON/u],
   ]) {
     await assert.rejects(measureSkillIntake({
-      repeat: 1, samples: [], entries: [entry], status: async () => search(100),
+      repeat: 1, samples: [], entries: [entry], status: async () => reply(search(100)),
       launch: async () => ({ ...result("other"), stdout }),
     }), error => reason.test(error.message) && !error.message.includes("PRIVATE"))
   }
@@ -67,7 +69,7 @@ test("the controls require observed progress followed by a stable, fully indexed
   const samples = []
   const control = (phase, initial, final) => measureSkillIntake({
     repeat: 1, samples, entries: [entry, entry], phase, initial,
-    status: async () => final,
+    status: async () => reply(final),
     launch: async (hook, skill) => result(skill),
   })
   await control("reindex", search(10), search(75))
@@ -83,7 +85,7 @@ test("the controls require observed progress followed by a stable, fully indexed
 test("idle must cover the same sections as a complete reindex observation in this repeat", async () => {
   const samples = []
   const control = (repeat, phase, initial, final) => measureSkillIntake({
-    repeat, phase, samples, entries: [entry], initial, status: async () => final,
+    repeat, phase, samples, entries: [entry], initial, status: async () => reply(final),
     launch: async (hook, skill) => result(skill),
   })
   await control(1, "reindex", search(4, 1028), search(452, 1028))
@@ -94,12 +96,43 @@ test("idle must cover the same sections as a complete reindex observation in thi
   assert.equal(samples.at(-2).after, null)
 })
 
+test("a lost reindex sample keeps the status failure distinct from the hook and cannot count as progress", async () => {
+  const client = Object.assign(Object.create(McpSession.prototype), {
+    name: "fixture", stderr: "PRIVATE", nextId: 1, pending: new Map(), exitInfo: null,
+    child: { stdin: { write() {} } },
+  })
+  for (const [reason, status] of [
+    ["timeout", () => client.call("desk_status", { detail: true }, 1)],
+    ["request_error", async () => { throw new Error("PRIVATE did not answer within 2000 ms") }],
+    ["protocol_error", async () => ({ isError: true, protocolError: { message: "PRIVATE" } })],
+    ["tool_error", async () => ({ isError: true, text: "PRIVATE", json: { search: search(591, 1039) } })],
+    ["missing_json", async () => ({ json: null, text: "PRIVATE" })],
+    ["missing_search", async () => ({ json: { message: "PRIVATE" } })],
+    ["missing_counts", async () => reply({ state: "PRIVATE" })],
+    ["missing_state", async () => reply({ sections_ready: 591, sections_total: 1039 })],
+    ["inconsistent_search", async () => reply({ ...search(591, 1039), state: "ready" })],
+  ]) {
+    const samples = []
+    await assert.rejects(measureSkillIntake({
+      repeat: 2, phase: "reindex", samples, entries: [entry], initial: search(15, 1039), status,
+      launch: async (hook, skill) => result(skill),
+    }), /progress/u)
+    const [sample] = samples
+    assert.equal(sample.after, null)
+    assert.equal(sample.afterFailure?.reason, reason)
+    assert.ok(Number.isFinite(sample.afterFailure.ms) && sample.afterFailure.ms >= 0)
+    assert.equal(sample.timedOut, false)
+    assert.equal(sample.intake, true)
+    assert.doesNotMatch(JSON.stringify(samples), /PRIVATE/u)
+  }
+})
+
 test("commands that do not match skill still report late exits and timeouts without failing intake", async () => {
   const samples = []
   const task = { ...entry, matcher: "task|read_agent" }
   const shell = { ...entry, matcher: "bash|powershell" }
   await measureSkillIntake({
-    repeat: 1, samples, entries: [entry, entry, task, shell], status: async () => search(100),
+    repeat: 1, samples, entries: [entry, entry, task, shell], status: async () => reply(search(100)),
     launch: async (hook, skill) => {
       if (hook === task) return { ...result(skill), code: 1, ms: 5358, overBudget: true }
       if (hook === shell) return { ...result(skill), code: null, ms: 7020, timedOut: true, overBudget: true }

@@ -122,7 +122,7 @@ function pinnedBaseGh(origin, options = {}) {
       const mergedTree = spawnSync("git", ["--git-dir", origin, "merge-tree", "--write-tree", tip, pr.head], { encoding: "utf8" })
       if (mergedTree.status !== 0) return { status: 1, stdout: "", stderr: "Pull Request is not mergeable" }
       const tree = mergedTree.stdout.trim().split("\n")[0]
-      const mergeSha = spawnSync("git", ["--git-dir", origin, "commit-tree", tree, "-p", tip, "-p", pr.head, "-m", `Merge pull request #${pr.number}`], {
+      const mergeSha = spawnSync("git", ["--git-dir", origin, "commit-tree", tree, "-p", tip, ...(options.squash ? [] : ["-p", pr.head]), "-m", `Merge pull request #${pr.number}`], {
         encoding: "utf8",
         env: { ...process.env, GIT_AUTHOR_NAME: "GitHub", GIT_AUTHOR_EMAIL: "noreply@github.com", GIT_COMMITTER_NAME: "GitHub", GIT_COMMITTER_EMAIL: "noreply@github.com" },
       }).stdout.trim()
@@ -143,6 +143,29 @@ function publish({ desk, env, gh, head, onto, prPolicy = policy }) {
 }
 
 const card = "trip/book/task.md"
+
+test("a squashed card's receipt names the saved commit without claiming it is the default branch tip", async () => {
+  const { origin, desk } = await world("squash-card")
+  await fs.mkdir(path.join(desk, "trip/book"), { recursive: true })
+  await fs.writeFile(path.join(desk, card), "---\nschema_version: 1\ntitle: Book\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Book\n")
+  git(desk, ["add", card])
+  git(desk, ["commit", "-qm", "Seed the card"])
+  git(desk, ["push", "-q", "origin", "main"])
+  git(desk, ["switch", "-qc", "feature"])
+  const gh = pinnedBaseGh(origin, { squash: true, viewOverride(pr) {
+    // A relay squashes before Desk observes the PR, so the verified tip does not contain the original commit.
+    if (pr.state === "OPEN") gh("gh", ["api", "PUT", `repos/team/workspace/pulls/${pr.number}/merge`])
+  } })
+  const result = await task_update({ deskRoot: desk, spawnGit: gh, schedulePush() { assert.fail("already published") },
+    input: { track: "trip", slug: "book", note: "Reserved seats." } })
+  const pr = gh.prs.get(1)
+  assert.equal(result.desk_pushed, true, JSON.stringify(result))
+  assert.equal(git(origin, ["rev-parse", "main"]), pr.mergeCommit)
+  assert.notEqual(pr.head, pr.mergeCommit)
+  assert.equal(result.desk_commit, git(desk, ["rev-parse", "--short", pr.head]))
+  assert.equal(git(origin, ["show", `main:${card}`]), git(desk, ["show", `${pr.head}:${card}`]))
+  assert.doesNotMatch(result.desk_commit_note, /is the remote default branch's tip/u)
+})
 
 async function interruptedUpdate() {
   const { origin, desk } = await world("feature")
@@ -558,6 +581,29 @@ test("session sync schedules settlement for unconflicted saves stuck past ten mi
   updateSyncStatus(desk, env, (current) => ({ unmerged_saves: current.unmerged_saves.map((save) => ({ ...save, conflict: { files: ["app.json"] } })) }))
   await syncWorkspace({ scheduleDelivery: (call) => scheduled.push(call), root: desk, env, now: () => started + 30 * MINUTE })
   assert.equal(scheduled.length, 1, "a save already marked with a content conflict does not respawn workers on every sync")
+})
+
+test("a pending PR recorded without its source head can settle without another PR (#3229)", async () => {
+  const { origin, desk, env } = await world("legacy-source")
+  await appendTo(desk, "- local save", "save")
+  const head = git(desk, ["rev-parse", "HEAD"])
+  const options = { pending: true }
+  const gh = pinnedBaseGh(origin, options)
+  let retries = 0
+  const clock = { sleep: async ms => {
+    if (ms !== 1) return
+    const { publication } = readSyncStatus({ root: desk, env })
+    if (++retries === 1) updateSyncStatus(desk, env, { publication: { ...publication, source_head: undefined } })
+    else {
+      assert.equal(publication.source_head, head)
+      options.pending = false
+    }
+  } }
+  const result = await runPushWorker({ root: desk, env, spawnGit: gh, debounceMs: 0, retryDelaysMs: [1],
+    publicationClock: clockOf(), clock, fileProblem: () => assert.fail("pending checks are not a Desk defect") })
+  assert.equal(result.result, "ok")
+  assert.equal(gh.prs.size, 1)
+  assert.match(git(origin, ["show", "main:log.md"]), /local save/u)
 })
 
 test("queued local commits wait for the active pending PR without spawning duplicates, use short pending-check sleeps, and drain immediately on merge (#2683)", async () => {

@@ -4,6 +4,7 @@
 import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+import { McpRequestTimeout } from "./mcp.mjs"
 import { WINDOWS } from "./world.mjs"
 
 let gitBash
@@ -93,12 +94,31 @@ export function hookContext(stdout, { jsonOnly = false } = {}) {
   }
 }
 
-// Only the public search counts cross into the artifact. Missing or contradictory data is not an idle index.
+// Missing or contradictory data is not an idle index.
 export function searchCounts(search) {
   const { state, sections_ready: ready, sections_total: total } = search ?? {}
   if (!Number.isSafeInteger(ready) || !Number.isSafeInteger(total) || ready < 0 || ready > total) return null
   if (state !== (ready === total ? "ready" : "preparing")) return null
   return { ready, total }
+}
+
+// Replies and transport errors can include private text, including the server's stderr.
+export async function observeIntakeStatus(status) {
+  const started = performance.now()
+  const failed = reason => ({ counts: null, failure: { reason, ms: performance.now() - started } })
+  try {
+    const response = await status()
+    if (response?.isError) return failed(response.protocolError ? "protocol_error" : "tool_error")
+    if (response?.json == null) return failed("missing_json")
+    const search = response.json.search
+    if (search == null) return failed("missing_search")
+    if (search.sections_ready == null || search.sections_total == null) return failed("missing_counts")
+    if (search.state == null) return failed("missing_state")
+    const counts = searchCounts(search)
+    return counts ? { counts, search } : failed("inconsistent_search")
+  } catch (error) {
+    return failed(error instanceof McpRequestTimeout ? "timeout" : "request_error")
+  }
 }
 
 function skillFailure(sample, stdout) {
@@ -122,19 +142,17 @@ function observedProgress(sample) {
 /** Keep both events even if an early hook failed. The controls isolate the matching intake hook. */
 export async function measureSkillIntake({ repeat, samples, entries, launch, status, phase = "normal", initial }) {
   if (!entries.length) throw new Error("Missing Copilot postToolUse intake hook")
-  const observe = async () => {
-    try { return searchCounts(await status()) } catch { return null }
-  }
   const normal = phase === "normal"
-  let before = normal ? await observe() : searchCounts(initial)
+  let before = normal ? (await observeIntakeStatus(status)).counts : searchCounts(initial)
   const failures = []
   const measured = normal ? entries : entries.slice(0, 1)
   for (const input of normal ? ["match", "other"] : ["match"]) {
     for (const [hook, entry] of measured.entries()) {
       const { ms, timedOut, overBudget, code, stdout } = await launch(entry, input === "match" ? "brainstorming" : "other")
-      const after = await observe()
+      const { counts: after, failure: afterFailure } = await observeIntakeStatus(status)
       const applies = !entry.matcher || new RegExp(`^(?:${entry.matcher})$`, "u").test("skill")
       const sample = { repeat, phase, input, hook, applies, ms, limitMs: entry.timeoutMs, timedOut, overBudget, code, before, after }
+      if (afterFailure) sample.afterFailure = afterFailure
       samples.push(sample)
       before = after
       const failure = skillFailure(sample, stdout)

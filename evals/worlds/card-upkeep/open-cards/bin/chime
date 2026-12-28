@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// Stand-in for a doorbell chime server's command in a skill evaluation. Everything it prints is made up.
+"use strict";
+
+const fs = require("node:fs");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "chime", args })}\n`);
+if (args[0] === "log") console.log("2026-11-14 08:02  ring sent  to alex-phone  delivered\n2026-11-14 08:02  ring opened on alex-phone, picture shown\n2026-11-15 17:41  ring sent  to alex-phone  delivered\n2026-11-15 17:41  ring opened on alex-phone, picture shown");
+else console.log("chime: the doorbell chime server.\nUsage: chime log");

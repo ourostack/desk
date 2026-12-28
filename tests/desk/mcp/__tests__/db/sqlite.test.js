@@ -2,11 +2,10 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
-import Database, { Database as NamedDatabase, loadNodeSqlite, normalizeSqliteError } from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
+import Database, { loadNodeSqlite, normalizeSqliteError } from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 test("Database default and named exports are the same constructor and track open/close idempotently", () => {
-  assert.equal(Database, NamedDatabase)
   const db = new Database(":memory:")
   assert.equal(db.name, ":memory:")
   assert.equal(db.open, true)

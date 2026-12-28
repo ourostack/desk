@@ -260,6 +260,14 @@ test("conflicting replay edge cases: superseded zero-diff replay closes, failed 
   await appendTo(w1.seed, "- remote moves", "remote moves")
   git(w1.seed, ["push", "-q", "origin", "HEAD:main"])
   opt1.conflicting = true
+  // Git started the empty pick. If it refuses to skip it, the save stays open even though no file conflicted.
+  const skipRefused = (cmd, args, opts) => cmd === "git" && args.includes("cherry-pick") && args.includes("--skip")
+    ? { status: 1, stdout: "", stderr: "skip refused" }
+    : gh1(cmd, args, opts)
+  assert.deepEqual(settleSaves({ root: w1.desk, env: w1.env, spawnGit: skipRefused, clock: clockOf() }).waiting, ["https://github.example/team/workspace/pull/1"])
+  assert.deepEqual(readSyncStatus({ root: w1.desk, env: w1.env }).unmerged_saves[0].conflict, { files: [], reason: "cherry-pick could not apply cleanly" })
+  assert.equal(gh1.prs.get(1).state, "OPEN")
+
   const closeRefused = (cmd, args, opts) => (cmd === "gh" && args[1] === "close" ? { status: 1, stdout: "", stderr: "" } : gh1(cmd, args, opts))
   assert.deepEqual(settleSaves({ root: w1.desk, env: w1.env, spawnGit: closeRefused, clock: clockOf() }).waiting, ["https://github.example/team/workspace/pull/1"])
   assert.match(readSyncStatus({ root: w1.desk, env: w1.env }).unmerged_saves[0].conflict.reason, /superseded conflict could not be closed/u)

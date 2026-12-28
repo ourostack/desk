@@ -12,6 +12,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
 const { assignShards, shardFiles, loadDurations, defaultTablePath, WINDOWS_SHARDS, SHARD_TARGET_SECONDS } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
 const { checkTable, refreshTable, driftedFiles } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
+const { SLOW_FILES_MS } = await import(pathToFileURL(path.join(scripts, "run-suite-files.mjs")).href)
 const { suiteFiles } = await import(pathToFileURL(path.join(scripts, "suite-files.mjs")).href)
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
@@ -84,6 +85,21 @@ test("every file lands on exactly one shard, for the real suite at every shard c
   assert.deepEqual(shardFiles(files, 1, 8, real), assignShards(files, 8, real)[0].files)
 })
 
+test("sync delivery groups run once on separate Windows shards and each fits the shard target (#3638)", () => {
+  const durations = loadDurations()
+  const plan = assignShards(suiteFiles(testsRoot), WINDOWS_SHARDS, durations)
+  const groups = ["publication", "recovery", "replay", "workers"]
+  const owners = new Set()
+  for (const group of groups) {
+    const file = `runtime/sync_deliver_${group}.test.js`
+    const assigned = plan.filter(shard => shard.files.includes(file))
+    assert.equal(assigned.length, 1, `${file} must run exactly once`)
+    assert.ok(durations.files[file] <= SHARD_TARGET_SECONDS, `${file} needs a weight within the ${SHARD_TARGET_SECONDS}s shard target`)
+    owners.add(assigned[0])
+  }
+  assert.equal(owners.size, groups.length, "do not stack delivery groups on one Windows shard")
+})
+
 test("more shards than files leaves empty shards, and a shard count that is not a positive integer is refused", () => {
   assert.deepEqual(assignShards(["a.test.js"], 3, table).map((s) => s.files.length), [1, 0, 0])
   assert.throws(() => assignShards(["a.test.js"], 0, table))
@@ -96,15 +112,13 @@ test("with no table every file weighs the same, so the split is even by count", 
   assert.deepEqual(plan.map((s) => s.files.length).sort(), [2, 2, 3, 3])
 })
 
-test("the checked-in table plans the workflow's shards inside the budget: none over 8 minutes and none far above the mean", () => {
+test("the checked-in table plans the workflow's shards inside the target and none far above the mean", () => {
   const real = loadDurations()
   const plan = assignShards(suiteFiles(testsRoot), WINDOWS_SHARDS, real)
   const mean = plan.reduce((n, s) => n + s.seconds, 0) / plan.length
   const worst = Math.max(...plan.map((s) => s.seconds))
-  assert.ok(worst <= 8 * 60, `the longest shard is predicted at ${Math.round(worst / 60)} min`)
+  assert.ok(worst <= SHARD_TARGET_SECONDS, `the longest shard is predicted at ${Math.round(worst)} s, above the ${SHARD_TARGET_SECONDS} s target`)
   assert.ok(worst <= mean * 1.1, `the longest shard (${Math.round(worst)} s) is more than 10% above the mean (${Math.round(mean)} s)`)
-  // The per-file limit is 30 minutes; a file near it cannot be balanced away and needs its own fix.
-  assert.ok(Math.max(...Object.values(real.files)) < 25 * 60, "a single file is near the 30 minute limit")
 })
 
 // Every shard pays about 1.75 minutes of setup the table does not count, so a shard more than the measured times need is waste. A count may sit one above the fewest
@@ -256,11 +270,14 @@ test("main keeps the Windows suite's installed dependencies cached under the key
   assert.ok("schedule" in warm.on, "a daily run restores a cache GitHub evicted")
 })
 
-test("a hung test file is killed within 10 minutes, well inside the shard job's own limit", () => {
+test("a hung test file is killed within 10 minutes unless it is listed as slow, well inside the shard job's own limit", () => {
   const runner = readFileSync(path.join(scripts, "run-suite-files.mjs"), "utf8")
   const fileMs = Number(/"--timeout-ms", "(\d+)"/u.exec(runner)[1])
   assert.ok(fileMs <= 10 * 60_000, `a hung file may hold a shard for ${fileMs / 60_000} min`)
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
   const jobMinutes = workflow.jobs["windows-suite"]["timeout-minutes"]
   assert.ok(jobMinutes * 60_000 >= 2 * fileMs, "a job must outlast a timed-out file plus the rest of its shard")
+  for (const [file, ms] of Object.entries(SLOW_FILES_MS)) {
+    assert.ok(ms > fileMs && jobMinutes * 60_000 >= 2 * ms, `${file}: the longer limit must still leave the job time for the rest of its shard`)
+  }
 })

@@ -65,26 +65,45 @@ function releaseCopiesDir(env, home) {
   return path.join(cacheHome, "ouroboros-skills", "desk", "release-copies");
 }
 
+// Agency dates its release entry in epoch seconds; Desk dates the completed download in ISO time.
+// A retained download can't override a later channel selection, even if its version sorts higher.
+function downloadedAfter(marker, { fetchedMs, mtimeMs }) {
+  const completed = Date.parse(readJson(marker)?.fetched_at);
+  if (completed > 0 && fetchedMs > 0) return Math.floor(completed / 1000) > Math.floor(fetchedMs / 1000);
+  // Older records may lack fetch times. Require the completion marker to postdate the index itself.
+  return fs.statSync(marker, { throwIfNoEntry: false })?.mtimeMs > mtimeMs;
+}
+
 /** Every release of plugin `name` on disk beyond the session copy: Agency's unpinned cache entries and, for Desk, Desk's complete release copies. */
-function releasesOf({ name, session, env, home }) {
+function releasesOf({ name, session, env, home, spec }) {
   const found = [];
   const cache = path.join(path.dirname(path.dirname(session)), "cache");
-  const entries = readJson(path.join(cache, "cache_index.json"))?.entries;
+  const index = path.join(cache, "cache_index.json");
+  const entries = readJson(index)?.entries;
   // Only this plugin's entries are worth a manifest read: a hook runs on every event.
   const wanted = new RegExp(`[:/]${name.replace(/[^\w-]/gu, "\\$&")}@`, "u");
-  for (const entry of Object.values(entries && typeof entries === "object" ? entries : {})) {
+  const candidates = spec ? [entries?.[spec]] : Object.values(entries && typeof entries === "object" ? entries : {});
+  for (const entry of candidates) {
+    if (spec && (entry?.spec !== spec || !/^[\w-]/u.test(entry.dir_name))) continue;
     if (typeof entry?.spec !== "string" || !wanted.test(entry.spec) || PINNED.test(entry.spec) || typeof entry.dir_name !== "string" || !/^[\w.-]+$/u.test(entry.dir_name)) continue;
     const dir = path.join(cache, "entries", entry.dir_name);
     const there = manifest(dir);
-    if (there !== null && there.name === name) found.push({ ...there, dir });
+    if (there === null || there.name !== name) continue;
+    if (spec) {
+      const seconds = Number(entry.fetched_at);
+      const fetchedMs = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(entry.fetched_at);
+      there.selection = { version: there.version, fetchedMs: fetchedMs > 0 ? fetchedMs : null, mtimeMs: fs.statSync(index).mtimeMs };
+    }
+    found.push({ ...there, dir });
   }
   if (name === "desk") {
     const copies = releaseCopiesDir(env, home);
     for (const version of list(copies)) {
       const dir = path.join(copies, version);
-      if (!fs.existsSync(path.join(dir, ".complete.json"))) continue;
+      const marker = path.join(dir, ".complete.json");
+      if (!fs.existsSync(marker)) continue;
       const there = manifest(dir);
-      if (there !== null) found.push({ ...there, dir });
+      if (there !== null && (!spec || (there.name === name && there.version === version))) found.push({ ...there, dir, fromCopy: true });
     }
   }
   return found;
@@ -98,6 +117,42 @@ function newestBeyond({ name, loaded, session, env, home, usable }) {
     if (best === null || isNewer(release.version, best.version)) best = release;
   }
   return best;
+}
+
+// Claude's marketplace keeps old versions beside the installed one. Only follow the registry's
+// user install in the same profile and marketplace, never an arbitrary sibling or --plugin-dir.
+function claudeDesk({ pluginRoot, rememberSelection, env = process.env, home = os.homedir() }) {
+  const loaded = { ...manifest(pluginRoot), dir: pluginRoot };
+  if (loaded.name !== "desk") return null;
+  const config = path.resolve(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || home, ".claude"));
+  const session = sessionFolder(pluginRoot);
+  if (session !== null) {
+    const origin = `${path.dirname(session)}\0${config}`;
+    const releases = releasesOf({ name: "desk", session, env, home, spec: "claude:github:ourostack/desk:plugins/desk@release" });
+    const exact = releases.find(release => release.selection && fs.lstatSync(release.dir).isDirectory());
+    // Only the live channel entry can select an older release. Its last fetch still rules out
+    // stale downloads while the index is missing, including for a skill the session just loaded.
+    const selected = rememberSelection(origin, exact?.selection);
+    let installed = exact ?? null;
+    for (const release of releases) {
+      if (!release.fromCopy || !isNewer(release.version, loaded.version) || !fs.lstatSync(release.dir).isDirectory()) continue;
+      if (selected && (!isNewer(release.version, selected.version) || !downloadedAfter(path.join(release.dir, ".complete.json"), selected))) continue;
+      if (!installed || isNewer(release.version, installed.version)) installed = release;
+    }
+    return { loaded, installed, origin };
+  }
+  const cache = path.join(config, "plugins", "cache", "ourostack", "desk");
+  if (pluginRoot !== path.join(cache, loaded.version)) return null;
+  const installs = readJson(path.join(config, "plugins", "installed_plugins.json"))?.plugins?.["desk@ourostack"];
+  let installed = null;
+  for (const record of Array.isArray(installs) ? installs : []) {
+    if (record?.scope !== "user" || !core(record.version) || (installed && !isNewer(record.version, installed.version))) continue;
+    const dir = path.join(cache, record.version);
+    if (record.installPath !== dir) continue;
+    const found = manifest(dir);
+    if (found?.name === "desk" && found.version === record.version && fs.lstatSync(dir).isDirectory()) installed = { ...found, dir };
+  }
+  return { loaded, installed, origin: cache };
 }
 
 /** The newest Desk release beyond the copy at `pluginRoot` that has the hook script `hookFile`, or null. */
@@ -159,4 +214,4 @@ function currentSkill({ pluginRoot, name, env = process.env, home = os.homedir()
   return null;
 }
 
-module.exports = { currentSkill, delegate };
+module.exports = { claudeDesk, currentSkill, delegate, isNewer };

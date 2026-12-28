@@ -9,6 +9,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import {
   MIGRATION_BUDGET_MS,
   migrationCommand,
+  currentFolder,
   migrationLine,
   parseMigration,
   pendingMigrations,
@@ -142,7 +143,7 @@ test("the real tidy instructions finish on the selected bash and preserve litera
     assert.ok(result.stdout.includes('in the form "<what belongs>; not <what doesn\'t>".'))
     assert.ok(result.stdout.includes("a bare `git add -A`"))
     assert.ok(result.stdout.includes("the trailer `Desk-Tidy: true`"))
-    assert.ok(result.stdout.endsWith("a hand git commit is refused for them.\n"))
+    assert.ok(result.stdout.endsWith("a hand git commit skips Desk's checks on them.\n"))
   }
 })
 
@@ -222,7 +223,13 @@ test("runBlock runs the block from a file, never as a command-line argument Wind
   assert.equal(existsSync(path.dirname(runs[1].args[0])), false, "and when bash cannot start")
 })
 
-const WINDOWS_TIMEOUT = { env: process.env, cwd: process.cwd(), platform: "win32", bash: "bash" }
+// Test the cleanup callbacks with one native launcher. Git Bash can still be starting sleep.exe when the timeout fires.
+// The Windows child.pid test below exercises a real shell and its descendant.
+const runWindowsTimeout = ({ spawn: launch = spawn, ...options }) => runBlock("setTimeout(() => {}, 30_000)", {
+  env: process.env, cwd: process.cwd(), platform: "win32", bash: process.execPath, ...options,
+  // Node's coverage loader rejects a .sh entry point. Pass the fixture's JavaScript directly.
+  spawn: (command, [file], opts) => launch(command, ["-e", readFileSync(file, "utf8")], opts),
+})
 const processAlive = (pid) => {
   try {
     process.kill(pid, 0)
@@ -231,9 +238,8 @@ const processAlive = (pid) => {
     return false
   }
 }
-// Stands in for taskkill: it ends the process tree named by `/PID`, then reports to `callback` after `delayMs` (`null` reports before any output close).
-// On Windows it runs the real taskkill, because Git Bash's `exec sleep` leaves sleep.exe holding the pipes after bash is ended.
-const fakeTaskkill = (delayMs) => (file, args, options, callback) => {
+// End the process with the real taskkill on Windows. Only the timing of its report is controlled.
+const fakeTaskkill = (schedule) => (file, args, options, callback) => {
   const pid = Number(args[1])
   let error = null
   try {
@@ -243,42 +249,51 @@ const fakeTaskkill = (delayMs) => (file, args, options, callback) => {
     // taskkill fails when the tree is already gone, which is not a refusal.
     if (process.platform !== "win32" || processAlive(pid)) error = killed
   }
-  if (delayMs === null) process.nextTick(callback, error, "", "")
-  else setTimeout(callback, delayMs, error, "", "")
+  schedule(() => callback(error, "", ""))
   return {}
 }
 
 test("a timed-out Windows block whose tree cleanup is confirmed resolves as timed out, with no cleanup note", async () => {
-  // `exec sleep` makes the sleep the launcher, so ending it ends the block.
-  const seen = []
-  const recording = (file, args, options, callback) => { seen.push(args); return fakeTaskkill(null)(file, args, options, callback) }
-  const before = await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 200, execFile: recording })
-  assert.deepEqual(before, { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false })
-  assert.equal(seen.length, 1)
-  assert.deepEqual(seen[0].slice(0, 1), ["/PID"])
-  assert.deepEqual(seen[0].slice(2), ["/T", "/F"])
-  // Here the launcher's output closes before taskkill reports, so the result waits for the report.
-  const late = await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 200, execFile: fakeTaskkill(100) })
-  assert.deepEqual(late, { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false })
+  for (const late of [false, true]) {
+    const seen = []
+    const order = []
+    let child
+    const taskkill = fakeTaskkill((report) => {
+      const confirm = () => { order.push("report"); report() }
+      if (late) child.once("close", () => setImmediate(confirm))
+      else process.nextTick(confirm)
+    })
+    const result = await runWindowsTimeout({
+      timeoutMs: 200,
+      spawn: (...args) => {
+        child = spawn(...args)
+        return child.once("close", () => order.push("close"))
+      },
+      execFile: (file, args, options, callback) => { seen.push(args); return taskkill(file, args, options, callback) },
+    })
+    assert.deepEqual(result, { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false })
+    assert.deepEqual(seen, [["/PID", String(child.pid), "/T", "/F"]])
+    assert.deepEqual(order, late ? ["close", "report"] : ["report", "close"])
+  }
 })
 
 test("a Windows tree cleanup that is slow, refused or cannot start resolves as timed out with an unqualified note, and never rejects", async () => {
   const unqualified = { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false, cleanup: "unqualified" }
   // The budget runs out first; the late result must change nothing.
-  const slow = await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 50, treeBudgetMs: 100, execFile: fakeTaskkill(300) })
+  const slow = await runWindowsTimeout({ timeoutMs: 50, treeBudgetMs: 100, execFile: fakeTaskkill((report) => setTimeout(report, 300)) })
   assert.deepEqual(slow, unqualified)
   const refused = (file, args, options, callback) => {
     process.nextTick(callback, new Error("Access is denied."), "", "")
     return {}
   }
-  assert.deepEqual(await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 100, execFile: refused }), unqualified)
+  assert.deepEqual(await runWindowsTimeout({ timeoutMs: 100, execFile: refused }), unqualified)
   const cannotStart = () => { throw new Error("spawn EINVAL") }
-  assert.deepEqual(await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 100, execFile: cannotStart }), unqualified)
+  assert.deepEqual(await runWindowsTimeout({ timeoutMs: 100, execFile: cannotStart }), unqualified)
 })
 
 test("a read-only caller stops waiting for a slow Windows tree cleanup after its own wait, well before the cleanup's budget", async () => {
   const started = performance.now()
-  const result = await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 50, treeBudgetMs: 30_000, treeWaitMs: 100, execFile: fakeTaskkill(2_000) })
+  const result = await runWindowsTimeout({ timeoutMs: 50, treeBudgetMs: 30_000, treeWaitMs: 100, execFile: fakeTaskkill((report) => setTimeout(report, 2_000)) })
   assert.deepEqual(result, { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false, cleanup: "unqualified" })
   assert.ok(performance.now() - started < 1_000, "the result did not wait for the 2 s cleanup")
 })
@@ -287,12 +302,14 @@ test("taskkill runs from the Windows folder named by SystemRoot, or from C:\\Win
   const saved = { SystemRoot: process.env.SystemRoot, windir: process.env.windir }
   const files = []
   const recording = (file, args, options, callback) => { files.push(file); process.nextTick(callback, new Error("recorded"), "", ""); return {} }
+  // Only the parent looks up taskkill. The child needs the actual Windows folders to start.
+  const lookup = { env: { ...process.env }, timeoutMs: 100, execFile: recording }
   try {
     delete process.env.windir
     process.env.SystemRoot = "D:\\Windows"
-    await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 100, execFile: recording })
+    await runWindowsTimeout(lookup)
     process.env.SystemRoot = "relative"
-    await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 100, execFile: recording })
+    await runWindowsTimeout(lookup)
   } finally {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]
@@ -840,6 +857,94 @@ test("the run command walks one migration the way the migrations skill describes
   const captured = io()
   const code = await runMigrationCli({ argv: ["run", "08-fixed"], io: captured.io, pluginRoot: root, cwd: root, spawn: noBash })
   assert.deepEqual({ code, ...captured.out }, { code: 1, stdout: "", stderr: "migrations: bash: bash is required to run Desk's migrations. Fix: install bash, then run migrations run 08-fixed.\n" })
+})
+
+// ── A session folder that was deleted (#3770) ─────────────────────────────
+
+/** Runs blocks for real, and deletes `folder` just before the block numbered `at` (from 1) starts. */
+function deletingSpawn(folder, at) {
+  let started = 0
+  return (command, args, options) => {
+    if (++started === at) removeTreeSync(folder)
+    return spawn(command, args, options)
+  }
+}
+
+test("a deleted session folder is named as missing, never as a missing bash", async () => {
+  const root = await plugin([{ id: "01-a" }])
+  const folder = path.join(root, "deleted project")
+  const gone = await runBlock("exit 0", { env: process.env, cwd: folder, timeoutMs: 10_000 })
+  assert.deepEqual(gone, { status: null, stdout: "", stderr: "", timedOut: false, unavailable: true, folderProblem: "is missing" })
+  assert.equal((await runBlock("exit 0", { env: process.env, timeoutMs: 10_000, spawn: noBash })).folderProblem, undefined, "no folder was named, so none is missing")
+
+  const options = { pluginRoot: root, env: process.env, cwd: folder, budgetMs: 30_000 }
+  const pending = await pendingMigrations(options)
+  assert.deepEqual(pending, [{ id: "01-a", state: "folder_unusable", reason: `the folder this session started in is missing (${folder})` }])
+  const line = await startupMigrationLine(options)
+  assert.ok(line.startsWith(`Desk migrations: 01-a could not be checked at startup because the folder this session started in is missing (${folder}). Before other work, change to a folder you can open and run \`node `), line)
+  assert.match(line, / run 01-a --tools-root <root\.path> --tools-person <[^>]+>`; it prints that nothing is needed/u)
+  assert.doesNotMatch(line, /bash/iu)
+})
+
+test("a session folder deleted between two blocks is named as the reason the migration did not run", async () => {
+  for (const at of [2, 3]) {
+    const root = await plugin([{ id: "01-a" }])
+    const folder = await mkTempRoot("desk-pending-folder-")
+    const pending = await pendingMigrations({ pluginRoot: root, cwd: folder, budgetMs: 30_000, spawn: deletingSpawn(folder, at) })
+    assert.deepEqual(pending, [{ id: "01-a", state: "run", reason: `the folder this session started in is missing (${folder})`, changeFolder: true }], `block ${at}`)
+    assert.match(migrationLine(pending, root), /Before other work, change to a folder you can open, then run `node [^`]+ run 01-a` and follow/u)
+  }
+})
+
+test("the migrations CLI names a deleted folder at every block and says to run it from one that exists", async () => {
+  for (const at of [1, 2, 3]) {
+    const root = await plugin([{ id: "01-a" }])
+    const folder = await mkTempRoot("desk-pending-folder-")
+    const out = { stdout: "", stderr: "" }
+    const io = { stdout: { write: (text) => { out.stdout += text } }, stderr: { write: (text) => { out.stderr += text } } }
+    const code = await runMigrationCli({ argv: ["run", "01-a"], io, pluginRoot: root, cwd: folder, spawn: deletingSpawn(folder, at) })
+    assert.equal(code, 1, `block ${at}`)
+    assert.ok(out.stderr.includes(`${folder}: the folder this command ran in is missing`), out.stderr)
+    assert.match(out.stderr, /Fix: change to a folder you can open, then run migrations run 01-a again with the same flags/u)
+    assert.doesNotMatch(out.stderr, /bash/iu)
+  }
+})
+
+test("a session folder that was replaced by a file, or that Desk may not open, is named for what it is", async () => {
+  const root = await plugin([{ id: "01-a" }])
+  const file = path.join(root, "now a file")
+  writeFileSync(file, "")
+  assert.match(await startupMigrationLine({ pluginRoot: root, cwd: file, budgetMs: 30_000 }), /the folder this session started in is not a folder any more \(/u)
+  // Windows has no execute permission to take away, and root may open any folder.
+  if (process.platform === "win32" || process.getuid() === 0) return
+  const locked = path.join(root, "locked")
+  mkdirSync(locked)
+  chmodSync(locked, 0o000)
+  try {
+    const line = await startupMigrationLine({ pluginRoot: root, cwd: locked, budgetMs: 30_000 })
+    assert.match(line, /the folder this session started in cannot be opened \(/u)
+    assert.doesNotMatch(line, /bash/iu)
+  } finally {
+    chmodSync(locked, 0o700)
+  }
+})
+
+test("currentFolder returns a name no block can start in when the folder was deleted, instead of throwing", () => {
+  assert.equal(currentFolder(), process.cwd())
+  assert.equal(currentFolder(() => { throw new Error("uv_cwd") }), "path unknown")
+})
+
+test("scripts/migrations.js run from a deleted folder says so instead of crashing", { skip: process.platform === "win32" }, async () => {
+  // Inside its own folder: looking up a deleted current folder is slow when the folder above it holds very many.
+  const folder = path.join(await mkTempRoot("desk-pending-folder-"), "project")
+  mkdirSync(folder)
+  const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/migrations.js", import.meta.url))
+  // The coverage run's preload crashes in a deleted folder before the script starts. It puts itself back into the environment of
+  // every process Node starts, so NODE_OPTIONS is cleared inside bash.
+  const run = spawnSync("bash", ["-c", 'cd "$1" && rmdir "$1" && NODE_OPTIONS= "$2" "$3" run 02-tidy-desk', "bash", folder, process.execPath, script], { encoding: "utf8" })
+  assert.equal(run.status, 1, run.stderr)
+  assert.match(run.stderr, /the folder this command ran in is missing/u)
+  assert.doesNotMatch(run.stderr, /uv_cwd/u)
 })
 
 // ── Index tracing on `runMigrationCli` (spec.md §3) ─────────────────────────

@@ -55,7 +55,9 @@ export async function directLexicalSearch({ deskRoot, query, filters, scope, lim
   signal?.throwIfAborted()
   const tombstones = await loadTombstoneLedger({ pluginRoot: deskPluginRoot() })
   const terms = String(query ?? "").trim() ? new Set(buildFtsQuery(query).terms.map(term => term.toLowerCase())) : null
-  const includeRaw = shortlist && terms ? possibleMatch(terms) : null
+  let unmatched = 0
+  const possible = shortlist && terms ? possibleMatch(terms) : null
+  const includeRaw = possible && ((rel, raw) => possible(rel, raw) || (unmatched++, false))
   const db = new Database(":memory:")
   try {
     db.exec(`
@@ -79,12 +81,18 @@ export async function directLexicalSearch({ deskRoot, query, filters, scope, lim
         addDoc.run(++id, doc.path, doc.kind, doc.track, doc.task_slug, doc.status,
           doc.updated_at, doc.snapshot_date ?? null, encodedLogEntries, Number(doc.is_archived), JSON.stringify(doc.frontmatter))
         const chunks = shortlist ? candidateChunks(doc.body, terms) : chunkBody(doc.body)
+        if (possible && !chunks.length) unmatched++
         for (const [index, chunk] of chunks.entries()) {
           addChunk.run(id, index, chunk.text, chunk.heading)
         }
       }
     })
     for await (const documents of batches(deskRoot, { signal, strict, person, includeRaw })) addBatch(documents)
+    // BM25 judges how rare a word is by the sections it can see. Among matches alone, the word they share looks worthless and "my"
+    // outranks it, so each file without a match counts too, as a section of average length (some six characters a word).
+    const { size } = db.prepare("SELECT avg(length(text)) AS size FROM chunks").get()
+    if (size) db.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) INSERT INTO chunks (text) SELECT ? FROM n WHERE i <= ?")
+      .run(unmatched, "x ".repeat(Math.ceil(size / 6)), unmatched)
     if (terms !== null) db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
     signal?.throwIfAborted()
     const search = kind === "timeline" ? indexedTimeline : indexedSearch

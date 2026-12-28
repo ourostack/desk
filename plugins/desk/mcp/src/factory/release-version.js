@@ -1,15 +1,13 @@
 // Which Desk release first carries a merged countermeasure. The verify step
 // needs a shipped version for a card; a person does not supply it. Desk has no
-// tags or GitHub releases, so a release is a commit that changed the plugin's
-// version file.
+// tags or GitHub releases. The release bot names each checked commit.
 //
 // `shippedVersion({ plugin, countermeasure, client, maxCalls }) -> { state:
 // "version", version } | { state: "not_merged" } | { state:
 // "not_released_yet" } | { state: "unavailable", reason }`. For a mapped
 // plugin (`PLUGIN_REPOS`) and a countermeasure PR in its repository it reads
-// the PR; unmerged is `not_merged`. Merged, it lists the commits that changed
-// the version file since the merge time (one page of 20, newest first, read
-// oldest first), takes the
+// the PR; unmerged is `not_merged`. Merged, it lists the bot's releases
+// since the merge time (newest first, read oldest first), takes the
 // first the compare API reports as `ahead` of or `identical` to the merge
 // commit, and reads `version` from the file at that commit. Calls that
 // succeeded and found no such commit are `not_released_yet`. A lookup that
@@ -19,7 +17,7 @@
 // `lookup_failed`, `too_many_releases`, or the reader's own code
 // (`gh_missing`, `timeout`, `http_<status>`, `gh_failed`, `unexpected_answer`).
 //
-// A full page (20 commits) may hide older ones, and the true first release is
+// A full page (100 bot commits) may hide older ones, and the true first release is
 // the oldest, so a full page is `unavailable` `too_many_releases` and is never
 // read as an answer; at most 19 candidates are examined, so the worst case is
 // 22 calls (pull, listing, 19 compares, one file read), under the bound of
@@ -39,6 +37,7 @@
 export const PLUGIN_REPOS = { desk: { repo: "ourostack/desk", file: "plugins/desk/plugin.json" } }
 
 const MAX_CANDIDATES = 20
+const RELEASE_AUTHOR = "41898282+github-actions[bot]@users.noreply.github.com"
 const MAX_CALLS = 25
 const DEFAULT_TIMEOUT_MS = 60000
 const HTTP_STATUS = /\(HTTP (\d{3})\)/u
@@ -98,10 +97,11 @@ async function find({ repo, file }, number, client) {
   if (!isObject(pull)) throw failure("unexpected_answer")
   if (pull.merged_at === null || pull.merged_at === undefined) return { state: "not_merged" }
   if (typeof pull.merged_at !== "string" || typeof pull.merge_commit_sha !== "string" || pull.merge_commit_sha === "") throw failure("unexpected_answer")
-  const listed = await client.get(`repos/${repo}/commits?path=${encodeURIComponent(file)}&since=${encodeURIComponent(pull.merged_at)}&per_page=${MAX_CANDIDATES}`)
-  if (!Array.isArray(listed) || listed.some((item) => !isObject(item) || typeof item.sha !== "string")) throw failure("unexpected_answer")
-  if (listed.length >= MAX_CANDIDATES) throw failure("too_many_releases")
-  const candidates = listed.map((item) => item.sha).reverse()
+  // A path-filtered history can hide a release on a second parent: main kept its own manifest.
+  const listed = await client.get(`repos/${repo}/commits?author=${encodeURIComponent(RELEASE_AUTHOR)}&since=${encodeURIComponent(pull.merged_at)}&per_page=100`)
+  if (!Array.isArray(listed) || listed.some((item) => !isObject(item) || typeof item.sha !== "string" || typeof item.commit?.message !== "string" || item.commit.author?.email !== RELEASE_AUTHOR)) throw failure("unexpected_answer")
+  const candidates = listed.filter(({ commit }) => commit.author.name === "github-actions[bot]" && /^Release Desk \d+\.\d+\.\d+(-(alpha|rc)\.\d+)?$/u.test(commit.message.split("\n")[0])).map((item) => item.sha).reverse()
+  if (listed.length >= 100 || candidates.length >= MAX_CANDIDATES) throw failure("too_many_releases")
   for (const candidate of candidates) {
     const compared = await client.get(`repos/${repo}/compare/${pull.merge_commit_sha}...${candidate}`)
     if (!isObject(compared) || typeof compared.status !== "string") throw failure("unexpected_answer")

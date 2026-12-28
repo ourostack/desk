@@ -94,7 +94,8 @@ export async function replayMerge(fixture, pull, { at = 0, source = "all", relay
   const github = fakeGithub((route) => {
     if (/\/pulls\?state=open&per_page=100$/u.test(route)) return []
     if (route.includes("/issues?state=open&labels=")) return [{ number: 1, pull_request: {} }]
-    if (/\/pulls\/1$/u.test(route)) return { state: "open", draft: false, mergeable: true, mergeable_state: "clean", labels: [{ name: relay.label }], head: { sha, ref: "feature/x", repo: { full_name: relay.repo } }, base: { ref: "main", repo: { full_name: relay.repo } } }
+    if (/\/pulls\/1$/u.test(route)) return { state: "open", draft: false, mergeable: true, mergeable_state: "clean", commits: 1, comments: 0, labels: [{ name: relay.label }], head: { sha, ref: "feature/x", repo: { full_name: relay.repo } }, base: { ref: "main", sha: "b".repeat(40), repo: { full_name: relay.repo } } }
+    if (/\/compare\/b{40}\.\.\.a{40}\?/u.test(route)) return { total_commits: 1, commits: [{ sha, commit: { message: "Replayed change" } }] }
     if (route.includes("/check-runs")) {
       const runs = checksAt(pull, at, { source })
       return { total_count: runs.length, check_runs: runs }

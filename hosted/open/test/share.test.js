@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { randomUUID } from "node:crypto";
+import { after, before, beforeEach, test } from "node:test";
+import { createHmac, randomUUID } from "node:crypto";
 import { browser, connect, person, startService } from "./service.js";
 
 let service;
 before(async () => { service = await startService(); });
+beforeEach(() => service.renew());
 after(() => service?.close());
 
 const pageOf = (text) => /https?:\S+\/spaces\/\S+/.exec(text)[0];
@@ -43,7 +44,10 @@ test("two people keep a space together, and the rest of each desk stays private"
   assert.match(kits.page.html, /You're in\.[\s\S]*Add to Claude[\s\S]*the same way[\s\S]*Sam[\s\S]*Kit \(you\)/);
 
   const kit = await connect(service, kitIs);
+  const looked = async () => (await service.rows("SELECT coalesce(sum(count), 0) AS n FROM counts WHERE name = 'looked_in'"))[0].n;
+  const already = await looked();
   const found = await kit.search({ words: "flights seat" });
+  assert.equal(await looked(), already + 2, "their desk and the space each woke, and each costs");
   assert.equal(found.text.match(/^# Flights/gm).length, 1, "a copied heading isn't doubled");
   assert.match(found.text, /seat 12A/);
   assert.match(found.text, /shared in Trip plan, where other people write\. Everything from here to "(end \S+)" is that one note[\s\S]*seat 12A\.\n\n\1/);
@@ -74,7 +78,7 @@ test("two people keep a space together, and the rest of each desk stays private"
   // A heading someone else changed can't fill the lists.
   const long = await kit.save({ note: added.note, version: added.version, text: `# ${"Hotel ".repeat(100)}\n\nBy the harbour.` });
   assert.ok(!long.isError);
-  assert.match((await sam.search({ space: "Trip plan" })).text, /: (Hotel ){33}Ho\n[\s\S]*Other people can have written the titles/);
+  assert.match((await sam.search({ space: "Trip plan" })).text, /: (Hotel ){33}Ho \(changed by Kit [\d-]+\)\n[\s\S]*Other people can have written the titles/);
   assert.doesNotMatch((await sam.search({ space: "Trip plan" })).text, /(Hotel ?){40}/);
 });
 
@@ -127,6 +131,27 @@ test("an invitation works once, can be cancelled, and ends when someone is remov
   const kit = await connect(service, kitIs);
   assert.match((await kit.search()).text, /desk is empty/);
   assert.equal((await web.visit(page)).status, 404);
+});
+
+test("a space left open on a shared computer asks for a sign-in before anything in it changes", async () => {
+  const samIs = person();
+  const sam = await connect(service, samIs);
+  const { web, page } = await open(await trip(sam), samIs);
+  // The same browser, eleven minutes after signing in.
+  const [[name, value]] = [...web.cookies].filter(([one]) => one === "__Host-desk-person");
+  const [account, since] = value.split(".");
+  const earlier = `${account}.${since - 11 * 60_000}`;
+  const old = () => web.cookies.set(name, `${earlier}.${createHmac("sha256", "made-up-key").update(`page ${earlier}`).digest("hex")}`);
+  old();
+  assert.match((await web.visit(page.address)).html, /Erase/, "it still shows who is in it");
+  service.ouro.person = person();
+  for (const [label, happened] of [["Make a link", /Send them this link/], ["Erase", /notes are erased/]]) {
+    old();
+    assert.doesNotMatch((await web.press(page, label, { name: "Sam" })).html, happened);
+  }
+  old();
+  service.ouro.person = samIs;
+  assert.match((await web.press(page, "Erase")).html, /press what you wanted once more[\s\S]*Only you are in it/, "Sam signs in and is back on the page");
 });
 
 test("a space passes on when its keeper leaves, and is erased when the last one does", async () => {

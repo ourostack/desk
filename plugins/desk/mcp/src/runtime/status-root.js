@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs"
+import { access } from "node:fs/promises"
 
-export function rootStatus(deskRoot, rootContext = {}) {
+export async function rootStatus(deskRoot, rootContext = {}) {
   const pathValue = typeof deskRoot === "string" && deskRoot.trim().length > 0
     ? deskRoot
     : null
@@ -10,7 +10,7 @@ export function rootStatus(deskRoot, rootContext = {}) {
   const tried = Array.isArray(rootContext?.tried)
     ? rootContext.tried.filter(isRootAttempt)
     : []
-  const exists = pathValue === null ? false : existsSync(pathValue)
+  const exists = pathValue !== null && await access(pathValue).then(() => true, () => false)
   const malformed_context = rootContext !== null
     && typeof rootContext === "object"
     && (rootContext.source !== undefined && source === "unknown"

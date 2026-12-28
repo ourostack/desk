@@ -203,12 +203,33 @@ function resolverLookup({ servers, timeoutMs }) {
   };
 }
 
+// Reads a document with fetch, for a Worker: it can't choose the address it
+// connects to, and has no private network for a hostile name to lead into.
+export async function readWithFetch(url, { signal, maxBytes }) {
+  try {
+    const answer = await fetch(url, { redirect: "manual", signal, headers: { accept: "application/json", "user-agent": "ouro-desk-hosted" } });
+    if (answer.status >= 300 && answer.status < 400) throw new Refusal("redirect");
+    if (answer.status !== 200) throw new Refusal("http_status");
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of answer.body) {
+      size += chunk.length;
+      if (size > maxBytes) throw new Refusal("too_large");
+      chunks.push(chunk);
+    }
+    return { body: Buffer.concat(chunks).toString("utf8"), cacheControl: answer.headers.get("cache-control") };
+  } catch (error) {
+    throw error instanceof Refusal ? error : new Refusal(signal.aborted ? "timeout" : "fetch_failed");
+  }
+}
+
 // `lookup` resolves a host to `[{ address, family }]`, given `{ all, signal }`;
 // by default our own resolver, on `dnsServers` when given. `ownHost` is the
 // gateway's own host name, never fetched. `ca` replaces the trusted roots;
 // `isPublic`, `timeoutMs`, `connectPort` and `now` exist for tests. `log`
 // gets one line per refusal or stale answer: the reason, and the client id
-// once it is known to be a well-formed URL.
+// once it is known to be a well-formed URL. `read` gets a document in another
+// way, given its URL and `{ signal, maxBytes }`: a Worker uses readWithFetch.
 export function createClientDocuments({
   redirects,
   ownHost,
@@ -222,6 +243,7 @@ export function createClientDocuments({
   maxBytes = 10 * 1024,
   maxEntries = 500,
   connectPort = 443,
+  read,
 }) {
   const cache = new Map(); // client id -> { client, expiresAt, staleUntil }, least recently used first
   const inflight = new Map(); // client id -> the one fetch under way
@@ -279,6 +301,25 @@ export function createClientDocuments({
     });
   }
 
+  async function readChecked(url, { signal }) {
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    let addresses;
+    try {
+      addresses = await beforeAbort(Promise.resolve().then(() => lookup(host, { all: true, signal })), signal);
+    } catch (error) {
+      throw error instanceof Refusal ? error : new Refusal("dns_failed");
+    }
+    if (!Array.isArray(addresses) || addresses.length === 0) throw new Refusal("dns_failed");
+    // Every address must be public, not just the one used: a host that
+    // answers with a public and a private address is refused outright.
+    if (!addresses.every(({ address }) => isPublic(address))) throw new Refusal("private_address");
+    return fetchFrom(
+      url,
+      addresses.map(({ address, family }) => ({ address, family })),
+      signal,
+    );
+  }
+
   function clientFrom(clientId, body) {
     let document;
     try {
@@ -321,22 +362,7 @@ export function createClientDocuments({
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const host = url.hostname.replace(/^\[|\]$/g, "");
-      let addresses;
-      try {
-        addresses = await beforeAbort(Promise.resolve().then(() => lookup(host, { all: true, signal: controller.signal })), controller.signal);
-      } catch (error) {
-        throw error instanceof Refusal ? error : new Refusal("dns_failed");
-      }
-      if (!Array.isArray(addresses) || addresses.length === 0) throw new Refusal("dns_failed");
-      // Every address must be public, not just the one used: a host that
-      // answers with a public and a private address is refused outright.
-      if (!addresses.every(({ address }) => isPublic(address))) throw new Refusal("private_address");
-      const { body, cacheControl } = await fetchFrom(
-        url,
-        addresses.map(({ address, family }) => ({ address, family })),
-        controller.signal,
-      );
+      const { body, cacheControl } = await (read ?? readChecked)(url, { signal: controller.signal, maxBytes });
       const client = clientFrom(clientId, body);
       const fetchedAt = now();
       cache.delete(clientId);
@@ -368,7 +394,11 @@ export function createClientDocuments({
         pending = load(clientId).finally(() => inflight.delete(clientId));
         inflight.set(clientId, pending);
       }
-      return pending;
+      // In a Worker, a load ends with the request that began it, and never answers the others waiting for it.
+      return beforeAbort(pending, AbortSignal.timeout(timeoutMs + 1000)).catch(() => {
+        if (inflight.get(clientId) === pending) inflight.delete(clientId);
+        return failed(clientId, "timeout");
+      });
     },
   };
 }

@@ -4,8 +4,9 @@ import fs from "node:fs/promises"
 import { appendFileSync, mkdirSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
-import { archiveFixture,git,interrupted,retry,assertPendingUnchanged } from "./_archive_state_helpers.js"
-import { argvsOf,assertRoute } from "./_route_around.js"
+import { archiveFixture, git, interrupted, retry, assertPendingUnchanged, taskWithLog, lockedArchive } from "./_archive_state_helpers.js"
+import { argvsOf, assertRoute } from "./_route_around.js"
+import { runFinishCommitCli } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 async function unstagedMove(commitLog) {
@@ -53,6 +54,109 @@ test("unstaged recovery leaves other work staged and unstaged",async () => {
   assert.equal(git(f.root,"status","--porcelain","-uall"),"AM other.txt")
   assert.equal(git(f.root,"show",":other.txt"),"staged")
   assert.equal(await fs.readFile(path.join(f.root,"other.txt"),"utf8"),"staged\nunstaged\n")
+})
+
+test("#3739: a destination-only log capture cannot prove an archive while the source survives",async () => {
+  const f = await lockedArchive()
+  const [node,script] = f.check.argv
+  const log = `100644 ${git(f.root,"rev-parse",`HEAD:${f.log}`)}\t${f.log}`
+  const answer = spawnSync(node,[script,"--root",f.root,"--branch","main","--before",f.before,"--message","task_archive: t/mode-proof",
+    "--path",destination,"--entry",log,"--check-archive"],{encoding:"utf8"})
+  assert.equal(answer.status,4,answer.stdout || answer.stderr)
+  assert.equal(JSON.parse(answer.stdout).state,"held")
+  assert.equal(git(f.root,"ls-tree","--name-only",`HEAD:${destination}`),"log.md")
+  assert.equal(git(f.root,"ls-tree","--name-only",`HEAD:${source}`),"log.md\ntask.md")
+})
+
+test("#3739: a large archive keeps its recorded capture through repeated successful read-backs",async () => {
+  const f = await lockedArchive({large:true})
+  assert.ok(f.check.argv.includes("--capture-id"))
+  assert.equal(f.read().status,3)
+  const recovered = await retry(f,{input:f.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  const head = git(f.root,"rev-parse","HEAD")
+  assert.equal(git(f.root,"rev-parse",`HEAD:${destination}`),git(f.root,"rev-parse",`${f.before}:${source}`))
+  for (const [cmd,...args] of [f.check.argv,f.proof.argv,f.check.argv]) {
+    const answer = spawnSync(cmd,args,{encoding:"utf8"})
+    assert.equal(answer.status,0,answer.stdout || answer.stderr)
+    assert.equal(JSON.parse(answer.stdout).state,"committed")
+  }
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+})
+
+for (const fault of ["different log","different mode","changed card","partial staging"])
+test(`#3739: the recovery read preserves an unresolved archive after ${fault}`,async () => {
+  const f = await lockedArchive({fault})
+  if (fault === "partial staging") git(f.root,"add","--",`${destination}/task.md`)
+  const index = git(f.root,"ls-files","-s")
+  const card = await fs.readFile(path.join(f.destination,"task.md"))
+  const check = f.read()
+  assert.equal(check.status,4,check.stdout || check.stderr)
+  assert.equal(git(f.root,"rev-parse","HEAD"),f.head)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+  assert.deepEqual(await fs.readFile(path.join(f.destination,"task.md")),card)
+})
+
+test("#3739: task_archive rechecks the moved card after a ready read",async () => {
+  const f = await lockedArchive()
+  assert.equal(f.read().status,3)
+  const card = path.join(f.destination,"task.md")
+  await fs.appendFile(card,"\nAnother writer\n")
+  const index = git(f.root,"ls-files","-s")
+  const result = await retry(f,{input:f.recover.arguments})
+  assert.equal(result.status,"archive_pending")
+  assert.equal(git(f.root,"rev-parse","HEAD"),f.head)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+  assert.match(await fs.readFile(card,"utf8"),/Another writer/u)
+})
+
+test("#3790: incomplete history and index reads never authorize an archive retry",async () => {
+  const f = await lockedArchive({unrelated:true})
+  const index = git(f.root,"ls-files","-s")
+  for (const verb of ["merge-base","ls-tree","ls-files"]) {
+    let output = ""
+    const status = await runFinishCommitCli(f.check.argv.slice(2),{
+      out:{write:chunk => { output += chunk }},
+      spawnGit(command,args,options) {
+        const answer = spawnSync(command,args,options)
+        if (!args.includes(verb) || (verb === "ls-tree" && !args.includes(f.before))) return answer
+        return {...answer,error:new Error("interrupted read")}
+      },
+    })
+    assert.equal(status,5,`${verb}: ${output}`)
+    assert.equal(JSON.parse(output).state,"unknown")
+  }
+  assert.equal(git(f.root,"rev-parse","HEAD"),f.head)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+})
+
+test("#3790: a merge that leaves the task alone still allows the retry; rewritten history and a switched branch do not",async () => {
+  const f = await lockedArchive({unrelated:true})
+  const tree = git(f.root,"rev-parse","HEAD^{tree}")
+  const other = git(f.root,"commit-tree",tree,"-m","independent root")
+  git(f.root,"update-ref","HEAD",other,f.head)
+  assert.equal(f.read().status,4)
+  const merged = git(f.root,"commit-tree",tree,"-p",f.head,"-p",other,"-m","merge both histories")
+  git(f.root,"update-ref","HEAD",merged,other)
+  assert.equal(f.read().status,3)
+  git(f.root,"switch","-qc","another-branch")
+  assert.equal(f.read().status,4)
+  git(f.root,"switch","-q","main")
+  const recovered = await retry(f,{input:f.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.equal(git(f.root,"rev-parse",`HEAD:${destination}`),git(f.root,"rev-parse",`${f.before}:${source}`))
+})
+
+test("#3739: a lost staging reply still offers the normal finish when the whole move was staged",async () => {
+  const f = await taskWithLog()
+  const pending = await retry(f,{spawnGit(command,args,options) {
+    const answer = spawnSync(command,args,options)
+    return args[2] === "update-index" && args.includes("--index-info") ? {...answer,status:1,stderr:"lost reply"} : answer
+  }})
+  const [check,finish] = pending.route_around.steps.map(step => step.argv)
+  assert.equal(spawnSync(check[0],check.slice(1)).status,3)
+  assert.equal(spawnSync(finish[0],finish.slice(1)).status,0)
+  assert.equal(git(f.root,"status","--porcelain"),"")
 })
 
 const trackBefore = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](mode-proof/notes.md) |\n"

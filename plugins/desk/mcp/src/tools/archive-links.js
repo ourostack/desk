@@ -6,6 +6,7 @@ import { rewriteForMove } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites } from "../util/citations.js"
+import { setTaskArchiveLinks } from "./track-row.js"
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache", "_worktrees"])
 const MAX_EXAMPLES = 5
@@ -48,13 +49,26 @@ function noteMiss(state, entry) {
   if (state.not_rewritten.length < MAX_EXAMPLES) state.not_rewritten.push(entry)
 }
 
+/**
+ * The two texts an archive can have made of the track card `text`: `row` has only the Tasks table's link moved, `full` every link into the task.
+ * Each is null when it changes nothing. An archive writes `full`, or `row` for a card that isn't UTF-8.
+ */
+export function archivedTrackTexts({ text, slug, effectiveRoot, trackFile, srcDir, archiveDir }) {
+  const row = setTaskArchiveLinks(text, slug)
+  const full = rewriteForMove({
+    text: row ?? text, filePath: deskPath(effectiveRoot, trackFile),
+    sourcePrefix: deskPath(effectiveRoot, srcDir), destinationPrefix: deskPath(effectiveRoot, archiveDir),
+  }).text
+  return { row, full: full === text ? null : full }
+}
+
 // After an interruption the original inbound plan is gone. Report possible link edits in the stage without taking another writer's changes.
 export function stagedArchiveLinks({ physicalRoot, head, scope, spawnGit }, slug) {
   const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
   const name = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const changed = git(spawnGit, physicalRoot, [
     "diff", "--cached", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=M", "--name-only", "-z",
-    `-G(^|[/("<])${name}(/|[?#)">[:space:]]|$)`, head, "--", "*.md", "_shared/*.json", "pages/*.json",
+    `-G(^|[/("<])${name}(/|[?#)">\`[:space:]]|$)`, head, "--", "*.md", "_shared/*.json", "pages/*.json",
     ...scope.map(key => `:(exclude,top,literal)${key}`),
     ...[...SKIP_DIRS].map(dir => `:(exclude,glob)**/${dir}/**`),
   ])
@@ -106,6 +120,34 @@ async function composeTrackLinks({ plan, trackPlan, trackFile, trackRel, trackTe
   }
   state.rewritten.push(trackRel)
   return { file: trackFile, before: trackPlan ? trackPlan.before : trackText, after: linked.text }
+}
+
+/**
+ * The track update for a retry, planned as the archive itself plans it, so a card with outside edits keeps its links. Returns `{ state, trackPlan }`.
+ * Like the archive, it leaves a linked or missing card alone.
+ */
+export async function planRetryTrackLinks({ effectiveRoot, srcDir, archiveDir, trackFile, trackPlan, spawnGit }) {
+  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  const stat = await fs.lstat(trackFile).catch(() => null)
+  const trackText = stat?.isFile() ? utf8Text(await fs.readFile(trackFile)) : null
+  if (trackText === null) return { state, trackPlan }
+  const plan = { state, sourcePrefix: deskPath(effectiveRoot, srcDir), destinationPrefix: deskPath(effectiveRoot, archiveDir) }
+  return { state, trackPlan: await composeTrackLinks({ plan, trackPlan, trackFile, trackRel: deskPath(effectiveRoot, trackFile), trackText, effectiveRoot, spawnGit }) }
+}
+
+/** The link report of a retry: what its plan found, corrected when the recovery left the card alone, plus the links another writer has staged. */
+export function retryLinkState({ state, trackLeft, stagedLinks, effectiveRoot, trackFile }) {
+  if (trackLeft) {
+    const trackRel = deskPath(effectiveRoot, trackFile)
+    state.rewritten = []
+    if (!state.not_rewritten.some(miss => miss.file === trackRel && !miss.destination))
+      noteMiss(state, { file: trackRel, reason: "the recovered move left the track card alone; update its links to the task by hand" })
+  }
+  if (stagedLinks) {
+    state.not_rewritten_count += stagedLinks.not_rewritten_count
+    state.not_rewritten = [...state.not_rewritten, ...stagedLinks.not_rewritten].slice(0, MAX_EXAMPLES)
+  }
+  return state
 }
 
 /**

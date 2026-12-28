@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { waitForNoProcessesUnder, processesWithCwdUnder, reapProcessesUnder } from "../_process_hygiene.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
-import { staleDeskFinding } from "../../../../../plugins/desk/mcp/src/runtime/stale-desk.js"
+import { checkStaleDesk, latestPluginUrl, staleDeskFinding } from "../../../../../plugins/desk/mcp/src/runtime/stale-desk.js"
 import {
   REFRESH_STAMP_FILE,
   REFRESH_TTL_MS,
@@ -175,8 +175,17 @@ test("starting stamps the attempt before it spawns, detached and unref'd; a seco
   assert.equal(calls[0].unref, true)
   const config = JSON.parse(calls[0].args[2])
   assert.equal(config.shown, "claude plugin update desk@ourostack")
-  assert.equal(config.timeoutMs, 8000)
+  assert.ok(config.timeoutMs < REFRESH_TTL_MS, "a hung update must stop before the next attempt")
   assert.equal(startStaleRefresh({ ...options, prepared: second, spawn: spawnFn, now: () => Date.now() + REFRESH_TTL_MS }).state, "started")
+})
+
+test("a direct Copilot install keeps its own command and deadline", async () => {
+  const { options } = await ctx({ agentHost: "copilot", finding: finding("copilot"), homeDir: "/h", pluginRoot: "/h/.copilot/installed-plugins/desk" })
+  const calls = []
+  const prepared = planStaleRefresh(options)
+  assert.equal(startStaleRefresh({ ...options, prepared, spawn: fakeSpawn(calls) }).state, "started")
+  const config = JSON.parse(calls[0].args[2])
+  assert.deepEqual([config.shown, config.timeoutMs], ["copilot plugin update desk", 8000])
 })
 
 test("a spawn that throws, or a state directory that cannot be made, is a failed start, logged, never a throw", async () => {
@@ -194,6 +203,44 @@ test("a spawn that throws, or a state directory that cannot be made, is a failed
 
 const out = () => { const chunks = []; return { chunks, stdout: { write: (c) => chunks.push(c) } } }
 const stale = (agentHost) => async () => ({ boot_complete: true, status: "ok", degraded: [], pending: [], instructions: [], root: { path: "/desk" }, host: { agent: agentHost }, stale_desk: finding(agentHost) })
+
+test("a migrated Claude cache refreshes from release when main's older version would suppress it", async () => {
+  const { stateDir } = await ctx()
+  const plugins = path.join(await mkTempRoot("claude-marketplace-"), "plugins")
+  const pluginRoot = path.join(plugins, "cache/ourostack/desk/3.2.1527")
+  const catalog = path.join(plugins, "marketplaces/ourostack/.claude-plugin/marketplace.json")
+  await fs.mkdir(pluginRoot, { recursive: true })
+  await fs.mkdir(path.dirname(catalog), { recursive: true })
+  writeFileSync(path.join(pluginRoot, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.1527" }))
+  const urls = []
+  const check = () => checkStaleDesk({
+    env: {}, agentHost: "claude", pluginRoot, stateDir, fetchFn: async (url) => {
+      urls.push(url)
+      return { ok: true, text: async () => JSON.stringify({ version: url === latestPluginUrl("release") ? "3.2.1529" : "3.2.1524" }) }
+    },
+  })
+  const list = (source) => writeFileSync(catalog, JSON.stringify({ plugins: [{ name: "desk", source }] }))
+  const source = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" }
+  assert.equal(await check(), null, "a missing marketplace is not evidence for release")
+  for (const other of ["./plugins/desk", { ...source, ref: "main" }, { ...source, url: "other/desk" }, { ...source, url: "https://github.com/other/desk.git" }, { ...source, url: "https://example.invalid/ourostack/desk.git" }, { ...source, path: "plugins/other" }, { ...source, sha: "a".repeat(40) }]) {
+    list(other)
+    assert.equal(await check(), null)
+  }
+  list(source)
+  const finding = await check()
+  assert.deepEqual(urls, [latestPluginUrl("main"), latestPluginUrl("release")])
+  assert.equal(finding.latest, "3.2.1529")
+  list({ ...source, url: "https://github.com/ourostack/desk.git" })
+  assert.equal((await check()).latest, "3.2.1529", "the HTTPS address is the same release listing")
+  const calls = []
+  const io = out()
+  const bootFn = async () => ({ ...await stale("claude")(), stale_desk: finding })
+  await runBootCli({ argv: ["--json"], env: {}, io, bootFn, refreshOptions: { stateDir, pluginRoot, allowInTest: true, spawn: fakeSpawn(calls) } })
+  const result = JSON.parse(io.chunks[0]).stale_desk
+  assert.equal(result.auto_refresh, "started")
+  assert.match(result.line, /behind the release channel \(3\.2\.1529\); running claude plugin update desk@ourostack/u)
+  assert.equal(calls.length, 1)
+})
 
 test("boot writes its text, with the started line near the top, before the refresh starts", async () => {
   const { stateDir } = await ctx()
@@ -311,6 +358,50 @@ async function until(check, ms = 8000) {
   return check()
 }
 
+async function waitForRefreshLog(stateDir, ok, ms) {
+  const stamp = path.join(stateDir, REFRESH_STAMP_FILE)
+  const log = path.join(stateDir, "repairs.log")
+  let record = ""
+  assert.equal(await until(() => {
+    if (!existsSync(stamp) || JSON.parse(readFileSync(stamp, "utf8")).ok === null || !existsSync(log)) return false
+    record = readFileSync(log, "utf8")
+    return record.endsWith("\n")
+  }, ms), true, "expected a terminal refresh stamp and a complete repairs.log record")
+  assert.equal(JSON.parse(readFileSync(stamp, "utf8")).ok, ok, record)
+  return record
+}
+
+test("the next Claude session sees the new Desk even when the background update takes over eight seconds", { skip: !posix }, async (t) => {
+  const { stateDir } = await ctx()
+  t.after(() => reapProcessesUnder(stateDir))
+  const home = await mkTempRoot("desk-refresh-slow-")
+  const { running, latest } = finding()
+  const cache = path.join(home, "plugins/cache/ourostack/desk")
+  const pluginRoot = path.join(cache, running)
+  const updated = path.join(cache, latest)
+  const release = JSON.stringify({ name: "desk", version: latest })
+  await fs.mkdir(pluginRoot, { recursive: true })
+  await fs.writeFile(path.join(pluginRoot, "plugin.json"), JSON.stringify({ name: "desk", version: running }))
+  await fs.writeFile(path.join(home, "release.json"), release)
+  await fs.writeFile(path.join(home, "claude"), `#!/bin/sh
+set -e
+[ "$*" = "plugin update desk@ourostack" ]
+/bin/sleep 9
+/bin/mkdir "$UPDATED"
+/bin/cp "$HOME/release.json" "$UPDATED/plugin.json"
+`, { mode: 0o755 })
+  const env = { HOME: home, PATH: home, UPDATED: updated }
+  const check = (pluginRoot) => checkStaleDesk({ env, pluginRoot, stateDir, agentHost: "claude", fetchFn: async () => ({ ok: true, text: async () => release }) })
+  const bootFn = async () => ({ ...await stale("claude")(), stale_desk: await check(pluginRoot) })
+  const io = out()
+  await runBootCli({ argv: ["--json"], env, io, bootFn, refreshOptions: { stateDir, pluginRoot, allowInTest: true } })
+  assert.equal(JSON.parse(io.chunks[0]).stale_desk.auto_refresh, "started")
+  assert.equal(existsSync(updated), false, "boot returned before installation")
+  await waitForRefreshLog(stateDir, true, 20_000)
+  assert.equal(readFileSync(path.join(updated, "plugin.json"), "utf8"), release)
+  assert.equal(await check(updated), null, "the next session should no longer warn about an old version")
+})
+
 test("boot exits without waiting for a hung refresh; the runner kills the whole group at its own deadline and leaves no orphan", { skip: !posix }, async (t) => {
   const f = await shimmed("hang")
   t.after(() => reapProcessesUnder(f.stateDir))
@@ -332,9 +423,9 @@ test("a refresh that succeeds is recorded as such, and a missing command as not_
   const f = await shimmed("count")
   t.after(() => reapProcessesUnder(f.stateDir))
   await runHarness(f, 4000)
-  assert.equal(await until(() => existsSync(path.join(f.stateDir, REFRESH_STAMP_FILE)) && JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8")).ok === true && existsSync(path.join(f.stateDir, "repairs.log"))), true)
+  const record = await waitForRefreshLog(f.stateDir, true)
   assert.equal(readFileSync(f.log, "utf8"), "run\n")
-  assert.match(readFileSync(path.join(f.stateDir, "repairs.log"), "utf8"), /stale Desk refresh ran \(claude: claude plugin update desk@ourostack\); 3\.2\.0-alpha\.153 -> 3\.2\.0-alpha\.172/u)
+  assert.match(record, /stale Desk refresh ran \(claude: claude plugin update desk@ourostack\); 3\.2\.0-alpha\.153 -> 3\.2\.0-alpha\.172\n/u)
   const missing = await shimmed("count")
   t.after(() => reapProcessesUnder(missing.stateDir))
   await fs.rm(path.join(missing.dir, "claude"))
@@ -346,15 +437,14 @@ test("a refresh that succeeds is recorded as such, and a missing command as not_
 test("a command that exits nonzero is recorded as failed", { skip: !posix }, async (t) => {
   const f = await shimmed("count")
   t.after(() => reapProcessesUnder(f.stateDir))
-  // The real runner publishes its terminal stamp before appending the repair
-  // log. Hold that actual intermediate window open,
-  // rather than relying on a lucky ordering between the two processes.
+  // After the runner publishes its terminal stamp, the log can exist before the first line is written.
   const preload = path.join(f.dir, "delay-repair-log.cjs")
   await fs.writeFile(preload, `
 const fs = require("node:fs")
 const append = fs.appendFileSync
 fs.appendFileSync = function(file, ...args) {
   if (file === ${JSON.stringify(path.join(f.stateDir, "repairs.log"))}) {
+    fs.closeSync(fs.openSync(file, "a", 0o600))
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 350)
   }
   return append.call(this, file, ...args)
@@ -363,8 +453,7 @@ fs.appendFileSync = function(file, ...args) {
   f.env = { ...f.env, NODE_OPTIONS: `${f.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(preload)}`.trim() }
   await fs.writeFile(path.join(f.dir, "claude"), "#!/bin/sh\nexit 3\n", { mode: 0o755 })
   await runHarness(f, 4000)
-  assert.equal(await until(() => JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8")).ok === false && existsSync(path.join(f.stateDir, "repairs.log"))), true)
-  assert.match(readFileSync(path.join(f.stateDir, "repairs.log"), "utf8"), /nonzero_exit exit 3/u)
+  assert.match(await waitForRefreshLog(f.stateDir, false), /nonzero_exit exit 3\n/u)
 })
 
 test("many agents booting together start one refresh", { skip: !posix }, async (t) => {

@@ -21,6 +21,7 @@
 import { withStuckSaves } from "./runtime/unmerged-saves.js"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
+import { fileURLToPath } from "node:url"
 import { types } from "node:util"
 import {
   CallToolRequestSchema,
@@ -41,7 +42,7 @@ import { taskFocus, findCard } from "./tools/task-focus.js"
 import { validateWriteSegment } from "./util/paths.js"
 import { taskSignoff } from "./tools/task-signoff.js"
 import { track_create, track_update } from "./tools/track.js"
-import { taskMoveRequested, moveTaskAlone, trackRenameRequested, renameTrackAlone } from "./tools/move.js"
+import { taskMoveRequested, moveTaskWith, trackRenameRequested, renameTrackWith } from "./tools/move.js"
 import { friction_add } from "./tools/friction.js"
 import { friction_rollup } from "./tools/friction-rollup.js"
 import { improvement_open, improvement_next, improvement_update } from "./tools/improvement.js"
@@ -59,9 +60,15 @@ import { desk_status } from "./tools/status.js"
 export { waitForStatusInspection } from "./tools/status.js"
 export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
-import { SIBLING_DESK_TOOLS, resolveSiblingDesk } from "./tools/sibling-desk.js"
+import { withCardElsewhere } from "./tools/card-elsewhere.js"
+import { SIBLING_DESK_TOOLS, isBoundDesk, resolveSiblingDesk } from "./tools/sibling-desk.js"
+import { inspectWriteBranch, runGit, writeBranchProblem } from "./runtime/state-branch.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
+import { publicationDeferred, withPublicationMode } from "./runtime/publication-mode.js"
+import { markOwnCopy } from "./runtime/old-runtimes.js"
 export { createSearchEngine } from "./search/engine.js"
+
+markOwnCopy(fileURLToPath(import.meta.url))
 
 /**
  * Whether the task's card exists for this person in this desk, read only: what a restored focus is checked against.
@@ -87,12 +94,12 @@ const NON_WRITE_TOOLS = new Set(["desk_status", "desk_doctor", "desk_skill", "de
 // Exported so tests can register a probe impl to assert dispatch threading.
 export const TOOL_IMPLS = {
   task_create,
-  task_update: (args) => (taskMoveRequested(args.input) ? moveTaskAlone(args) : task_update(args)),
+  task_update: (args) => (taskMoveRequested(args.input) ? moveTaskWith(task_update, args) : task_update(args)),
   task_archive,
   task_focus: taskFocus,
   task_signoff: taskSignoff,
   track_create,
-  track_update: (args) => (trackRenameRequested(args.input) ? renameTrackAlone(args) : track_update(args)),
+  track_update: (args) => (trackRenameRequested(args.input) ? renameTrackWith(track_update, args) : track_update(args)),
   friction_add,
   friction_rollup,
   lesson_add,
@@ -323,18 +330,31 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       ],
     }
   }
+  let target = { deskRoot, input: input ?? {}, statusContext, search: statusContext.search ?? null }
   try {
     // The session's search engine (src/search/engine.js), once admission has started it: writes tell it what they changed, and searches use it.
-    let target = { deskRoot, input: input ?? {}, statusContext, search: statusContext.search ?? null }
-    // `desk` points a card tool at another desk registered on this machine. That desk has its own search index and focus, so the call takes neither of this session's.
-    if (SIBLING_DESK_TOOLS.includes(name) && target.input.desk !== undefined) {
-      const { desk, ...rest } = target.input
+    // A selected sibling has its own search index and focus, so the call takes neither of this session's.
+    // Agents often name the session's own desk by its folder, which is the same as leaving `desk` out.
+    const { desk, ...rest } = target.input
+    if (SIBLING_DESK_TOOLS.includes(name) && isBoundDesk(desk, deskRoot)) target.input = rest
+    else if (SIBLING_DESK_TOOLS.includes(name) && desk !== undefined) {
       const sibling = await resolveSiblingDesk({ tool: name, desk, boundRoot: deskRoot, person, env })
       const linked = statusContext.root?.worktree
       if (linked && [linked.primary, deskRoot].includes(sibling.deskRoot)) {
         if (sibling.person !== person) throw Object.assign(new Error("Reopen the registered desk as the same member: the worktree and desk roster disagree about who can write."), { code: "desk_worktree_member_mismatch" })
         target.input = rest
       } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: {}, search: null }
+      if (target.deskRoot !== deskRoot && publicationDeferred(env)) {
+        throw Object.assign(new Error(`${name}: Omit \`desk\` to write in the isolated checkout selected at launch. Another desk may sync automatically. Nothing was written.`), { code: "deferred_desk_override" })
+      }
+      // Session admission checked the bound checkout. Its state branch does not apply to a sibling.
+      if (name === "desk_save" && target.deskRoot !== deskRoot) {
+        const branch = await inspectWriteBranch({ root: target.deskRoot, git: runGit })
+        if (!branch.ok) {
+          const { code, fix } = writeBranchProblem(branch)
+          throw Object.assign(new Error(fix), { code })
+        }
+      }
     }
     const invoke = () => impl({
       deskRoot: target.deskRoot, input: target.input, person: target.person === undefined ? person : target.person, statusContext: target.statusContext, search: target.search,
@@ -345,8 +365,9 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       ? runWithNativeStageScope(store => { stageStore = store; return invoke() })
       : invoke()
     const binding = target.statusContext.root?.worktree
-    let result = binding && !NON_WRITE_TOOLS.has(name) ? await withWorktreePublication(deskRoot, binding, env, run) : await run()
-    if (target.deskRoot !== deskRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
+    let result = await withPublicationMode(env, () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run())
+    const reportRoot = target.deskRoot !== deskRoot || (name === "desk_save" && desk !== undefined)
+    if (reportRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
     if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {
       result = { ...result, cwd_mismatch: statusContext.root.cwd_mismatch.warning }
     }
@@ -357,7 +378,8 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     return {
       content: [{ type: "text", text: JSON.stringify(withStuckSaves(result, { root: deskRoot, env, now: Date.now })) }],
     }
-  } catch (err) {
+  } catch (thrown) {
+    const err = await withCardElsewhere(thrown, { tool: name, deskRoot: target.deskRoot, person: target.person === undefined ? person : target.person, primary: target.statusContext.root?.worktree?.primary, writer: person, input: target.input, env })
     if (name === "task_archive" && nativeReceiptTraceEnabled(env)) emitNativeReceipt(err, traceRequestId, traceWrite)
     return {
       content: [

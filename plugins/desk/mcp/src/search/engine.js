@@ -8,6 +8,7 @@ import { stat } from "node:fs/promises"
 import * as path from "node:path"
 import { openDb, closeDb, indexDbPath } from "../db/init.js"
 import { rebuildIndex } from "../indexer/index.js"
+import { isArchived } from "../indexer/discover.js"
 import { deskPluginRoot } from "../package-metadata.js"
 import { enrichSearchRow, indexedSearch, indexedTimeline, loadTaskContext, makeSnippet, MAX_LIMIT, passesScope } from "../tools/search.js"
 import { loadEmbedder, MODEL } from "./embedder.js"
@@ -47,27 +48,53 @@ function tidyRepository(root) {
   })
 }
 
-// The first schema writes can stall the answering thread even after the switch to WAL.
+// The schema and the first document commit can both stall the answering thread, even in WAL mode.
 // Keep the worker's connection open through handoff so the last close also checkpoints off-thread.
 const JOURNAL_SOURCE = `
-  const { parentPort, workerData: { sqlite, init, file, deskRoot, identity } } = require("node:worker_threads")
+  const { parentPort, workerData: { sqlite, init, indexer, file, deskRoot, identity } } = require("node:worker_threads")
   const opening = deskRoot !== undefined
-  const stillOurs = () => {
+  const fileId = () => {
     const stat = require("node:fs").statSync(file, { bigint: true, throwIfNoEntry: false })
-    return stat && [stat.dev, stat.ino].join(":") === identity
+    return stat && [stat.dev, stat.ino].join(":")
   }
   import(opening ? init : sqlite).then(({ openDb, default: Database }) => {
-    if (!opening && !stillOurs()) return
+    if (!opening && fileId() !== identity) return
     const db = opening
       ? openDb(deskRoot, { dbPath: file, failFast: true })
       : new Database(require("node:url").pathToFileURL(file).href + "?mode=rw")
     try {
       if (!opening) {
-        if (!stillOurs()) return db.close()
+        if (fileId() !== identity) return db.close()
         db.prepare("PRAGMA schema_version").get()
       }
-      parentPort.once("message", () => db.close())
-      parentPort.postMessage("ready")
+      // Keep the port referenced until the last batch finishes, even across a read with no active handles.
+      parentPort.on("message", async (build) => {
+        try {
+          if (build) {
+            const { rebuildIndex } = await import(indexer)
+            // A restore asks only whether a task.md was listed. Bound each clone on the answering thread.
+            const onActive = listed => {
+              let cards = []
+              for (const path of listed) {
+                if (!path.endsWith("/task.md")) continue
+                cards.push(path)
+                if (cards.length === 128) {
+                  parentPort.postMessage(cards)
+                  cards = []
+                }
+              }
+              if (cards.length) parentPort.postMessage(cards)
+              parentPort.postMessage("active")
+            }
+            await rebuildIndex(deskRoot, { ...build, db, onActive })
+            parentPort.postMessage("complete")
+          }
+        } finally {
+          parentPort.close()
+          db.close()
+        }
+      })
+      parentPort.postMessage(opening ? fileId() : null)
     } catch (error) {
       db.close()
       throw error
@@ -75,28 +102,45 @@ const JOURNAL_SOURCE = `
   })
 `
 
-async function withIndexJournal(file, operation, { deskRoot, identity }) {
+async function withIndexJournal(file, operation, { deskRoot, identity, warm, onActive }) {
   let workerExited
-  const release = await new Promise((resolve, reject) => {
+  let failure
+  const journal = await new Promise((resolve, reject) => {
     const worker = new Worker(JOURNAL_SOURCE, {
       eval: true,
       workerData: {
         file, deskRoot, identity,
         init: new URL("../db/init.js", import.meta.url).href,
+        indexer: new URL("../indexer/index.js", import.meta.url).href,
         sqlite: new URL("../db/sqlite.js", import.meta.url).href,
       },
     })
     workerExited = new Promise(done => worker.once("exit", done))
-    worker.once("error", reject)
+    worker.once("error", error => { failure = error; reject(error) })
     worker.once("exit", reject)
-    worker.once("message", () => resolve(() => worker.postMessage("close")))
+    worker.once("message", id => resolve({ worker, id }))
   }).catch(() => null)
   // The ordinary open still owns busy, read-only and damaged-index recovery. A failed handoff must never skip close.
-  try { return operation() }
-  finally {
-    release?.()
+  let build
+  let complete = false
+  try {
+    const opened = operation()
+    if (warm && opened && opened === journal?.id) {
+      const listed = new Set()
+      journal.worker.on("message", message => {
+        if (message === "active") onActive(listed)
+        else if (message === "complete") complete = true
+        else for (const path of message) listed.add(path)
+      })
+      build = warm
+    }
+  } finally {
+    journal?.worker.postMessage(build)
     await workerExited
   }
+  if (build && failure) throw failure
+  if (build && !complete) throw Object.assign(new Error("Run the search again. The index worker stopped before indexing finished."), { code: "index_worker_stopped" })
+  return Boolean(build)
 }
 
 // Reciprocal rank fusion (Cormack et al., 2009) with its usual constant.
@@ -138,7 +182,7 @@ const MODEL_RETRY_MS = 60_000
 // How long a search waits for the model to load. Loading a downloaded model takes well under a second, so a new
 // session's first search on a desk whose vectors are already stored answers by meaning.
 const MODEL_WAIT_MS = 3000
-// Drop the 30 MB embedding model when a session stops searching, so active non-searching sessions stay small.
+// Drop the embedding model's word list and recent vectors when a session stops searching, so active non-searching sessions stay small.
 const MODEL_IDLE_MS = 60_000
 
 export const SEARCH_WORDING = Object.freeze({
@@ -186,6 +230,11 @@ export function createSearchEngine(options) {
   let built = false
   let dirty = true
   let refreshing = null
+  // During the first read of the desk: resolves once every document outside the archive can be searched.
+  let activeIndexed = null
+  let activeRefresh = null
+  let revision = 0
+  const searches = new Set()
   let embedding = null
   let model = null
   let modelError = null
@@ -281,33 +330,59 @@ export function createSearchEngine(options) {
     }
   }
   // `changed` is a desk-relative path with either separator. A change that cannot be placed (null, or a path that leaves the desk) reads the whole desk again.
-  function noteChange(changed) {
+  function noteChange(changed, { folder = false } = {}) {
     const rel = typeof changed === "string" && !path.win32.isAbsolute(changed) && !path.posix.isAbsolute(changed) ? changed.replaceAll("\\", "/") : null
     if (rel === null || rel.split("/").includes("..")) {
       fullScan = true
     } else if (IGNORED.has(rel.split("/")[0])) {
       return
+    } else if (folder) {
+      fullScan = true
     } else if (rel.endsWith(".md")) {
       changedFiles.add(rel)
     } else {
       otherPaths.add(rel)
     }
+    revision++
     dirty = true
   }
 
-  // Whether a changed path that is not a Markdown file may have moved Markdown files: a folder, a folder that is gone
-  // (a name without a dot) or a .gitignore.
-  async function movesFiles(paths) {
-    for (const rel of paths) {
+  // A vanished folder can look like a file, even one ending in .md. Check the first indexed path at or after its prefix.
+  async function movesFiles(paths, files, listed) {
+    let next
+    const hadChildren = (rel) => {
+      next ??= db.prepare("SELECT path FROM docs WHERE path >= ? ORDER BY path LIMIT 1").pluck()
+      return next.get(`${rel}/`)?.startsWith(`${rel}/`)
+    }
+    let newCard
+    for (const rel of files) {
+      if (listed && isArchived(rel)) continue
+      if (hadChildren(rel)) return true
+      if (files.size + paths.size > 1 && rel.endsWith("/task.md") && !hadChildren(path.posix.dirname(rel))) newCard = rel
+    }
+    // Before the first index write a watcher can name just a vanished folder and the new card. A second
+    // named file that still exists is an ordinary save. Leave archived paths for the full refresh to inspect.
+    const candidates = newCard ? [...paths, ...files] : paths
+    for (const rel of candidates) {
+      if (rel === newCard) continue
+      if (listed && isArchived(rel)) {
+        // A watcher names files and folders alike. The first listing can identify a restored task
+        // folder without opening the archive or widening a save because an archived file changed.
+        if (listed.has(`${rel}/task.md`)) return true
+        continue
+      }
       if (rel.split("/").at(-1) === ".gitignore") return true
       const found = await stat(path.join(deskRoot, rel)).catch(() => null)
-      if (found === null ? !rel.split("/").at(-1).includes(".") : found.isDirectory()) return true
+      if (found === null) {
+        if (newCard || !rel.split("/").at(-1).includes(".") || hadChildren(rel)) return true
+      } else if (found.isDirectory()) return true
     }
     return false
   }
 
-  function refresh() {
-    refreshing ??= (async () => {
+  function refresh(background = false) {
+    if (refreshing !== null) return refreshing
+    refreshing = (async () => {
       ++recoveryGeneration
       directFiles = false
       dirty = false
@@ -317,18 +392,22 @@ export function createSearchEngine(options) {
       changedFiles = new Set()
       otherPaths = new Set()
       fullScan = false
+      let onActive
+      activeIndexed = built || indexFailure !== null ? null : new Promise((resolve) => { onActive = resolve })
       try {
         // The index file must not appear before Git ignores `.state/`. Awaiting also lets `refreshing` hold this run before an index that fails to open at once can end it: nothing would clear it again.
         await tidying
-        const scanAll = full || await movesFiles(others)
+        const scanAll = full || await movesFiles(others, files)
         const restoring = indexFailure !== null
         const generation = recoveryGeneration
         // A busy index or a full disk leaves what is stored sound; after any other failure every file is read again.
         const reread = rereadAll || (restoring && !/^SQLITE_(?:BUSY|LOCKED|FULL)/u.test(indexFailure))
-        const index = db === null && !inMemory && !existsSync(indexFile) ? await withIndexJournal(indexFile, ensureDb, { deskRoot }) : ensureDb()
-        await rebuildIndex(deskRoot, {
-          db: index, tombstones: { pluginRoot: deskPluginRoot() }, reread, strict: restoring, ...(scanAll || reread ? {} : { changed: files }),
-        })
+        const scan = { tombstones: { pluginRoot: deskPluginRoot() }, reread, strict: restoring, ...(scanAll || reread ? {} : { changed: files }) }
+        const warmed = db === null && !inMemory && !existsSync(indexFile) && await withIndexJournal(indexFile, () => {
+          ensureDb()
+          return openedFile
+        }, { deskRoot, warm: background && onActive && scan, onActive })
+        if (!warmed) await rebuildIndex(deskRoot, { ...scan, db: ensureDb(), onActive })
         rereadAll = false
         built = true
         if (generation === recoveryGeneration) {
@@ -346,6 +425,7 @@ export function createSearchEngine(options) {
           throw error
         }
       } finally {
+        activeIndexed = null
         refreshing = null
       }
       if (!built) return refresh()
@@ -353,6 +433,8 @@ export function createSearchEngine(options) {
       if (dirty && indexFailure !== null) return refresh()
       embedInBackground()
     })()
+    activeRefresh?.controller.abort({ replacement: refreshing })
+    activeRefresh = null
     return refreshing
   }
 
@@ -368,8 +450,47 @@ export function createSearchEngine(options) {
     return true
   }
 
-  async function current() {
-    if (!built || dirty || watcherFailed || db === null || refreshing !== null) await refresh()
+  // Share a pass until another change. The indexer checks the signal before each transaction, so a slower
+  // pass cannot remove a restored file or put an excluded one back after a newer pass.
+  function refreshActive(listed) {
+    if (activeRefresh?.revision === revision && !watcherFailed) return activeRefresh.pending
+    const controller = new AbortController()
+    const { signal } = controller
+    const pending = (async () => {
+      const files = new Set(changedFiles)
+      const scan = fullScan || watcherFailed || await movesFiles(new Set(otherPaths), files, listed)
+      signal.throwIfAborted()
+      // A full refresh must still see a move even after this pass removes the old folder's last indexed child.
+      if (scan) fullScan = true
+      await rebuildIndex(deskRoot, {
+        db, tombstones: { pluginRoot: deskPluginRoot() }, activeOnly: true, signal, ...(scan ? {} : { changed: [...files].filter((rel) => !isArchived(rel)) }),
+      })
+    })().catch((error) => {
+      // The replacement may already have failed and left the queue. Its callers must see that failure too.
+      if (signal.aborted) return signal.reason.replacement
+      activeRefresh = null
+      throw error
+    })
+    activeRefresh?.controller.abort({ replacement: pending })
+    activeRefresh = { revision, controller, pending }
+    return pending
+  }
+
+  // `active`: the caller searches outside the archive only.
+  async function current(active = false) {
+    if (!built || dirty || watcherFailed || db === null || refreshing !== null) {
+      const joined = refreshing !== null
+      const refreshed = refresh()
+      const listed = await (active && activeIndexed !== null ? Promise.race([refreshed, activeIndexed]) : refreshed)
+      if (!joined) return
+      if (refreshing === refreshed) {
+        if (dirty || watcherFailed) await refreshActive(listed)
+        return
+      }
+      // A refresh that was already running may have listed the desk's files before a save this search follows.
+      // Of the searches that waited together, the first starts the next refresh and the others join it.
+      if (dirty || refreshing !== null) await refresh()
+    }
   }
 
   function ensureModel() {
@@ -412,6 +533,16 @@ export function createSearchEngine(options) {
     return { total, ready: total - pending, pending }
   }
 
+  // The model reads its vectors from a file. When that fails, the next use loads the model again, which downloads a damaged or missing file.
+  function embedText(text) {
+    try {
+      return model.embed(text)
+    } catch (error) {
+      model = null
+      throw error
+    }
+  }
+
   function embedInBackground() {
     if (store === null || closed || db === null || pendingHashes().length === 0) return null
     clearModelTimer()
@@ -430,12 +561,12 @@ export function createSearchEngine(options) {
           for (let start = 0; start < pending.length && !closed; start += batchSize) {
             // A section edited away since the pass began has no text left to embed.
             const batch = pending.slice(start, start + batchSize).map((hash) => [hash, textOf.get(hash)]).filter(([, text]) => text !== undefined)
-            store.save(batch.map(([hash, text]) => [hash, model.embed(text)]))
+            store.save(batch.map(([hash, text]) => [hash, embedText(text)]))
             await new Promise((resolve) => setTimeout(resolve, pauseMs))
           }
         }
       } catch {
-        // A vector that could not be saved is embedded again at the next desk change.
+        // A vector that could not be read or saved is embedded again at the next desk change.
       } finally {
         embedding = null
         scheduleModelUnload()
@@ -446,8 +577,9 @@ export function createSearchEngine(options) {
 
   async function lexical(request) {
     try {
-      await current()
-      const backend = request.kind === "timeline" ? indexedTimeline : indexedSearch
+      const timeline = request.kind === "timeline"
+      await current(!timeline && !["archived", "all"].includes(request.scope))
+      const backend = timeline ? indexedTimeline : indexedSearch
       return await backend({ deskRoot, db, input: request, opts: { now: request.now } })
     } catch (error) {
       if (![undefined, "lexical", "timeline"].includes(request.kind)) throw error
@@ -527,7 +659,11 @@ export function createSearchEngine(options) {
     await loading
     await current()
     embedInBackground()
-    if (model === null) {
+    let meaning = null
+    try {
+      if (model !== null) meaning = embedText(topic)
+    } catch { /* answered by exact words */ }
+    if (meaning === null) {
       return { topic, results: await exactWords(topic, scope, limit, effectiveNow, coverageFirst), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
     }
     scheduleModelUnload()
@@ -536,7 +672,7 @@ export function createSearchEngine(options) {
     // Fuse the same full public page for every multi-desk limit, after ranking the entire lexical match set.
     const pool = coverageFirst ? MAX_LIMIT : Math.max(limit * 5, MAX_LIMIT)
     const { pending, total } = sectionCounts()
-    const rankings = [rankByMeaning(model.embed(topic), sections(), scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow, coverageFirst)]
+    const rankings = [rankByMeaning(meaning, sections(), scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow, coverageFirst)]
     const results = fuseRankings([...rankings, rankByPath(topic, rankings.flat())], limit, coverageFirst)
     if (pending === 0) return { topic, results, search_mode: "meaning" }
     return { topic, results, search_mode: "meaning_and_exact_words", note: SEARCH_WORDING.recallPreparing(pending, total) }
@@ -570,32 +706,31 @@ export function createSearchEngine(options) {
     return { state, message, sections_total: counts.total, sections_ready: counts.ready, model: MODEL.id, ...removed }
   }
 
-  function markChanged() {
-    fullScan = true
-    dirty = true
-  }
-
   return {
     // Reads the desk into the index in the background, so the first search does not wait for it. A failed read is tried again at the next search.
-    warm() { refresh().catch(() => {}) },
+    warm() { refresh(true).catch(() => {}) },
     // What a Desk write calls with each desk-relative path it changed, so the next search reads it again.
     noteChange,
     // What the search tools call.
-    lexical,
+    lexical(request) {
+      const search = lexical(request)
+      searches.add(search)
+      return search.finally(() => searches.delete(search))
+    },
     async semantic(request) {
       return recall(request)
     },
     async reindex() {
       rereadAll = true
-      markChanged()
+      noteChange(null)
       await refresh()
       return { status: "ok", action: "reindexed", search: searchStatus() }
     },
     searchStatus,
-    // Resolves once the current refresh and background embedding are done (tests).
+    // Keep the database open until searches that joined the first read have also consumed their results.
     async settled() {
       await Promise.all([cleaning, tidying])
-      while (refreshing || embedding || modelLoading) await Promise.allSettled([refreshing, embedding, modelLoading])
+      while (refreshing || embedding || modelLoading || searches.size) await Promise.allSettled([refreshing, embedding, modelLoading, ...searches])
     },
     async close() {
       if (closing) return closing

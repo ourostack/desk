@@ -4,7 +4,8 @@ import { promises as fs, rmSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
-import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { commitWaitingLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { commitIndexPaths, commitPaths, indexEntries } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { removeTree } from "../_remove_tree.js"
@@ -41,6 +42,12 @@ async function fixture(t, otherFiles = 30) {
   git(root, ["remote", "set-head", "origin", "main"])
   git(root, ["worktree", "add", "-q", "-b", "lane", lane, "origin/main"])
   return { root, lane, origin, base }
+}
+
+// What `task_update`'s `log` does: record the entry, then append it.
+async function deskWrites(checkout, text) {
+  assert.ok(recordLogEntry(checkout, "t/card/log.md", [text]))
+  await fs.appendFile(path.join(checkout, "t/card/log.md"), text)
 }
 
 const filesOn = (origin) => git(origin, ["ls-tree", "-r", "--name-only", "main"]).split("\n").length
@@ -154,7 +161,7 @@ for (const [label, others, surviving, subdir] of [
     await fs.writeFile(path.join(checkout, "other-0.md"), "user's staged work\n")
     git(checkout, ["add", "other-0.md"])
     const staged = git(checkout, ["ls-files", "-s", "--", "other-0.md"])
-    await fs.appendFile(path.join(checkout, "t/card/log.md"), "new\n")
+    await deskWrites(checkout, "new\n")
     const cwd = subdir ? path.join(checkout, "t/card") : checkout
     assert.equal(commitWaitingLogs(cwd), "committed")
     assert.deepEqual(outsideLog(checkout, "HEAD"), before)
@@ -195,12 +202,13 @@ for (const damaged of ["missing", "corrupt"]) test(`${damaged} real index cannot
   for (const checkout of [root, lane]) {
     const before = outsideLog(checkout, "HEAD")
     const index = path.join(git(checkout, ["rev-parse", "--absolute-git-dir"]), "index")
-    await fs.appendFile(path.join(checkout, "t/card/log.md"), "new\n")
+    await deskWrites(checkout, "new\n")
     if (damaged === "missing") await fs.rm(index)
     else await fs.writeFile(index, "not an index")
     if (damaged === "corrupt") {
       assert.equal(commitPaths(checkout, ["t/card/log.md"], "log", spawnSync).ok, false)
-      assert.equal(commitWaitingLogs(checkout), "empty")
+      assert.equal(commitWaitingLogs(checkout), "commit_failed")
+      assert.deepEqual(waitingLogs(checkout), ["t/card/log.md"])
       assert.equal(git(origin, ["show", "main:t/card/log.md"]), "old")
     } else {
       assert.equal(commitWaitingLogs(checkout), "committed")
@@ -223,7 +231,7 @@ test("a lost private local index is held even when the captured deletion matches
   }
   const result = commitIndexPaths(root, ["t/card/log.md"], indexEntries(root, ["t/card/log.md"], spawnSync), "delete log", clobbering)
   assert.equal(result.ok, false)
-  assert.match(result.stderr, /outside the captured paths/u)
+  assert.match(result.stderr, /changed what would be committed/u)
   assert.equal(git(root, ["rev-parse", "HEAD"]), before)
   assert.equal(git(origin, ["rev-parse", "main"]), before)
   assert.equal(git(root, ["ls-files", "-s"]), staged)

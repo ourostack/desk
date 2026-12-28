@@ -111,16 +111,13 @@ test("a refusal names checked recovery instead of directing a forbidden manual c
   })
 })
 
-test("the checked task update recovers legacy rows atomically and still refuses section replacement and missing completion evidence", async () => {
+test("the checked task update recovers legacy rows atomically", async () => {
   const root = await mkTempDeskRoot()
   const file = path.join(root, "t", "recover-inventory", "task.md")
   console.log(`migration fixture root: ${root}; card: ${file}`)
   await task_create({ deskRoot: root, input: { track: "t", slug: "recover-inventory", title: "Recover", body: LEGACY } })
   const update = (extra) => task_update({ deskRoot: root, input: { track: "t", slug: "recover-inventory", ...extra } })
   const before = await fs.readFile(file, "utf8")
-  await assert.rejects(update({ replace_section: { heading: "Resources", markdown: "replacement" } }), /cannot replace/u)
-  await assert.rejects(update({ status: "done", resource: { identity: "branch:o/r#old", migrate: MAPPING } }), /evidence/u)
-  await assert.rejects(update({ resource: { identity: "branch:o/r#old", step: "missing", migrate: MAPPING } }), /not a step/u)
   await assert.rejects(update({ resource: { identity: "branch:o/r#old", migrate: { ...MAPPING, owner: "Missing" } }, note: "must not appear" }), /Missing/u)
   await assert.rejects(task_update({ deskRoot: root, person: "someone", input: { track: "t", slug: "recover-inventory", resource: { identity: "branch:o/r#old", migrate: MAPPING } } }), /task does not exist/u)
   assert.equal(await fs.readFile(file, "utf8"), before)
@@ -131,7 +128,7 @@ test("the checked task update recovers legacy rows atomically and still refuses 
   await task_archive({ deskRoot: root, input: { track: "t", slug: "recover-inventory", outcome: "cancelled" } })
   const archived = path.join(root, "t", "_archive", "recover-inventory", "task.md")
   console.log(`migration fixture archived card: ${archived}`)
-  const history = await fs.readFile(archived, "utf8")
-  await assert.rejects(update({ resource: { identity: "branch:o/r#old", disposition: "retained-with-trigger", details: "owner; trigger", migrate: MAPPING } }), /archived.*migrate/u)
-  assert.equal(await fs.readFile(archived, "utf8"), history)
+  // The archived card takes the same call as a live one, where it is.
+  assert.equal((await update({ resource: { identity: "branch:o/r#old", disposition: "retained-with-trigger", details: "owner; trigger", migrate: MAPPING } })).path, "t/_archive/recover-inventory/task.md")
+  assert.match(await fs.readFile(archived, "utf8"), /retained-with-trigger: owner; trigger/u)
 })

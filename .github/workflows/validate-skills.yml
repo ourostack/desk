@@ -8,13 +8,6 @@ on:
   # The scheduled Superpowers refresh dispatches this workflow on its branch, because pull request events raised by
   # the workflow token start no runs.
   workflow_dispatch:
-    inputs:
-      brief_baseline:
-        description: Optional baseline for the brief comparison
-        type: string
-      brief_candidate:
-        description: Optional candidate for the brief comparison
-        type: string
 
 # A new push to a pull request supersedes the runs still going for its older commits, so they stop instead of
 # queueing behind the new run. Pushes to main and manual dispatches each get their own group and always finish.
@@ -23,15 +16,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  brief-comparison:
-    if: github.event_name == 'workflow_dispatch' && inputs.brief_baseline != ''
-    uses: ./.github/workflows/brief-eval-comparison.yml
-    with:
-      baseline: ${{ inputs.brief_baseline }}
-      candidate: ${{ inputs.brief_candidate }}
-    secrets:
-      BRIEF_EVAL_COPILOT_TOKEN: ${{ secrets.BRIEF_EVAL_COPILOT_TOKEN }}
-
   validate:
     name: Validate skills
     runs-on: ubuntu-latest
@@ -69,7 +53,7 @@ jobs:
         run: node scripts/check-release-integrity.cjs
 
       - name: Validate skill eval contracts
-        run: node scripts/test-skill-evals.cjs && node scripts/skill-evals.cjs validate
+        run: node scripts/test-skill-evals.cjs && node scripts/skill-evals.cjs validate && node scripts/test-skill-evals-cache-warm.cjs && node scripts/test-skill-evals-3376.cjs && node scripts/test-skill-evals-3334.cjs
 
       - name: Check the always-on context budget
         run: node scripts/check-context-budget.mjs
@@ -114,6 +98,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Get the stable Desk that will share the proposed marketplace
+        run: git fetch --no-tags --depth=1 origin refs/heads/release:refs/remotes/origin/release
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -124,5 +111,5 @@ jobs:
       - name: Install Claude Code
         run: npm install --global @anthropic-ai/claude-code
 
-      - name: Install and load every marketplace plugin
-        run: node scripts/check-claude-plugin-load.cjs
+      - name: Upgrade Desk, compare installed files and load every marketplace plugin
+        run: node .github/scripts/test-claude-marketplace.mjs

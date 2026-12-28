@@ -372,6 +372,23 @@ test("a lazy fetch run with leading -c settings, as the replay worktree's read-t
   assert.match(remoteIdentityEnv({ root, args, env: { GH_TOKEN: "work-token" }, spawn, cache: new Map() }).GIT_CONFIG_PARAMETERS, /--user arimendelow /u)
 })
 
+test("pending patch comparisons use the promisor's read account, but local counts never ask for one (#3498)", async () => {
+  const root = await mkTempRoot("desk-pending-identity-")
+  const { spawn, calls } = fakeSpawn({
+    config: { "extensions.partialclone": "objects", "remote.objects.url": OTHER_ORG_REMOTE, "remote.origin.url": ORG_REMOTE },
+    logins: ["reader"], access: { reader: { pull: true, push: false } },
+  })
+  const args = ["rev-list", "--reverse", "--no-merges", "--right-only", "--cherry-pick", "@{u}...HEAD"]
+  const local = { ...APP_OVERRIDE, GIT_NO_LAZY_FETCH: "1" }
+  const options = { root, spawn, cache: new Map() }
+  assert.equal(remoteIdentityEnv({ ...options, args, env: local }), local)
+  assert.equal(remoteIdentityEnv({ ...options, args: ["rev-list", "--count", "HEAD"], env: APP_OVERRIDE }), APP_OVERRIDE)
+  assert.deepEqual(calls, [])
+  const env = remoteIdentityEnv({ ...options, args, env: APP_OVERRIDE })
+  assert.match(env.GIT_CONFIG_PARAMETERS, /--user reader /u)
+  assert.ok(calls.some(call => call.includes("repos/example-org/example-app") && call.includes(".permissions.pull")))
+})
+
 test("an inherited token is probed for push access when the command pushes, and a promisor named by extensions.partialclone is the lazy remote", async () => {
   const root = await mkTempRoot("desk-lazy-named-")
   git(root, ["init", "-q"])

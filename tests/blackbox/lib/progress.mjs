@@ -4,8 +4,8 @@ import path from "node:path"
 // Four host sessions currently need about 430 lines, including both edges of each check.
 const MAX_LINES = 512
 
-export function linuxProgress(env) {
-  if (env.CI !== "true" || env.GITHUB_ACTIONS !== "true" || env.RUNNER_OS !== "Linux" || !env.RUNNER_TEMP) return () => {}
+export function actionsProgress(env) {
+  if (env.CI !== "true" || env.GITHUB_ACTIONS !== "true" || !env.RUNNER_TEMP || !["Linux", "Windows"].includes(env.RUNNER_OS)) return () => {}
   const file = path.join(env.RUNNER_TEMP, "blackbox-progress.jsonl")
   let lines = 0
   return (stage, { host, repeat } = {}, check) => {

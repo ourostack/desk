@@ -46,6 +46,7 @@ import { accessSync, constants as fsConstants, existsSync, readFileSync, realpat
 import { fileURLToPath } from "node:url"
 import { agencySessionPluginParents } from "./agency-session.cjs"
 import { isCrewWorkspace, readCrewRoster } from "../desk/crew-roster.js"
+import { CANNOT_BE_OPENED, folderProblem } from "./folder-problem.js"
 import { deskForRepoOwner, repoOwnerOf } from "./desk-owner.js"
 
 // Raised only when no source names a desk at all, as opposed to an explicit
@@ -262,6 +263,17 @@ function selectDesk({
     }
   }
 
+  // The project folder might have named a desk, so this is not a first run.
+  if (sessionFolder !== null) {
+    const folder = resolveRootPath(sessionFolder, { cwd, homeDir })
+    if (folderProblem(folder) === CANNOT_BE_OPENED) {
+      throw Object.assign(new Error(`Allow access to the project folder ${folder}, or pass --root <path> to name a desk: Desk cannot open that folder, so it cannot tell which desk the project belongs to.`), {
+        code: "project_unopenable",
+        tried,
+      })
+    }
+  }
+
   // Fail with diagnostic listing every path tried. $DESK never reaches here: a
   // set $DESK either binds or fails as DESK_ROOT_UNAVAILABLE.
   const error = Object.assign(new Error(
@@ -343,7 +355,7 @@ export function crewWorkspaceAbove(dir) {
   }
 }
 
-function canonicalPath(dir) {
+export function canonicalPath(dir) {
   try {
     return realpathSync.native(dir)
   } catch {
@@ -362,7 +374,9 @@ function readTextIfFile(file) {
 function gitCheckoutOf(dir) {
   for (let current = dir; ; current = path.dirname(current)) {
     const dot = path.join(current, ".git")
-    const stats = statSync(dot, { throwIfNoEntry: false })
+    let stats
+    // A folder that can't be opened may be a checkout of its own, so an outer repository's owner would be a guess.
+    try { stats = statSync(dot, { throwIfNoEntry: false }) } catch { return null }
     if (stats !== undefined) {
       if (stats.isDirectory()) return { top: current, commonDir: canonicalPath(dot) }
       const pointer = /^gitdir:\s*(.+?)\s*$/mu.exec(readTextIfFile(dot))

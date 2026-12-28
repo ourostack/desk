@@ -480,8 +480,8 @@ test("#2682: a different host project keeps the binding and reports cwd_mismatch
   assert.equal(matched.cwd_mismatch, undefined)
 
   // 2. rootStatus & compactStatus preserve valid cwd_mismatch and ignore malformed values.
-  assert.equal(rootStatus(fixture.bound, { source: "activation-config", cwd_mismatch: resolved.cwd_mismatch }).cwd_mismatch.kind, "worktree")
-  assert.equal("cwd_mismatch" in rootStatus(fixture.bound, { source: "activation-config", cwd_mismatch: { bad: true } }), false)
+  assert.equal((await rootStatus(fixture.bound, { source: "activation-config", cwd_mismatch: resolved.cwd_mismatch })).cwd_mismatch.kind, "worktree")
+  assert.equal("cwd_mismatch" in await rootStatus(fixture.bound, { source: "activation-config", cwd_mismatch: { bad: true } }), false)
   const compact = compactStatus({
     status: "ok", state: "ready",
     root: { path: fixture.bound, source: "activation-config", cwd_mismatch: resolved.cwd_mismatch },

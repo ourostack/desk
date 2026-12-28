@@ -89,6 +89,39 @@
       ]
     },
     {
+      "id": "hook:desk claude SessionStart claude-skill-current.cjs",
+      "group": "desk-session-hooks",
+      "when": "Claude Code resumes or compacts a conversation: points to current files for loaded Desk skills whose text changed. Clearing the conversation forgets those loads",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "restored-skill",
+          "means": "Claude can restore the original skill text without the correction from a later turn.",
+          "fix": "Read the listed SKILL.md files before acting, even if Claude supplies another copy."
+        },
+        {
+          "code": "no-load-record",
+          "means": "Desk did not see a skill load, for example because the session started before this hook shipped.",
+          "fix": "Load the skill again after Claude picks up the new hooks."
+        }
+      ],
+      "uses": []
+    },
+    {
+      "id": "hook:desk claude PostToolUse claude-skill-current.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "After Claude Code loads a Desk skill: records the text fingerprint for this session and supplies the current instructions if the installed version differs in text",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "different-copy",
+          "means": "The session's Skill tool returned text that differs from the installed Desk release.",
+          "fix": "Follow the current instructions in the hook reply. If they are too long to include, read the SKILL.md file it names."
+        }
+      ],
+      "uses": []
+    },
+    {
       "id": "hook:desk claude PostToolUse orca-session-title.cjs",
       "group": "desk-tool-call-hooks",
       "when": "After task_focus or a focusing task_create in Claude Code: renames this Orca terminal tab after the focused task, in the background",
@@ -231,13 +264,13 @@
     {
       "id": "hook:desk copilot preToolUse copilot-lane-model.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot creates a lane or archives a session: checks a successor against its predecessor's usage, fills missing lane defaults or warns about schedules still using the session",
+      "when": "Before Copilot creates a lane or archives a session: says when a successor's setup differs from its predecessor's, fills missing lane defaults or warns about schedules still using the session",
       "effect": "write",
       "errors": [
         {
           "code": "successor-setup",
-          "means": "Desk could not verify the predecessor's setup or the kickoff requested different settings.",
-          "fix": "Follow fleet-stewardship to verify and pass the model, effort and context for this handoff."
+          "means": "Desk could not read the predecessor's setup, or the kickoff asked for different settings. The successor starts on what was asked for.",
+          "fix": "If the difference wasn't a choice, start another successor with the predecessor's setup and archive this one before it takes over work."
         },
         {
           "code": "model-defaulted",
@@ -260,9 +293,14 @@
     {
       "id": "hook:desk copilot preToolUse copilot-durable-files.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot's file, patch, image or sql tools write durable decisions or drafts into a host session folder or local SQL table: allows the call and adds shared-desk guidance",
+      "when": "Before Copilot writes a durable draft to a session folder or SQL table, or writes a Playwright script on macOS: gives shared-desk or browser HOME guidance",
       "effect": "write",
       "errors": [
+        {
+          "code": "macos-browser-home",
+          "means": "The proposed script gives Playwright a different HOME, which can open a Keychain reset dialog. The note leaves edit permissions unchanged.",
+          "fix": "Give only the app a temporary HOME. Keep the browser's normal HOME with a fresh temporary profile."
+        },
         {
           "code": "session-folder-file",
           "means": "The call writes a durable file or draft under a host session, plan or memory folder, which vanishes with the session; the note names the focused task's desk folder.",
@@ -299,9 +337,14 @@
     {
       "id": "hook:desk claude PreToolUse claude-durable-files.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Claude Code's Write, Edit or MultiEdit writes a durable draft into a host session, plan or project memory folder: allows the call and adds shared-desk guidance",
+      "when": "Before Claude Code writes a durable draft to a session, plan or memory folder, or writes a Playwright script on macOS: gives shared-desk or browser HOME guidance",
       "effect": "write",
       "errors": [
+        {
+          "code": "macos-browser-home",
+          "means": "The proposed script gives Playwright a different HOME, which can open a Keychain reset dialog. The note leaves edit permissions unchanged.",
+          "fix": "Give only the app a temporary HOME. Keep the browser's normal HOME with a fresh temporary profile."
+        },
         {
           "code": "session-folder-file",
           "means": "The call writes a durable file or draft under a host session, plan or project memory folder, which vanishes with the session or stays local to one machine.",
@@ -417,7 +460,7 @@
     {
       "id": "hook:desk copilot userPromptSubmitted copilot-boot-prompt.cjs",
       "group": "desk-session-hooks",
-      "when": "Each prompt a person sends in Copilot CLI: starts the desk boot and hands its result beside the message, once per session",
+      "when": "Each prompt a person sends in Copilot CLI: hands over the desk boot's result once per session, and any note the last turn's end left",
       "effect": "write",
       "errors": [
         {
@@ -552,7 +595,7 @@
     {
       "id": "hook:desk claude Stop turn-end.cjs",
       "group": "desk-session-hooks",
-      "when": "Claude Code ends an agent turn: preserves deliberate pauses until resume or focus change, otherwise asks once for task_focus turn_end or prints unverified",
+      "when": "Claude Code ends an agent turn: records how the open card was left, or a note for the next prompt when nothing was recorded. The turn ends either way",
       "effect": "write",
       "errors": [
         {
@@ -567,13 +610,18 @@
         },
         {
           "code": "deadline",
-          "means": "The gate did not finish within 1.5 s, so the turn ended unverified.",
-          "fix": "Rerun the turn; if it repeats, shrink the session transcript."
+          "means": "The gate ran out of its 1.5 s, so the turn ended unverified. The ledger says so unless the disk itself was stuck.",
+          "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
         },
         {
-          "code": "turn-end-gate-exhausted",
-          "means": "Printed as turn_end_gate_exhausted: The correction was already spent this turn, so the ending is recorded unverified.",
-          "fix": "End the next turn with one Ending: line the task's evidence supports."
+          "code": "transcript-limit",
+          "means": "Printed as transcript_limit: The session's transcript is over 64 MB, or one of its lines is over 2 MB, so the ending couldn't be judged.",
+          "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
+        },
+        {
+          "code": "transcript-unreadable",
+          "means": "Printed as transcript_unreadable: A line of the session's transcript isn't JSON, so the ending couldn't be judged. The ledger says so.",
+          "fix": "File it once with friction_add: Desk may be missing other sessions' endings too."
         },
         {
           "code": "ledger-unwritable",
@@ -591,7 +639,7 @@
     {
       "id": "hook:desk copilot agentStop turn-end.cjs",
       "group": "desk-session-hooks",
-      "when": "Copilot ends a turn: preserves deliberate pauses until resume or focus change so no correction leaks into chat, otherwise asks once for task_focus turn_end",
+      "when": "Copilot ends a turn: records how the open card was left, or a note for the next prompt when nothing was recorded. The turn ends either way",
       "effect": "write",
       "errors": [
         {
@@ -606,13 +654,18 @@
         },
         {
           "code": "deadline",
-          "means": "The gate did not finish within 1.5 s, so the turn ended unverified.",
-          "fix": "Rerun the turn; if it repeats, shrink the session transcript."
+          "means": "The gate ran out of its 1.5 s, so the turn ended unverified. The ledger says so unless the disk itself was stuck.",
+          "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
         },
         {
-          "code": "turn-end-gate-exhausted",
-          "means": "Printed as turn_end_gate_exhausted: The correction was already spent this turn, so the ending is recorded unverified.",
-          "fix": "Continue ready work. When none remains, record a turn_end with task_focus before finishing the next turn."
+          "code": "transcript-limit",
+          "means": "Printed as transcript_limit: The session's transcript is over 64 MB, or one of its lines is over 2 MB, so the ending couldn't be judged.",
+          "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
+        },
+        {
+          "code": "transcript-unreadable",
+          "means": "Printed as transcript_unreadable: A line of the session's transcript isn't JSON, so the ending couldn't be judged. The ledger says so.",
+          "fix": "File it once with friction_add: Desk may be missing other sessions' endings too."
         },
         {
           "code": "ledger-unwritable",
@@ -628,20 +681,59 @@
       "uses": []
     },
     {
-      "id": "hook:desk claude PreToolUse git-guard.cjs",
-      "group": "desk-tool-call-hooks",
-      "when": "Before Claude Code runs Bash or PowerShell: guards force pushes on protected or open-PR branches (allowing single-writer rebase-queue leases) and warns on git add -A symlinks or node_modules",
+      "id": "hook:desk claude UserPromptSubmit claude-turn-end-note.cjs",
+      "group": "desk-session-hooks",
+      "when": "Claude Code receives a prompt, including a scheduled one: shows changed Desk skills once per change and any note the last turn left",
       "effect": "write",
       "errors": [
         {
+          "code": "no-note",
+          "means": "The last turn left nothing to say, its note was already shown, or the note file can't be read or cleared.",
+          "fix": "Nothing to do; the turn-end ledger has every ending of an open card."
+        },
+        {
+          "code": "skill-changed",
+          "means": "Desk updated a skill this Claude session loaded.",
+          "fix": "Read and follow the listed SKILL.md files before the next action."
+        }
+      ],
+      "uses": []
+    },
+    {
+      "id": "hook:desk claude PreToolUse git-guard.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "Before Claude Code runs Bash or PowerShell: warns about Bash deletion risks, force pushes, credential printing, sign-in prompts, fast CI watchers and staging symlinks or node_modules",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "bash-removal-prompt",
+          "means": "Claude Code may ask for permission on a variable or scripted deletion, or a Bash associative array. Desk stops the first attempt per agent when it can track the call.",
+          "fix": "Leave out optional cleanup. Check the exact paths against what the person authorized and review array expansions. Claude Code still checks permissions."
+        },
+        {
+          "code": "plugin-home-warning",
+          "means": "A macOS Bash call changes HOME for a plugin inspection that may start a sign-in helper. This warning doesn't block the command.",
+          "fix": "Mock the sign-in helper or run the plugin test in a disposable Mac test account."
+        },
+        {
+          "code": "macos-keychain-prompt",
+          "means": "On macOS, Bash writes a Playwright script with a different HOME. The note comes first if the call immediately runs that literal script, runs it inline or calls native Keychain APIs from inline Python.",
+          "fix": "Keep the browser's normal HOME with a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. The same command sent again runs."
+        },
+        {
           "code": "open-pr-force-push",
-          "means": "The command force-pushes a protected branch or open-PR branch without a single-writer rebase-queue lease or DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
-          "fix": "Use the exact --force-with-lease=<branch>:<head-sha> push on rebase-queue single-writer PRs, push normally, open a replacement PR, or set DESK_ALLOW_OPEN_PR_FORCE_PUSH."
+          "means": "The command force-pushes a protected or open-PR branch without a single-writer rebase-queue lease. It runs, and this note arrives with its result.",
+          "fix": "Check that nobody's commits were dropped; the note has the command that puts the branch back. Next time push normally, or open a replacement PR."
         },
         {
           "code": "open-pr-status-unknown",
-          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so Desk refused it instead of assuming no open pull request exists.",
-          "fix": "Use a normal commit and push, or verify the destination and have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+          "means": "Desk could not verify the force push's repository, branch or open pull requests, and the note says so. The push runs.",
+          "fix": "Check the branch for an open pull request and for dropped commits. Next time push normally."
+        },
+        {
+          "code": "credential-print",
+          "means": "The command prints a file that holds passwords or tokens, such as .env. The first try returns this note, because a printed secret stays in the transcript.",
+          "fix": "Ask the tool for one setting, such as npm config get registry. To print the file anyway, send the same command again."
         },
         {
           "code": "staging-warning",
@@ -678,18 +770,33 @@
     {
       "id": "hook:desk copilot preToolUse git-guard.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot CLI runs bash or powershell: guards force pushes on protected or open-PR branches (allowing single-writer rebase-queue leases) and warns on git add -A symlinks or node_modules",
+      "when": "Before Copilot CLI runs bash or powershell: shows notes on force pushes to protected or open-PR branches, credential printing, sign-in prompts, fast CI watchers and git add -A symlinks or node_modules",
       "effect": "write",
       "errors": [
         {
+          "code": "plugin-home-warning",
+          "means": "A macOS Bash call changes HOME for a plugin inspection that may start a sign-in helper. This warning doesn't block the command.",
+          "fix": "Mock the sign-in helper or run the plugin test in a disposable Mac test account."
+        },
+        {
+          "code": "macos-keychain-prompt",
+          "means": "On macOS, Bash writes a Playwright script with a different HOME. The note comes first if the call immediately runs that literal script, runs it inline or calls native Keychain APIs from inline Python.",
+          "fix": "Keep the browser's normal HOME with a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. The same command sent again runs."
+        },
+        {
           "code": "open-pr-force-push",
-          "means": "The command force-pushes a protected branch or open-PR branch without a single-writer rebase-queue lease or DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
-          "fix": "Use the exact --force-with-lease=<branch>:<head-sha> push on rebase-queue single-writer PRs, push normally, open a replacement PR, or set DESK_ALLOW_OPEN_PR_FORCE_PUSH."
+          "means": "The command force-pushes a protected or open-PR branch without a single-writer rebase-queue lease. It runs, and this note arrives with its result.",
+          "fix": "Check that nobody's commits were dropped; the note has the command that puts the branch back. Next time push normally, or open a replacement PR."
         },
         {
           "code": "open-pr-status-unknown",
-          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so Desk refused it instead of assuming no open pull request exists.",
-          "fix": "Use a normal commit and push, or verify the destination and have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+          "means": "Desk could not verify the force push's repository, branch or open pull requests, and the note says so. The push runs.",
+          "fix": "Check the branch for an open pull request and for dropped commits. Next time push normally."
+        },
+        {
+          "code": "credential-print",
+          "means": "The command prints a file that holds passwords or tokens, such as .env. The first try returns this note, because a printed secret stays in the transcript.",
+          "fix": "Ask the tool for one setting, such as npm config get registry. To print the file anyway, send the same command again."
         },
         {
           "code": "staging-warning",

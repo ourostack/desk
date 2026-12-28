@@ -7,10 +7,9 @@ import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import { removeTree } from "../_remove_tree.js"
 import { createWorkJournal, runWorkCommand } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
-import { reconcileWork } from "../../../../../plugins/desk/mcp/src/factory/work-reconcile.js"
 
 const journalUrl = new URL("../../../../../plugins/desk/mcp/src/factory/work-journal.js", import.meta.url).href
-const card = { id: "github.com/example/desk#work/repair", revision: "a", status: "processing", nudge: true, rest: null }
+const card = { id: "github.com/example/desk#work/repair" }
 function git(repo, ...args) {
   const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" })
   assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`)
@@ -24,7 +23,7 @@ function fixture(t) {
   git(root, "clone", "--quiet", path.join(root, "shared.git"), "host-b")
   const a = path.join(root, "host-a")
   const b = path.join(root, "host-b")
-  return { a, b, journal: (repo, extra = {}) => createWorkJournal({ repo, card: card.id, ...extra }) }
+  return { a, b, origin: path.join(root, "shared.git"), journal: (repo, extra = {}) => createWorkJournal({ repo, card: card.id, ...extra }) }
 }
 
 test("separate processes in separate clones cannot replace the same shared version with different records", { timeout: 60_000 }, async (t) => {
@@ -75,26 +74,93 @@ test("a lost push reply is confirmed by remote readback, not replayed or mistake
   assert.equal((await f.journal(f.b).read()).revision, 2)
 })
 
-test("a second clone helps an interrupted pending effect with the original key and then verifies activity", async (t) => {
+test("an exact old ref is required at push time even when a stale fast-forward would otherwise create it", async (t) => {
   const f = fixture(t)
-  const now = Date.parse("2026-12-22T12:00:00Z")
-  let actual = { observed_at: new Date(now).toISOString(), card: { ...card, status: "processing" }, lanes: [] }
-  const keys = []
-  const options = {
-    card, now, mode: "act", launch: true, inspect: async () => actual,
-    routes: [async (operation) => { keys.push(operation.key); throw new Error("simulated host disconnect") }],
-  }
-  assert.equal((await reconcileWork({ ...options, ...f.journal(f.a) })).result, "effect_unknown")
-  const second = await reconcileWork({
-    ...options, ...f.journal(f.b), inspect: async ({ key }) => ({ ...actual, effect: actual.effect ?? { key, state: "absent" } }), routes: [async (operation) => {
-      keys.push(operation.key)
-      actual = { ...actual, lanes: [{ id: "lane", card_revision: "a", last_tool_at: new Date(now).toISOString(), writer: "active", open_work: false, phase: "working" }], effect: { key: operation.key, state: "present", lane: "lane" } }
-      return { state: "applied", key: operation.key }
-    }],
-  })
-  assert.equal(second.result, "progress_observed")
-  assert.equal(new Set(keys).size, 1)
-  assert.equal((await f.journal(f.a).read()).result, "covered")
+  git(f.origin, "config", "receive.denyNonFastForwards", "true")
+  const writer = f.journal(f.a)
+  assert.equal(await writer.swap(null, { revision: 1 }), true)
+  const first = git(f.origin, "rev-parse", writer.ref)
+  assert.equal(await writer.swap(await writer.read(), { revision: 2 }), true)
+  assert.equal(git(f.origin, "rev-parse", `${writer.ref}^`), first)
+  const stale = f.journal(f.b, { spawn: async (command, args, options) => {
+    if (args.includes("push")) git(f.origin, "update-ref", "-d", writer.ref, git(f.origin, "rev-parse", writer.ref))
+    return runWorkCommand(command, args, options)
+  } })
+  const before = await stale.read()
+  assert.equal(await writer.swap(await writer.read(), { revision: 3 }), true)
+  assert.equal(await stale.swap(before, { revision: 4 }), false)
+  assert.equal(await writer.read(), null)
+})
+
+test("a pinned clone never moves its continuation backward when another reader observes a concurrent writer", async (t) => {
+  const f = fixture(t)
+  const writer = f.journal(f.b)
+  assert.equal(await writer.swap(null, { revision: 1 }), true)
+  const initialCommit = git(f.origin, "rev-parse", writer.ref)
+  const observer = f.journal(f.a, { initialCommit })
+  const stale = await observer.read()
+  let moved = false
+  const delayed = f.journal(f.a, { initialCommit, spawn: async (command, args, options) => {
+    const result = await runWorkCommand(command, args, options)
+    if (!moved && args.includes("show")) {
+      moved = true
+      assert.equal(await writer.swap(await writer.read(), { revision: 2 }), true)
+      assert.equal((await observer.read()).revision, 2)
+    }
+    return result
+  } })
+  await assert.rejects(delayed.read(), { code: "work_journal_history_mismatch" })
+  assert.equal(await observer.swap(stale, { revision: 3 }), false)
+  assert.equal((await f.journal(f.a, { initialCommit }).read()).revision, 2)
+  assert.equal((await writer.read()).revision, 2)
+})
+
+test("concurrent polls recording the same verified head can both read it", async (t) => {
+  const f = fixture(t)
+  const writer = f.journal(f.b)
+  assert.equal(await writer.swap(null, { revision: 1 }), true)
+  const initialCommit = git(f.origin, "rev-parse", writer.ref)
+  const observer = f.journal(f.a, { initialCommit })
+  await observer.read()
+  assert.equal(await writer.swap(await writer.read(), { revision: 2 }), true)
+  const delayed = f.journal(f.a, { initialCommit, spawn: async (command, args, options) => {
+    if (args.includes("update-ref")) assert.equal((await observer.read()).revision, 2)
+    return runWorkCommand(command, args, options)
+  } })
+  assert.equal((await delayed.read()).revision, 2)
+})
+
+test("a late continuation update cannot overwrite the newer revision another reader recorded in the same clone", async (t) => {
+  const f = fixture(t)
+  const writer = f.journal(f.b)
+  assert.equal(await writer.swap(null, { revision: 1 }), true)
+  const initialCommit = git(f.origin, "rev-parse", writer.ref)
+  const observer = f.journal(f.a, { initialCommit })
+  await observer.read()
+  assert.equal(await writer.swap(await writer.read(), { revision: 2 }), true)
+  const delayed = f.journal(f.a, { initialCommit, spawn: async (command, args, options) => {
+    if (args.includes("update-ref")) {
+      assert.equal(await writer.swap(await writer.read(), { revision: 3 }), true)
+      assert.equal((await observer.read()).revision, 3)
+    }
+    return runWorkCommand(command, args, options)
+  } })
+  await assert.rejects(delayed.read(), { code: "work_journal_history_mismatch" })
+  assert.equal(git(f.a, "for-each-ref", "--format=%(objectname)", "refs/desk-journal-seen"), git(f.origin, "rev-parse", writer.ref))
+})
+
+test("a second clone can settle an interrupted operation with its original key", async (t) => {
+  const f = fixture(t)
+  const first = f.journal(f.a)
+  const second = f.journal(f.b)
+  const pending = { key: "repair-1", state: "pending" }
+  assert.equal(await first.swap(null, pending), true)
+  const stale = await first.read()
+  const interrupted = await second.read()
+  assert.deepEqual(interrupted, pending)
+  assert.equal(await second.swap(interrupted, { key: interrupted.key, state: "confirmed" }), true)
+  assert.equal(await first.swap(stale, { key: "repair-2", state: "pending" }), false)
+  assert.deepEqual(await first.read(), { key: "repair-1", state: "confirmed" })
 })
 
 test("reading an existing journal never overwrites the caller's FETCH_HEAD", async (t) => {
@@ -227,6 +293,12 @@ test("explicit Git rejection is contention even when the remote ref is still abs
   }
 })
 
+test("Git without expected-ref support fails closed instead of falling back to an unconditional push", async (t) => {
+  const journal = scriptedJournal(t, [...readSteps({ revision: 1 }), ...writeSteps({ status: 129, stderr: "unknown option" })])
+  await assert.rejects(journal.swap(await journal.read(), { revision: 2 }), { code: "work_journal_git_failed" })
+  assert.equal(journal.calls.filter(({ args }) => args.includes("push")).length, 1)
+})
+
 test("an unconfirmed transport failure with no competing version remains an error", async (t) => {
   for (const existing of [false, true]) {
     const before = { revision: 1 }
@@ -239,7 +311,7 @@ test("an unconfirmed transport failure with no competing version remains an erro
     await assert.rejects(journal.swap(observed, { revision: 2 }), (error) => {
       assert.equal(error.code, "work_journal_push_unconfirmed")
       assert.ok(error.message.endsWith("connection lost before confirmation"))
-      assert.deepEqual(error.command, ["git", "-C", "journal-fixture", "push", "--porcelain", "origin", `${proposedHead}:${journal.ref}`])
+      assert.deepEqual(error.command, ["git", "-C", "journal-fixture", "push", "--porcelain", `--force-with-lease=${journal.ref}:${existing ? parentHead : ""}`, "origin", `${proposedHead}:${journal.ref}`])
       return true
     })
   }

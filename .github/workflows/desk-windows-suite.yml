@@ -72,9 +72,43 @@ jobs:
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
+      # A copy of the full checkout for a shard whose own checkout stalls (#3966). It is kept here because every shard waits for this job, so the copy is there before a shard can need it. Each step has a limit and may fail: a missing copy matters only to a shard that stalls.
+      - name: Check out every branch and tag for the copy
+        id: copy-checkout
+        if: steps.scope.outputs.code == 'true'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          path: checkout-copy
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bundle the copy
+        id: copy-bundle
+        if: steps.copy-checkout.outcome == 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        working-directory: checkout-copy
+        run: |
+          set -euo pipefail
+          git update-ref refs/remotes/tested/commit "$GITHUB_SHA"
+          git bundle create --quiet checkout.bundle --remotes --tags
+      - name: Keep the copy
+        if: steps.copy-bundle.outcome == 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-suite-checkout-copy
+          path: checkout-copy/checkout.bundle
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          # A rerun of every job replaces the copy its first attempt kept.
+          overwrite: true
 
   windows-suite:
-    name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/26)
+    name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/66)
     needs: scope
     if: needs.scope.outputs.code == 'true'
     runs-on: windows-latest
@@ -83,20 +117,59 @@ jobs:
     continue-on-error: ${{ matrix.mode == 'elevated' }}
     strategy:
       fail-fast: false
-      # All twenty-six shards run at once.
-      max-parallel: 26
+      # As many as the matrix has shards, so none waits for another.
+      max-parallel: 66
       matrix:
         mode: ${{ fromJSON(inputs.elevated && '["elevated","standard"]' || '["standard"]') }}
-        # Twenty-six shards: the fewest that keep every shard's predicted test time within the 3.5 minute target (docs/ci.md), from the measured per-file times in .github/scripts/suite-durations.json (about 90 minutes of test time in all; the longest single file, crew/workspace_adoption.test.js, takes about 4). Measured on 2026-11-18, a 5 minute shard (predicted) took 7 minutes wall and its setup only about 26 seconds, so the wall time follows the predicted test time and a shard count is worth adding until the setup and queueing dominate. scripts/windows_suite_shards.test.js fails a count more than one shard above the fewest that meets the target. Each shard runs its files one at a time: with three at once on the four-core runner, Git calls, sync and admission ran past their own time limits, and three of six runs failed (2026-10-26). The same test checks that this list, the shard arguments, the verdict and WINDOWS_SHARDS in suite-shards.mjs agree.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
+        # Sixty-six shards: at most one more than the fewest that keep every shard within the 210-second target (docs/ci.md), based on measured Windows file times in .github/scripts/suite-durations.json. The shard test fails if this count no longer fits or is more than one above the fewest needed; it also checks this list, the shard arguments, the verdict and WINDOWS_SHARDS in suite-shards.mjs agree.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]
     steps:
       - name: Check out repository
+        id: checkout
+        # One stalled fetch took 878 of the job's 1,500 seconds, where the other shards took 10 to 18 (#3966).
+        timeout-minutes: 2
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           # The coverage tests resolve a merge base against origin/main, as the Linux suite does, so they need history.
           fetch-depth: 0
           # The standard user can read the checkout's .git/config, so it must not hold the job token.
           persist-credentials: false
+      # Asking the git server again stalled twice in a row on one runner, so a stalled shard takes the copy the scope job kept, which comes from artifact storage.
+      - name: Download the kept copy after a stalled checkout
+        id: download-copy
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-suite-checkout-copy
+          path: ${{ runner.temp }}/checkout-copy
+      - name: Clean a partial copy before retry
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' && steps.download-copy.outcome == 'failure' }}
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/checkout-copy"
+      - name: Download the kept copy after a stalled checkout (retry)
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' && steps.download-copy.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-suite-checkout-copy
+          path: ${{ runner.temp }}/checkout-copy
+      - name: Check out the kept copy
+        if: ${{ success() && steps.checkout.outcome == 'failure' }}
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BUNDLE_DIR: ${{ runner.temp }}/checkout-copy
+        run: |
+          set -euo pipefail
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          git init --quiet .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --no-tags "$BUNDLE_DIR/checkout.bundle" '+refs/remotes/*:refs/remotes/*' '+refs/tags/*:refs/tags/*'
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='Checked out %H from the kept copy'
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -131,7 +204,7 @@ jobs:
       - name: Run the suite (elevated)
         if: matrix.mode == 'elevated'
         shell: pwsh
-        run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/26 --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
+        run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/66 --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
         env:
           GIT_TERMINAL_PROMPT: "0"
           ONLY_FILES: ${{ inputs.only }}
@@ -141,7 +214,7 @@ jobs:
         if: matrix.mode == 'standard'
         shell: pwsh
         run: |
-          $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/26 --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
+          $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/66 --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
           ./.github/scripts/run-as-standard-user.ps1 -WorkDir "$PWD" -Command $command
         env:
           ONLY_FILES: ${{ inputs.only }}
@@ -151,7 +224,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          "### Windows ${{ matrix.mode }}, shard ${{ matrix.shard }}/26" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "### Windows ${{ matrix.mode }}, shard ${{ matrix.shard }}/66" | Add-Content $env:GITHUB_STEP_SUMMARY
           if (Test-Path results-summary.md) { Get-Content results-summary.md | Add-Content $env:GITHUB_STEP_SUMMARY } else { "No result was written." | Add-Content $env:GITHUB_STEP_SUMMARY }
 
       - name: Keep the per-file results
@@ -253,7 +326,7 @@ jobs:
 
       - name: Fail unless every shard reported and every file passed
         if: needs.scope.outputs.code == 'true'
-        run: node .github/scripts/windows-suite-verdict.mjs shard-results 26 tests/desk/mcp/__tests__ "$ONLY_FILES"
+        run: node .github/scripts/windows-suite-verdict.mjs shard-results 66 tests/desk/mcp/__tests__ "$ONLY_FILES"
         env:
           ONLY_FILES: ${{ inputs.only }}
 

@@ -16,7 +16,8 @@ import { page, sendPage } from "./auth/pages.js";
 export const DEEP_HEALTH_TTL_MS = 10_000;
 // The account id the deep check reads when no account is mapped, only to show that the store answers.
 const PROBE_ACCOUNT = "healthz-probe";
-const PUBLIC_DIR = fileURLToPath(new URL("../public/", import.meta.url));
+// Absent in a Worker, which serves these files itself before it runs any code.
+const PUBLIC_DIR = import.meta.url && fileURLToPath(new URL("../public/", import.meta.url));
 
 // The deep health check (GET /healthz/deep): whether the Ouro tenant's discovery document has loaded and still names
 // the expected issuer (`discovery`), whether the accounts store answers a read (`store`), and whether every account
@@ -91,26 +92,29 @@ export function createApp({ provider, relay, githubCallback, issuer, resource, u
   // invite's (/invite/<token>), and never a route name like oauth-authorization-server.
   app.use((req, res, next) => {
     const started = Date.now();
-    res.on("finish", () => {
+    // "close", not "finish": a caller that gave up before its answer is the one worth seeing.
+    res.on("close", () => {
       const agent = String(req.get("user-agent") ?? "").slice(0, 160);
       // Azure's own probes hit /healthz every 30 s from inside the environment and never keep a replica; skip them.
       if (agent.startsWith("kube-probe/") && res.statusCode < 300) return;
       // originalUrl, not path: a router mounted with app.use(prefix) has removed its prefix from req.path by now.
       const path = req.originalUrl.split("?")[0].split("/").map((segment) => (segment.length >= 16 && /[0-9A-Z_]/.test(segment) ? "<redacted>" : segment)).join("/");
-      log(`request ${req.method} ${path} ${res.statusCode} ${Date.now() - started}ms ua=${JSON.stringify(agent)}`);
+      log(`request ${req.method} ${path} ${res.writableFinished ? res.statusCode : "gave-up"} ${Date.now() - started}ms ua=${JSON.stringify(agent)}`);
     });
     next();
   });
-  app.use("/assets", express.static(`${PUBLIC_DIR}assets`, {
-    index: false,
-    dotfiles: "deny",
-    maxAge: "1h",
-    setHeaders: (res) => res.setHeader("x-content-type-options", "nosniff"),
-  }));
-  app.get("/favicon.svg", (_req, res) => {
-    res.setHeader("x-content-type-options", "nosniff");
-    res.sendFile("favicon.svg", { root: PUBLIC_DIR, maxAge: "1h" });
-  });
+  if (PUBLIC_DIR) {
+    app.use("/assets", express.static(`${PUBLIC_DIR}assets`, {
+      index: false,
+      dotfiles: "deny",
+      maxAge: "1h",
+      setHeaders: (res) => res.setHeader("x-content-type-options", "nosniff"),
+    }));
+    app.get("/favicon.svg", (_req, res) => {
+      res.setHeader("x-content-type-options", "nosniff");
+      res.sendFile("favicon.svg", { root: PUBLIC_DIR, maxAge: "1h" });
+    });
+  }
 
   app.get("/healthz", (_req, res) => res.type("text").send("ok"));
   app.get("/healthz/deep", async (_req, res) => {

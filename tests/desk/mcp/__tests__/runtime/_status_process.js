@@ -1,9 +1,7 @@
 import "../_isolated_env.mjs"
 import childProcess from "node:child_process"
 import { syncBuiltinESMExports } from "node:module"
-import { pathToFileURL } from "node:url"
-import { readFileSync, renameSync, writeFileSync } from "node:fs"
-import nativeFs from "node:fs"
+import nativeFs, { readFileSync } from "node:fs"
 import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
@@ -21,57 +19,30 @@ function runQueueMs() {
   }
 }
 
-const [seam, marker, phase = "rootStatus"] = process.argv.slice(2)
 const diagnostics = createStatusDiagnostics({ enabled: process.env.DESK_STATUS_DIAGNOSTICS === "1" })
-// Written whole, by rename, so a reader never sees an empty or partial marker.
-const record = (value) => {
-  writeFileSync(`${marker}.${process.pid}`, JSON.stringify(value))
-  renameSync(`${marker}.${process.pid}`, marker)
-}
 const children = new Set()
-const readers = new Set()
-let maxReaders = 0
-const originalExecFile = childProcess.execFile
-childProcess.execFile = (file, args, ...rest) => {
-  // Keep the canonical shared identity while confining every journal transport to the fixture's bare repository.
-  const local = process.env.DESK_STATUS_FIXTURE_ORIGIN
-  const argv = file === "git" && ["ls-remote", "fetch", "push"].some((command) => args.includes(command)) && local
-    ? args.map((arg) => arg === "origin" ? local : arg) : args
-  return originalExecFile(file, argv, ...rest)
-}
 const originalFork = childProcess.fork
 childProcess.fork = (file, args, options) => {
-  const reader = String(file).endsWith("status-inspection-child.js")
-  const child = reader
-    ? diagnostics.stageSync("reader_fork", () => originalFork(file, args, { ...options, execArgv: ["--import", pathToFileURL(seam).href] }))
-    : originalFork(file, args, options)
+  const child = originalFork(file, args, options)
   children.add(child)
-  if (reader) {
-    readers.add(child)
-    maxReaders = Math.max(maxReaders, readers.size)
-    child.once("exit", () => readers.delete(child))
-  }
   child.once("exit", () => children.delete(child))
   return child
 }
-syncBuiltinESMExports()
-const originalPrepare = Database.prototype.prepare
-Database.prototype.prepare = function(...args) {
-  if (phase !== "rootStatus" && new Error().stack.includes(phase)) {
-    record({ pid: process.pid, root: "main-thread" })
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 350)
+// The desk folder is on a disk that takes a while to answer.
+const originalAccess = nativeFs.promises.access
+let waiting = 0
+let maxWaiting = 0
+nativeFs.promises.access = async (...args) => {
+  if (new Error().stack.includes("rootStatus")) {
+    // A synchronous marker rename can block the answering thread before the slow read even starts.
+    process.send({ type: "root", root: args[0] })
+    maxWaiting = Math.max(maxWaiting, ++waiting)
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    waiting -= 1
   }
-  const exists = nativeFs.existsSync
-  nativeFs.existsSync = function(...args) {
-    if (phase === "rootStatus" && new Error().stack.includes(phase)) {
-      record({ pid: process.pid, root: "main-thread" })
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 350)
-    }
-    return exists.apply(this, args)
-  }
-  syncBuiltinESMExports()
-  return originalPrepare.apply(this, args)
+  return originalAccess(...args)
 }
+syncBuiltinESMExports()
 if (diagnostics.enabled) {
   for (const method of ["pragma", "exec", "prepare", "close"]) {
     const original = Database.prototype[method]
@@ -120,6 +91,5 @@ const childrenAtClose = await finishStatusFixture({
   }) : null,
 })
 if (process.connected) {
-  process.send({ type: "closed", children: childrenAtClose,
-    inspected: JSON.parse(readFileSync(marker, "utf8")).pid, maxReaders }, () => process.disconnect())
+  process.send({ type: "closed", children: childrenAtClose, maxWaiting }, () => process.disconnect())
 }

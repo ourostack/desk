@@ -31,7 +31,8 @@ function startDetached(entry, args, payload, { env = process.env, waitMs = WRITE
     const timer = setTimeout(() => done(false), waitMs);
     child.once("error", () => done(false));
     child.stdin.on("error", () => done(false));
-    child.stdin.end(JSON.stringify(payload), () => done(true));
+    // The write is the hand-over. Ending the pipe as well would wait, on Windows, until the worker has read everything, which a busy worker does late.
+    child.stdin.write(JSON.stringify(payload), (error) => done(!error));
   });
 }
 

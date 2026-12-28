@@ -86,11 +86,12 @@ function filesNaming(version, files, root = repoRoot) {
 // The shipped Superpowers version appears only on these surfaces outside tests and history. The README names the
 // upstream version separately, tests derive the shipped version instead of hard-coding it, and changelog fragments,
 // including the one each refresh adds, are history the Desk release folds into the changelog. Dependency lockfiles
-// pin other packages' versions, which can coincide with Superpowers' version.
+// and the runtime-deps manifest pin other packages' versions, which can coincide with Superpowers' version.
 function superpowersSurfaces(version, files, root = repoRoot) {
   return filesNaming(version, files.map((file) => file.split(path.sep).join("/")), root).filter((file) => (
     file !== "plugins/desk/CHANGELOG.md"
     && !file.endsWith("package-lock.json")
+    && !file.endsWith("/runtime-deps.manifest.json")
     && !file.startsWith(`${FRAGMENT_DIR}/`)
     && file !== "plugins/superpowers/README.md"
     && !file.includes("/__tests__/")

@@ -2,12 +2,13 @@
 import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
+import { spawn as nodeSpawn, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { vagueFailuresIn } from "../../../../../plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/precise-copy.ts"
 import {
   autoBootEnabled,
   awaitBoot,
@@ -74,6 +75,26 @@ test("automatic boots stay off when the operator, a headless evaluator or a test
   assert.equal(autoBootEnabled({}), false, "this process is a node:test run")
 })
 
+test("only a server launched with deferred publication passes that restriction to its startup sync", async () => {
+  for (const launch of [undefined, { cwd: ROOT }]) {
+    const { spawn, calls } = fakeSpawn()
+    const env = { DESK_PUBLICATION: "deferred" }
+    startBoot({ key: "s:deferred", stateDir: stateDir(), launch, env, spawn })
+    const [{ args, options }] = calls
+    let mode
+    const code = await runBootCli({ argv: args.slice(1), env: options.env, bootFn: async ({ env }) => {
+      mode = env.DESK_PUBLICATION
+      return { boot_complete: true, status: "ready", degraded: [], pending: [], instructions: [], root: null, host: null }
+    } })
+    assert.equal(code, 0)
+    assert.equal(mode, launch ? "deferred" : undefined)
+    let taskArgs
+    await defaultTaskBoot({ env, launch, track: "ops", slug: "draft", script: "other/session-boot.js",
+      exec: (_command, args, _options, done) => { taskArgs = args; done(null, "checked") } })
+    assert.equal(taskArgs.includes("--publication"), Boolean(launch))
+  }
+})
+
 test("starting a boot claims it once, runs the plugin's own script in the session folder, and says nothing for a second starter", () => {
   const dir = stateDir()
   const folder = fresh("folder")
@@ -105,7 +126,16 @@ test("a boot that cannot be spawned leaves one plain sentence where its result w
   const result = startBoot({ key: "s:fail", folder: undefined, env: {}, stateDir: dir, spawn })
   assert.equal(result.state, "failed")
   const { boot } = await awaitBoot({ paths: result.paths })
-  assert.match(boot.text, /^Desk boot: it could not start \(spawn EAGAIN\)\. desk_status reports the desk's state\.\n$/u)
+  assert.match(boot.text, /^Desk boot: it could not start because Node reported spawn EAGAIN\. Call desk_status for the desk's state\.\n$/u)
+})
+
+test("a thrown launch error keeps its code even when the program path breaks the first line", () => {
+  const folder = "x".repeat(65)
+  const spawn = () => { throw Object.assign(new Error(`spawn /${folder}/EACCES/${folder}\nmore/node EACCES`), { code: "EACCES" }) }
+  const result = startBoot({ key: "s:denied", env: {}, stateDir: stateDir(), spawn, hostOptions: { budgetMs: 0 } })
+  const saved = readFileSync(result.paths.text, "utf8")
+  assert.match(saved, /^Desk boot: it could not start because Node reported EACCES: spawn /u)
+  assert.doesNotMatch(saved, /more/u)
 })
 
 test("a missing or slow host probe never blocks launch or passes on an unverified PID", () => {
@@ -180,6 +210,32 @@ test("the context frames the boot as Desk's own and cuts a long one at a line, l
 
 const call = (name, input = {}, extra = {}) => ({ name, input, ...extra })
 const reply = (text) => ({ content: [{ type: "text", text }] })
+
+for (const code of ["ENOENT", "EACCES"]) {
+  test(`a long program path leaves ${code} in both the first Desk reply and the saved boot result`, { skip: code === "EACCES" && process.platform === "win32" }, async () => {
+    const dir = stateDir()
+    const program = path.join(dir, "x".repeat(120), "node")
+    mkdirSync(path.dirname(program), { recursive: true })
+    if (code === "EACCES") writeFileSync(program, "not executable", { mode: 0o600 })
+    const env = { COPILOT_AGENT_SESSION_ID: "refused" }
+    const paths = bootPaths({ stateDir: dir, key: "s:refused" })
+    const spawn = (_file, args, options) => nodeSpawn(program, args, options)
+    const callTool = withStartupBoot({
+      callTool: async () => reply("status"),
+      env,
+      stateDir: dir,
+      allowInTest: true,
+      start: (options) => startBoot({ ...options, spawn, hostOptions: { budgetMs: 0 } }),
+    })
+    const first = await callTool(call("desk_status", { detail: true }))
+    assert.deepEqual(await callTool(call("desk_status")), reply("status"))
+    const saved = readFileSync(paths.text, "utf8")
+    assert.match(saved, new RegExp(`\\b${code}\\b`, "u"))
+    assert.deepEqual(vagueFailuresIn(saved), [])
+    assert.match(saved, /^Desk boot: it could not start because Node reported .{1,120}\. Call desk_status for the desk's state\.\n$/u)
+    assert.ok(first.content[1].text.endsWith(saved.trimEnd()), first.content[1].text)
+  })
+}
 
 test("the server's first Desk tool reply carries the boot a hook did not deliver, once, and only appends to the reply", async () => {
   const dir = stateDir()
@@ -390,14 +446,14 @@ test("the Claude hook starts the boot and carries its head after the startup lin
   // A slow host may not have finished within the hook's wait; then the hook says so and the first tool reply carries the result.
   const boot = text.search(/Desk boot \(session start|Desk's boot is still running|Desk's boot starts with your first Desk tool reply/u)
   assert.ok(boot > text.indexOf("Desk startup:"), `the startup line leads: ${JSON.stringify(text.slice(0, 1500))}`)
-  assert.ok(boot < text.indexOf("The human supplies intent"), "the boot comes before the foundation")
+  assert.ok(boot < text.indexOf("Within the human's intent"), "the boot comes before the foundation")
   assert.doesNotMatch(text, /session-boot/u)
   const paths = bootPaths({ stateDir: path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk"), key: `f:${desk}` })
   // A Windows hook starts no boot, so there is nothing on disk until the Desk server starts it.
   if (process.platform !== "win32") assert.ok((await awaitBoot({ paths, waitMs: 120_000 })).boot, "the boot's own result lands on disk for the first tool reply")
 })
 
-test("a start leaves old boot files behind, tolerates a spawn that fails or has no pid, and gives up on a key it cannot use", () => {
+test("a start leaves old boot files behind, tolerates a spawn that fails or has no pid, and gives up on a key it cannot use", async () => {
   const dir = stateDir()
   const old = bootPaths({ stateDir: dir, key: "s:old" })
   mkdirSync(path.dirname(old.text), { recursive: true })
@@ -410,9 +466,11 @@ test("a start leaves old boot files behind, tolerates a spawn that fails or has 
   assert.equal(JSON.parse(readFileSync(noPid.paths.start, "utf8")).pid, null, "no pid to record")
   const throws = startBoot({ key: "s:throws", env: {}, stateDir: dir, spawn: () => { throw new Error("EAGAIN\nmore") } })
   assert.equal(throws.state, "failed")
-  assert.match(readFileSync(throws.paths.text, "utf8"), /^Desk boot: it could not start \(EAGAIN\)\./u)
-  const erroring = startBoot({ key: "s:error-event", env: {}, stateDir: dir, spawn: () => ({ pid: 1, unref() {}, on(event, listener) { listener(new Error("ENOENT")) } }) })
-  assert.equal(erroring.state, "started", "an error event from the child is swallowed; the reader finds the boot ended")
+  assert.match(readFileSync(throws.paths.text, "utf8"), /^Desk boot: it could not start because Node reported EAGAIN\./u)
+  // A real spawn of a missing program returns a child with no pid and reports the failure a moment later.
+  const erroring = startBoot({ key: "s:error-event", env: {}, stateDir: dir, spawn: (_file, args, options) => nodeSpawn(path.join(dir, "no-such-node"), args, options) })
+  assert.equal(erroring.state, "started", "the failure is not known yet")
+  assert.match((await awaitBoot({ paths: erroring.paths, waitMs: 5000 })).boot?.text ?? "still running", /^Desk boot: it could not start because Node reported spawn .*ENOENT\./u)
   const unusable = { toString() { throw new Error("no key") } }
   assert.deepEqual(startBoot({ key: unusable, env: {}, stateDir: dir, spawn: fakeSpawn().spawn }), { state: "failed", paths: null })
   // With no state folder named, the one the environment points at is used.

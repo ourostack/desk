@@ -27,8 +27,10 @@ const DEFAULT_CLUSTER_LIMIT = 50
 const DEFAULT_GRAPHQL_BATCH = 50
 const PREFIX_SEGMENT = /^[A-Za-z0-9._-]+$/u
 
-const CLOSED_STATUS = /^\*{0,2}Status\*{0,2}\s*:\s*(landed|closed|resolved|archived|duplicate|wont_fix|won't fix|reconciled|shipped)\b/imu
-const STATUS_LINE = /^(\s*(?:\*\*Status\*\*|Status)\s*:\s*).*$/imu
+// A status line as people write it: `Status:`, `**Status**:`, `**Status:**`, optionally as a list item (`- **Status:** resolved`).
+const STATUS_PREFIX = String.raw`^\s*(?:[-*+]\s+)?(?:\*\*Status:\*\*|\*{0,2}Status\*{0,2}\s*:)\s*`
+const CLOSED_STATUS = new RegExp(`${STATUS_PREFIX}\\*{0,2}(landed|closed|resolved|archived|duplicate|wont_fix|won't fix|reconciled|shipped|fixed|superseded|applied)\\b`, "imu")
+const STATUS_LINE = new RegExp(`(${STATUS_PREFIX}).*$`, "imu")
 const CARD_KEY_RE = /Improvement card key:\s*`?([a-z_]+:[^\s`.,;)]+)`?/iu
 const SYSTEM_META_RE = /System friction:\s*"([^"\n]+)";\s*plugin\s+`([^`\n]+)`,\s*class\s+`([^`\n]+)`,\s*measure\s+(`[^`\n]+`|not chosen)/iu
 const ISSUE_FOR_RE = /Issue for "([^"\n]+)" on ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+):/u
@@ -70,7 +72,18 @@ const STOPWORDS = new Set([
   "fix", "context", "plugin", "class", "measure", "evidence", "jobs", "none", "yet", "still", "more", "some", "also",
   "other", "using", "used", "use", "only", "just", "over", "under", "instead", "without", "because", "failed", "error",
   "agent", "session", "work", "file", "files", "line", "call", "tool", "tools", "repo", "track",
+  // Narrative words: counts, times and generic verbs say how a story was told, not what broke.
+  "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "once", "twice", "again", "every",
+  "same", "new", "now", "then", "than", "there", "which", "who", "had", "has", "have", "did", "does", "got", "get",
+  "ran", "run", "runs", "running", "found", "reported", "asked", "said", "made", "itself", "own", "through",
+  "hour", "hours", "minute", "minutes", "times", "today", "pdt", "pst", "utc",
+  // Host names say where something happened, not what broke.
+  "claude", "code", "copilot", "codex", "cli",
 ])
+
+// In a large backlog, a word found in more than this share of items is too common to show a shared root cause.
+const COMMON_TOKEN_SHARE = 0.05
+const COMMON_TOKEN_MIN_ITEMS = 40
 
 function safeBaseDir(deskRoot, personPrefix) {
   if (typeof deskRoot !== "string" || !path.isAbsolute(deskRoot)) return null
@@ -681,6 +694,15 @@ export function clusterOpenFriction({
     })
   }
 
+  // Words that appear across a large share of a big backlog (a host, an operator's name, a common verb) can't show
+  // that two items share a root cause, so they don't count toward token matches or cluster names.
+  if (items.length >= COMMON_TOKEN_MIN_ITEMS) {
+    const docFreq = new Map()
+    for (const item of items) for (const token of item.tokens) docFreq.set(token, (docFreq.get(token) ?? 0) + 1)
+    const maxDocFreq = Math.floor(items.length * COMMON_TOKEN_SHARE)
+    for (const item of items) item.tokens = item.tokens.filter((token) => docFreq.get(token) <= maxDocFreq)
+  }
+
   // Step 3: Group items by `(plugin, theme)` using known subsystem themes first, then conservative token/issue overlap.
   const buckets = new Map()
   const unmappedByPlugin = new Map()
@@ -966,7 +988,7 @@ export async function rollupFriction({
   reconcile = false,
   apply = false,
   archiveCluster = null,
-  resolution = null,
+  resolution = "",
   minClusterSize,
   maxOpenItems,
   maxAgeHours,
@@ -1053,22 +1075,12 @@ export async function rollupFriction({
     if (!cluster) {
       return { status: "refused", code: "cluster_not_found", message: "Call friction_rollup without archive_cluster first, then pass an existing cluster_id." }
     }
-    if (cluster.card_keys.length > 0) {
-      return {
-        status: "refused",
-        card_keys: cluster.card_keys,
-        code: "cluster_has_cards",
-        message: "Call improvement_next and improvement_update with card_keys and archive_friction: true: this cluster still holds open improvement cards.",
-      }
-    }
-    if (typeof resolution !== "string" || resolution.trim() === "") {
-      return { status: "refused", code: "missing_resolution", message: "Call friction_rollup again with resolution set to a PR URL or one-line disposition." }
-    }
+    const resolved = resolution.trim()
     const archived = await archiveFrictionEntries({
       deskRoot,
       personPrefix,
       targets: cluster.friction_refs,
-      statusTextFor: () => resolution.trim(),
+      statusTextFor: () => resolved || "closed, with no resolution given.",
       spawnGit,
       schedulePush,
       commit: true,
@@ -1080,8 +1092,10 @@ export async function rollupFriction({
     }
     return {
       status: "ok",
-      summary: `Archived ${archived.archived_count} entry-only friction item(s) from cluster ${cluster.cluster_id}.`,
+      summary: `Archived ${archived.archived_count} friction item(s) from cluster ${cluster.cluster_id}.`,
       archived_cluster: { cluster_id: cluster.cluster_id, archived_entries: archived.archived_count, commit: archived.commit },
+      ...(cluster.card_keys.length > 0 ? { cards_note: `Call improvement_update with ${JSON.stringify({ key: cluster.card_keys[0], card_keys: cluster.card_keys, state: "closed_unverified", close_reason: "reconciled" })} if the work is done. This cluster's improvement cards are still open, so they can still be picked up.` } : {}),
+      ...(resolved === "" && archived.archived_count > 0 ? { resolution_note: "Pass `resolution` next time, as a pull request link or one line: these entries say only that they were closed, so a reader can't tell why." } : {}),
       ...clustered,
       ...warningFields,
     }

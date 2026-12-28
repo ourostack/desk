@@ -1,0 +1,159 @@
+import { withoutFences } from "../desk/card-text.js"
+
+export const REVIEW = "look-again time passed"
+const HOLD_REVIEW = "hold ended"
+export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
+export const REVIEW_ONLY = "A passed time is a reminder to check."
+export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ."
+
+export const validHoldName = name => typeof name === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(name)
+export function validHoldKey(key) {
+  if (typeof key !== "string") return false
+  const parts = key.split(":")
+  return parts.length === 2 && parts.every(validHoldName)
+}
+
+const validTime = text => {
+  if (typeof text !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/u.test(text)) return false
+  const at = Date.parse(text)
+  return Number.isFinite(at) && new Date(at).toISOString() === text.replace("Z", ":00.000Z")
+}
+
+// A marker is live until it is removed. A later comment does not cancel a different hold.
+export function issueWaits(issue, comments, login, previous) {
+  const times = new Set()
+  const holds = new Map()
+  const waits = {}
+  const read = (body, reply = false) => {
+    if (!body?.includes("Look again by:")) return
+    const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
+    const hidden = []
+    const lines = visible.split("\n")
+    for (const [index, line] of lines.entries()) {
+      for (const tag of line.matchAll(/<(\/?)(pre|code|blockquote)\b[^>]*>/giu)) {
+        const name = tag[2].toLowerCase()
+        if (!tag[1]) hidden.push(name)
+        else if (hidden.at(-1) === name) hidden.pop()
+      }
+      if (hidden.length) continue
+      const match = /^ {0,3}Look again by:[ \t]*(.*)$/u.exec(line)
+      if (!match) continue
+      if (reply) waits.replies = true
+      const time = match[1].trimEnd()
+      if (!validTime(time)) {
+        waits.problem ??= time ? "invalid" : "missing"
+        continue
+      }
+      times.add(time)
+      const hold = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])
+      if (!hold) continue
+      const key = hold[1].trimEnd()
+      if (!validHoldKey(key)) waits.invalidHold = true
+      else holds.set(`${key} ${time}`, { key, time })
+    }
+  }
+  read(issue.body)
+  for (const comment of comments) {
+    if (login && comment.user?.login?.toLowerCase() === login.toLowerCase()) read(comment.body, true)
+  }
+  if (times.size) {
+    waits.times = [...times].sort()
+    // Changing a reminder time does not end the same part twice.
+    const offered = new Set(previous?.holds?.filter(item => item.offered).map(item => item.key))
+    waits.holds = [...holds.values()]
+    for (const item of waits.holds) if (offered.has(item.key)) item.offered = true
+  } else if (issue.labels?.some(label => /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu.test(label?.name ?? label))) waits.problem ??= "missing"
+  return waits
+}
+
+// Older inventories kept only the times. An empty holds list means the poll checked those lines.
+export const needsWaitInventory = entry => entry.goneAt === undefined && (!entry.lookAgain || (entry.lookAgain.times && !entry.lookAgain.holds))
+
+export function waitsForHold(states, hold, drains) {
+  if (!drains.length || drains.length !== Object.keys(states).length) return null
+  const waits = []
+  for (const { repo } of drains) {
+    const state = states[repo]
+    if (!state?.seeded || !state.syncedAt || !state.lastOkAt || state.refresh || state.seedRemaining || state.reviewChecks ||
+        state.lastErrorCode || state.lastOkAt !== state.lastPollAt || state.hold) return null
+    let open = 0
+    for (const [number, marker] of Object.entries(state.seen)) {
+      if (!marker) return null
+      if (marker.goneAt !== undefined) continue
+      open++
+      if (needsWaitInventory(marker) || !validWaits(marker.lookAgain)) return null
+      for (const { key, time, offered } of marker.lookAgain.holds ?? []) {
+        if (key.startsWith(`${hold}:`)) waits.push({ issue: `${repo}#${number}`, key, time, offered: Boolean(offered) })
+      }
+    }
+    if (open !== state.openCount) return null
+  }
+  return { hold, waits }
+}
+
+export const validTimes = times => Array.isArray(times) && times.length > 0 && times.every(validTime) && new Set(times).size === times.length
+export const validWaits = waits => waits && typeof waits === "object" && !Array.isArray(waits) &&
+  (waits.times === undefined || validTimes(waits.times)) && [undefined, "invalid", "missing"].includes(waits.problem) &&
+  (waits.invalidHold === undefined || waits.invalidHold === true) &&
+  (waits.holds === undefined || (Array.isArray(waits.holds) && waits.holds.every(item =>
+    validHoldKey(item?.key) && waits.times?.includes(item.time) && (item.offered === undefined || item.offered === true)))) &&
+  (waits.replies === undefined || waits.replies === true)
+
+export const reviewReason = why => why === REVIEW || why === HOLD_REVIEW
+export const hasReview = event => Boolean(event.lookAgain || event.endedHolds)
+export const reviewKeys = event => [...(event?.lookAgain ?? []), ...(event?.endedHolds ?? [])]
+export const liveReviews = (keys, waits) => keys.filter(key => waits?.times?.includes(key) || waits?.holds?.some(item => item.key === key))
+
+// Keep the existing UTC receipt and retry clock separate from one-shot hold endings.
+export function setReviews(event, keys) {
+  const times = keys.filter(validTime)
+  const holds = keys.filter(validHoldKey)
+  if (times.length) event.lookAgain = times
+  else delete event.lookAgain
+  if (holds.length) event.endedHolds = holds
+  else delete event.endedHolds
+  if (reviewReason(event.why)) event.why = times.length ? REVIEW : HOLD_REVIEW
+}
+
+export const holdText = event => event.endedHolds ? `${HOLD_REVIEW}: ${event.endedHolds.join(", ")}` : ""
+
+export function recordReviewOffer(state, number, times, at) {
+  state.reviewOffers ??= {}
+  const offers = state.reviewOffers[number] ??= {}
+  for (const time of times) offers[time] = at
+}
+
+// Keep clocks only for live lines. For an older observer's offers, take the best
+// available delivery time once, before unrelated wakes move lastWakeAt.
+export function recoverReviewOffers(state, pickups, now) {
+  for (const [number, reviewed] of Object.entries(state.reviewed ?? {})) {
+    const marker = state.seen[number]
+    const live = marker?.goneAt === undefined ? marker?.lookAgain?.times : undefined
+    const offers = state.reviewOffers?.[number]
+    if (offers) {
+      for (const time of Object.keys(offers)) if (!live?.includes(time)) delete offers[time]
+      if (!Object.keys(offers).length) delete state.reviewOffers[number]
+    }
+    // Only a verified read of the pickup's marked comment can recover its confirmation time.
+    const missing = live?.filter(time => offers?.[time] === undefined && reviewed.includes(time) && !pickups?.[number]?.lookAgain?.includes(time))
+    if (!missing?.length) continue
+    const at = Date.parse(pickups?.[number]?.offeredAt ?? state.lastWakeAt)
+    recordReviewOffer(state, number, missing, Number.isFinite(at) ? at : now)
+  }
+}
+
+export function waitWarnings(state) {
+  const warnings = []
+  const unanswered = []
+  const invalidHolds = []
+  for (const [number, marker] of Object.entries(state.seen ?? {})) {
+    if (marker.goneAt !== undefined || !marker.lookAgain) continue
+    if (marker.lookAgain.invalidHold) invalidHolds.push(`#${number}: invalid hold`)
+    if (marker.lookAgain.problem) warnings.push(`#${number}: ${marker.lookAgain.problem} look-again time`)
+    const live = marker.lookAgain.times?.filter(time => state.reviewed?.[number]?.includes(time))
+    if (live?.length) unanswered.push(`#${number} (${live.join(", ")})`)
+  }
+  const invalid = warnings.length ? `, ${warnings.join(", ")}; put a UTC time on its own line, e.g. Look again by: 2026-12-26T22:00Z` : ""
+  const holds = invalidHolds.length ? `, ${invalidHolds.join(", ")}; put Hold: h7:build directly below the UTC time` : ""
+  return invalid + holds + (unanswered.length ? `, unanswered hold reviews: ${unanswered.join(", ")}` : "")
+}

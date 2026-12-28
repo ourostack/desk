@@ -11,7 +11,7 @@ import { findCard } from "../../../../../plugins/desk/mcp/src/tools/task-focus.j
 import { readCleanupIndex } from "../../../../../plugins/desk/mcp/src/desk/cleanup-index.js"
 import { activeTasks } from "../../../../../plugins/desk/mcp/src/desk/active-tasks.js"
 import { ART, SLUG, RESOURCE, exists, digest, record, fixture, options, complete, readCard,
-  openReadiness, requests, realGit, git, spawnActor, actorMessage, send, finishActor, drainActors, errorData, ownIdentity,
+  openReadiness, requests, realGit, git, spawnActor, actorMessage, send, finishActor, drainActors, errorData, ownIdentity, fixtureGitFailure,
   nativeMoveObserver, drainWithNativeObservations, persistNativeObservations,
   archiveOwned } from "./archive_handoff_qualification_child.mjs"
 
@@ -171,10 +171,13 @@ function scenario(name, body) {
       report.verdict = report.failedCriteria.length ? "FAIL" : "PASS"
       fs.writeFileSync(path.join(ART, `${name}.json`), JSON.stringify(report, null, 2) + "\n")
       reports.push(report)
+      const guardDetail = report.failedCriteria.includes("realGuardAndPublication")
+        ? ` (guard note ${JSON.stringify(report.guardNote)}; archive commit answer ${JSON.stringify(report.archived.commit ?? null)})`
+        : ""
       const exitDetail = report.failedCriteria.includes("actualProcessesRetiredNormally") && Array.isArray(report.variants)
         ? ` (${report.variants.map((row) => `onGit=${row.onGit} exits=${JSON.stringify((row.exits ?? []).map((exit) => ({ code: exit?.code ?? null, signal: exit?.signal ?? null })))}`).join("; ")})`
         : ""
-      assert.deepEqual(report.failedCriteria, [], `Desired archive criteria failed: ${report.failedCriteria.join(", ")}${exitDetail}`)
+      assert.deepEqual(report.failedCriteria, [], `Desired archive criteria failed: ${report.failedCriteria.join(", ")}${guardDetail}${exitDetail}`)
     } catch (error) {
       if (!report.verdict) {
         report.verdict = "HARNESS_OR_UNEXPECTED_FAILURE"
@@ -206,15 +209,18 @@ after(async () => {
 async function terminalWorkflow(name, onGit) {
   const f = await fixture(name, { onGit, resource: true })
   const reader = await readiness(f, "workflow")
-  let guardNegative = null
+  let guardNote = null
   if (onGit) {
     const original = await io.readFile(f.card)
     const head = git(f.root, "rev-parse", "HEAD")
     await io.appendFile(f.card, "\nOwned unflagged guard probe.\n")
     git(f.root, "add", "--", path.relative(f.root, f.card))
-    const rejected = realGit("git", ["-C", f.root, "commit", "-m", "must refuse unflagged card edit"],
+    const began = Date.now()
+    const byHand = realGit("git", ["-C", f.root, "commit", "-m", "a card edited by hand"],
       { encoding: "utf8", env: { ...process.env, DESK_TOOL_COMMIT: "", DESK_CARD_GUARD_RUNNING: "" } })
-    guardNegative = { status: rejected.status, stderr: rejected.stderr, headUnchanged: git(f.root, "rev-parse", "HEAD") === head }
+    if (byHand.status !== 0) throw new Error(fixtureGitFailure(["commit"], byHand, Date.now() - began))
+    guardNote = byHand.stderr
+    git(f.root, "reset", "--soft", head)
     await io.writeFile(f.card, original)
     git(f.root, "add", "--", path.relative(f.root, f.card))
   }
@@ -239,7 +245,7 @@ async function terminalWorkflow(name, onGit) {
   const retryAfter = await requests(f)
   const finalHead = onGit ? git(f.root, "rev-parse", "HEAD") : null
   return {
-    root: f.root, updated, archived, retried, guardNegative,
+    root: f.root, updated, archived, retried, guardNote,
     beforeFrontmatter: frontBefore, afterFrontmatter: frontAfter, beforeHash: digest(before), afterHash: digest(after),
     requestsBefore, requestsAfter, retryBefore, retryAfter, cleanupKeys, boot, track, link, journal,
     git: onGit ? { firstArchiveHead, finalHead, status: git(f.root, "status", "--short"),
@@ -263,7 +269,7 @@ async function terminalWorkflow(name, onGit) {
         boot.cleanup.finished.some((item) => item.due === 1),
       retryNoSecondGitCommitOrCompletion: retried.status === "already_archived" && firstArchiveHead === finalHead &&
         JSON.stringify(frontAfter) === JSON.stringify((await readCard(f.archived)).data),
-      realGuardAndPublication: !onGit || (guardNegative.status !== 0 && guardNegative.headUnchanged &&
+      realGuardAndPublication: !onGit || (/Use task_update for the next change/u.test(guardNote) &&
         !archived.commit && git(f.root, "ls-tree", "-r", "--name-only", "HEAD").includes(`t/_archive/${SLUG}/task.md`)),
     },
   }
@@ -444,29 +450,26 @@ scenario("08-preflight-and-archived-resource-policy-preserve-records", async () 
   await io.mkdir(path.join(f.root, "desks", "bob"), { recursive: true })
   const original = await io.readFile(f.card)
   const wrong = await attempt(() => archiveOwned(f, { person: "bob", input: { track: "t", slug: SLUG } }))
-  const badEvidence = await attempt(() => archiveOwned(f, { input: { track: "t", slug: SLUG,
-    evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "does-not-exist.md" } } }))
+  const badOutcome = await attempt(() => archiveOwned(f, { input: { track: "t", slug: SLUG, outcome: "unknown" } }))
   const untouched = original.equals(await io.readFile(f.card)) && !exists(f.dst)
   await complete(f)
   await archiveOwned(f, { input: { track: "t", slug: SLUG } })
-  const raw = await io.readFile(f.archived, "utf8")
-  const front = raw.match(/^---[\s\S]*?\n---\n/u)?.[0]
   const requestsBefore = await requests(f)
   const mixed = await attempt(() => task_update(options(f, { input: { track: "t", slug: SLUG,
-    note: "MUST_NOT_APPEND", resource: { identity: RESOURCE, disposition: "retained-with-trigger", details: "owner QA; trigger: qualification review" } } })))
-  const mixedUntouched = raw === await io.readFile(f.archived, "utf8")
+    note: "APPENDED_ONCE", resource: { identity: RESOURCE, disposition: "retained-with-trigger", details: "owner QA; trigger: qualification review" } } })))
   const sameStatus = await attempt(() => task_update(options(f, { input: { track: "t", slug: SLUG, status: "done" } })))
+  const front = (await io.readFile(f.archived, "utf8")).match(/^---[\s\S]*?\n---\n/u)?.[0]
   const disposition = await attempt(() => task_update(options(f, { input: { track: "t", slug: SLUG,
-    resource: { identity: RESOURCE, disposition: "retained-with-trigger", details: "owner QA; trigger: qualification review" } } })))
+    resource: { identity: RESOURCE, disposition: "retained-with-trigger", details: "owner QA; trigger: second review" } } })))
   const after = await io.readFile(f.archived, "utf8")
   const requestsAfter = await requests(f)
-  return { root: f.root, wrong, badEvidence, mixed, sameStatus, disposition, requestsBefore, requestsAfter,
+  return { root: f.root, wrong, badOutcome, mixed, sameStatus, disposition, requestsBefore, requestsAfter,
     checks: {
-      wrongPersonAndBadEvidenceRefuseBeforePayloadWrite: Boolean(wrong.error && badEvidence.error) && untouched,
-      archivedMixedNeverReplaysAppend: Boolean(mixed.error) && mixedUntouched && !after.includes("MUST_NOT_APPEND"),
+      wrongPersonAndBadOutcomeRefuseBeforePayloadWrite: Boolean(wrong.error && badOutcome.error) && untouched,
+      archivedMixedAppendsOnceInTheArchive: /stays there/u.test(mixed.result?.archived_note) && after.split("APPENDED_ONCE").length === 2,
       narrowResourceDispositionWorksWithoutCompletionOrAcceptance: disposition.result?.status === "updated" &&
         after.startsWith(front) && after.includes("retained-with-trigger") &&
         (await readCard(f.archived)).data.signoff.state === "delivered_unsigned",
-      resourceOnlyDoesNotRequestFactoryAgain: JSON.stringify(requestsBefore) === JSON.stringify(requestsAfter),
+      archivedEditsDoNotRequestFactoryAgain: JSON.stringify(requestsBefore) === JSON.stringify(requestsAfter),
     } }
 })

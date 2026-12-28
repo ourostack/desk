@@ -13,10 +13,10 @@ const normalWorkerSurfaces = [
   "plugins/desk/agents/worker.agent.md",
 ]
 
-test("using-desk alone selects the sole method through the Desk adapter and native Superpowers review", () => {
+// The adapter names the review; the orchestration test below holds it to that.
+test("using-desk selects the sole method through the Desk adapter", () => {
   const foundation = read("plugins/desk/skills/using-desk/SKILL.md")
   assert.match(foundation, /desk:using-superpowers-with-desk/u)
-  assert.match(foundation, /superpowers:requesting-code-review/u)
   assert.doesNotMatch(foundation, /desk:superpowers-integration/u)
 })
 
@@ -212,7 +212,7 @@ test("catalog metadata selects Superpowers and leaves the legacy Work Suite and 
   assert.doesNotMatch(catalog.metadata.description, /Work Suite routes work|Ponytail/u)
   assert.equal(catalog.plugins.find((plugin) => plugin.name === "superpowers")?.source, "./plugins/superpowers")
   // The legacy providers keep shipping from ourostack/ouroboros-skills; this marketplace carries only the V2 plugins.
-  assert.deepEqual(catalog.plugins.map((plugin) => plugin.name).sort(), ["crew", "desk", "plain-language", "superpowers"])
+  assert.deepEqual(catalog.plugins.map((plugin) => plugin.name).sort(), ["crew", "desk", "people-skills", "plain-language", "superpowers"])
 })
 
 test("the independent-review skill ships with valid named frontmatter", () => {

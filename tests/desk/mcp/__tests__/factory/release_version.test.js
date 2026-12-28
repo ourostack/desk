@@ -29,11 +29,22 @@ test("a merged PR followed by two release commits returns the first one that car
   assert.deepEqual(await lookup(fake), { state: "version", version: "1.4.1" })
   assert.deepEqual(fake.routes(), [
     `repos/${REPO}/pulls/42`,
-    `repos/${REPO}/commits?path=${encodeURIComponent(FILE)}&since=2026-10-01T00%3A00%3A00Z&per_page=20`,
+    `repos/${REPO}/commits?author=41898282%2Bgithub-actions%5Bbot%5D%40users.noreply.github.com&since=2026-10-01T00%3A00%3A00Z&per_page=100`,
     `repos/${REPO}/compare/${MERGE_SHA}...${sha(1)}`,
     `repos/${REPO}/contents/${FILE}?ref=${sha(1)}`,
   ])
   assert.ok(fake.calls.every((call) => call.token === TOKEN))
+})
+
+test("a release on the second parent counts only for merges it actually carries", async () => {
+  const fake = fakeReleaseGitHub({
+    releases: [
+      { sha: sha(3), subject: "Release Desk 1.4.2", relation: "ahead", content: pluginJson("1.4.2") },
+      { sha: sha(2), subject: "Record Desk 1.4.1 on main", relation: "ahead", content: pluginJson("1.4.0") },
+      { sha: sha(1), subject: "Release Desk 1.4.1", relation: "diverged", content: pluginJson("1.4.1") },
+    ],
+  })
+  assert.deepEqual(await lookup(fake), { state: "version", version: "1.4.2" })
 })
 
 test("a release commit identical to the merge commit counts", async () => {

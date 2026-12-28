@@ -1,5 +1,5 @@
 // Shared spaces: who is in which, and invitations. A space's notes are in a desk of its own (desk.js), opened only for someone in `members`.
-import { code, count, NEW_DESKS, timesToday } from "./accounts.js";
+import { code, count, forgetAccount, NEW_DESKS, timesToday } from "./accounts.js";
 
 const WEEK = 7 * 86_400_000;
 export const MOST = 20;
@@ -89,6 +89,21 @@ export async function takeOut(env, { id }, account, erase) {
     env.DB.prepare("UPDATE spaces SET closed = 1 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM members WHERE space = ?1)").bind(id),
   ]);
   return Boolean(gone.meta.changes);
+}
+
+/** Erases every desk its owner deleted: takes them out of their spaces, erases their notes, and leaves only which Ouro sign-ins to delete. */
+export async function eraseClosed(env, oauth) {
+  // A minute later, so nothing they had already asked for can still add to it.
+  const { results } = await env.DB.prepare("SELECT id FROM accounts WHERE closed BETWEEN 1 AND ? ORDER BY random() LIMIT 50").bind(Date.now() - 60_000).all();
+  await Promise.all(results.map(async ({ id }) => {
+    for (const space of await spacesOf(env, { id })) if (!(await takeOut(env, space, id, space.people.length === 1))) throw new Error("Someone joined or left meanwhile");
+    await env.DESK.getByName(id).erase();
+    for (let cursor, page; !page || cursor; cursor = page.cursor) {
+      page = await oauth.listUserGrants(id, { cursor });
+      for (const grant of page.items) await oauth.revokeGrant(grant.id, id);
+    }
+    await forgetAccount(env, id);
+  }).map((erasing) => erasing.catch(console.error)));
 }
 
 /** Erases every space that nobody is in any more. */

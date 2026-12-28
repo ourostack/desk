@@ -101,7 +101,7 @@ test("web-github-session matches GitHub and GHE session-mutating routes across c
     "https://microsoft.ghe.com/sessions/switch",
   ]
   for (const raw of blocked) {
-    assert.equal(githubSession.isProtectedTarget(new URL(raw)), true, `must block ${raw}`)
+    assert.ok(githubSession.guardedKind(new URL(raw)), `must block ${raw}`)
   }
 
   const allowed = [
@@ -132,15 +132,15 @@ test("web-github-session matches GitHub and GHE session-mutating routes across c
     "about:blank",
   ]
   for (const raw of allowed) {
-    assert.equal(githubSession.isProtectedTarget(new URL(raw)), false, `must allow ${raw}`)
+    assert.equal(githubSession.guardedKind(new URL(raw)), null, `must allow ${raw}`)
   }
-  assert.equal(githubSession.isProtectedTarget(null), false)
-  assert.equal(githubSession.isProtectedTarget({ protocol: "https:", hostname: "", pathname: "" }), false)
+  assert.equal(githubSession.guardedKind(null), null)
+  assert.equal(githubSession.guardedKind({ protocol: "https:", hostname: "", pathname: "" }), null)
 
   // Extra test hosts work case-insensitively and fetchPatterns deduplicates and ignores blank entries.
-  assert.equal(githubSession.isProtectedTarget(new URL("http://127.0.0.1:8080/switch_account"), ["127.0.0.1"]), true)
-  assert.equal(githubSession.isProtectedTarget(new URL("http://127.0.0.1:8080/owner/repo"), ["127.0.0.1"]), false)
-  assert.equal(githubSession.isProtectedTarget(new URL("http://127.0.0.2:8080/switch_account"), ["127.0.0.1"]), false)
+  assert.ok(githubSession.guardedKind(new URL("http://127.0.0.1:8080/switch_account"), ["127.0.0.1"]))
+  assert.equal(githubSession.guardedKind(new URL("http://127.0.0.1:8080/owner/repo"), ["127.0.0.1"]), null)
+  assert.equal(githubSession.guardedKind(new URL("http://127.0.0.2:8080/switch_account"), ["127.0.0.1"]), null)
   assert.deepEqual(githubSession.fetchPatterns(), [
     { urlPattern: "*://github.com*", requestStage: "Request" },
     { urlPattern: "*://www.github.com*", requestStage: "Request" },

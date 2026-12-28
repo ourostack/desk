@@ -1,29 +1,23 @@
 "use strict";
 
-// PreToolUse / PostToolUse git guard for Copilot CLI and Claude Code:
-//   1. Refuses force pushes (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, `+refspec`)
-//      to protected default branches (`main`/`master`) or any branch with an open PR — or whose open-PR status is
-//      unknown — unless either:
-//        (a) the operator explicitly authorized that exact `<owner>/<repo>:<branch>` (or `<host>/<owner>/<repo>:<branch>`)
-//            in `DESK_ALLOW_OPEN_PR_FORCE_PUSH`, or
-//        (b) the command is a clean explicit `--force-with-lease=<branch>:<expected-sha>` push covering every pushed
-//            branch, targeting a non-protected open-PR branch whose base branch has a verified `REBASE` merge queue,
-//            whose remote PR commits are all verified as exclusively the authenticated pusher's, and whose remote PR
-//            `headRefOid` matches `<expected-sha>` (fail-closed on any ambiguity or API error).
-//      Refusals name the exact `--force-with-lease=<branch>:<head-sha>` command when eligible, or accurate normal-push,
-//      replacement-PR, and operator-override routes when refused.
-//   2. Warns (without blocking, unstaging, or deleting anything) when `git add -A` / `git add --all` (including scoped
-//      forms) introduces a symlink (mode `120000`) or a `node_modules` path component.
-//   3. Refuses, in Claude Code only, a Bash command that declares a bash associative array (`declare -A`, `local -A`):
-//      Claude Code's shell safety parser can't rule out rm in those expansions and stops the session on a false
-//      "Dangerous rm operation not ruled out" prompt, even with bypass permissions on (six stalls, 2026-11-07 to 11-20).
-//   4. Refuses `gh run watch` and `gh pr checks --watch` with no `--interval` or one under 60 seconds. Their defaults (3 and
-//      10 seconds) let a few parallel watchers drain the account's shared GitHub API quota for every agent on it
-//      (2026-10-01 and 2026-11-29: core quota at 0, every gh call failing with HTTP 403).
+// PreToolUse / PostToolUse notes for shell commands in Copilot CLI and Claude Code. It shows the agent what it needs to know
+// and lets it choose (Ari: "no handcuffs, ever - shift left"; `content-routing`, "Show, and let them choose"). The command goes
+// ahead and the note arrives beside its result, so each note also says how to undo what ran:
+//   1. A force push to main or master, to a branch with an open PR, or when that can't be looked up. A clean
+//      `--force-with-lease=<branch>:<sha>` push to a single-writer PR on a rebase merge queue gets no note, nor does a branch
+//      named in DESK_ALLOW_OPEN_PR_FORCE_PUSH.
+//   2. `git add -A` that stages a symlink (mode 120000) or a `node_modules` path.
+//   3. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
+//      (2026-10-01 and 2026-11-29).
+//   4. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
+// Desk stops the first try per agent for credential prints, Mac Keychain risks, and (Claude Bash only) variable or
+// scripted removals and associative arrays. A permission prompt can stall a helper before it gets result context.
+// A repeat goes to the host's usual checks. Without tracking, the note can only accompany the result.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
 const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -95,28 +89,43 @@ const REBASE_QUEUE_PR_QUERY =
   "authors(first: 10) { totalCount pageInfo { hasNextPage } nodes { user { login } } } " +
   "committer { user { login } email } } } " +
   "} } } }";
-const FORCE_PUSH_FIRST_SENTENCE = "Use a normal push or open a replacement PR from a fresh branch instead of force-pushing.";
-const SHELL_COMMAND_NOT_RUN = "Nothing ran.";
-const SEPARATE_STEPS = "If you meant to commit or run preflight checks first, do that separately.";
+const FORCE_PUSH_FIRST_SENTENCE = "Make sure this force push dropped nobody's commits.";
+const SHOWN_LATE = "This note arrived with the result. If a secret printed or a dialog opened, tell the person so they can replace the secret or close the dialog, and don't repeat the secret.";
+const MAX_FORCE_PUSH_BRANCHES = 3;
+const FORCE_PUSH_LOOKUP_MS = 4000;
+const HELD_FIRST_TRY = "This is advice, not a block, and the job can still be done: it comes before the command only because the harm can't be undone. Nothing ran yet. Make the change above, or send the same command again and it runs.";
+const BASH_FIRST_TRY = "Nothing ran. Revise this command rather than repeating it. Claude Code still checks permissions.";
 
-const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
-const ASSOC_ARRAY_DENIAL =
-  'Keep seen keys in a file (grep -qxF "$k" seen || echo "$k" >> seen) instead of declare -A. ' +
-  "Claude Code's shell safety parser can't rule out rm in bash associative arrays, so it stops this session on a false " +
-  '"Dangerous rm operation not ruled out" prompt, even with bypass permissions on. Use a seen-file, jq or a python3 script.';
+const ASSOC_ARRAY_NOTE =
+  "Leave out unused Bash associative arrays and check what each key expands to. Claude Code can show an rm permission prompt even when the script deletes nothing.";
+const REMOVAL_NOTE =
+  "Leave out optional cleanup. For necessary removals, check the exact paths against what the person authorized. " +
+  "An empty variable can change the target. Claude Code may show a permission prompt for rm or rmdir in a loop or script.";
 
 const MIN_WATCH_INTERVAL_SECONDS = 60;
-const WATCH_INTERVAL_DENIAL =
-  "Add --interval 120 (or more) to gh run watch and gh pr checks --watch, and watch one run at a time. " +
-  "Their defaults poll every 3 to 10 seconds, about 1,200 GitHub API requests an hour per watcher, and a few parallel " +
-  "watchers have drained the account's shared quota, failing every agent's gh calls with HTTP 403. " +
-  `Desk refuses watch intervals under ${MIN_WATCH_INTERVAL_SECONDS} seconds.`;
+const WATCH_INTERVAL_ADVICE = "Add --interval 120 (or more) to gh run watch and gh pr checks --watch, and watch one run at a time.";
+const WATCH_INTERVAL_NOTE =
+  `${WATCH_INTERVAL_ADVICE} ` +
+  "This watch started at the speed you gave it. The defaults poll every 3 to 10 seconds, about 1,200 GitHub API requests an " +
+  "hour per watcher, and a few parallel watchers have drained the account's shared quota, failing every agent's gh calls " +
+  "with HTTP 403. If this one is still running, stop it and start it again with an interval.";
 
-const CREDENTIAL_PRINT_DENIAL =
+const BROWSER_HOME_RISK =
+  "Playwright's chromium.launch() already starts with an empty temporary profile. None of the person's settings get in. " +
+  "A browser with another HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain. " +
+  "Give a temporary HOME only to the app under test.";
+const BROWSER_HOME_NOTE = `Leave HOME as it is and run it now: ${BROWSER_HOME_RISK}`;
+const KEYCHAIN_TEST_NOTE =
+  "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
+  "It can open a dialog on the person's screen. Never test against, change or reset their Keychain: they can lose their passwords.";
+const PLUGIN_HOME_WARNING =
+  "Use a mock sign-in helper or a disposable Mac test account for plugin tests. Even read-only commands can start a sign-in helper. " +
+  "A changed HOME may lack Library/Keychains and trigger a reset prompt. Never reset a person's Keychain.";
+
+const CREDENTIAL_PRINT_NOTE =
   "Ask the tool for one setting instead, such as npm config get registry or git config --get remote.origin.url. " +
   "Files like ~/.npmrc, ~/.netrc, .git-credentials and .env hold passwords and tokens, and printing them puts the secret " +
-  "into the session transcript; agents leaked a package-feed password this way at least five times despite written rules. " +
-  "Desk refuses commands that print a credential file.";
+  "into the session transcript; agents leaked a package-feed password this way at least five times.";
 const CREDENTIAL_READERS = new Set([
   "cat", "head", "tail", "less", "more", "bat", "batcat", "nl", "strings", "xxd", "od", "hexdump", "base64", "tac",
   "grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "type", "get-content", "gc", "select-string", "sls",
@@ -394,10 +403,12 @@ function isFunctionHeader(tokens) {
  * tracking POSIX heredocs, nested `$(...)` / backtick / `<(...)` substitutions, `( ... )` subshells,
  * and `{ ... }` brace groups without executing anything.
  */
-function tokenizeStatements(input, { isPowerShell = false } = {}) {
+function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects = false, bashArgv = false } = {}) {
+  const parameterStart = bashArgv ? /[A-Za-z_{?0-9*@]/u : /[A-Za-z_{?]/u;
   const statements = [];
   let current = [];
   let currentHeredocs = [];
+  const heredocsByFd = bashArgv ? new Map() : null;
   let currentSubstitutions = [];
   let currentSubshell = null;
   let currentGroupRange = null;
@@ -407,19 +418,34 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
   let inToken = false;
   let tokenDynamic = false;
   let tokenQuoted = false;
+  let outputRedirect = false;
+  let redirect = null;
   let quote = null;
 
-  const pushToken = () => {
+  // In <&3<file the 3 belongs to the copy, not to the following redirect.
+  const isIoNumber = () => redirect === null && !tokenQuoted && !tokenDynamic && /^\d+$/u.test(token);
+
+  const pushToken = (ioNumber = false) => {
     if (!inToken) return;
-    current.push({ value: token, dynamic: tokenDynamic });
+    const word = { value: token, dynamic: tokenDynamic };
+    if (outputRedirect) word.outputRedirect = true;
+    if (redirect) {
+      // A descriptor copy takes the source as it is now, even if a later redirection replaces it.
+      const source = redirect.copy && /^\d+$/u.test(token) && heredocsByFd.get(Number(token));
+      if (source) heredocsByFd.set(redirect.fd, source);
+      else heredocsByFd.delete(redirect.fd);
+      redirect = null;
+    } else if (!ioNumber) current.push(word);
     token = "";
     inToken = false;
     tokenDynamic = false;
     tokenQuoted = false;
+    outputRedirect = false;
   };
 
   const pushStatement = (separator = null) => {
     pushToken();
+    redirect = null;
     if (
       current.length > 0 ||
       currentHeredocs.length > 0 ||
@@ -431,6 +457,7 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
         tokens: current,
         separator,
         heredocs: currentHeredocs,
+        stdinHeredoc: heredocsByFd?.get(0),
         substitutions: currentSubstitutions,
         subshell: currentSubshell,
         groupRange: currentGroupRange,
@@ -441,6 +468,7 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       currentSubshell = null;
       currentGroupRange = null;
     }
+    heredocsByFd?.clear();
   };
 
   const len = input.length;
@@ -502,7 +530,7 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
         currentSubstitutions.push(input.slice(i + 1));
         tokenDynamic = true;
       }
-      if (ch === "$" && /[A-Za-z_{?]/u.test(next)) tokenDynamic = true;
+      if (ch === "$" && parameterStart.test(next)) tokenDynamic = true;
       token += ch;
       continue;
     }
@@ -540,6 +568,21 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       continue;
     }
 
+    // Only argv operands can be deletion targets. Keep substitutions in redirections, but omit the redirection words.
+    if (bashArgv && (ch === "<" || ch === ">" || ch === "&")) {
+      const op = /^(?:<<<|<(?![<(])[>&]?|>(?!\()[>&|]?|&>>?)/u.exec(input.slice(i));
+      if (op) {
+        const ioNumber = ch !== "&" && isIoNumber();
+        const fd = ioNumber ? Number(token) : ch === "<" ? 0 : 1;
+        pushToken(ioNumber);
+        redirect = { fd, copy: op[0] === "<&" || op[0] === ">&" };
+        i += op[0].length - 1;
+        continue;
+      }
+    }
+
+    // Mark the operator before stripping quotes: >"file name" redirects, but ">file" is an argument.
+    if (markOutputRedirects && ch === ">" && !tokenQuoted && /^\d*$/u.test(token)) outputRedirect = true;
     if (ch === "&") {
       if (!isPowerShell && inToken && (token.endsWith(">") || token.endsWith("<"))) {
         token += "&";
@@ -547,6 +590,7 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       }
       if (!isPowerShell && !inToken && next === ">") {
         inToken = true;
+        outputRedirect = markOutputRedirects;
         token = "&>";
         i += 1;
         continue;
@@ -593,15 +637,10 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       }
       const redir = readHeredocRedirection(input, i);
       if (redir) {
-        if (inToken) {
-          // Pure-digit unquoted prefix immediately before `<<` is a POSIX IO_NUMBER (e.g. `0<<'EOF'`), not a word.
-          if (!tokenQuoted && !tokenDynamic && /^\d+$/u.test(token)) {
-            token = "";
-            inToken = false;
-          } else {
-            pushToken();
-          }
-        }
+        // Consume every body in order, but only the last redirection of fd 0 supplies the shell's script.
+        const ioNumber = isIoNumber();
+        const fd = ioNumber ? Number(token) : 0;
+        pushToken(ioNumber);
         const hd = {
           delimiter: redir.delimiter,
           quoted: redir.quoted,
@@ -609,6 +648,7 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
           body: "",
           terminated: false,
         };
+        heredocsByFd?.set(fd, hd);
         currentHeredocs.push(hd);
         pendingHeredocs.push(hd);
         i = redir.nextIndex - 1;
@@ -718,7 +758,7 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       continue;
     }
 
-    if (ch === "$" && /[A-Za-z_{?]/u.test(next)) tokenDynamic = true;
+    if (ch === "$" && parameterStart.test(next)) tokenDynamic = true;
     inToken = true;
     token += ch;
   }
@@ -870,6 +910,7 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
   let sawEnvAssign = false;
   let sawExec = false;
   let sawOpaqueWrapper = false;
+  let commandLookup = false;
 
   while (idx < tokens.length) {
     const t = tokens[idx];
@@ -896,6 +937,7 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
       if (v === "exec") sawExec = true;
       idx += 1;
       while (idx < tokens.length && tokens[idx].value.startsWith("-") && tokens[idx].value !== "--") {
+        if (v === "command" && /^-[pvV]*[vV]/u.test(tokens[idx].value)) commandLookup = true;
         if ((v === "exec" && tokens[idx].value === "-a")) idx += 2;
         else idx += 1;
       }
@@ -962,6 +1004,7 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
     sawEnvAssign,
     sawExec,
     sawOpaqueWrapper,
+    commandLookup,
   };
 }
 
@@ -1075,7 +1118,7 @@ function recordInlineConfig(raw, aliases) {
 }
 
 /** Extracts inline shell commands from `bash -c "..."`, `sh -lc '...'`, `pwsh -Command "..."`, and literal `eval "..."`. */
-function extractInlineShellScript(tokens) {
+function extractInlineShellScript(tokens, { inspectDynamicPosix = false } = {}) {
   const name = baseCommandName(tokens[0]?.value);
   if (name === "eval" && !tokens[0]?.dynamic) {
     let start = 1;
@@ -1092,7 +1135,7 @@ function extractInlineShellScript(tokens) {
       if (v === "--") break;
       if (!v.startsWith("-")) break;
       if (v === "-c" || (/^-[A-Za-z]*c$/u.test(v) && !v.startsWith("--"))) {
-        if (tokens[i + 1] && !tokens[i + 1].dynamic) {
+        if (tokens[i + 1] && (inspectDynamicPosix || !tokens[i + 1].dynamic)) {
           return { script: tokens[i + 1].value, isPowerShell: false };
         }
         return null;
@@ -2093,7 +2136,7 @@ function resolveHeadPushBranch(inv, curBranch, ctx) {
 
 /**
  * Resolves the destination repository and every destination branch targeted by a force push.
- * Any unresolvable directory, remote, or branch yields an `unknown` target so the guard fails closed.
+ * Any unresolvable directory, remote, or branch yields an `unknown` target so the note says what could not be looked up.
  */
 function resolvePushTargets(inv, parsed, ctx) {
   const emptyResolved = (detail) => ({
@@ -2163,7 +2206,7 @@ function resolvePushTargets(inv, parsed, ctx) {
   let hasDeletionRefspec = false;
   let pushDefaultMatching = false;
 
-  const addBranch = (branch, { isPushed = false } = {}) => {
+  const addBranch = (branch, { isPushed = false, deletes = false } = {}) => {
     if (!branch) {
       targets.push({ unknown: true, detail: "destination branch could not be determined" });
       if (isPushed) hasUnknownPushedTarget = true;
@@ -2175,7 +2218,7 @@ function resolvePushTargets(inv, parsed, ctx) {
     }
     if (seen.has(branch)) return;
     seen.add(branch);
-    targets.push({ unknown: false, branch });
+    targets.push({ unknown: false, branch, deletes });
   };
 
   const specsToCheck = parsed.globalForce ? parsed.refspecs : parsed.forcedRefspecs;
@@ -2189,6 +2232,7 @@ function resolvePushTargets(inv, parsed, ctx) {
       }
       const raw = specToken.value.startsWith("+") ? specToken.value.slice(1) : specToken.value;
       const colon = raw.indexOf(":");
+      const pushed = { isPushed: true, deletes: parsed.deleteFlag || colon === 0 };
       if (colon !== -1) {
         if (colon === 0) hasDeletionRefspec = true;
         const src = raw.slice(0, colon);
@@ -2203,30 +2247,30 @@ function resolvePushTargets(inv, parsed, ctx) {
           });
           hasUnknownPushedTarget = true;
         } else if (dst === "HEAD") {
-          addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), { isPushed: true });
+          addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), pushed);
         } else if (dst.startsWith("refs/tags/")) {
-          // Tags do not host pull requests, but still mark non-branch refspec so multi-refspec pushes fail closed.
+          // Tags do not host pull requests, but still mark non-branch refspec so a mixed push still gets its note.
           hasNonBranchRefspec = true;
         } else if (dst.startsWith("refs/heads/")) {
-          addBranch(dst.slice("refs/heads/".length), { isPushed: true });
+          addBranch(dst.slice("refs/heads/".length), pushed);
         } else if (dst.startsWith("refs/")) {
           targets.push({ unknown: true, detail: `destination ref ${dst} is outside refs/heads/` });
           hasUnknownPushedTarget = true;
         } else {
-          addBranch(dst, { isPushed: true });
+          addBranch(dst, pushed);
         }
       } else if (raw === "HEAD") {
-        addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), { isPushed: true });
+        addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), pushed);
       } else if (raw.startsWith("refs/tags/")) {
-        // Tags do not host pull requests, but still mark non-branch refspec so multi-refspec pushes fail closed.
+        // Tags do not host pull requests, but still mark non-branch refspec so a mixed push still gets its note.
         hasNonBranchRefspec = true;
       } else if (raw.startsWith("refs/heads/")) {
-        addBranch(raw.slice("refs/heads/".length), { isPushed: true });
+        addBranch(raw.slice("refs/heads/".length), pushed);
       } else if (raw.startsWith("refs/")) {
         targets.push({ unknown: true, detail: `destination ref ${raw} is outside refs/heads/` });
         hasUnknownPushedTarget = true;
       } else {
-        addBranch(raw, { isPushed: true });
+        addBranch(raw, pushed);
       }
     }
   } else if (parsed.allFlag || parsed.branchesFlag || parsed.mirrorFlag) {
@@ -2385,7 +2429,7 @@ function lookupDestinationOpenPrs(repo, branch, ghEnv, { spawnGh }) {
       "--repo", repo.repoArg,
       "--head", branch,
       "--state", "open",
-      "--json", "number,url,headRefName,headRepositoryOwner,headRepository,isCrossRepository",
+      "--json", "number,url,headRefName,headRefOid,headRepositoryOwner,headRepository,isCrossRepository",
     ],
     { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: ghEnv },
   );
@@ -2407,6 +2451,7 @@ function lookupDestinationOpenPrs(repo, branch, ghEnv, { spawnGh }) {
       number: pr.number,
       url: pr.url || pr.html_url || null,
       headRefName: pr.headRefName || pr.head?.ref || branch,
+      headRefOid: pr.headRefOid || pr.head?.sha || null,
       repo,
     }));
   return matching.length > 0
@@ -2541,71 +2586,66 @@ function shaMatchesOid(expectedSha, headRefOid) {
  */
 function inspectLeaseShape(parsed, resolved) {
   if (parsed.forceFlag) {
-    return { ok: false, problem: "the command uses --force/-f, which overrides --force-with-lease" };
+    return { ok: false };
   }
   if (parsed.forcedRefspecs.length > 0) {
-    return { ok: false, problem: "the command uses a +refspec, which overrides --force-with-lease" };
+    return { ok: false };
   }
   if (parsed.mirrorFlag) {
-    return { ok: false, problem: "the command uses --mirror instead of an explicit branch lease" };
+    return { ok: false };
   }
   if (parsed.allFlag || parsed.branchesFlag) {
-    return { ok: false, problem: "the command pushes multiple branches with --all/--branches instead of an explicit branch lease" };
+    return { ok: false };
   }
   if (parsed.deleteFlag || resolved.hasDeletionRefspec) {
-    return { ok: false, problem: "the command deletes a remote branch rather than pushing a rebased branch" };
+    return { ok: false };
   }
   if (parsed.pruneFlag) {
-    return { ok: false, problem: "the command uses --prune, which can delete other remote branches" };
+    return { ok: false };
   }
   if (resolved.pushDefaultMatching) {
-    return { ok: false, problem: "push.default=matching can push multiple branches without explicit leases" };
+    return { ok: false };
   }
   if (resolved.hasNonBranchRefspec) {
-    return { ok: false, problem: "the command mixes non-branch refspecs into a force push" };
+    return { ok: false };
   }
   if (resolved.hasUnknownPushedTarget || resolved.pushedBranches.length === 0) {
-    return { ok: false, problem: "not all pushed refs could be resolved statically" };
+    return { ok: false };
   }
   if (parsed.bareForceWithLease) {
-    return { ok: false, problem: "bare --force-with-lease omits :<expected-sha> (use --force-with-lease=<branch>:<expected-sha> with '=')" };
+    return { ok: false };
   }
   if (!parsed.forceWithLease || parsed.leaseSpecs.length === 0) {
-    return { ok: false, problem: "the command omits --force-with-lease=<branch>:<expected-sha>" };
+    return { ok: false };
   }
 
   const leaseByBranch = new Map();
   for (const spec of parsed.leaseSpecs) {
     if (spec.dynamic) {
-      return { ok: false, problem: "--force-with-lease uses a dynamic shell variable" };
+      return { ok: false };
     }
     if (!spec.hasColon || spec.extraColon || !spec.normalizedBranch) {
-      return { ok: false, problem: "--force-with-lease must use --force-with-lease=<branch>:<expected-sha>" };
+      return { ok: false };
     }
     if (!spec.expectedSha) {
-      return { ok: false, problem: `--force-with-lease=${spec.rawRef}: has an empty expected SHA` };
+      return { ok: false };
     }
     if (!HEX_SHA_RE.test(spec.expectedSha)) {
-      return { ok: false, problem: `--force-with-lease expected value ${spec.expectedSha} is not an explicit hex commit SHA` };
+      return { ok: false };
     }
     if (leaseByBranch.has(spec.normalizedBranch)) {
-      return { ok: false, problem: `duplicate --force-with-lease flags target branch ${spec.normalizedBranch}` };
+      return { ok: false };
     }
     leaseByBranch.set(spec.normalizedBranch, spec.expectedSha);
   }
 
   const pushedSet = new Set(resolved.pushedBranches);
   for (const branch of resolved.pushedBranches) {
-    if (!leaseByBranch.has(branch)) {
-      if (resolved.pushedBranches.length > 1) {
-        return { ok: false, problem: `multi-refspec push leaves branch ${branch} without an explicit --force-with-lease=${branch}:<expected-sha>` };
-      }
-      return { ok: false, problem: `--force-with-lease does not cover pushed branch ${branch}` };
-    }
+    if (!leaseByBranch.has(branch)) return { ok: false };
   }
   for (const leasedBranch of leaseByBranch.keys()) {
     if (!pushedSet.has(leasedBranch)) {
-      return { ok: false, problem: `--force-with-lease names branch ${leasedBranch}, which is not being pushed` };
+      return { ok: false };
     }
   }
 
@@ -2729,7 +2769,7 @@ function lookupPrRebaseEligibility(pr, branch, ghEnv, { spawnGh }) {
   if (prNode.isMergeQueueEnabled !== true || mergeMethod !== "REBASE") {
     const queueDetail = mergeMethod
       ? `base branch ${baseRefName || "target"} uses a ${mergeMethod.toLowerCase()} merge queue, not a rebase merge queue`
-      : `base branch ${baseRefName || "target"} does not have a rebase merge queue`;
+      : null;
     return { eligible: false, reasonKind: "non_rebase_queue", detail: queueDetail };
   }
 
@@ -2818,48 +2858,40 @@ function formatPrList(repo, prs) {
   }).join(", ");
 }
 
-function buildLeasedPushGuidanceDenial({ repo, remoteName, branch, prs, headRefOid, leaseProblem }) {
-  const targetLabel = `${repo.repoArg} branch ${branch}`;
-  const prList = formatPrList(repo, prs);
-  const remoteLabel = remoteName || "origin";
-  const remoteToken = /\s/u.test(remoteLabel) ? JSON.stringify(remoteLabel) : remoteLabel;
-  const cmd = `git push --force-with-lease=${branch}:${headRefOid} ${remoteToken} ${branch}`;
-  const directLead = `Run ${cmd}. ${SHELL_COMMAND_NOT_RUN}`;
-  const detail =
-    `${SEPARATE_STEPS} Desk refused this force push to ${targetLabel} (open PR ${prList}) because ${leaseProblem}. ` +
-    `This open PR targets a rebase merge queue and all its commits are yours, so retry with that exact --force-with-lease=<branch>:<head-sha> command matching remote HEAD ${headRefOid}.`;
-  if (directLead.length <= 120 && !/\.(?:\s|$)/u.test(cmd)) {
-    return `${directLead}\n${detail}`;
-  }
-  return `Run the leased push command below with --force-with-lease=<branch>:<head-sha>. ${SHELL_COMMAND_NOT_RUN}\nCommand: ${cmd}\n${detail}`;
+const shellWord = (text) => (/^[\w./:=@%-]+$/u.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`);
+
+/** The command that puts one branch back. GitHub keeps the old commit, so no local copy is needed. */
+function undoForcePush({ repo, branch, oid, deletes }) {
+  const api = `gh api ${repo.host === "github.com" ? "" : `--hostname ${repo.host} `}`;
+  const sha = FULL_OID_RE.test(oid ?? "") ? oid : "OLD_SHA";
+  const command = deletes
+    ? `${api}--method POST repos/${repo.nwo}/git/refs -f ${shellWord(`ref=refs/heads/${branch}`)} -f sha=${sha}`
+    : `${api}--method PATCH ${shellWord(`repos/${repo.nwo}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`)} -f sha=${sha} -F force=true`;
+  if (sha !== "OLD_SHA") return command;
+  return `${command}\n  OLD_SHA is what this prints: ${api}'repos/${repo.nwo}/activity?ref=${encodeURIComponent(`refs/heads/${branch}`).replaceAll("'", "%27")}&per_page=1' --jq '.[0].before'`;
 }
 
-function buildForcePushDenial({ repo, branch, prs, unknownDetail, reasonKind, detail }) {
-  const targetLabel = repo && branch ? `${repo.repoArg} branch ${branch}` : repo ? repo.repoArg : "an unresolved destination";
-  const refusal = `${FORCE_PUSH_FIRST_SENTENCE} ${SHELL_COMMAND_NOT_RUN}\n${SEPARATE_STEPS} Desk refused this force push to ${targetLabel}`;
-  const allowExample = repo && branch ? `${repo.repoArg}:${branch}` : "<owner>/<repo>:<branch>";
-  const routes =
-    `For a normal update, merge the base branch or add a forward commit and push (to remove a stray committed file without rewriting history, run git rm --cached <path>, commit, and push). ` +
-    `When history must stay linear, cut a fresh branch from the base branch, cherry-pick your own commits onto it, and open a replacement PR linking back to the old PR. ` +
-    `If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH="${allowExample}" (server branch protections still apply).`;
+const NEXT_NORMAL_PUSH =
+  "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If history must stay linear, a replacement PR from a fresh branch leaves this one intact.";
 
-  if (reasonKind === "protected_branch") {
-    const prNote = prs && prs.length > 0 ? ` (open PR ${formatPrList(repo, prs)})` : "";
-    return `${refusal}${prNote} because ${detail}, and protected default branches cannot be force-pushed. ${routes}`;
-  }
-  if (prs && prs.length > 0) {
-    const prList = formatPrList(repo, prs);
-    let why = `open PR ${prList} uses that branch`;
-    if (reasonKind === "non_rebase_queue" && detail) {
-      why = `open PR ${prList} uses that branch and ${detail}`;
-    } else if (reasonKind === "shared_pr" && detail) {
-      why = `open PR ${prList} uses that branch and its commits are not verified as exclusively yours (${detail})`;
-    } else if (reasonKind === "verification_failed" && detail) {
-      why = `open PR ${prList} uses that branch and rebase-merge-queue eligibility could not be verified (${detail})`;
-    }
-    return `${refusal} because ${why}. ${routes}`;
-  }
-  return `${refusal} because open-PR status is unknown (${unknownDetail}), and an unknown status is never treated as having no open PR. ${routes}`;
+/** One note for the whole push: what each branch is, what may be lost, how to put it back, and what to do next time. */
+function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
+  const where = repo ? repo.repoArg : "a destination Desk couldn't work out";
+  const lines = entries.map(({ branch, why, deletes }) => `It ${deletes ? "deletes" : "targets"} ${where}${branch ? ` branch ${branch}` : ""}, and ${why}.`);
+  if (mirror) lines.push("--mirror also deletes every branch on the remote that this clone doesn't have.");
+  if (unchecked.length > 0) lines.push(`Desk didn't look up the other ${unchecked.length}: ${unchecked.slice(0, 5).join(", ")}${unchecked.length > 5 ? " and more" : ""}.`);
+  const undo = entries.filter((entry) => repo && entry.branch).map((entry) => undoForcePush({ repo, ...entry }));
+  const next = new Set(entries.map(({ branch, leasedOid, staleLease }) => (leasedOid
+    ? `${staleLease ? `${branch} is at ${leasedOid} on GitHub, which isn't the commit in your lease, so it may hold commits you haven't seen. ` : ""}` +
+      `Its merge queue rebases and every commit is yours, so a force push is a normal way to update ${branch}. Next time, run git fetch, read what's new there, and name the commit you read, so nothing unseen is overwritten: ` +
+      `git push --force-with-lease=${shellWord(branch)}:SHA_YOU_READ ${shellWord(remoteName || "origin")} ${shellWord(branch)}`
+    : NEXT_NORMAL_PUSH)));
+  return [
+    `${FORCE_PUSH_FIRST_SENTENCE} ${lines.join(" ")}`,
+    "If it went through, commits the new history leaves out are gone from the branch, other people's included, and review comments on them come loose. If it was rejected, nothing changed and there is nothing to undo.",
+    ...(undo.length > 0 ? [`To put it back, first check nobody has pushed since, then run:\n${undo.join("\n")}`] : []),
+    ...next,
+  ].join("\n");
 }
 
 function prAllowedByEntries(allowEntries, destRepo, pr, branch) {
@@ -2873,76 +2905,57 @@ function prAllowedByEntries(allowEntries, destRepo, pr, branch) {
   return false;
 }
 
-function checkForcePush(inv, ctx) {
+/** The note for a force push that others may rely on, or null. */
+function forcePushNote(inv, ctx) {
   const parsed = parsePushArgs(inv.subArgs);
   if (!parsed.isForcePush) return null;
+  if (inv.subArgs.some(({ value }) => value === "--dry-run" || value === "-n")) return null;
 
   const resolved = resolvePushTargets(inv, parsed, ctx);
-  const { repo, targets } = resolved;
+  const { repo, targets, remoteName } = resolved;
   const allowEntries = parseAllowEntries(envGet(ctx.env, "DESK_ALLOW_OPEN_PR_FORCE_PUSH", ctx.platform));
   const leaseShape = inspectLeaseShape(parsed, resolved);
+  const entries = [];
+  const unchecked = [];
+  const started = Date.now();
+  const unknown = (detail) => `Desk couldn't tell whether an open PR uses it (${detail})`;
 
   for (const target of targets) {
-    if (target.unknown || !repo) {
-      return buildForcePushDenial({ repo, branch: null, prs: null, unknownDetail: target.detail });
-    }
-    const matches = matchingAllowEntries(allowEntries, repo, target.branch);
-    if (matches.some((entry) => entry.prNumber === null)) {
+    // The hook has 10 seconds in all, and a push of many branches must not lose its note to slow lookups.
+    if (target.branch && (entries.length >= MAX_FORCE_PUSH_BRANCHES || Date.now() - started > FORCE_PUSH_LOOKUP_MS)) {
+      unchecked.push(target.branch);
       continue;
     }
-    if (isProtectedBranchName(target.branch)) {
-      return buildForcePushDenial({
-        repo,
-        branch: target.branch,
-        prs: null,
-        unknownDetail: null,
-        reasonKind: "protected_branch",
-        detail: `branch ${target.branch} is a protected default branch`,
-      });
+    if (target.unknown || !repo) {
+      entries.push({ why: unknown(target.detail) });
+      continue;
     }
-    const lookup = lookupOpenPrs(inv, repo, target.branch, ctx);
+    const { branch, deletes } = target;
+    const note = ({ prs, ...fields }) => entries.push({ branch, deletes, oid: prs?.[0]?.headRefOid, ...fields });
+    if (matchingAllowEntries(allowEntries, repo, branch).some((entry) => entry.prNumber === null)) continue;
+    if (isProtectedBranchName(branch)) {
+      note({ why: "everyone who works on the repository builds on it" });
+      continue;
+    }
+    const lookup = lookupOpenPrs(inv, repo, branch, ctx);
     if (lookup.state === "no_open_pr") continue;
-    if (lookup.state === "open_pr") {
-      if (lookup.prs.every((pr) => prAllowedByEntries(allowEntries, repo, pr, target.branch))) {
-        continue;
-      }
-      const eligibility = inspectRebaseQueueEligibility(repo, target.branch, lookup.prs, ctx);
-      if (eligibility.eligible) {
-        if (!leaseShape.ok) {
-          return buildLeasedPushGuidanceDenial({
-            repo,
-            remoteName: resolved.remoteName,
-            branch: target.branch,
-            prs: lookup.prs,
-            headRefOid: eligibility.headRefOid,
-            leaseProblem: leaseShape.problem,
-          });
-        }
-        const expectedSha = leaseShape.leaseByBranch.get(target.branch);
-        if (!shaMatchesOid(expectedSha, eligibility.headRefOid)) {
-          return buildLeasedPushGuidanceDenial({
-            repo,
-            remoteName: resolved.remoteName,
-            branch: target.branch,
-            prs: lookup.prs,
-            headRefOid: eligibility.headRefOid,
-            leaseProblem: `expected lease SHA ${expectedSha} does not match remote PR HEAD ${eligibility.headRefOid}`,
-          });
-        }
-        continue;
-      }
-      return buildForcePushDenial({
-        repo,
-        branch: target.branch,
-        prs: lookup.prs,
-        unknownDetail: null,
-        reasonKind: eligibility.reasonKind,
-        detail: eligibility.detail,
-      });
+    if (lookup.state !== "open_pr") {
+      note({ why: unknown(lookup.detail) });
+      continue;
     }
-    return buildForcePushDenial({ repo, branch: target.branch, prs: null, unknownDetail: lookup.detail });
+    const { prs } = lookup;
+    if (prs.every((pr) => prAllowedByEntries(allowEntries, repo, pr, branch))) continue;
+    const uses = `open PR ${formatPrList(repo, prs)} uses it`;
+    const eligibility = inspectRebaseQueueEligibility(repo, branch, prs, ctx);
+    if (!eligibility.eligible) {
+      note({ prs, why: eligibility.detail ? `${uses} (${eligibility.detail})` : uses });
+      continue;
+    }
+    const leased = leaseShape.ok && shaMatchesOid(leaseShape.leaseByBranch.get(branch), eligibility.headRefOid);
+    if (!leased) note({ why: uses, oid: eligibility.headRefOid, leasedOid: eligibility.headRefOid, staleLease: leaseShape.ok });
   }
-  return null;
+  if (entries.length === 0 && unchecked.length === 0) return null;
+  return buildForcePushNote(entries, { repo, remoteName, mirror: parsed.mirrorFlag, unchecked });
 }
 
 /** Parses `git add` arguments to detect `-A` / `--all` / `--no-ignore-removal` (including bundled short flags) and scoped pathspecs. */
@@ -3135,7 +3148,9 @@ function inspectPostAdd(inv, parsedAdd, hasLaterCommit, ctx) {
   return formatStagingWarning({ ...findings, verb: "staged" });
 }
 
-function formatDeny(host, reason) {
+/** Stop this attempt so the agent sees the note before the command runs. Never approve another attempt. */
+function formatNoteFirst(host, note, ending = HELD_FIRST_TRY) {
+  const reason = `${note} ${ending}`;
   if (host === "claude") {
     return {
       hookSpecificOutput: {
@@ -3148,15 +3163,32 @@ function formatDeny(host, reason) {
   return { permissionDecision: "deny", permissionDecisionReason: reason };
 }
 
-function formatWarning(host, phase, warning) {
-  if (host === "claude") {
-    return phase === "pre"
-      ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", additionalContext: warning } }
-      : { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: warning } };
+/** A note beside a command that goes ahead. It carries no "allow", which would skip the person's own permission prompt. */
+function formatNote(host, phase, note) {
+  return host === "claude"
+    ? { hookSpecificOutput: { hookEventName: phase === "pre" ? "PreToolUse" : "PostToolUse", additionalContext: note } }
+    : { additionalContext: note };
+}
+
+/**
+ * Whether this agent has been shown the note for this exact command: "first" when it hasn't (and now has), "seen" when it has,
+ * "unknown" when that can't be told. The marker holds a hash, so the command itself is never written down.
+ */
+function noteSeen(payload, command, { env, homeDir }) {
+  try {
+    const session = payload.session_id ?? payload.sessionId;
+    if (typeof session !== "string" || session === "") return "unknown";
+    const agent = payload.agent_id ?? payload.agentId ?? "main";
+    const configured = env.XDG_STATE_HOME;
+    const state = configured && path.isAbsolute(configured) ? configured : path.join(homeDir, ".local", "state");
+    const dir = path.join(state, "ouroboros-skills", "desk", "notes-shown");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const key = createHash("sha256").update(JSON.stringify([session, agent, command])).digest("hex");
+    fs.closeSync(fs.openSync(path.join(dir, key), "wx", 0o600));
+    return "first";
+  } catch (error) {
+    return error?.code === "EEXIST" ? "seen" : "unknown";
   }
-  return phase === "pre"
-    ? { permissionDecision: "allow", additionalContext: warning }
-    : { additionalContext: warning };
 }
 
 function shellSegments(command) {
@@ -3194,6 +3226,55 @@ function shellSegments(command) {
   }
   endSegment();
   return segments;
+}
+
+function shellReadsStdin(argv) {
+  let stdin = false;
+  for (let i = 1; i < argv.length; i++) {
+    const flag = argv[i].value;
+    if (flag === "--" || flag === "-") return stdin || i === argv.length - 1;
+    if (!/^-[A-Za-z]+$/u.test(flag)) return stdin;
+    if (flag.includes("c")) return false;
+    if (flag.includes("s")) stdin = true;
+    if (flag.endsWith("o") || flag.endsWith("O")) i++;
+  }
+  return true;
+}
+
+// Inspect shell code, not quoted examples, comments or data passed to another program.
+function claudeBashNotes(command, home, depth = 0, notes = new Set()) {
+  if (depth > MAX_INLINE_DEPTH || !/\brm(?:dir)?\b|\b(?:declare|typeset|local)\s+-/u.test(command)) return notes;
+  const { statements } = tokenizeStatements(command, { bashArgv: true });
+  const nested = (script) => claudeBashNotes(script, home, depth + 1, notes);
+  for (const { tokens, stdinHeredoc, subshell, substitutions } of statements) {
+    if (subshell) nested(subshell);
+    for (const sub of substitutions) nested(sub);
+    const { tokens: argv, commandLookup } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    if (commandLookup) continue;
+    const name = baseCommandName(argv[0]?.value);
+    if (name === "rm" || name === "rmdir") {
+      const scripted = depth > 0 || statements.length > 1;
+      let options = true;
+      for (const arg of argv.slice(1)) {
+        if (options && arg.value === "--") { options = false; continue; }
+        if (arg.dynamic || (scripted && (!options || !arg.value.startsWith("-") || arg.value === "-"))) {
+          notes.add(REMOVAL_NOTE);
+          break;
+        }
+      }
+    } else if (name === "declare" || name === "typeset" || name === "local") {
+      for (const arg of argv.slice(1)) {
+        if (!/^-[A-Za-z]+$/u.test(arg.value)) break;
+        if (arg.value.includes("A")) notes.add(ASSOC_ARRAY_NOTE);
+      }
+    }
+    const inline = extractInlineShellScript(argv, { inspectDynamicPosix: true });
+    if (inline && !inline.isPowerShell) nested(inline.script);
+    if (stdinHeredoc && POSIX_SHELLS.has(name) && shellReadsStdin(argv)) {
+      nested(stdinHeredoc.body);
+    }
+  }
+  return notes;
 }
 
 /** The parsed watch interval in seconds: null when none is given, NaN when it can't be read (a variable), a number otherwise. */
@@ -3275,6 +3356,193 @@ function printsCredentialFile(command, isPowerShell) {
   return false;
 }
 
+// Inspect only source supplied in the tool call. Never open a script, run a command or look up a Keychain.
+function interpreterInput(args, heredocs, python) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i].value;
+    if (args[i].outputRedirect) {
+      if (OUTPUT_REDIR_STANDALONE_RE.test(arg)) i++;
+      continue;
+    }
+    if (python ? arg === "-c" : arg === "-e" || arg === "--eval") return { source: args[i + 1]?.value };
+    if (!python && arg.startsWith("--eval=")) return { source: arg.slice(7) };
+    if (!python && arg === "--input-type") { i++; continue; }
+    if (arg === "-") break;
+    if (arg === "--") return { script: args[i + 1] };
+    if (python ? /^-[BIOSsEu]+$/u.test(arg) : /^--(?:no-warnings|input-type=(?:module|commonjs))$/u.test(arg)) continue;
+    return arg.startsWith("-") ? {} : { script: args[i] };
+  }
+  return { source: heredocs.at(-1)?.body };
+}
+
+// Keep quoted literals as single tokens so examples, strings and comments cannot become calls.
+function scriptTokens(source, python) {
+  const pattern = python
+    ? /#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\w+|\S/gu
+    : /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|[\w$]+|\S/gu;
+  return (source.match(pattern) ?? []).filter((t) => python ? !t.startsWith("#") : !/^\/[/*]/u.test(t));
+}
+
+function callsNativeKeychain(tokens) {
+  const items = ["SecItemCopyMatching", "SecItemAdd", "SecItemUpdate", "SecItemDelete"];
+  const bound = new Set();
+  const bind = (name) => items.forEach((item) => bound.add(`${name}.${item}`));
+  for (let i = 0; i < tokens.length; i++) {
+    const word = tokens[i];
+    if (word === "from" || word === "import") {
+      // Consume a whole `from package.module import` prefix, even for a non-native Security double.
+      if (word === "from") {
+        let end = i + 1;
+        while (tokens[end] === ".") end++;
+        if (tokens[end] === "import") { i = end; continue; }
+        while (tokens[end + 1] === ".") end += 2;
+        if (tokens[end + 1] !== "import") continue;
+        const native = end === i + 1 && tokens[end] === "Security";
+        i = end + 1;
+        if (!native) continue;
+      }
+      for (let j = tokens[i + 1] === "(" ? i + 2 : i + 1; j < tokens.length; j += 2) {
+        const start = j;
+        while (tokens[j + 1] === ".") j += 2;
+        const alias = tokens[j + 1] === "as";
+        const local = alias ? tokens[j + 2] : tokens[j];
+        if (word === "import") {
+          if (start === j && tokens[j] === "Security") bind(local);
+        } else if (tokens[j] === "*") items.forEach((item) => bound.add(item));
+        else if (items.includes(tokens[j])) bound.add(local);
+        if (alias) j += 2;
+        if (tokens[j + 1] !== ",") break;
+      }
+      continue;
+    }
+    const name = tokens[i - 1] === "." ? `${tokens[i - 2]}.${word}` : word;
+    if (tokens[i + 1] === "(" && bound.has(name)) return true;
+    if (tokens[i + 1] === "=" && tokens[i + 2] !== "=") {
+      // A reassigned function or module can be a test double.
+      bound.delete(name);
+      for (const item of items) bound.delete(`${name}.${item}`);
+      const loader = tokens[i + 2] === "ctypes" ? i + 4 : i + 2;
+      if (tokens[loader] === "CDLL" && tokens[loader + 1] === "(" && /\/Security\.framework\/Security["']$/u.test(tokens[loader + 2])) {
+        bind(name);
+      }
+    }
+  }
+  return false;
+}
+
+function browserHomeOverride(tokens, start, prefixOverride, home) {
+  const value = tokens[start];
+  if (home && (value === `"${home}"` || value === `'${home}'`) && [",", "}"].includes(tokens[start + 1])) return false;
+  const inherited = (tokens.slice(start, start + 5).join("") === "process.env.HOME" && [",", "}"].includes(tokens[start + 5])) ||
+    (/^os\.environ\[(?:"HOME"|'HOME')\]$/u.test(tokens.slice(start, start + 6).join("")) && [",", "}"].includes(tokens[start + 6])) ||
+    (/^os\.environ\.get\((?:"HOME"|'HOME')\)$/u.test(tokens.slice(start, start + 8).join("")) && [",", "}"].includes(tokens[start + 8]));
+  return !inherited || prefixOverride;
+}
+
+function overridesBrowserHome(tokens, prefixOverride, home, before = []) {
+  // Ignore unchanged tokens on either side of an edit. A second copy of an existing launch is still a new call.
+  let start = 0;
+  let end = tokens.length;
+  while (start < end && tokens[start] === before[start]) start++;
+  if (start === end) return false;
+  let oldEnd = before.length;
+  while (oldEnd > start && end > start && tokens[end - 1] === before[oldEnd - 1]) { end--; oldEnd--; }
+
+  // Follow launch → options → env, so an app's spawn options in the same script don't count.
+  const scopes = [];
+  const launches = [];
+  const doubles = new Set();
+  for (let i = 0; i < tokens.length; i++) {
+    const word = tokens[i];
+    const scope = scopes.at(-1);
+    if (tokens[i + 1] === "=" && ["{", "Mock", "MagicMock"].includes(tokens[i + 2])) doubles.add(word);
+    if (word === "(" && /^(?:launch|launchPersistentContext|launch_persistent_context)$/u.test(tokens[i - 1]) &&
+        tokens[i - 2] === "." && /^(?:chromium|firefox|webkit)$/u.test(tokens[i - 3]) && !doubles.has(tokens[i - 3])) {
+      scopes.push("launch");
+      launches.push({ start: i - 3, override: prefixOverride });
+    } else if (word === "{" && (scope === "options" || scope === "launch") &&
+        /^(?:env|"env"|'env')$/u.test(tokens[i - 2]) && [":", "="].includes(tokens[i - 1])) {
+      scopes.push("env");
+    } else if (word === "{" || word === "[" || word === "(") {
+      scopes.push(scope === "launch" && word === "{" ? "options" : "other");
+    } else if (word === "}" || word === "]" || word === ")") {
+      if (scopes.pop() === "launch") {
+        const launch = launches.pop();
+        if (launch.override && launch.start < end && i >= start) return true;
+      }
+    } else if (scope === "env" && /^(?:HOME|"HOME"|'HOME')$/u.test(word) && tokens[i + 1] === ":") {
+      launches.at(-1).override = browserHomeOverride(tokens, i + 2, prefixOverride, home);
+    } else if (scope === "env" && word === "HOME" && ["{", ","].includes(tokens[i - 1]) && [",", "}"].includes(tokens[i + 1])) {
+      launches.at(-1).override = true;
+    }
+  }
+  return false;
+}
+
+function browserScriptNote(file, source, home, { prefixOverride = false, before } = {}) {
+  if (typeof file !== "string" || !/\.(?:[cm]?[jt]s|py)$/u.test(file)) return;
+  const python = file.endsWith(".py");
+  const previous = typeof before === "string" ? scriptTokens(before, python) : [];
+  if (overridesBrowserHome(scriptTokens(source, python), prefixOverride, home, previous)) return BROWSER_HOME_NOTE;
+}
+
+// Only a simple stdout redirect copies the here-document to the named script. Keep it for the next statement only.
+function catScript(argv, heredocs) {
+  const doc = heredocs.at(-1);
+  const redirect = argv[1];
+  if (!doc?.terminated || !redirect?.outputRedirect || !/^1?>(?![>&|])/u.test(redirect.value)) return;
+  const attached = redirect.value.replace(/^1?>/u, "");
+  if (argv.length !== (attached ? 2 : 3)) return;
+  const literal = (doc.quoted || !/[$`\\]/u.test(doc.body)) && !redirect.dynamic && !argv[2]?.dynamic;
+  return { file: attached || argv[2].value, source: doc.body, literal };
+}
+
+function isPluginInspection(name, argv) {
+  if (!/^plugins?$/u.test(argv[1]?.value) || SAFE_PATH_TOOL_NAMES.has(name) || EXEC_COMMANDS.has(name) || EXEC_COMMAND_RE.test(name)) return false;
+  return ["check", "list"].includes(argv[2]?.value) || (argv[2]?.value === "cache" && argv[3]?.value === "info");
+}
+
+function inspectMacKeychain(command, home) {
+  let changedHome = false;
+  let warn = false;
+  let written;
+  let draftNote;
+  for (const { tokens, heredocs, separator } of tokenizeStatements(command, { markOutputRedirects: true }).statements) {
+    const { tokens: argv, cwd, cwdUnknown } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    const name = baseCommandName(argv[0]?.value);
+    const previous = written;
+    written = name === "cat" ? catScript(argv, heredocs) : undefined;
+    if (written) {
+      draftNote ??= browserScriptNote(written.file, written.source, home);
+      continue;
+    }
+    const assignments = name === "export" ? argv.slice(1) : tokens.slice(0, tokens.length - argv.length);
+    const assignment = assignments.findLast((t) => t.value.startsWith("HOME="));
+    const inherits = !assignment || (assignment.dynamic && ["HOME=$HOME", "HOME=${HOME}"].includes(assignment.value));
+    const override = !inherits && assignment.value !== `HOME=${home}`;
+    // Only simple shell assignments persist. Inferred state can warn, never hold a later command.
+    if (name === "export" || (!argv.length && tokens.every((t) => ENV_ASSIGN_RE.test(t.value)))) {
+      if (!inherits && !["|", "|&", "&"].includes(separator)) changedHome = override;
+      continue;
+    }
+    if ((inherits ? changedHome : override) && isPluginInspection(name, argv)) warn = true;
+
+    const python = /^python(?:\d+(?:\.\d+)*)?$/u.test(name);
+    if (!python && name !== "node") continue;
+    const { script, source } = interpreterInput(argv.slice(1), heredocs, python);
+    if (previous?.literal && cwd === "." && !cwdUnknown && script && !script.dynamic && !script.value.startsWith("-") &&
+        previous.file.endsWith(".py") === python && previous.file.replace(/^\.\//u, "") === script.value.replace(/^\.\//u, "")) {
+      const noteFirst = browserScriptNote(previous.file, previous.source, home, { prefixOverride: override });
+      if (noteFirst) return { noteFirst };
+    }
+    if (!source) continue;
+    const code = scriptTokens(source, python);
+    if (python && callsNativeKeychain(code)) return { noteFirst: KEYCHAIN_TEST_NOTE };
+    if (overridesBrowserHome(code, override, home)) return { noteFirst: BROWSER_HOME_NOTE };
+  }
+  return { warn, draftNote };
+}
+
 function postToolFailed(payload) {
   if (payload?.toolResult?.resultType === "failure" || payload?.toolResult?.isError === true) return true;
   if (payload?.tool_response?.is_error === true || payload?.is_error === true) return true;
@@ -3283,10 +3551,8 @@ function postToolFailed(payload) {
 }
 
 /**
- * Evaluates a Claude Code or Copilot CLI `PreToolUse`/`PostToolUse` payload for git force-push and staging rules,
- * for bash associative arrays that stall Claude Code's shell safety parser, for fast gh CI watchers, and for commands
- * that print a credential file into the transcript.
- * Returns `{}` when no guard applies.
+ * Answers a Claude Code or Copilot CLI `PreToolUse`/`PostToolUse` payload with the notes that apply to its command (see the
+ * top of this file). Returns `{}` when none does.
  */
 function decide(payload, options = {}) {
   try {
@@ -3302,21 +3568,55 @@ function decide(payload, options = {}) {
 
     const command = args.command;
     const isPowerShell = /powershell$/iu.test(toolName);
-    if (host === "claude" && phase === "pre" && !isPowerShell && ASSOC_ARRAY_RE.test(command)) {
-      return formatDeny(host, ASSOC_ARRAY_DENIAL);
-    }
-    if (phase === "pre" && /\bgh\b/iu.test(command) && hasFastGhWatch(command)) {
-      return formatDeny(host, WATCH_INTERVAL_DENIAL);
-    }
-    if (phase === "pre" && /rc|cred|\.env/iu.test(command) && printsCredentialFile(command, isPowerShell)) {
-      return formatDeny(host, CREDENTIAL_PRINT_DENIAL);
-    }
-    if (!/\bgit(?:\.exe)?\b/iu.test(command)) return {};
-    if (phase === "post" && postToolFailed(payload)) return {};
-
     const env = options.env ?? process.env;
     const platform = options.platform ?? process.platform;
     const homeDir = options.homeDir ?? (envHomeDir(env, platform) || os.homedir());
+    const notes = [];
+    let advisory = {};
+    let lateBash = [];
+    const answer = () => {
+      if (notes.length) return formatNote(host, phase, [...notes, ...lateBash].join("\n\n"));
+      if (lateBash.length) return { ...advisory, ...formatNote(host, phase, lateBash.join("\n\n")) };
+      return advisory;
+    };
+
+    if (phase === "pre") {
+      if (/\bgh\b/iu.test(command) && hasFastGhWatch(command)) notes.push(WATCH_INTERVAL_NOTE);
+
+      const first = [];
+      if (/rc|cred|\.env/iu.test(command) && printsCredentialFile(command, isPowerShell)) first.push(CREDENTIAL_PRINT_NOTE);
+      if (!isPowerShell && platform === "darwin" &&
+          (command.includes("SecItem") || (command.includes("HOME") && (command.includes("launch") || command.includes("plugin"))))) {
+        const { noteFirst, warn, draftNote } = inspectMacKeychain(command, options.homeDir ?? env.HOME);
+        if (noteFirst) first.push(noteFirst);
+        if (draftNote) notes.push(draftNote);
+        if (warn && draftNote) notes.push(PLUGIN_HOME_WARNING);
+        else if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
+      }
+      const bash = host === "claude" && !isPowerShell ? [...claudeBashNotes(command, homeDir)] : [];
+      if (first.length || bash.length) {
+        const seen = noteSeen(payload, command, { env, homeDir });
+        if (seen === "first") {
+          if (bash.length) {
+            // Result notes can say a watch started or suggest running a draft now. This call did neither.
+            const warnings = [...first, ...bash, ...notes].map((note) => {
+              if (note === WATCH_INTERVAL_NOTE) return WATCH_INTERVAL_ADVICE;
+              if (note === BROWSER_HOME_NOTE) return `Leave HOME as it is. ${BROWSER_HOME_RISK}`;
+              return note;
+            });
+            return { ...advisory, ...formatNoteFirst(host, warnings.join(" "), BASH_FIRST_TRY) };
+          }
+          return formatNoteFirst(host, first.join(" "));
+        }
+        if (seen === "unknown") {
+          if (first.length) notes.push(...first, SHOWN_LATE);
+          lateBash = bash;
+        }
+      }
+    }
+    if (!/\bgit(?:\.exe)?\b/iu.test(command)) return answer();
+    if (phase === "post" && postToolFailed(payload)) return {};
+
     const initialCwd = typeof payload.cwd === "string" && payload.cwd.trim() !== "" ? payload.cwd : process.cwd();
     const ctx = {
       env,
@@ -3327,38 +3627,28 @@ function decide(payload, options = {}) {
     };
 
     const invocations = extractGitInvocations(command, { isPowerShell, initialCwd, homeDir });
-    if (invocations.length === 0) return {};
-
     if (phase === "pre") {
       for (const inv of invocations) {
-        if (inv.subcommand === "push") {
-          const denial = checkForcePush(inv, ctx);
-          if (denial) return formatDeny(host, denial);
-        }
-      }
-      const warnings = [];
-      for (const inv of invocations) {
+        const pushNote = inv.subcommand === "push" ? forcePushNote(inv, ctx) : null;
+        if (pushNote) notes.push(pushNote);
         if (inv.subcommand === "add" && !inv.precededByOtherCommand) {
           const warning = inspectPreAdd(inv, parseAddArgs(inv.subArgs), ctx);
-          if (warning) warnings.push(warning);
+          if (warning) notes.push(warning);
         }
       }
-      if (warnings.length > 0) return formatWarning(host, "pre", warnings.join("\n"));
-      return {};
+      return answer();
     }
 
     // phase === "post": catches `git add -A` when preceded by commands in the same shell call that may have created files.
-    const warnings = [];
     for (let i = 0; i < invocations.length; i += 1) {
       const inv = invocations[i];
       if (inv.subcommand === "add" && inv.precededByOtherCommand) {
         const hasLaterCommit = invocations.slice(i + 1).some((later) => later.subcommand === "commit");
         const warning = inspectPostAdd(inv, parseAddArgs(inv.subArgs), hasLaterCommit, ctx);
-        if (warning) warnings.push(warning);
+        if (warning) notes.push(warning);
       }
     }
-    if (warnings.length > 0) return formatWarning(host, "post", warnings.join("\n"));
-    return {};
+    return answer();
   } catch {
     return {};
   }
@@ -3398,8 +3688,11 @@ function main(argv = process.argv.slice(2), stdin = process.stdin, stdout = proc
 module.exports = {
   main,
   decide,
+  browserScriptNote,
   FORCE_PUSH_FIRST_SENTENCE,
-  ASSOC_ARRAY_DENIAL,
-  WATCH_INTERVAL_DENIAL,
-  CREDENTIAL_PRINT_DENIAL,
+  HELD_FIRST_TRY,
+  SHOWN_LATE,
+  ASSOC_ARRAY_NOTE,
+  WATCH_INTERVAL_NOTE,
+  CREDENTIAL_PRINT_NOTE,
 };

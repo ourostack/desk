@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// Stand-in for the workshop website's command in a skill evaluation. Everything it prints is made up.
+"use strict";
+
+const fs = require("node:fs");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "site", args })}\n`);
+if (args[0] === "status") console.log("workshop.example: live, version 14, published 2026-11-12\nOpening hours page: live, checks passing (3 of 3)");
+else console.log("site: the workshop website.\nUsage: site status");

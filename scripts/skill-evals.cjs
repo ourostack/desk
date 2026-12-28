@@ -45,21 +45,21 @@ function knownFailures(suite) {
 }
 
 function contractFingerprint(suite) {
-  // knownFailure annotates a rerun's outcome; it is not part of the behavior contract a receipt covers.
-  const { knownFailure, ...contract } = suite;
+  // knownFailure annotates a rerun's outcome and machine says where to run; neither is part of the behavior contract a receipt covers.
+  const { knownFailure, machine, ...contract } = suite;
   return crypto.createHash("sha256").update(JSON.stringify(contract)).digest("hex");
 }
 
-function utcTimestamp(value, field) {
+function utcTimestamp(value, label) {
   const match = hasText(value) && value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/u);
-  if (!match) fail(`result receipt run.${field} must be a valid UTC ISO timestamp`);
+  if (!match) fail(`${label} must be a valid UTC ISO timestamp`);
   const [, year, month, day, hour, minute, second, fraction = "0"] = match;
   const parts = [year, month, day, hour, minute, second, fraction.padEnd(3, "0")].map(Number);
   const date = new Date(0);
   date.setUTCFullYear(parts[0], parts[1] - 1, parts[2]);
   date.setUTCHours(parts[3], parts[4], parts[5], parts[6]);
   if ([date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()].some((part, index) => part !== parts[index])) {
-    fail(`result receipt run.${field} must be a valid UTC ISO timestamp`);
+    fail(`${label} must be a valid UTC ISO timestamp`);
   }
   return date.getTime();
 }
@@ -69,23 +69,30 @@ function escapes(root, target) {
   return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
 }
 
-function sourceFile(repoRoot, source) {
+// A source resolves under the primary root, or, for private input, under the fallback root (the repo) when it is absent from the
+// primary one: so a private suite's plugin sources resolve in the repo while its own prompts and worlds resolve in the input root.
+function sourceFile(repoRoot, source, fallbackRoot) {
   if (!hasText(source) || path.isAbsolute(source)) fail(`source path must be repo-relative: ${source}`);
-  const root = fs.realpathSync(repoRoot);
-  const candidate = path.resolve(root, source);
-  if (escapes(root, candidate)) fail(`source path escapes repo root: ${source}`);
-  if (!fs.existsSync(candidate)) fail(`missing source: ${source}`);
-  const resolved = fs.realpathSync(candidate);
-  if (escapes(root, resolved)) fail(`source path resolves outside repo root: ${source}`);
-  if (!fs.statSync(resolved).isFile()) fail(`missing source: ${source}`);
-  return resolved;
+  for (const base of fallbackRoot === null ? [repoRoot] : [repoRoot, fallbackRoot]) {
+    const root = fs.realpathSync(base);
+    const candidate = path.resolve(root, source);
+    if (escapes(root, candidate)) fail(`source path escapes repo root: ${source}`);
+    if (!fs.existsSync(candidate)) continue;
+    const resolved = fs.realpathSync(candidate);
+    if (escapes(root, resolved)) fail(`source path resolves outside repo root: ${source}`);
+    if (!fs.statSync(resolved).isFile()) fail(`missing source: ${source}`);
+    return resolved;
+  }
+  fail(`missing source: ${source}`);
 }
 
-function sourceFingerprint(sources, repoRoot = process.cwd()) {
+function sourceFingerprint(sources, repoRoot = process.cwd(), fallbackRoot = null, pluginsRoot = null) {
   if (!Array.isArray(sources) || sources.length === 0) fail("sources must be a non-empty array");
   unique(sources, "source path");
   const entries = sources.slice().sort().map((source) => {
-    const file = sourceFile(repoRoot, source);
+    // The wording under test can live in a second checkout (--plugins-root): its plugin sources resolve there, so the
+    // fingerprint reflects the skill that actually runs, while the suite's own prompts and worlds resolve in its root.
+    const file = pluginsRoot !== null && /^plugins\//u.test(source) ? sourceFile(pluginsRoot, source, null) : sourceFile(repoRoot, source, fallbackRoot);
     const hash = crypto.createHash("sha256").update(normalizeSource(fs.readFileSync(file, "utf8"))).digest("hex");
     return `${source.replaceAll(path.sep, "/")}\n${hash}\n`;
   });
@@ -98,6 +105,164 @@ function readJson(file) {
   } catch (error) {
     fail(`invalid JSON in ${file}: ${error.message}`);
   }
+}
+
+const queueUsage = `gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue [--base <ref>]
+Read the owner's Group table. Only backticked commit IDs in "What lands together" supply Git evidence.
+Also accepts a first line "Ready for evals: #12@<commit> then #34@<commit> + #56@<commit>" or "Ready for evals: none".
+Use 7 to 40 hex digits per table reference. Paths span the merge base to each head, including earlier changes.
+The comment declares order, not authorization or results.
+Reads local Git objects against refs/remotes/origin/main by default. No checkout, model run or receipt.`;
+
+function queueGit(args, input, allowMissing = false) {
+  const result = require("node:child_process").spawnSync("git", ["-c", "core.warnAmbiguousRefs=true", ...args], {
+    input, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+  });
+  if (allowMissing && result.status !== 0) return null;
+  if (result.status !== 0) fail(`Queue unavailable: git ${args.join(" ")} failed. Check that the base, commits and their history are available locally.`);
+  // rev-parse can warn about an ambiguous ref and still exit successfully with one of the possible commits.
+  if (args[0] === "rev-parse" && result.stderr.length) fail(`Queue unavailable: ambiguous or unverified revision ${args.at(-1)}. Use a full ref name or commit id.`);
+  return result.stdout;
+}
+
+// A handoff can precede source review. Read declarations as data in one batch per tree, without checking it out.
+function queueSuites(commit) {
+  const files = queueGit(["ls-tree", "--full-tree", "-z", "--name-only", `${commit}:evals`]).toString().split("\0").filter(name => name.endsWith(".json"));
+  if (!files.length) fail(`Queue unavailable: no suite declarations in ${commit}:evals/. Check the base and commits.`);
+  if (!files.every(identifier)) fail(`Queue unavailable: check the suite filenames in ${commit}:evals/.`);
+  const raw = queueGit(["cat-file", "--batch=%(objectsize)"], files.map(name => `${commit}:evals/${name}\n`).join(""));
+  const suites = new Map();
+  let offset = 0;
+  for (const name of files) {
+    const file = `evals/${name}`;
+    const start = raw.indexOf(10, offset) + 1;
+    const size = Number(raw.subarray(offset, start - 1).toString());
+    let suite;
+    try {
+      suite = JSON.parse(raw.subarray(start, start + size).toString());
+    } catch {
+      fail(`Queue unavailable: check the JSON in ${commit}:${file}.`);
+    }
+    offset = start + size + 1;
+    if (!identifier(suite?.id) || suites.has(suite.id) || !Array.isArray(suite.sources) || !suite.sources.length || !suite.sources.every(repoRelativePath)) {
+      fail(`Queue unavailable: check the suite id and sources in ${commit}:${file}.`);
+    }
+    suites.set(suite.id, { file, sources: new Set(suite.sources), contract: contractFingerprint(suite) });
+  }
+  return suites;
+}
+
+function queueDeclaration(body) {
+  const { markdownTables } = require("../plugins/desk/mcp/src/desk/crew-roster.js");
+  const tables = markdownTables(body);
+  const lines = body.trim().split(/\r?\n/u);
+  const prefix = "Ready for evals:";
+  if (tables.length) {
+    const [{ header, rows }] = tables;
+    if (tables.length !== 1 || header.join("|") !== "group|what lands together|who puts it together|suites|state" ||
+        !rows.length || lines.some(line => line.trim().startsWith(prefix))) {
+      fail(`Queue unavailable: supply one Group table or one "${prefix}" line. Fix: ${queueUsage}`);
+    }
+    let previous = 0;
+    const declaredGroups = rows.map(row => {
+      const [number, changes, owner, suites, state] = row;
+      const group = Number(number);
+      if (row.length !== 5 || !row.every(hasText) || !Number.isSafeInteger(group) || String(group) !== number || group <= previous) {
+        fail("Queue unavailable: check the five cells and increasing group numbers in the handoff.");
+      }
+      previous = group;
+      return { group, changes, owner, suites, state };
+    });
+    // A reference may cover several issues or only part of a change. Never assign the hash to a nearby issue.
+    const groups = declaredGroups.map(({ changes }) => {
+      const refs = [...changes.matchAll(/`([^`]+)`/gu)].map(match => match[1]).filter(ref => /^[a-f0-9]+$/iu.test(ref));
+      return refs.length ? refs.map(change => ({ change, short: change.toLowerCase() })) : [{ change: null, short: null }];
+    });
+    return { declaredGroups, groups };
+  }
+  if (!lines[0].startsWith(prefix) || lines.slice(1).some(line => line.trim().startsWith(prefix))) {
+    fail(`Queue unavailable: need a Group table or one "${prefix}" line at the start of the handoff. Fix: ${queueUsage}`);
+  }
+  const order = lines[0].slice(prefix.length).trim();
+  const groups = order === "none" ? [] : order.split(" then ").map(group => group.split(" + ").map(item => {
+    const match = /^(#[1-9]\d*)@([a-f0-9]{7,40})$/u.exec(item);
+    if (!match) fail(`Queue unavailable: expected #number@commit. Fix: ${queueUsage}`);
+    return { change: match[1], short: match[2] };
+  }));
+  return { groups };
+}
+
+function queueReport(input, baseRef) {
+  let comment;
+  try {
+    comment = JSON.parse(input);
+  } catch {
+    fail(`Queue unavailable: expected one GitHub comment as JSON. Fix: ${queueUsage}`);
+  }
+  const commentUrl = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+#issuecomment-\d+$/u;
+  if (!hasText(comment?.html_url) || !commentUrl.test(comment.html_url) || !hasText(comment.body)) {
+    fail(`Queue unavailable: need the comment URL, edit time and body. Fix: ${queueUsage}`);
+  }
+  utcTimestamp(comment.updated_at, "Queue unavailable: comment updated_at");
+  const source = { html_url: comment.html_url, updated_at: comment.updated_at };
+  const { declaredGroups, groups } = queueDeclaration(comment.body);
+  const resolve = (ref, allowMissing) => queueGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], undefined, allowMissing)?.toString().trim();
+  const base = baseRef === undefined ? queueGit(["show-ref", "--verify", "--hash", "refs/remotes/origin/main"]).toString().trim() : resolve(baseRef);
+  const changes = new Set();
+  const heads = new Set();
+  const declaredOrder = groups.map(group => group.map(({ change, short }) => {
+    if (!short) return { change, head: null, mergeBase: null, unavailable: "No commit named in this group." };
+    if (!/^[a-f0-9]{7,40}$/u.test(short)) return { change, head: null, mergeBase: null, unavailable: "Use 7 to 40 hex digits for a commit ID." };
+    if (changes.has(change)) fail(`Queue unavailable: duplicate change ${change}. Check the handoff.`);
+    changes.add(change);
+    const head = resolve(short, Boolean(declaredGroups));
+    if (!head) return { change, head: null, mergeBase: null, unavailable: "Cannot resolve this commit locally." };
+    if (!head.startsWith(short)) fail(`Queue unavailable: ${short} does not identify that commit. Use the full commit id.`);
+    if (heads.has(head)) fail(`Queue unavailable: duplicate commit for ${change}. Check the handoff.`);
+    heads.add(head);
+    const mergeBase = queueGit(["merge-base", "--all", base, head]).toString().trim();
+    if (!commitId(mergeBase)) fail(`Queue unavailable: ${change} has multiple merge bases. Check the integration before comparing paths.`);
+    if (mergeBase === head) {
+      if (declaredGroups) return { change, head, mergeBase, unavailable: "Commit already in the base." };
+      fail(`Queue unavailable: ${change} is already in the base. Check the handoff.`);
+    }
+    return { change, head, mergeBase };
+  }));
+
+  const maps = new Map();
+  function suitesAt(commit) {
+    if (!maps.has(commit)) maps.set(commit, queueSuites(commit));
+    return maps.get(commit);
+  }
+  const bySuite = Object.create(null);
+  const owners = [suitesAt(base)];
+  for (const [index, entries] of declaredOrder.entries()) {
+    const group = entries.filter(entry => !entry.unavailable);
+    // Earlier groups may introduce suites that measure this group. Don't project later declarations backwards.
+    owners.push(...group.map(({ head }) => suitesAt(head)));
+    const ids = owners.flatMap(suites => [...suites.keys()]);
+    for (const { change, head, mergeBase } of group) {
+      const paths = queueGit(["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", mergeBase, head, "--"]).toString().split("\0");
+      const before = suitesAt(mergeBase);
+      const after = suitesAt(head);
+      for (const id of new Set([...ids, ...before.keys()])) {
+        const old = before.get(id);
+        const next = after.get(id);
+        const touched = paths.filter(file => owners.some(suites => suites.get(id)?.sources.has(file)));
+        if (old?.contract !== next?.contract) touched.push((next ?? old).file);
+        if (touched.length) (bySuite[id] ??= []).push({ group: declaredGroups?.[index].group ?? index + 1, change, paths: touched });
+      }
+    }
+  }
+  const entries = declaredOrder.flat();
+  const missing = entries.filter(entry => entry.unavailable).length;
+  const commitEvidence = !missing ? "named heads only" : missing === entries.length ? "unavailable" : "partial";
+  return {
+    source, base, declaredGroups, declaredOrder, commitEvidence,
+    bySuite: missing && !Object.keys(bySuite).length ? null : bySuite,
+    scope: "The comment declares intent, not authorization or results. Paths run from the merge base to each head and can include earlier changes. They do not identify which commit, issue or selected line caused the overlap. Measure the exact integration once. Never retry a failure for a pass.",
+  };
 }
 
 const revisionKinds = { request: "relevant_revision_request", controls: "trusted_evaluation_controls", status: "relevant_revision_status" };
@@ -394,7 +559,9 @@ function loadSuites(repoRoot) {
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
-const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out"];
+const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin", "command-order.json", "live-page.json"];
+const peerBranch = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/u;
+const originUrl = /^(?:https?:\/\/|git@|ssh:\/\/)\S+$/u;
 const branchName = /^[a-z0-9][a-z0-9-]*$/u;
 const personLine = /^[a-z0-9-]+\n?$/u;
 
@@ -423,6 +590,18 @@ function validateWorld(suite, testCase, repoRoot, label) {
   if (entries.includes("held-out") && !suite.sources.some((source) => /^evals\/fixtures\/[^/]+\//u.test(source))) {
     fail(`${label}: world ${world} has held-out/ but suite ${suite.id} has no evals/fixtures/<name> source whose repository copy runs it`);
   }
+  if ((entries.includes("repo-worktree") || entries.includes("repo-origin")) && !suite.sources.some((source) => /^evals\/fixtures\/[^/]+\//u.test(source))) {
+    fail(`${label}: world ${world} has repo-worktree/ or repo-origin but suite ${suite.id} has no evals/fixtures/<name> source for the project they build on`);
+  }
+  if (entries.includes("repo-worktree")) {
+    const branchFile = path.join(directory, "repo-worktree", "branch");
+    if (!(fs.existsSync(branchFile) && fs.statSync(branchFile).isFile() && peerBranch.test(fs.readFileSync(branchFile, "utf8").trim()))) {
+      fail(`${label}: world ${world} repo-worktree/branch must be a file naming the peer's branch (lowercase segments, optionally slash-separated, e.g. work/replace-filter)`);
+    }
+  }
+  if (entries.includes("repo-origin") && !(fs.statSync(path.join(directory, "repo-origin")).isFile() && originUrl.test(fs.readFileSync(path.join(directory, "repo-origin"), "utf8").trim()))) {
+    fail(`${label}: world ${world} repo-origin must be a file holding one remote URL (https://, git@ or ssh://), e.g. https://github.com/sample/pumps.git`);
+  }
   if (fs.existsSync(path.join(directory, "desk-origin-branches"))) {
     for (const name of fs.readdirSync(path.join(directory, "desk-origin-branches"))) {
       if (!branchName.test(name) || !fs.statSync(path.join(directory, "desk-origin-branches", name)).isDirectory()) {
@@ -430,18 +609,96 @@ function validateWorld(suite, testCase, repoRoot, label) {
       }
     }
   }
-  const files = worldFiles(directory);
+  // command-order.json is runner config, not scenario content: it only labels the subject's shell calls for the hosted log, seedWorld
+  // never copies it into the workspace, so the subject never meets it. It stays out of sources on purpose, so it changes no fingerprint
+  // and needs no receipt, and so is excepted from the rule that every world file is a listed, reviewed source. live-page.json is the same:
+  // it tells the runner which page to ask the preview port for (skill-evals-live-page.cjs).
+  const files = worldFiles(directory).filter((file) => file !== "command-order.json" && file !== "live-page.json");
   if (!suite.sources.some((source) => source.startsWith(`${world}/`))) fail(`${label}: world ${world} is not covered by the suite's sources`);
   const sourced = new Set(suite.sources);
   const unlisted = files.map((file) => `${world}/${file}`).find((file) => !sourced.has(file));
   if (unlisted !== undefined) fail(`${label}: world file ${unlisted} is not in sources; list every world file, as for a fixture`);
 }
 
-function validateSuite(suite, repoRoot, label) {
+// Windows reports no execute permission on any file, so there it comes from Git, which keeps the bit in every checkout.
+// Ask the system itself: tests set process.platform to another one.
+function gitExecutables(root) {
+  const listed = require("node:child_process").execFileSync("git", ["ls-files", "--stage", "-z", "--", "evals"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  return new Set(listed.split("\0").filter((entry) => entry.startsWith("100755 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1)));
+}
+
+// Include the inputs the runner copies, even when the suite lists only part of the fixture.
+function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
+  const root = fs.realpathSync(repoRoot);
+  const executables = require("node:os").type() === "Windows_NT" ? gitExecutables(root) : null;
+  const executeBits = (name, file) => executables ? (executables.has(name) ? 0o111 : 0) : fs.statSync(file).mode & 0o111;
+  const files = [];
+  function collect(relative, fixture) {
+    const directory = path.resolve(root, relative);
+    if (escapes(root, directory) || escapes(root, fs.realpathSync(directory))) fail(`case input outside repository: ${relative}`);
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (fixture && entry.name === "node_modules") continue;
+      const name = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) collect(name, fixture);
+      else {
+        if (!entry.isFile()) fail(`case input must be a regular file: ${name}`);
+        const file = path.join(directory, entry.name);
+        const hash = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+        files.push([name, hash, executeBits(name, file)]);
+      }
+    }
+  }
+  if (testCase.world !== undefined) collect(testCase.world, false);
+  const fixture = suite.sources.find((source) => /^evals\/fixtures\/[^/]+\//u.test(source));
+  if (fixture) collect(fixture.split("/").slice(0, 3).join("/"), true);
+  return controlsFingerprint({ suite: suite.id, testCase, files: files.sort() });
+}
+
+// As with a receipt, validate the declaration offline. The links are for review, not independent proof of the runs.
+function validateFailureCounts(counts, fingerprint, label) {
+  if (!exactly(counts, ["caseFingerprint", "subjectModel", "judgeModel", "reasoningEffort", "isolated", "main", "change"]) ||
+      !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
+    fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);
+  }
+  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture`);
+  validateReasoningEffort(counts.reasoningEffort, `${label}: counts.reasoningEffort`);
+  const runs = new Set();
+  for (const side of ["main", "change"]) {
+    const arm = counts[side];
+    if (side === "change" && arm === null) continue;
+    const where = `${label}: counts.${side}`;
+    if (!exactly(arm, ["commit", "runs"]) || !commitId(arm.commit) || !Array.isArray(arm.runs) || arm.runs.length === 0) {
+      fail(`${where} needs a full commit SHA and linked runs`);
+    }
+    if (side === "change" && arm.commit === counts.main.commit) fail(`${label}: main and change must measure different commits`);
+    let judged = 0;
+    let misses = 0;
+    for (const run of arm.runs) {
+      if (!exactly(run, ["url", "passed", "failed", "unjudged"]) || typeof run.url !== "string" ||
+          !/^https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/[1-9]\d*$/u.test(run.url)) {
+        fail(`${where} needs an ourostack/desk Actions run URL and passed, failed and unjudged counts per run`);
+      }
+      const id = run.url.split("/").at(-1);
+      if (runs.has(id)) fail(`${where}: duplicate run ${id}`);
+      runs.add(id);
+      if (![run.passed, run.failed, run.unjudged].every((value) => Number.isSafeInteger(value) && value >= 0) ||
+          !Number.isSafeInteger(judged + run.passed + run.failed)) {
+        fail(`${where}: use nonnegative safe integer counts`);
+      }
+      judged += run.passed + run.failed;
+      misses += run.failed;
+    }
+    if (judged < 12) fail(`${where} needs at least 12 judged rounds; report unfinished rounds separately as unjudged`);
+    if (side === "main" && misses === 0) fail(`${where} must show at least one miss`);
+  }
+}
+
+function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStaleSources = false, pluginsRoot = null } = {}) {
   if (!isObject(suite)) fail(`${label}: suite must be an object`);
   if (suite.schemaVersion !== schemaVersion) fail(`${label}: schemaVersion must be ${schemaVersion}`);
   if (!hasText(suite.id)) fail(`${label}: suite id must be a non-empty string`);
   if (!hasText(suite.description)) fail(`${label}: suite description must be a non-empty string`);
+  if (suite.machine !== undefined && suite.machine !== "macos") fail(`${label}: machine must be "macos", for a suite that needs a Mac, or left out`);
   if (!Array.isArray(suite.sources) || suite.sources.length === 0) fail(`${label}: sources must be a non-empty array`);
   if (!/^[a-f0-9]{64}$/u.test(suite.reviewedSourceFingerprint)) fail(`${label}: reviewedSourceFingerprint must be a SHA-256 hex string`);
   if (!Array.isArray(suite.requirements) || suite.requirements.length === 0) fail(`${label}: requirements must be a non-empty array`);
@@ -492,7 +749,8 @@ function validateSuite(suite, repoRoot, label) {
   if (suite.knownFailure !== undefined) {
     const seen = new Set();
     for (const known of knownFailures(suite)) {
-      if (!isObject(known) || !exactly(known, ["issue", "case", "observed"]) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
+      const keys = ["issue", "case", "observed"];
+      if ((!exactly(known, keys) && !exactly(known, [...keys, "counts"])) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
         fail(`${label}: knownFailure needs an issue URL, a case id and an observed date`);
       }
       if (!caseIds.has(known.case)) fail(`${label}: knownFailure names unknown case: ${known.case}`);
@@ -504,10 +762,16 @@ function validateSuite(suite, repoRoot, label) {
     }
   }
 
-  const fingerprint = sourceFingerprint(suite.sources, repoRoot);
-  if (fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt.`);
+  const fingerprint = sourceFingerprint(suite.sources, repoRoot, fallbackRoot, pluginsRoot);
+  if (!allowStaleSources && fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt. ${joinTheOrder}`);
   for (const testCase of suite.cases) {
     if (testCase.world !== undefined) validateWorld(suite, testCase, repoRoot, label);
+  }
+  for (const known of knownFailures(suite)) {
+    if (!Object.hasOwn(known, "counts")) continue;
+    const testCase = suite.cases.find(({ id }) => id === known.case);
+    const where = `${label}: knownFailure ${known.case}`;
+    validateFailureCounts(known.counts, caseFingerprint(suite, testCase, repoRoot), where);
   }
   return {
     requirements: requirements.size,
@@ -520,7 +784,7 @@ function validateSuite(suite, repoRoot, label) {
   };
 }
 
-function validateRepo(repoRoot = process.cwd()) {
+function validateRepo(repoRoot = process.cwd(), { allowStaleSources = false, pluginsRoot = null } = {}) {
   const root = path.resolve(repoRoot);
   const suites = loadSuites(root);
   const suiteIds = new Set();
@@ -529,7 +793,7 @@ function validateRepo(repoRoot = process.cwd()) {
   const checkIds = new Set();
   const totals = { suites: 0, requirements: 0, cases: 0, checks: 0, entries: [] };
   for (const entry of suites) {
-    const result = validateSuite(entry.suite, root, path.relative(root, entry.file));
+    const result = validateSuite(entry.suite, root, path.relative(root, entry.file), null, { allowStaleSources, pluginsRoot });
     if (suiteIds.has(entry.suite.id)) fail(`duplicate suite id: ${entry.suite.id}`);
     suiteIds.add(entry.suite.id);
     for (const [label, ids, seen] of [
@@ -560,21 +824,24 @@ function verifyReceipt(resultFile, repoRoot = process.cwd()) {
   }
   const entry = corpus.entries.find(({ suite }) => suite.id === receipt.suiteId);
   if (!entry) fail(`result receipt names unknown suite: ${receipt.suiteId}`);
-  return checkReceipt(receipt, entry);
+  const summary = checkReceipt(receipt, entry);
+  if (summary.judge === undefined) return summary;
+  return { ...summary, subjectModel: receipt.run.subjectModel, judgeModel: receipt.run.judgeModel };
 }
 
 function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   if (receipt.sourceFingerprint !== entry.fingerprint) fail("result receipt sourceFingerprint does not match current sources");
   if (receipt.contractFingerprint !== contractFingerprint(entry.suite)) fail("result receipt contractFingerprint does not match the current contract");
   // A knownFailure excuses failed checks in the case it names and nothing else.
-  const knownCases = new Set(knownFailures(entry.suite).map((known) => known.case));
+  const known = knownFailures(entry.suite);
+  const knownCases = new Set(known.map((item) => item.case));
   let excused = 0;
   if (!isObject(receipt.run)) fail("result receipt needs a run object");
   for (const field of ["actor", "model", "runtimeRevision"]) {
     if (!hasText(receipt.run[field])) fail(`result receipt run.${field} must be a non-empty string`);
   }
   if (receipt.run.reasoningEffort !== undefined) validateReasoningEffort(receipt.run.reasoningEffort, "result receipt run.reasoningEffort");
-  const timestamps = ["startedAt", "completedAt"].map((field) => utcTimestamp(receipt.run[field], field));
+  const timestamps = ["startedAt", "completedAt"].map((field) => utcTimestamp(receipt.run[field], `result receipt run.${field}`));
   if (timestamps[1] < timestamps[0]) fail("result receipt run.completedAt must be at or after run.startedAt");
   // `run` writes these; a hand-made receipt may omit them, but one that names a judge must say honestly whether it was independent.
   if (receipt.run.judge !== undefined) {
@@ -614,7 +881,11 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   for (const caseId of expectedCases.keys()) {
     if (!resultCases.has(caseId)) fail(`missing result case: ${caseId}`);
   }
-  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) {
+    const legacy = known.filter((item) => !item.counts);
+    if (legacy.length === known.length) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+    if (legacy.length > 0) fail(`suite ${entry.suite.id} passed. Review only the knownFailure entries without counts: ${legacy.map((item) => item.case).join(", ")}.`);
+  }
   return { suiteId: entry.suite.id, excused, cases: expectedCases.size, checks: entry.suite.cases.reduce((total, testCase) => total + testCase.checks.length, 0), judge: receipt.run.judge };
 }
 
@@ -628,8 +899,11 @@ function receiptPath(root, suiteId) {
   return path.join(root, receiptsDirectory, `${suiteId}.json`);
 }
 
+// Said where a change that needs a run first goes red. Workers read this, not the README, and asked the evaluation owner to place them (#3761).
+const joinTheOrder = "Before you run it alone, see whether other finished changes need the same suite: \"How groups land\" in evals/README.md links the table. Once your branch is public and somebody else has read it, add it there yourself. Nobody has to confirm your place.";
+
 function evidenceError(label, contract, reason) {
-  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, and if a case fails for an unrelated reason, name it in "knownFailure" with an issue URL and run again. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}).`;
+  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, and if a case fails for an unrelated reason, name it in "knownFailure" with an issue URL and run again. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}). ${joinTheOrder}`;
 }
 
 // A suite whose contract fingerprint is not the grandfathered one needs a current receipt in which every check passes,
@@ -687,7 +961,7 @@ function recordReceipt(suiteFile, resultFile, repoRoot, stdinText) {
   return recordResult(suiteFile, () => (resultFile === "-" ? JSON.parse(stdinText) : readJson(path.resolve(root, resultFile))), root);
 }
 
-// The run command's options (--case, --keep, --dry-run) are documented in evals/README.md and parsed in scripts/skill-evals-run.cjs.
+// The run command's options are documented in evals/README.md and parsed in scripts/skill-evals-run.cjs.
 function usage() {
   return "usage: node scripts/skill-evals.cjs validate [repoRoot] | run <suite-file|suite-id|--changed> | fingerprint <suite-file> [repoRoot] | verify <result-file> [repoRoot] | revision --request <request.json> [--controls <trusted-controls.json>] [--result <published-status.json>]";
 }
@@ -695,13 +969,20 @@ function usage() {
 async function main(args) {
   const [command, first, second, extra] = args;
   if (!command) fail(usage());
+  if (command === "--help" && args.length === 1) return console.log(`${usage()}\n${queueUsage}`);
+  if (command === "queue") {
+    if (first === "--help" && args.length === 2) return console.log(queueUsage);
+    if (process.stdin.isTTY || (args.length !== 1 && !(args.length === 3 && first === "--base" && hasText(second)))) fail(queueUsage);
+    console.log(JSON.stringify(queueReport(await readStdin(), second), null, 2));
+    return;
+  }
   if (command === "revision") {
     console.log(JSON.stringify(revisionCommand(args.slice(1))));
     return;
   }
   if (command === "run") {
     const { runCommand } = require("./skill-evals-run.cjs");
-    return runCommand(args.slice(1), { validateRepo, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
+    return runCommand(args.slice(1), { validateRepo, validateSuite, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
   }
   if (command === "record") {
     if (!first || second !== "--result" || !extra || args.length !== 4) fail("usage: node scripts/skill-evals.cjs record <suite-file> --result <harness-result.json|->");
@@ -729,7 +1010,8 @@ async function main(args) {
   }
   if (command === "verify" && first && !extra) {
     const result = verifyReceipt(first, second);
-    console.log(`Verified ${result.suiteId}: ${result.cases} case(s), ${result.checks} check(s); receipt is complete/current and evidence was not judged.${result.judge === "self-judged" ? " The run was SELF-JUDGED: its subject and judge were the same model." : ""}`);
+    const roles = result.judge === undefined ? "" : ` Recorded subject ${result.subjectModel}, judge ${result.judgeModel}.`.replace(/\s+/gu, " ");
+    console.log(`Verified ${result.suiteId}: ${result.cases} case(s), ${result.checks} check(s); receipt is complete/current and evidence was not judged.${roles}${result.judge === "self-judged" ? " The run was SELF-JUDGED: its subject and judge were the same model." : ""}`);
     return;
   }
   fail(usage());
@@ -755,4 +1037,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, validateRepo, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
+module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };

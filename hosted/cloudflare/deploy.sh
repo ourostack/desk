@@ -43,7 +43,8 @@ check() {
 restore() {
   for _ in 1 2 3 4 5; do
     if [ "$(serving "$1")" = "$2" ]; then return 0; fi
-    wrangler versions deploy "$2@100%" --config "$1" -y || sleep 10
+    # Cloudflare refuses "versions deploy" for a version whose secrets had other values than now. With no terminal, rollback asks nothing.
+    wrangler rollback "$2" --config "$1" -y -m "Back from ${version:0:12}" < /dev/null || sleep 10
   done
   [ "$(serving "$1")" = "$2" ]
 }
@@ -80,14 +81,15 @@ put_back() {
   fi
 }
 
-[ -s ~/.ouro/probe-hosted-check.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
+[ -s ~/.ouro/probe-hosted-check.json ] && [ -s ~/.ouro/hosted-check-crew.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
 # Through a file: tar can stop reading a pipe before git has written it all, which ends the script.
 git archive -o "$build/source.tar" HEAD hosted plugins/desk
 tar -xf "$build/source.tar" -C "$build"
 config="$build/hosted/cloudflare"
 npm ci --omit=dev --silent --prefix "$build/hosted"
 npm ci --omit=dev --silent --prefix "$build/plugins/desk/mcp"
-COPYFILE_DISABLE=1 tar --no-xattrs --exclude hosted/test -czf "$build/code.tgz" -C "$build" hosted plugins
+# A person waits while a waking container unpacks this, so it leaves out what only people and editors read: nearly half the files.
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude hosted/test --exclude '*.map' --exclude '*.d.ts' --exclude '*.d.mts' --exclude '*.d.cts' -czf "$build/code.tgz" -C "$build" hosted plugins
 # The code has to start before anything goes live: the addresses below answer without it.
 mkdir "$build/try"
 tar -xzf "$build/code.tgz" -C "$build/try"
@@ -112,3 +114,5 @@ ship "$config/wrangler.hooks.jsonc" https://hooks.ouro.bot/healthz
 ship "$config/wrangler.jsonc" https://desk.ouro.bot/ https://crew.ouro.bot/
 check hosted/infra/save-check.mjs "$version"
 shipping=
+# The version is live and checked, so a record GitHub refuses doesn't fail the deploy.
+bash hosted/infra/record-live.sh hosted-desk "Hosted Desk" "$version" || echo "not-recorded: run hosted/infra/record-live.sh hosted-desk 'Hosted Desk' $version" >&2

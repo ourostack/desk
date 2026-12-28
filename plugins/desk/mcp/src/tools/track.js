@@ -6,6 +6,7 @@
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import {
+  serializeMarkdown,
   nowIso,
   readMarkdown,
   writeMarkdown,
@@ -16,13 +17,13 @@ import { objectInput } from "../util/object-input.js"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitPaths } from "../util/git-stage.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { asPublished, beforeWrite } from "../util/newer-text.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import {
   validateTrackName,
-  validateScope,
   operatorNames,
-  describeNameRejection,
 } from "../desk/naming.js"
+import { takeName, takeScope } from "./taken-names.js"
 
 // Optional fields a caller may supply at create time.
 const OPTIONAL_TRACK_FIELDS = [
@@ -46,12 +47,14 @@ function relPath(deskRoot, absPath) {
 // 4), so the move tools treat that write as the current tidy's work in
 // progress rather than another session's. It stages only a file that held
 // no unstaged changes before the write, so it never adopts another
-// session's edit. Staging is best-effort: if `git add` fails the write still
-// stands, and a later move refuses that track.md, which is the safe side.
+// session's edit. A branch with its own commits stays behind what it
+// publishes, so its track.md differs from HEAD with nothing unsaved in it.
+// Staging is best-effort: if `git add` fails the write still stands, and a
+// later move refuses that track.md, which is the safe side.
 // `spawnGit` is a test-only seam over `spawnSync`.
 function stagingAllowed(filePath, spawnGit) {
   const dir = path.dirname(filePath)
-  return isGitRepository(dir, spawnGit) && !hasUnstagedWork(dir, [path.basename(filePath)], spawnGit)
+  return isGitRepository(dir, spawnGit) && (!hasUnstagedWork(dir, [path.basename(filePath)], spawnGit) || asPublished(filePath, spawnGit))
 }
 
 // After staging, commits exactly the one file staged (M4-6 Part 2: every
@@ -68,7 +71,7 @@ function stageAndCommitTrackCard(filePath, message, spawnGit, deskRoot) {
   const staged = stagePaths(dir, [basename], spawnGit)
   if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: [basename], message, readback: "absent", deskRoot }) }
   const committed = commitPaths(dir, [basename], message, spawnGit)
-  return committed.ok ? undefined : commitFailure({ root: dir, paths: [basename], message, committed, deskRoot })
+  return committed.ok ? { merge_note: committed.merge_note } : commitFailure({ root: dir, paths: [basename], message, committed, deskRoot })
 }
 
 /**
@@ -90,12 +93,10 @@ function stageAndCommitTrackCard(filePath, message, spawnGit, deskRoot) {
  *
  * Errors:
  *   - refuses if `<root>/<slug>/track.md` already exists.
- *   - refuses `slug` that isn't a valid outcome name per `validateTrackName`
- *     (see `desk/naming.js`): wrong shape, too long, prompt-like,
- *     credential-like, a catch-all name, or named after the operator.
- *   - refuses a missing or invalid `scope` per `validateScope`.
+ *   - refuses a `slug` that can't be a folder name; one that looks like it
+ *     holds a secret is shown once first (`taken-names.js`).
  *
- * Returns: { status: "created", path }
+ * Returns: { status: "created", path, name_note?, scope_note? }
  */
 export async function track_create({ deskRoot, input, person = null, search, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
@@ -119,15 +120,8 @@ export async function track_create({ deskRoot, input, person = null, search, spa
   const nameResult = validateTrackName(slug, {
     operatorNames: operatorNames(deskRoot),
   })
-  if (!nameResult.ok) {
-    throw Object.assign(new Error(
-      `track_create: Pass a valid value: invalid slug: ${describeNameRejection(nameResult)}`), { code: "track_create_invalid_slug" })
-  }
-
-  const scopeResult = validateScope(values.scope)
-  if (!scopeResult.ok) {
-    throw Object.assign(new Error(`track_create: Pass a valid value: invalid \`scope\`: ${scopeResult.hint}`), { code: "track_create_invalid_scope" })
-  }
+  const nameNote = takeName({ tool: "track_create", field: "slug", name: slug, result: nameResult, rename: "track_update `rename_to`" })
+  const { scope, note: scopeNote } = takeScope({ given: values.scope, slug })
 
   if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
     throw Object.assign(new Error(
@@ -141,20 +135,24 @@ export async function track_create({ deskRoot, input, person = null, search, spa
     status: values.status ?? "active",
     created: ts,
     updated: ts,
-    scope: values.scope,
+    ...(scope !== undefined && { scope }),
   }
   for (const k of OPTIONAL_TRACK_FIELDS) {
     if (values[k] !== undefined) data[k] = values[k]
   }
 
+  beforeWrite(filePath, { spawnGit })
   await writeMarkdown(filePath, data, values.body ?? "")
   let commit
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
-    commit = stageAndCommitTrackCard(filePath, `track_create: ${slug}`, spawnGit, deskRoot)
+    const saved = stageAndCommitTrackCard(filePath, `track_create: ${slug}`, spawnGit, deskRoot)
+    if (saved.status) commit = saved
     if (!commit) schedulePush({ root: deskRoot })
   }
   search?.noteChange(relPath(deskRoot, filePath))
   const result = { status: "created", path: relPath(deskRoot, filePath) }
+  if (nameNote !== undefined) result.name_note = nameNote
+  if (scopeNote !== undefined) result.scope_note = scopeNote
   if (commit) result.commit = commit
   return withNext(result)
 }
@@ -165,7 +163,7 @@ export async function track_create({ deskRoot, input, person = null, search, spa
  * Input:
  *   {
  *     slug: string,
- *     frontmatter?: object,  // may set `scope` — validated, see Errors; a
+ *     frontmatter?: object,  // may set `scope` (joined into one line); a
  *                            // JSON-string object is parsed, anything else
  *                            // is refused before the card is touched;
  *                            // `slug` itself is never re-validated, so an
@@ -181,10 +179,8 @@ export async function track_create({ deskRoot, input, person = null, search, spa
  *
  * Errors:
  *   - refuses if the track doesn't exist.
- *   - refuses an invalid `frontmatter.scope` per `validateScope`, when the
- *     caller sets it; an update that doesn't touch `scope` is unaffected.
  *
- * Returns: { status: "updated", path }
+ * Returns: { status: "updated", path, scope_note?, merge_note? }
  */
 export async function track_update({ deskRoot, input, person = null, search, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
@@ -192,14 +188,7 @@ export async function track_update({ deskRoot, input, person = null, search, spa
   if (!Object.hasOwn(values, "slug")) {
     throw Object.assign(new Error("track_update: Pass `slug`: `slug` is required"), { code: "track_update_slug_is_required" })
   }
-  const frontmatter = objectInput(values.frontmatter, { tool: "track_update", field: "frontmatter" })
-
-  if (frontmatter && Object.hasOwn(frontmatter, "scope")) {
-    const scopeResult = validateScope(frontmatter.scope)
-    if (!scopeResult.ok) {
-      throw Object.assign(new Error(`track_update: Pass a valid value: invalid \`scope\`: ${scopeResult.hint}`), { code: "track_update_invalid_scope" })
-    }
-  }
+  let frontmatter = objectInput(values.frontmatter, { tool: "track_update", field: "frontmatter" })
 
   const filePath = await resolveWriteTarget({
     deskRoot,
@@ -212,7 +201,14 @@ export async function track_update({ deskRoot, input, person = null, search, spa
   }
 
   const existing = await readMarkdown(filePath)
+  let scopeNote
+  if (frontmatter && Object.hasOwn(frontmatter, "scope")) {
+    const taken = takeScope({ given: frontmatter.scope, slug, held: existing.data.scope })
+    frontmatter = { ...frontmatter, scope: taken.scope }
+    scopeNote = taken.note
+  }
   const merged = { ...existing.data, ...(frontmatter ?? {}) }
+  if (merged.scope === undefined) delete merged.scope
 
   if (existing.data.schema_version !== undefined) {
     merged.schema_version = existing.data.schema_version
@@ -230,12 +226,18 @@ export async function track_update({ deskRoot, input, person = null, search, spa
     newBody = `${newBody}${sep}${body_append}`
   }
 
+  // In a linked worktree, refuses here when the card already holds a change this call didn't make, before it is written over.
+  worktreePublication()?.capture(filePath, serializeMarkdown(merged, newBody))
+  beforeWrite(filePath, { spawnGit, rewrite: true })
   const stage = stagingAllowed(filePath, spawnGit)
   await writeMarkdown(filePath, merged, newBody)
-  const commit = stage ? stageAndCommitTrackCard(filePath, `track_update: ${slug}`, spawnGit, deskRoot) : undefined
+  const saved = stage ? stageAndCommitTrackCard(filePath, `track_update: ${slug}`, spawnGit, deskRoot) : {}
+  const commit = saved.status ? saved : undefined
   if (stage && !commit) schedulePush({ root: deskRoot })
   search?.noteChange(relPath(deskRoot, filePath))
   const result = { status: "updated", path: relPath(deskRoot, filePath) }
+  if (scopeNote !== undefined) result.scope_note = scopeNote
+  if (saved.merge_note !== undefined) result.merge_note = saved.merge_note
   if (commit) result.commit = commit
   return withNext(result)
 }

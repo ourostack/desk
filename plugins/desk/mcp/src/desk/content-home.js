@@ -6,7 +6,8 @@ import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { commandArgument } from "../runtime/pr-publication.js"
 import { catchUpBehind } from "../runtime/deliver.js"
-import { readSyncStatus } from "../runtime/sync-worker.js"
+import { checkoutDelivery } from "../runtime/sync-worker.js"
+import { canonicalPath } from "../util/paths.js"
 import { readToolCommits } from "../util/tool-commits.js"
 
 const POLICY = ".desk/content-home.json"
@@ -141,10 +142,14 @@ function holdsOnlyDeskWrites(root, head, admission) {
   if (policySha !== admission.policy_sha256) return false
   const listed = git(root, ["rev-list", "--right-only", "--cherry-pick", "--parents", `${admission.policy_commit}...HEAD`])
   if (listed.status !== 0) return false
-  const delivered = new Set(readSyncStatus({ root, env: process.env })?.delivered ?? [])
-  const repoTop = path.resolve(git(root, ["rev-parse", "--show-toplevel"]).stdout.trim())
-  if (repoTop !== path.resolve(root)) {
-    for (const sha of readSyncStatus({ root: repoTop, env: process.env })?.delivered ?? []) delivered.add(sha)
+  const physicalRoot = canonicalPath(root)
+  const delivered = new Set(checkoutDelivery(physicalRoot, process.env))
+  const top = git(physicalRoot, ["rev-parse", "--show-toplevel"])
+  if (top.status === 0 && path.isAbsolute(top.stdout)) {
+    const repoTop = path.resolve(top.stdout.replace(/\n$/u, ""))
+    if (repoTop !== physicalRoot) {
+      for (const sha of checkoutDelivery(repoTop, process.env)) delivered.add(sha)
+    }
   }
   const made = readToolCommits(root)
   return listed.stdout.split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/u)).every(([sha, ...parents]) => delivered.has(sha) || (parents.length === 1 && made.has(sha)))

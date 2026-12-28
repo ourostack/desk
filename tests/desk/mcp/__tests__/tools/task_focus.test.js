@@ -88,9 +88,30 @@ test("task_focus reads the card's next step, and null when the card has none", a
   const root = await mkTempDeskRoot()
   await card(root, "tr", "stepped-work")
   const { statusContext } = ctx()
-  assert.equal((await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })).next_step, null)
+  const withoutStep = await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })
+  assert.equal(withoutStep.next_step, null)
+  assert.equal("before_handover" in withoutStep, false)
   await task_update({ deskRoot: root, input: { track: "tr", slug: "stepped-work", next_step: "Ship the skill reader." } })
-  assert.equal((await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })).next_step, "Ship the skill reader.")
+  const withStep = await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })
+  assert.equal(withStep.next_step, "Ship the skill reader.")
+  assert.match(withStep.before_handover, /each thing they asked for, in their own words.*fix it, or tell them plainly in that message that it isn't what they asked for yet/u)
+  const closing = async (turn_end) => "before_handover" in (await taskFocus({ deskRoot: root, input: { turn_end }, statusContext }))
+  assert.equal(await closing({ kind: "no_ready_work", checked: "the card" }), false)
+  assert.equal(await closing({ kind: "done", shipped: "https://github.com/example/app/pull/1" }), true)
+  await task_update({ deskRoot: root, input: { track: "tr", slug: "stepped-work", status: "cancelled" } })
+  assert.equal("before_handover" in (await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })), false)
+})
+
+test("task_focus points at preflight-actions only for a card that mentions a wait, a hold or something left off", async () => {
+  const root = await mkTempDeskRoot()
+  await card(root, "tr", "stepped-work")
+  const input = { track: "tr", slug: "stepped-work" }
+  const note = async (next_step) => {
+    await task_update({ deskRoot: root, input: { ...input, next_step } })
+    return (await taskFocus({ deskRoot: root, input, statusContext: ctx().statusContext })).still_waiting
+  }
+  assert.equal(await note("Sort by date, then run the tests."), undefined)
+  for (const step of ["Wait for Alex.", "Start once the hold lifts.", "Build; the backup is switched off for now."]) assert.match(await note(step), /`preflight-actions`/u, step)
 })
 
 test("recent_progress is empty for a card with no progress section, and a status-less card reads null", async () => {
@@ -228,7 +249,7 @@ test("task_create focus:true sets focus; without it (or on a failed create) focu
   assert.equal(parked.focused, undefined)
   assert.deepEqual(focus.get(), { track: "tr", slug: "first-work" })
   await assert.rejects(task_create({ deskRoot: root, statusContext, input: { track: "tr", slug: "first-work", title: "T", focus: true } }), /already exists/u)
-  await assert.rejects(task_create({ deskRoot: root, statusContext, input: { track: "tr", slug: "Bad Slug", title: "T", focus: true } }), /invalid slug/u)
+  await assert.rejects(task_create({ deskRoot: root, statusContext, input: { track: "tr", slug: "Bad Slug", title: "T", focus: true } }), { code: "name_cannot_be_a_folder" })
   assert.deepEqual(focus.get(), { track: "tr", slug: "first-work" }, "a failed create keeps the focus")
   await assert.rejects(task_create({ deskRoot: root, statusContext, input: { track: "tr", slug: "third-work", title: "T", focus: "yes" } }), /`focus` must be true or false/u)
   await assert.rejects(fs.stat(path.join(root, "tr", "third-work")), /ENOENT/u)

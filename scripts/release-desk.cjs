@@ -17,11 +17,11 @@ const CHANGELOG = "plugins/desk/CHANGELOG.md";
 const CHANGELOG_HEADER = "# desk plugin — changelog\n\n";
 const RELEASE_COUPLING_TEST = "tests/desk/mcp/__tests__/release/release_coupling.test.js";
 const DESK_MANIFEST = "plugins/desk/.claude-plugin/plugin.json";
+const SECURITY_FIX = "plugins/desk/security-fix.txt";
 const MCP_PACKAGE = "plugins/desk/mcp/package.json";
 
 // Every surface that names the Desk version. The changelog gains a new entry instead.
 const DESK_VERSION_FILES = [
-  ".claude-plugin/marketplace.json",
   "plugins/desk/plugin.json",
   "plugins/desk/.claude-plugin/plugin.json",
   "plugins/desk/agency.json",
@@ -43,16 +43,32 @@ function versionToken(version) {
 }
 
 // Every surface is read and rewritten in memory first, so a stale surface list changes no file.
-function replaceVersion(root, files, from, to) {
+function replaceVersion(root, files, from, to, securityFix) {
   const rewritten = files.map((file) => {
     const target = path.join(root, file);
     const text = fs.readFileSync(target, "utf8");
-    if (file.endsWith(".json")) JSON.parse(text);
     const next = text.replace(versionToken(from), to);
+    const json = file.endsWith(".json") ? JSON.parse(next) : null;
     if (next === text) throw new Error(`${file} does not name version ${from}; the release surface list is stale`);
+    if (file === "plugins/desk/plugin.json" && securityFix) {
+      json.security_fix = securityFix;
+      return [target, `${JSON.stringify(json, null, 2)}\n`];
+    }
     return [target, next];
   });
   for (const [target, next] of rewritten) fs.writeFileSync(target, next);
+}
+
+// An ancestor release can leave main's manifest behind and consume its fragment.
+// Keep the declaration with the fix so even a build from that older manifest carries it.
+function readSecurityFix(root) {
+  const file = path.join(root, SECURITY_FIX);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  if (!stat.isFile()) throw new Error(`${SECURITY_FIX} must be a regular file`);
+  const id = fs.readFileSync(file, "utf8").replace(/\r?\n$/u, "");
+  if (!/^[\w.-]+$/u.test(id)) throw new Error(`${SECURITY_FIX} must contain one public advisory ID using only letters, digits, dots, hyphens or underscores`);
+  return id;
 }
 
 function nextAlpha(version) {
@@ -113,11 +129,15 @@ function fragmentProblem(root, file, fragmentDir = FRAGMENT_DIR) {
   return null;
 }
 
-function releaseDesk({ root, date, stage = "auto" }) {
+function releaseDesk({ root, date, stage = "auto", previous }) {
   validateStage(stage);
   if (!/^\d{4}-\d{2}-\d{2}$/u.test(date)) throw new Error(`the release date must be YYYY-MM-DD: ${date}`);
   const from = readJson(root, DESK_MANIFEST).version;
-  const to = nextReleaseVersion(from, stage);
+  // A stable release from an ancestor leaves main's unverified plugin on its old version.
+  // Replace that version in the selected tree, but continue the channel's version and notes.
+  const prior = previous !== undefined && !from.includes("-") ? /^## (\d+\.\d+\.\d+) — /u.exec(previous.slice(CHANGELOG_HEADER.length))?.[1] : from;
+  if (!prior) throw new Error("Cannot read the previous stable release from its changelog");
+  const to = nextReleaseVersion(prior, stage);
   const fragments = pendingFragments(root);
   const promoting = (stage === "rc" && from.includes("-alpha.")) || (stage === "stable" && from.includes("-"));
   if (fragments.length === 0 && !promoting) return { released: false, fragments };
@@ -128,15 +148,22 @@ function releaseDesk({ root, date, stage = "auto" }) {
     return fs.readFileSync(path.join(root, file), "utf8").trim();
   });
   const changelogPath = path.join(root, CHANGELOG);
-  const changelog = fs.readFileSync(changelogPath, "utf8");
+  let changelog = fs.readFileSync(changelogPath, "utf8");
   if (!changelog.startsWith(CHANGELOG_HEADER)) throw new Error(`${CHANGELOG} must begin with its title`);
+  if (prior !== from) {
+    const [line, patch] = [from.slice(0, from.lastIndexOf(".") + 1), from.split(".").at(-1)];
+    if (!prior.startsWith(line) || BigInt(prior.slice(line.length)) <= BigInt(patch) || !previous.startsWith(CHANGELOG_HEADER) || !previous.endsWith(changelog.slice(CHANGELOG_HEADER.length))) {
+      throw new Error("The stable release does not extend the checked changelog");
+    }
+    changelog = previous;
+  }
   const mcpVersion = readJson(root, MCP_PACKAGE).version;
   const couplingPath = path.join(root, RELEASE_COUPLING_TEST);
   if (!/const expectedReleaseDate = "\d{4}-\d{2}-\d{2}"/u.test(fs.readFileSync(couplingPath, "utf8"))) {
     throw new Error(`${RELEASE_COUPLING_TEST} does not name expectedReleaseDate; the release surface list is stale`);
   }
 
-  replaceVersion(root, DESK_VERSION_FILES, from, to);
+  replaceVersion(root, DESK_VERSION_FILES, from, to, readSecurityFix(root));
   const coupling = fs.readFileSync(couplingPath, "utf8");
   fs.writeFileSync(couplingPath, coupling.replace(/const expectedReleaseDate = "[^"]*"/u, `const expectedReleaseDate = "${date}"`));
   const notes = bodies.length > 0 ? bodies.join("\n\n") : (stage === "stable" ? "Release Desk as a stable version; no pending changes." : "Promote the current Desk alpha to the release-candidate line; no pending changes.");
@@ -158,7 +185,8 @@ function parseArgs(argv) {
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout } = {}) {
   const options = parseArgs(argv);
-  stdout.write(`${JSON.stringify(releaseDesk({ root: path.resolve(options.root), date: options.date, stage: options.stage }), null, 2)}\n`);
+  const previous = process.env.RELEASE_PREVIOUS ? fs.readFileSync(process.env.RELEASE_PREVIOUS, "utf8") : undefined;
+  stdout.write(`${JSON.stringify(releaseDesk({ ...options, root: path.resolve(options.root), previous }), null, 2)}\n`);
   return 0;
 }
 

@@ -29,6 +29,9 @@ async function configure(dir, git) {
   await git(["-C", dir, "config", "--add", helperKey, CREDENTIAL_HELPER]);
   await git(["-C", dir, "config", "credential.useHttpPath", "false"]);
   await git(["-C", dir, "config", "pull.rebase", "true"]);
+  // Without this, every Git command first looks on disk for each file CHECKED_OUT leaves out, tens of thousands of them on an old desk. In
+  // return, whoever writes one of those files tells Git (Desk's desk_save).
+  await git(["-C", dir, "config", "sparse.expectFilesOutsideOfPatterns", "true"]);
 }
 
 // What the clone checks out: the desk's Markdown (cards, logs, lessons) and its settings, which is all Desk's tools read. Evidence files, most of

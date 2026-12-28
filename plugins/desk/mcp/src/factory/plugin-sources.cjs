@@ -45,9 +45,17 @@ function listedPlugins(manifest, marketplaceRepo, PATTERNS) {
   for (const entry of plugins) {
     const plugin = objectOf(entry);
     if (typeof plugin?.name !== "string") continue;
-    const from = typeof plugin.source === "string"
-      ? plugin.source.startsWith("./") && !plugin.source.split("/").includes("..") ? marketplaceRepo : null
-      : githubSource(plugin.source, PATTERNS);
+    const { source } = plugin;
+    let from;
+    if (typeof source === "string") {
+      from = source.startsWith("./") && !source.split("/").includes("..") ? marketplaceRepo : null;
+    } else if (source?.source === "git-subdir") {
+      // The owner/repo shorthand or its exact HTTPS address on github.com. Any other URL can point to any host.
+      const url = typeof source.url === "string" ? source.url : "";
+      from = githubRepo(/^https:\/\/github\.com\/(.+)\.git$/u.exec(url)?.[1] ?? url, PATTERNS);
+    } else {
+      from = githubSource(source, PATTERNS);
+    }
     listed.set(plugin.name, listed.has(plugin.name) && listed.get(plugin.name) !== from ? null : from);
   }
   return listed;

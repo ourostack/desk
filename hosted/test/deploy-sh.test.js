@@ -15,9 +15,11 @@ const FAKES = {
 case "$*" in
   *"deployments status"*) echo "{\\"versions\\":[{\\"version_id\\":\\"$(cat "$STATE/$worker")\\",\\"percentage\\":100}]}";;
   *"versions upload"*) [ "$FAIL" = "upload $worker" ] && exit 1; echo "Worker Version ID: new";;
-  *"versions deploy"*) case "$*" in *new@*) [ "$FAIL" = "deploy $worker" ] && exit 1; echo new > "$STATE/$worker";; *) [ "$FAIL" = stuck ] && exit 1; echo old > "$STATE/$worker"; echo "restored $worker" >> "$STATE/log";; esac;;
+  *"versions deploy"*) case "$*" in *new@*) [ "$FAIL" = "deploy $worker" ] && exit 1; echo new > "$STATE/$worker";; *) exit 1;; esac;;
+  *"rollback old"*) [ "$FAIL" = stuck ] && exit 1; echo old > "$STATE/$worker"; echo "restored $worker" >> "$STATE/log";;
 esac`,
   npm: "exit 0",
+  gh: `case "$*" in *statuses*) echo recorded >> "$STATE/log";; *) cat > /dev/null; [ "$FAIL" = record ] && exit 1; echo 7;; esac`,
   // The gateway's signing key is made inside its background job, so a health check that answers at once stops the job while it is still
   // bash, before it becomes node, and bash runs the deploy's EXIT trap in it. Taking a moment here makes that happen every time.
   openssl: `[ "$FAIL" = gateway ] || command -p sleep 0.5; echo 00`,
@@ -40,7 +42,7 @@ function deploy(t, fail = "") {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ["bin", "state", ".ouro"]) mkdirSync(join(dir, name));
   for (const [name, body] of Object.entries(FAKES)) writeFileSync(join(dir, "bin", name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  writeFileSync(join(dir, ".ouro", "probe-hosted-check.json"), "{}");
+  for (const name of ["probe-hosted-check.json", "hosted-check-crew.json"]) writeFileSync(join(dir, ".ouro", name), "{}");
   for (const [name, text] of [["hooks", "old\n"], ["desk", "old\n"], ["log", ""]]) writeFileSync(join(dir, "state", name), text);
   const result = spawnSync("bash", [script], { env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, HOME: dir, STATE: join(dir, "state"), FAIL: fail }, encoding: "utf8" });
   const read = (name) => readFileSync(join(dir, "state", name), "utf8").trim();
@@ -50,12 +52,18 @@ function deploy(t, fail = "") {
 test("a version that passes its check stays", (t) => {
   const { status, stderr, hooks, desk, log } = deploy(t);
   assert.equal(status, 0, stderr);
-  assert.deepEqual({ hooks, desk, log }, { hooks: "new", desk: "new", log: ["checked new"] });
+  assert.deepEqual({ hooks, desk, log }, { hooks: "new", desk: "new", log: ["checked new", "recorded"] });
+});
+
+test("a record GitHub refuses leaves the checked version live, and says how to make it", (t) => {
+  const { status, stderr, desk, log } = deploy(t, "record");
+  assert.deepEqual({ status, desk, log }, { status: 0, desk: "new", log: ["checked new"] });
+  assert.match(stderr, /^not-recorded: run hosted\/infra\/record-live\.sh/m);
 });
 
 test("a check that finds no room is asked again, and proves nothing until it answers", (t) => {
   const { status, desk, log } = deploy(t, "busy");
-  assert.deepEqual({ status, desk, log }, { status: 0, desk: "new", log: ["checked new", "checked new", "checked new"] });
+  assert.deepEqual({ status, desk, log }, { status: 0, desk: "new", log: ["checked new", "checked new", "checked new", "recorded"] });
 });
 
 for (const [fail, says, log] of [

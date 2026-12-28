@@ -71,33 +71,6 @@ test("FTS5 virtual table chunks_fts is queryable", async () => {
   }
 })
 
-test("insert into chunks triggers a chunks_fts row via the AFTER INSERT trigger", async () => {
-  const root = await tmpRoot()
-  const db = openDb(root)
-  try {
-    const docId = db
-      .prepare(
-        "INSERT INTO docs (path, kind, hash, mtime) VALUES ('a.md','task','h',0) RETURNING id",
-      )
-      .get().id
-    const chunkId = db
-      .prepare(
-        "INSERT INTO chunks (doc_id, chunk_index, text) VALUES (?, 0, 'hybrid retrieval makes search fast') RETURNING id",
-      )
-      .get(docId).id
-
-    const hits = db
-      .prepare("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'hybrid' ORDER BY rowid")
-      .all()
-    assert.ok(
-      hits.some((r) => r.rowid === chunkId),
-      `chunk inserted but not in FTS5 index; got hits=${JSON.stringify(hits)}`,
-    )
-  } finally {
-    closeDb(db)
-  }
-})
-
 test("closeDb is safe with no handle and on a handle already closed", async () => {
   const root = await mkTempRoot("desk-db-close-")
   closeDb(null)

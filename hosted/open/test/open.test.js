@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE, browser, client, connect, person, rpc, startService } from "./service.js";
+import { browser, CLAUDE, client, connect, HERE, KEY, person, rpc, startService } from "./service.js";
 
 let service;
 before(async () => { service = await startService(); });
+beforeEach(() => service.renew());
 after(() => service?.close());
 
 const counts = async (ours = 0) => Object.fromEntries((await service.rows(`SELECT name, sum(count) AS n FROM counts WHERE ours = ${ours} GROUP BY name`)).map(({ name, n }) => [name, n]));
@@ -69,6 +71,30 @@ test("saving the same thing twice makes one note, and two chats at once lose not
   assert.match((await one.search()).text, /all 9 notes/);
 });
 
+test("a new note with a made-up name is saved, and one that is there still needs its version", async () => {
+  const sam = await connect(service, person());
+  const made = await sam.save({ note: "tent pegs", title: "Tent pegs", text: "In the red toolbox." });
+  assert.match(made.text, /^Saved as a new note, because none is called tent pegs\. .*nothing there changed/);
+  assert.notEqual(made.note, "tent pegs");
+  const untitled = await sam.save({ note: "locker number.md", text: "48." });
+  assert.match((await sam.search({ note: untitled.note })).text, /# locker number\n/);
+  assert.match((await sam.save({ note: "walnuts", title: "Nia is allergic to walnuts", about: "Nia" })).text, /put what they want remembered in text/);
+  const { text, isError } = await sam.save({ note: made.note, title: "Tent pegs", text: "In the shed." });
+  assert.ok(isError && /version/.test(text));
+  const { result } = await rpc(service, sam.tokens.access_token, "tools/call", { name: "space_share", arguments: { title: "Camping", notes: [made.note] } });
+  const shared = /- (camping-\S+?)\/(\S+?):/i.exec(result.content[0].text);
+  assert.ok((await sam.save({ note: shared[2], space: "Camping", title: "Tent pegs", text: "In the shed." })).isError, "one that is there in the space they named is found too");
+  assert.ok((await sam.save({ note: "gone", version: "1", title: "Tent pegs", text: "In the shed." })).isError);
+  assert.match((await sam.search({ words: "pegs" })).text, /red toolbox/);
+});
+
+test("a refusal has its reason in words, and nothing an app could show in their place", async () => {
+  const { tokens } = await connect(service, person());
+  const { result } = await rpc(service, tokens.access_token, "tools/call", { name: "desk_save", arguments: { note: "tent pegs", title: "Tent pegs", about: "Tent pegs" } });
+  assert.deepEqual([result.isError, result.structuredContent], [true, undefined]);
+  assert.match(result.content[0].text, /\w+ \w+ \w+/);
+});
+
 test("nobody reaches another person's desk", async () => {
   const [sam, kit] = [await connect(service, person()), await connect(service, person())];
   const { note, version } = await sam.save({ title: "Diary", text: "Only for me: marmalade." });
@@ -91,12 +117,30 @@ test("signing out everywhere or closing a desk works at once, for tokens and ref
   assert.equal((await sam.app.refresh(sam.tokens.refresh_token)).error, "invalid_grant");
   const again = await connect(service, who);
   assert.equal((await rpc(service, again.tokens.access_token, "tools/list")).status, 200);
-  await service.rows(`UPDATE accounts SET closed = 1 WHERE id = (SELECT account FROM ways_in WHERE person = '${who.oid}')`);
+  await service.rows(`UPDATE accounts SET closed = ${Date.now()} WHERE id = (SELECT account FROM ways_in WHERE person = '${who.oid}')`);
   assert.equal((await rpc(service, again.tokens.access_token, "tools/list")).status, 401);
   await assert.rejects(connect(service, who), /This desk is closed/);
 });
 
-test("a sign-in goes only to Claude's own address", async () => {
+test("the same person finds their notes from an app that isn't Claude, and is told which app is asking", async () => {
+  const who = person();
+  await (await connect(service, who)).save(key);
+  const other = await connect(service, who, undefined, HERE);
+  assert.match((await other.search({ words: "spare key" })).text, /Jo/);
+  assert.ok(!(await other.save({ title: "Boiler", text: "Serviced in May." })).isError);
+  assert.match((await (await connect(service, who, undefined, "https://chatgpt.com/connector/oauth/made-up_1")).search({ words: "boiler" })).text, /May/);
+  const asks = async (redirect, someone) => {
+    const web = browser(service);
+    service.ouro.person = someone;
+    const first = await web.visit((await client(service, redirect)).address);
+    return first.html + (await web.press(first, "Continue")).html;
+  };
+  assert.match(await asks(HERE, who), /lets an app on this computer save[\s\S]*Connect this desk to an app on this computer\?[\s\S]*didn't just connect an app/);
+  assert.match(await asks("https://vscode.dev/redirect", person()), /lets VS Code save[\s\S]*Make your desk[\s\S]*your own VS Code/);
+  assert.doesNotMatch(await asks("https://vscode.dev/redirect", person()), /Claude/);
+});
+
+test("a sign-in goes only to an app we know or to the person's own computer", async () => {
   const other = encodeURIComponent("https://claude.ai.example.com/api/mcp/auth_callback");
   assert.match((await client(service, decodeURIComponent(other))).address, /client_id=undefined/, "no such app can register");
   const { address } = await client(service);
@@ -153,13 +197,22 @@ test("the same address by another way in is told about its desk, and gets neithe
   const page = await web.press(await web.visit((await client(service)).address), "Continue");
   assert.match(page.html, /You already have a desk/);
   service.ouro.person = mail;
-  const back = await web.press(page, "Sign in the other way");
+  const back = await web.press(await web.press(page, "Sign in the other way"), "Connect");
   assert.equal(`${back.left.origin}${back.left.pathname}`, CLAUDE);
   // Skipping the page doesn't help: the form without its button makes nothing.
   service.ouro.person = person("two-ways@example.com");
   const other = await web.press(await web.visit((await client(service)).address), "Continue");
   const [, action] = /action="([^"]+)"/.exec(other.html);
   assert.equal((await web.visit(`${service.url}${action}`, { method: "POST", body: new URLSearchParams({ x: "1" }) })).status, 400);
+});
+
+test("desks that save at the same moment don't get in each other's way", async () => {
+  const desks = [];
+  for (let one = 0; one < 6; one += 1) desks.push(await connect(service, person()));
+  for (let round = 1; round <= 5; round += 1) {
+    const said = await Promise.all(desks.map((desk) => desk.save({ title: `Round ${round}`, text: "Blue." })));
+    assert.deepEqual(said.filter(({ isError }) => isError).map(({ text }) => text), [], `round ${round}`);
+  }
 });
 
 test("saying no goes back to Claude with nothing connected", async () => {
@@ -170,6 +223,7 @@ test("saying no goes back to Claude with nothing connected", async () => {
 });
 
 test("news is a number, once each, sent again until it arrives, and never about our own people", async () => {
+  for (let one = 0; one < 2; one += 1) await (await connect(service, person())).save(key);
   const quiet = await connect(service, person("tester@ours.example"));
   await quiet.save(key);
   assert.equal((await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 1"))[0].n, 1);
@@ -180,7 +234,8 @@ test("news is a number, once each, sent again until it arrives, and never about 
   service.ouro.newsDown = false;
   await service.tick();
   await service.tick();
-  const strangers = (await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 0"))[0].n;
+  // Someone who signed up and then deleted their desk still signed up.
+  const strangers = (await counts()).desk_made;
   assert.deepEqual(service.ouro.news.map(({ event, number }) => [event, number]), [[`${strangers} people have signed up`, strangers]]);
   assert.match(service.ouro.news[0].delivery, /^people-\d+$/);
   assert.deepEqual(Object.keys(service.ouro.news[0]).sort(), ["delivery", "event", "number", "what"]);
@@ -225,7 +280,14 @@ test("Slugger hears when people keep going to sign in and none come back, until 
   await connect(service, person());
   await stuck(5);
   await connect(service, person());
-  await stuck(5);
+  await stuck(2);
+  // A scanner trying addresses isn't someone signing in. A person who opens the same pages is.
+  const pages = ["/account", "/spaces/trip-1", "/github"].map((path) => service.url + path);
+  for (const page of [...pages, ...pages]) assert.equal((await fetch(page, { redirect: "manual" })).status, 303, page);
+  assert.equal((await fetch(pages[0], { method: "POST", redirect: "manual" })).status, 303);
+  service.ouro.stuck = true;
+  for (const page of pages) assert.match((await browser(service).visit(page)).html, /Microsoft's own page/, page);
+  service.ouro.stuck = false;
   assert.equal(await news(), undefined);
   await stuck(1);
   assert.equal((await news()).event, "6 sign-ins in a row were started and none finished");
@@ -256,7 +318,13 @@ test("a damaged desk mends itself from its repository, and a lost one comes back
   const sam = await connect(service, who);
   for (let at = 0; at < 6; at += 1) await sam.save({ title: `Plan ${at}`, text: `quokka ${at}` });
   await service.stop();
-  service.damage("quokka", (db) => db.exec("DELETE FROM files WHERE path LIKE '/git/objects/%'"));
+  const lose = () => service.damage("quokka", (db) => db.exec("DELETE FROM files WHERE path LIKE '/git/objects/%'"));
+  lose();
+  await service.start();
+  assert.match((await sam.search({ words: "quokka" })).text, /quokka \d/);
+  await service.stop();
+  service.damage("quokka", (db) => assert.ok(db.prepare("SELECT count(*) AS n FROM files WHERE path LIKE '/git/objects/%'").get().n > 6, "a search mends it too"));
+  lose();
   await service.start();
   assert.match((await sam.save({ title: "After", text: "quokka after the damage" })).text, /^Saved\./);
   await service.stop();
@@ -266,6 +334,28 @@ test("a damaged desk mends itself from its repository, and a lost one comes back
   assert.match(list, /all 7 notes/);
   assert.match((await sam.search({ words: "quokka after" })).text, /after the damage/);
   assert.match((await sam.save({ title: "Later", text: "still works" })).text, /^Saved\./);
+});
+
+test("a desk indexed by an earlier version of Desk is indexed again", async () => {
+  const sam = await connect(service, person());
+  await sam.save({ title: "Ferry", text: "The numbat sails at nine." });
+  await service.stop();
+  service.damage("numbat", (db) => db.exec("DELETE FROM facts WHERE name = 'index'; INSERT INTO words (words) VALUES ('delete-all'); UPDATE notes SET body = 'numbat, as an earlier version read it'"));
+  await service.start();
+  assert.match((await sam.search({ words: "numbat" })).text, /sails at nine/);
+});
+
+test("a desk made before notes could have a status or top lines opens, finds its notes and saves", async () => {
+  const sam = await connect(service, person());
+  const { note } = await sam.save({ title: "Tide", text: "The kinkajou crosses at noon." });
+  await service.stop();
+  service.damage("kinkajou", (db) => db.exec(`DELETE FROM facts WHERE name IN ('index', 'credited', 'ours'); DROP TABLE words; DROP TABLE notes; DROP TABLE changes; DROP TABLE saved;
+    CREATE TABLE notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL);
+    CREATE VIRTUAL TABLE words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')`));
+  await service.start();
+  assert.match((await sam.search({ words: "kinkajou" })).text, /crosses at noon/);
+  assert.match((await sam.save({ note, add: "Not on Sundays.", status: "open" })).text, /^Saved\./);
+  assert.match((await sam.search({ status: "open" })).text, /Tide/);
 });
 
 test("a desk put back to an earlier day takes what its repository has, and keeps what is new", async () => {
@@ -293,14 +383,18 @@ test("a desk put back to an earlier day takes what its repository has, and keeps
 
 test("a desk put back to an earlier day finds what was saved since, before it answers", async () => {
   const sam = await connect(service, person());
-  const gone = await sam.save({ title: "Gone", text: "Forget the numbat." });
+  const gone = await sam.save({ title: "Gone", text: "Forget the dugong." });
   await service.stop();
   const putBack = service.keepStores();
   await service.start();
   await sam.save({ note: gone.note, version: gone.version, forget: true });
   await sam.save({ title: "Newer", text: "Saved later." });
   await service.stop();
+  let newer;
+  service.damage("Saved later.", (db) => { newer = db.prepare("SELECT * FROM files WHERE path LIKE '/git/objects/%'").all(); });
   putBack();
+  // Taking the repository's again was stopped after its commits arrived, and before the desk was changed to them.
+  service.damage("dugong", (db) => { for (const { path, part, folder, data } of newer) db.prepare("INSERT OR IGNORE INTO files VALUES (?, ?, ?, ?)").run(path, part, folder, data); });
   await service.start();
   assert.match((await sam.search()).text, /one note:\n- \S+: Newer/);
 });
@@ -310,11 +404,20 @@ test("putting a desk right can be interrupted anywhere, and loses nothing", asyn
   await sam.save({ title: "One", text: "quoll one" });
   await sam.save({ title: "Two", text: "quoll two" });
   await service.stop();
-  // As left by a stop just after the repository's own commits came back.
-  service.damage("quoll", (db) => db.exec("INSERT INTO carried VALUES ('notes/2026-01/three.md', NULL, '# Three\n\nquoll three\n'), ('notes/2026-01/three-2.md', NULL, '# Other\n\nquoll four\n'); UPDATE facts SET value = NULL WHERE name = 'open'"));
+  // As left by a stop just after the repository's own commits came back, by a Desk from before each save kept its own commit.
+  service.damage("quoll", (db) => db.exec("ALTER TABLE changes DROP COLUMN made; CREATE TABLE carried (path TEXT PRIMARY KEY, was TEXT, content TEXT); INSERT INTO carried VALUES ('notes/2026-01/three.md', NULL, '# Three\n\nquoll three\n'), ('notes/2026-01/three-2.md', NULL, '# Other\n\nquoll four\n'); UPDATE facts SET value = NULL WHERE name = 'open'"));
+  // And what two people added to a note that has other text by now.
+  service.damage("quoll", (db) => {
+    const { name: path } = db.prepare("SELECT name FROM notes WHERE body LIKE '%quoll one%'").get();
+    db.prepare("INSERT INTO carried VALUES (?, 'what it was', 'an older text with both')").run(path);
+    for (const [name, add] of [["Jo", "- jam"], ["Sam", "- eggs"]]) db.prepare("INSERT INTO changes (path, name, change, at) VALUES (?, ?, ?, ?)").run(path, name, JSON.stringify({ add }), Date.now());
+  });
   await service.start();
   const { text } = await sam.search();
   assert.match(text, /all 4 notes/);
+  const month = new Date().toISOString().slice(0, 7);
+  const one = (await sam.search({ note: `${month}/one` })).text;
+  assert.match(one, /quoll one\n+- jam\n- eggs/);
   await sam.save({ title: "Five", text: "quoll five" });
   assert.doesNotMatch((await sam.search()).text, /isn't safely saved/);
 });
@@ -346,17 +449,33 @@ test("a save the repository didn't take is not called saved, and is sent later",
   for (const folder of folders) chmodSync(folder, 0o500);
   const late = await sam.save({ title: "Late", text: "wombat" }).finally(() => { for (const folder of folders) chmodSync(folder, 0o700); });
   assert.ok(late.isError && /isn't safely saved yet/.test(late.text), late.text);
-  assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /isn't safely saved yet/);
   assert.match((await sam.search({ words: "wombat" })).text, /isn't safely saved yet/);
-  assert.match((await sam.save({ title: "Next", text: "sends both" })).text, /^Saved\./);
-  assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /Already saved/);
-  assert.equal((await counts()).save_waiting, 2);
+  // Asking again sends it.
+  assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /^Already saved/);
+  assert.doesNotMatch((await sam.search({ words: "wombat" })).text, /isn't safely saved yet/);
+  assert.equal((await counts()).save_waiting, 1);
+});
+
+test("a repository that lost everything gets all of it again with the next save", async () => {
+  const sam = await connect(service, person());
+  await sam.save({ title: "Kept", text: "an okapi" });
+  const at = join(service.store, "v3/artifacts");
+  const git = (repo, ...command) => { try { return execFileSync("git", ["-C", repo, ...command], { stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch { return ""; } };
+  const repo = readdirSync(at, { recursive: true }).filter((name) => /(^|\/)HEAD$/.test(name)).map((name) => join(at, name, "..")).find((one) => /okapi/.test(git(one, "grep", "okapi", "main")));
+  git(repo, "update-ref", "-d", "refs/heads/main");
+  const next = await sam.save({ title: "Next", text: "a tapir" });
+  assert.match(next.text, /^Saved\./);
+  assert.match(git(repo, "grep", "-h", "-E", "okapi|tapir", "main"), /okapi[\s\S]*tapir|tapir[\s\S]*okapi/);
+  assert.equal(git(repo, "rev-list", "--count", "main").trim(), "2");
 });
 
 test("a twenty-first new desk from one network in a day is refused, and people with desks still get in", async () => {
   const [known, office] = [person(), "192.0.2.1"];
   await connect(service, known, office);
-  await service.rows("UPDATE limits SET count = 20");
+  // Tomorrow's count is filled too, so midnight UTC passing before the next sign-in changes nothing.
+  const days = [0, 1].map((ahead) => new Date(Date.now() + ahead * 86_400_000).toISOString().slice(0, 10));
+  const keys = days.map((day) => createHmac("sha256", KEY).update(`network ${office} ${day}`).digest("hex"));
+  await service.rows(`INSERT OR REPLACE INTO limits VALUES ${keys.map((key) => `('${key}', 20, ${Date.now() + 2 * 86_400_000})`).join(", ")}`);
   await assert.rejects(connect(service, person(), office), /Too many new desks today/);
   await connect(service, known, office);
   await connect(service, person());

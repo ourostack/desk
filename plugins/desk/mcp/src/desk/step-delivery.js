@@ -9,7 +9,7 @@
 // DevOps pull request, a commit) is the agent's declaration and is left alone (desk/steps.js).
 //
 // Bounded: at most 4 pull requests are asked about at once, each request under prDelivery's own budget, and the whole refresh under a total budget
-// (10 seconds); steps not checked by then stay as they are, with one note. The ordinary refresh skips steps already delivered; the `close` mode
+// (10 seconds); steps not checked by then stay as they are, with one note. The ordinary refresh skips steps already delivered, except the ones this call wrote (`ask`); the `close` mode
 // (the done check) reads every step with a GitHub pull request again, delivered ones included: a delivered cell whose pull request is unreachable stays
 // delivered (fail open, as the gate does). Two unreadable HTTP 200 responses, a pull request that has not shipped or one closed without a merge block the close.
 // Boot and desk_status never call this. In a node:test run with no `fetchFn` no pull request is asked about.
@@ -22,26 +22,15 @@ const CONCURRENCY = 4
 const ADVANCE = ["in review", "merged", "delivered"]
 const TASK_EVIDENCE = /^task:([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/u
 
-/** Does this evidence say where Desk can read the step's state (a GitHub pull request or a `task:` reference)? Then callers cannot set it by hand. */
-export const isDerivable = (evidence) => findPullRequests(evidence).length > 0 || /^task:/u.test(evidence.trim())
+/** Does this evidence say where Desk can read the step's state (a GitHub pull request or a `task:` reference)? */
+export const isDerivable = (evidence) => findPullRequests(evidence).length > 0 || TASK_EVIDENCE.test(evidence)
 
-/**
- * Derive each step's state. `rows` are the table's rows; `cardStatus(track, slug)` returns the status of a delegated card, or null when there is none (it may throw).
- * Returns `{ changes, notes, why, blocks }`: `changes` maps a step name to `{ state, evidence }` for every step whose derived state differs from its cell;
- * `notes` are sentences for the answer; `why` maps a step name to why it is where it is; `blocks` maps a delivered step the close must not accept to why.
- */
-export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardStatus, mode = "ordinary", totalBudgetMs = TOTAL_BUDGET_MS }) {
-  const offline = fetchFn === undefined && ghApi === undefined && looksLikeNodeTestRunner(env)
-  const changes = new Map()
-  const notes = []
-  const why = new Map()
-  const blocks = new Map()
-  const live = rows.filter((row) => row.state !== "dropped")
-  const taskOf = (row) => TASK_EVIDENCE.exec(row.evidence)
-  const prsOf = (row) => (taskOf(row) !== null || row.state === "blocked" || offline || (mode === "ordinary" && row.state === "delivered") ? [] : findPullRequests(row.evidence))
-
-  const distinct = [...new Map(live.flatMap(prsOf).map((pr) => [pr.url, pr])).values()]
+/** Read each URL once, with a shared deadline. A missing answer means the link could not be checked in time. */
+export async function readStepLinks(links, read, totalBudgetMs) {
+  const distinct = [...new Map(links.map((link) => [link.url, link])).values()]
   const answers = new Map()
+  if (distinct.length === 0) return answers
+  const deadline = Date.now() + totalBudgetMs
   let expired = false
   let timer
   const out = new Promise((resolve) => {
@@ -52,13 +41,31 @@ export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardSta
   })
   const worker = async () => {
     while (distinct.length > 0 && !expired) {
-      const pr = distinct.shift()
-      const answer = await Promise.race([prDelivery({ repo: pr.repo, number: pr.number, env, fetchFn, ghApi, budgetMs }), out])
-      if (answer !== null) answers.set(pr.url, answer)
+      const link = distinct.shift()
+      const answer = await Promise.race([read(link, Math.max(1, deadline - Date.now())), out])
+      if (answer !== null) answers.set(link.url, answer)
     }
   }
   await Promise.race([Promise.all(Array.from({ length: CONCURRENCY }, worker)), out])
   clearTimeout(timer)
+  return answers
+}
+
+/**
+ * Derive each step's state. `rows` are the table's rows; `cardStatus(track, slug)` returns the status of a delegated card, or null when there is none (it may throw).
+ * Returns `{ changes, notes, why, blocks }`: `changes` maps a step name to `{ state, evidence }` for every step whose derived state differs from its cell;
+ * `notes` are sentences for the answer; `why` maps a step name to why it is where it is; `blocks` maps a delivered step the close must not accept to why.
+ */
+export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardStatus, mode = "ordinary", ask, totalBudgetMs = TOTAL_BUDGET_MS }) {
+  const offline = fetchFn === undefined && ghApi === undefined && looksLikeNodeTestRunner(env)
+  const changes = new Map()
+  const notes = []
+  const why = new Map()
+  const blocks = new Map()
+  const live = rows.filter((row) => row.state !== "dropped")
+  const taskOf = (row) => TASK_EVIDENCE.exec(row.evidence)
+  const prsOf = (row) => (taskOf(row) !== null || row.state === "blocked" || offline || (mode === "ordinary" && row.state === "delivered" && !ask?.has(row.id)) ? [] : findPullRequests(row.evidence))
+  const answers = await readStepLinks(live.flatMap(prsOf), ({ repo, number }) => prDelivery({ repo, number, env, fetchFn, ghApi, budgetMs }), totalBudgetMs)
   const unchecked = []
 
   for (const row of live) {

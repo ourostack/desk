@@ -334,14 +334,32 @@ test("odd ledger files are read for what they hold: a hold with no reason, a sho
   assert.equal((await send("s")).status, 200, "a garbled rate file is no floor, and a refresh that fails leaves it so")
 })
 
-test("answers about another API resource or an older window do not change the stored numbers", async (t) => {
+test("answers about another API resource or a window already reset do not change the stored numbers", async (t) => {
   const { dir, env, rate } = ledger(t)
   writeFileSync(path.join(dir, "personal.rate"), `4000 ${RESET} 5000 ${NOW}\n`)
-  const answers = [answer(200, {}, quota(100, { "x-ratelimit-resource": "search" })), answer(200, {}, quota(100, { "x-ratelimit-reset": String(RESET - 100) }))]
+  const answers = [answer(200, {}, quota(100, { "x-ratelimit-resource": "search" })), answer(200, {}, quota(100, { "x-ratelimit-reset": String(NOW - 100) }))]
   const fetchFn = ledgeredFetch(async () => answers.shift(), { env, login: () => "ari", now: clockNow })
   await fetchFn("https://api.github.com/repos/o/r", auth())
   await fetchFn("https://api.github.com/repos/o/r", auth())
   assert.deepEqual(rate("personal").slice(0, 3), [4000, RESET, 5000])
+})
+
+test("the work PAT reserve goes by the more used of GitHub's two counts, whichever resets later", async (t) => {
+  for (const [used, reset] of [[[200, 4300], RESET + 900], [[4300, 200], RESET]]) {
+    const { dir, env } = ledger(t)
+    writeFileSync(path.join(dir, "work.rate"), `${15000 - used[0]} ${RESET} 15000 ${NOW}\n`)
+    writeFileSync(path.join(dir, `work.rate.obs.${RESET + 900}`), `${15000 - used[1]} ${RESET + 900} 15000\n`)
+    const fetchFn = ledgeredFetch(async () => assert.fail("held before sending"), { env, login: () => "ari_microsoft", now: clockNow })
+    const until = new Date(reset * 1000).toISOString().slice(11, 16)
+    await assert.rejects(fetchFn("https://api.github.com/repos/o/r/issues/1", auth()), new RegExp(`Wait until ${until}Z .*has used 4300 of the 5000`, "u"))
+  }
+})
+
+test("a spent count whose window has reset holds nothing", async (t) => {
+  const { dir, env } = ledger(t)
+  writeFileSync(path.join(dir, "personal.rate"), `0 ${NOW - 1} 5000 ${NOW - 30}\n`)
+  const fetchFn = ledgeredFetch(async () => answer(200, {}, quota(4999)), { env, login: () => "ari", now: clockNow })
+  assert.equal((await fetchFn("https://api.github.com/repos/o/r/issues/1", auth())).status, 200)
 })
 
 test("a hosts.yml with no signed-in user gives no account", (t) => {
@@ -411,12 +429,13 @@ test("an observation appended after a killed writer's unfinished line is its own
   await assert.rejects(fetchFn("https://api.github.com/repos/o/r/issues/2", auth()), SpendHeld)
 })
 
-test("same-window numbers only ever tighten: a rate_limit answer cannot raise what a header already showed, and a later window replaces it", async (t) => {
+test("same-window numbers only ever tighten: a rate_limit answer cannot raise what a header already showed, and a later window replaces it only once it has reset", async (t) => {
   const { dir, env, rate } = ledger(t)
   writeFileSync(path.join(dir, "personal.rate"), `4000 ${RESET} 5000 ${NOW - 120}\n`)
   const sends = [answer(200, {}, quota(3000))]
   const inner = async (url) => (url.endsWith("/rate_limit") ? answer(200, { resources: { core: { remaining: 3900, reset: RESET, limit: 5000 } } }) : sends.shift())
-  const fetchFn = ledgeredFetch(inner, { env, login: () => "ari", now: clockNow })
+  let at = NOW
+  const fetchFn = ledgeredFetch(inner, { env, login: () => "ari", now: () => at * 1000 })
   await fetchFn("https://api.github.com/repos/o/r/pulls/1", auth())
   assert.equal(rate("personal")[0], 3000)
   writeFileSync(path.join(dir, "personal.rate"), `3000 ${RESET} 5000 ${NOW - 120}\n`)
@@ -424,10 +443,31 @@ test("same-window numbers only ever tighten: a rate_limit answer cannot raise wh
   assert.equal(rate("personal")[0], 3000, "the refresh's 3900 is higher in the same window")
   sends.push(answer(200, {}, quota(4900, { "x-ratelimit-reset": String(RESET + 3600) })))
   await fetchFn("https://api.github.com/repos/o/r/pulls/3", auth())
-  assert.deepEqual(rate("personal").slice(0, 2), [4900, RESET + 3600], "an older window is replaced")
-  sends.push(answer(200, {}, quota(100)))
+  assert.deepEqual(rate("personal").slice(0, 2), [3000, RESET], "the count that resets later is fuller, and does not hide the lower one")
+  at = RESET + 1
+  sends.push(answer(200, {}, quota(4800, { "x-ratelimit-reset": String(RESET + 3600) })))
   await fetchFn("https://api.github.com/repos/o/r/pulls/4", auth())
-  assert.deepEqual(rate("personal").slice(0, 2), [4900, RESET + 3600], "an answer from the earlier window is ignored")
+  assert.deepEqual(rate("personal").slice(0, 2), [4800, RESET + 3600], "a window past its reset is replaced")
+  assert.equal(existsSync(path.join(dir, `personal.rate.obs.${RESET}`)), false)
+})
+
+test("GitHub keeps two counts for one token: reads stop at the floor by the lower one, whichever resets later and whichever /rate_limit shows", async (t) => {
+  for (const [shown, answered] of [[[4000, RESET + 900], [300, RESET]], [[300, RESET], [4000, RESET + 900]], [[4000, RESET], [300, RESET + 900]]]) {
+    const { env } = ledger(t)
+    let sent = 0
+    let at = NOW
+    const inner = async (url) => {
+      if (url.endsWith("/rate_limit")) return answer(200, { resources: { core: { remaining: shown[0], reset: shown[1], limit: 5000 } } })
+      sent += 1
+      return answer(200, {}, quota(answered[0], { "x-ratelimit-reset": String(answered[1]) }))
+    }
+    const fetchFn = ledgeredFetch(inner, { env, login: () => "ari", now: () => at * 1000 })
+    await fetchFn("https://api.github.com/repos/o/r/issues/1/comments", { ...auth(), method: "POST" })
+    at += 61 // the stored numbers are a minute old, so the next read asks /rate_limit
+    if (answered[0] > 500) await assert.rejects(fetchFn("https://api.github.com/repos/o/r/issues/1", auth()), /300 of 5000/u)
+    await assert.rejects(fetchFn("https://api.github.com/repos/o/r/issues/2", auth()), /300 of 5000/u)
+    assert.equal(sent, 1)
+  }
 })
 
 test("two ceilings for one window keep the lower remaining and the ceiling of the answer that gave it, without treating the pools as one", async (t) => {
@@ -741,7 +781,7 @@ test("the shim's logins/<id> cache avoids redundant GET /user probes, ignores '-
   assert.equal((await fetch2("https://api.github.com/repos/o/r/pulls/3", auth("tok-unwritable-logins"))).status, 200)
 })
 
-test("unlogged observations retain the tightest reading per ceiling and drop earlier windows", async (t) => {
+test("unlogged observations retain the tightest reading per ceiling and window, and drop windows past their reset", async (t) => {
   const { dir, env } = ledger(t)
   env.MS_DESK_GH_FLOOR = "500"
   writeFileSync(path.join(dir, "personal.rate"), `4000 ${RESET} 5000 ${NOW}\n`)
@@ -754,8 +794,12 @@ test("unlogged observations retain the tightest reading per ceiling and drop ear
     answer(200, {}, quota(10400, { "x-ratelimit-limit": "15000" })),
     answer(200, {}, quota(4800, { "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(nextReset) })),
   ]
-  const fetchFn = ledgeredFetch(async () => replies.shift(), { env, login: () => "ari", now: clockNow })
-  for (let i = 0; i < 4; i += 1) await fetchFn("https://api.github.com/repos/o/r/issues/1/comments", { ...auth(), method: "POST" })
+  let at = NOW
+  const fetchFn = ledgeredFetch(async () => replies.shift(), { env, login: () => "ari", now: () => at * 1000 })
+  for (let i = 0; i < 4; i += 1) {
+    if (i === 3) at = RESET + 1
+    await fetchFn("https://api.github.com/repos/o/r/issues/1/comments", { ...auth(), method: "POST" })
+  }
   assert.equal(readFileSync(path.join(dir, "personal.rate"), "utf8").trim().split(" ")[0], "4800")
 })
 

@@ -487,6 +487,17 @@ test("the aggregate verdict fails for a failed file, a failed test, a timeout an
   assert.match(missing.out, /1 of 2 shards reported/u)
 })
 
+test("a passing file near the time limit is named without failing the pull request, including an earlier repeat", () => {
+  const run = (result) => verdictOf(two([ok("a.test.js")], [result]), 2)
+  assert.doesNotMatch(run({ ...ok("b.test.js"), ms: 449999 }).out, /::warning::/u)
+  const slow = run({ ...ok("b.test.js"), ms: 450000 })
+  assert.equal(slow.status, 0, slow.out)
+  assert.match(slow.out, /::warning::.*b\.test\.js took 450 s of the 600 s/u)
+  const repeated = run({ ...ok("b.test.js"), ms: 1000, runs: [{ ms: 451000 }, { ms: 1000 }] })
+  assert.equal(repeated.status, 0, repeated.out)
+  assert.match(repeated.out, /::warning::.*b\.test\.js took 451 s/u)
+})
+
 test("shards that all upload no results do not pass, and every unreported file is named", () => {
   const empty = verdictOf(two([], []), 2, ["a.test.js", "sub/b.test.js"])
   assert.equal(empty.status, 1)

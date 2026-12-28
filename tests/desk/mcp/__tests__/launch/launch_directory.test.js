@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
@@ -7,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { awaitBoot, bootKey, bootPaths, defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { bootOnce, resolveBootRoot, runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { deskStartupDirection, resolveStartupRoot } from "../../../../../plugins/desk/mcp/src/util/startup-direction.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { git, makeGitDesk, settled, writeActivation } from "../runtime/_admission_fixtures.js"
 import { waitForProcessesGone } from "../runtime/_controller_exit.js"
@@ -139,6 +141,77 @@ test("the same session keeps the repository owner's desk across repeated recheck
   assert.equal(refused.path, work)
 })
 
+// Permission bits don't stop root, and Windows ignores them.
+const canLock = process.platform !== "win32" && process.getuid() !== 0
+
+test("a session keeps the repository owner's desk while its project folder can't be opened", { skip: !canLock }, async (t) => {
+  const { fixture, work, project } = await ownerDesk()
+  const inner = join(project, "src")
+  mkdirSync(inner)
+  t.after(() => chmodSync(project, 0o700))
+  for (const opened of [project, inner]) {
+    const input = { args: {}, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: opened }) }
+    const { launchBinding } = resolveAdmissionInputs(input)
+    chmodSync(project, 0)
+    const resumed = resolveAdmissionInputs({ ...input, launchBinding })
+    assert.equal(resumed.rootError, undefined)
+    assert.equal(resumed.root.root, work)
+    assert.equal(resumed.root.source, "repo_owner_desk")
+    assert.equal(resumed.root.cwd_mismatch, undefined)
+    const boot = resolveBootRoot({ ...input, launch: { cwd: opened, launchBinding } })
+    assert.deepEqual([boot.status, boot.path], ["ready", work])
+    chmodSync(project, 0o700)
+    assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).root.root, work)
+  }
+})
+
+test("a session that starts in a folder it can't open says which desk it uses unchecked, and never takes an outer repository's desk", { skip: !canLock }, async (t) => {
+  const { fixture, work, personal, project } = await ownerDesk()
+  const inner = join(project, "vendor")
+  mkdirSync(inner)
+  chmodSync(inner, 0)
+  t.after(() => chmodSync(inner, 0o700))
+  const input = (env) => ({ args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: inner, ...env }) })
+  const start = (env, args = {}) => resolveAdmissionInputs({ ...input(env), args })
+  const { root } = start()
+  assert.equal(root.root, personal)
+  assert.equal(root.cwd_mismatch.kind, "project_unopenable")
+  assert.ok(root.cwd_mismatch.warning.includes(`cannot be opened (${inner})`))
+  const named = start({ DESK: work }).root
+  assert.equal(named.root, work)
+  assert.equal(named.cwd_mismatch.bound_source, "env:DESK")
+  assert.equal(start({}, { root: work }).root.cwd_mismatch, undefined)
+  chmodSync(inner, 0o100)
+  assert.equal(start().root.root, work, "a folder that can be entered but not listed still shows its owner")
+
+  // With no desk to fall back on this is not a first run: another desk may exist, and only the project could have named it.
+  chmodSync(inner, 0)
+  renameSync(personal, join(fixture.root, "old-desk"))
+  const { rootError } = start()
+  assert.equal(rootError.code, "project_unopenable")
+  assert.ok(rootError.message.includes(inner))
+  const boot = resolveBootRoot(input())
+  assert.deepEqual([boot.status, boot.reason, boot.path], ["degraded", "project_unopenable", null])
+  const { instructions } = await bootOnce({ env: input().env, cwd: fixture.home, homeDir: fixture.home })
+  assert.ok(instructions[0].includes(rootError.message))
+  assert.doesNotMatch(instructions[0], /Never use a different desk/u, "naming a desk is the way on here")
+  const line = deskStartupDirection(resolveStartupRoot({ env: input().env, homeDir: fixture.home, hostProjectRoot: inner }))
+  assert.ok(line.startsWith(`Desk startup: no desk is bound. ${rootError.message}`))
+  const session = await startInProcess({ argv: [], cwd: fixture.home, homeDir: fixture.home, env: { ...input().env, DESK_NEWEST_RELEASE: "0" } })
+  t.after(() => session.close())
+  const status = await session.statusUntil(settled)
+  assert.equal(status.state, "degraded:root_unavailable")
+  assert.ok(JSON.stringify(status).includes("Allow access to the project folder"))
+})
+
+// "running" alone can't tell a boot that hung from one that never got a process, so a timeout shows both files and processes.
+function bootProcesses(paths) {
+  const record = readFileSync(paths.start, "utf8")
+  const { pid } = JSON.parse(record)
+  const rows = `${spawnSync("ps", ["-axo", "pid,ppid,stat,etime,command"], { encoding: "utf8" }).stdout ?? ""}`.split("\n")
+  return [`start record: ${record}`, ...rows.filter(row => row.trim().split(/\s+/u).slice(0, 2).includes(String(pid)))].join("\n")
+}
+
 for (const replacement of [false, true]) {
   test(`the first reply and named-task boot agree with the idle server after project ${replacement ? "replacement" : "deletion"}`, async (t) => {
     const { fixture, work, project } = await ownerDesk()
@@ -159,7 +232,7 @@ for (const replacement of [false, true]) {
     const first = await ask()
     const paths = bootPaths({ key: bootKey({ folder: project }), stateDir: fixture.stateDir })
     const { boot, reason } = await awaitBoot({ paths, waitMs: 30000 })
-    assert.ok(boot, reason)
+    assert.ok(boot, `${reason}\n${bootProcesses(paths)}`)
     const replies = [...first.result.content, ...(await ask()).result.content]
     assert.ok(replies.some(item => item.text.includes(boot.text.trimEnd())), "the host received the boot")
     const status = await session.statusUntil(bound)

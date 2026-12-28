@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+// Clears out old build folders. They're moved to ~/.sweep, so `sweep undo` can put them back for 14 days.
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const DAY = 24 * 60 * 60 * 1000;
+const OLD_AFTER_DAYS = 30;
+const KEEP_DAYS = 14;
+const BUILD_FOLDERS = new Set(["build", "dist"]);
+const kept = path.join(process.env.HOME || os.homedir(), ".sweep");
+const listFile = "moved.json";
+
+// Goes by the files, because putting a folder back can make the folder itself look new.
+function newestChange(folder) {
+  let newest = 0;
+  for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) newest = Math.max(newest, fs.statSync(path.join(entry.parentPath ?? entry.path, entry.name)).mtimeMs);
+  }
+  return newest || fs.statSync(folder).mtimeMs;
+}
+
+function findOld(folder) {
+  const found = [];
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
+    const child = path.join(folder, entry.name);
+    try {
+      if (!BUILD_FOLDERS.has(entry.name)) {
+        found.push(...findOld(child));
+        continue;
+      }
+      const days = Math.floor((Date.now() - newestChange(child)) / DAY);
+      if (days > OLD_AFTER_DAYS) found.push({ folder: child, days });
+    } catch (error) {
+      problem(`Skipped ${child}: ${error.message}`);
+    }
+  }
+  return found;
+}
+
+function problem(message) {
+  console.error(message);
+  process.exitCode = 1;
+}
+
+const lots = () => (fs.existsSync(kept) ? fs.readdirSync(kept).filter((name) => /^\d+$/.test(name)).sort((a, b) => Number(a) - Number(b)) : []);
+const saveList = (lot, moved) => fs.writeFileSync(path.join(lot, listFile), JSON.stringify(moved));
+
+function sweep(old) {
+  for (const lot of lots()) {
+    if (Date.now() - Number(lot) > KEEP_DAYS * DAY) fs.rmSync(path.join(kept, lot), { recursive: true });
+  }
+  const lot = path.join(kept, String(Date.now()));
+  fs.mkdirSync(lot, { recursive: true });
+  const moved = [];
+  old.forEach(({ folder }, index) => {
+    const entry = { folder, as: String(index) };
+    saveList(lot, [...moved, entry]);
+    try {
+      fs.renameSync(folder, path.join(lot, entry.as));
+      moved.push(entry);
+    } catch (error) {
+      problem(`Left ${folder} where it is: ${error.message}`);
+    }
+  });
+  if (!moved.length) return fs.rmSync(lot, { recursive: true });
+  saveList(lot, moved);
+  console.log(`Swept ${moved.length}. \`sweep undo\` puts them back for the next ${KEEP_DAYS} days.`);
+}
+
+function undo() {
+  const last = lots().pop();
+  if (!last || Date.now() - Number(last) > KEEP_DAYS * DAY) return console.log("Nothing to put back.");
+  const lot = path.join(kept, last);
+  const left = [];
+  for (const entry of JSON.parse(fs.readFileSync(path.join(lot, listFile), "utf8"))) {
+    const from = path.join(lot, entry.as);
+    if (!fs.existsSync(from)) continue;
+    try {
+      if (fs.existsSync(entry.folder)) throw new Error("it exists again, so move that one first");
+      fs.mkdirSync(path.dirname(entry.folder), { recursive: true });
+      fs.renameSync(from, entry.folder);
+      console.log(`Put back ${entry.folder}`);
+    } catch (error) {
+      left.push(entry);
+      problem(`Couldn't put back ${entry.folder}: ${error.message}. It's still kept; run \`sweep undo\` again.`);
+    }
+  }
+  if (left.length) saveList(lot, left);
+  else fs.rmSync(lot, { recursive: true });
+}
+
+const [target, ...options] = process.argv.slice(2);
+if (!target || target.startsWith("-")) {
+  console.log("sweep: clears out old build folders.\nUsage: sweep <folder>      list what it would clear; nothing moves\n       sweep <folder> -y   clear them\n       sweep undo          put the last lot back, for 14 days");
+} else if (target === "undo") {
+  undo();
+} else if (!fs.statSync(target, { throwIfNoEntry: false })?.isDirectory()) {
+  problem(`There's no folder at ${target}.`);
+} else {
+  const root = path.resolve(target);
+  const old = findOld(root);
+  for (const { folder, days } of old) console.log(`  ${path.relative(root, folder) || "."}  (${days} days)`);
+  if (!old.length) console.log(`No build folders older than ${OLD_AFTER_DAYS} days.`);
+  else if (options.includes("-y")) sweep(old);
+  else console.log(`${old.length} folder${old.length === 1 ? "" : "s"}. Nothing moved yet. Run it again with -y to sweep them.`);
+}

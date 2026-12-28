@@ -33,7 +33,9 @@ export function fakeReleaseGitHub({ merged = true, mergeSha = MERGE_SHA, release
     if (/^repos\/[^/]+\/[^/]+\/commits\?/u.test(route)) {
       // Newest first, and only `per_page` of them, as GitHub answers.
       const perPage = Number(new URLSearchParams(route.split("?")[1]).get("per_page") ?? 30)
-      return ok(releases.slice(0, perPage).map((release) => ({ sha: release.sha })))
+      return ok(releases.slice(0, perPage).map((release) => ({
+        sha: release.sha, commit: { message: release.subject ?? "Release Desk 1.0.0", author: { name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com" } },
+      })))
     }
     if ((m = /^repos\/[^/]+\/[^/]+\/compare\/([0-9a-f]+)\.\.\.([0-9a-f]+)$/u.exec(route))) {
       const release = releases.find((item) => item.sha === m[2])

@@ -1,6 +1,8 @@
 // Which page answers which address.
+import { account, failed } from "./account.js";
 import { count } from "./accounts.js";
-import { go, show, startAgain } from "./html.js";
+import { ACCOUNT, go, show, startAgain } from "./html.js";
+import { fromGithub, GITHUB } from "./move.js";
 import { people } from "./people.js";
 import { ask, cameBack, front, start, toSignIn } from "./signin.js";
 
@@ -25,9 +27,12 @@ async function answer(request, env) {
     }
     case "GET /callback":
       return cameBack(request, env);
+    case `GET ${GITHUB}`:
+      return fromGithub(request, env);
     case "POST /start":
       return start(request, env);
     default:
+      if (pathname === ACCOUNT || pathname === `${ACCOUNT}/desk.zip`) return account(request, env);
       if (/^\/(spaces|join)\//.test(pathname)) return people(request, env);
       return show("Nothing here", `<p><a class="ouro-button" href="/">Go to the front page</a></p>`, { status: 404 });
   }
@@ -40,9 +45,10 @@ export const pages = {
       return await answer(request, env);
     } catch (error) {
       // The library's refusals: a link that expired, was used already, or came from another browser.
-      if (error?.name === "AuthorizationError") return startAgain("That link has expired, was already used, or was opened in another browser.");
+      if (error?.name === "AuthorizationError") return startAgain("That link has expired, was already used, or was opened in another browser. If you pressed a button twice, start again and press it once.");
       console.error(error);
       await count(env, false, "error_page");
+      if (new URL(request.url).pathname.startsWith(ACCOUNT)) return failed();
       return show("That didn't work", "<p>Something went wrong on our side, and nothing was connected. Try again in a minute.</p>", { status: 503 });
     }
   },

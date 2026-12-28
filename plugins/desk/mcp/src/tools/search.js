@@ -3,13 +3,15 @@
 // disposable corpus read straight from the files (src/search/direct-lexical.js). Meaning-based ranking lives in the
 // engine; these rank by BM25, recency, state and the active-iteration pin (util/rank.js).
 
-import { promises as fs } from "node:fs"
+import { lstatSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { toDeskPath } from "../util/paths.js"
 import { describeDesk } from "../util/desk-owner.js"
 import { searchRouter } from "../search/files-router.js"
 import { readDesks } from "../desk/read-desks.js"
+import { readUpstreamRefs } from "../runtime/fast-refs.js"
+import { runGitRead } from "../runtime/git-read-worker.js"
 import { searchFiles } from "../search/read-files.js"
 import { readableFile } from "../indexer/discover.js"
 import { fileRevision } from "../util/revision.js"
@@ -354,15 +356,26 @@ function parseStoredLogEntries(raw) {
   }
 }
 
+// A plan can be several folders below its card. Only a whole task or track move puts
+// `_archive` before the slug; an archived sibling file is not an archived task.
+function archivedTaskDir(file) {
+  const parts = file.split("/")
+  const start = parts[0] === "desks" && parts[1] !== "_archive" ? 2 : 0
+  const trackArchived = parts[start] === "_archive"
+  const track = trackArchived ? start + 1 : start
+  const taskArchived = parts[track + 1] === "_archive"
+  if ((!trackArchived && !taskArchived) || parts[track].startsWith("_")) return null
+  return parts.slice(0, track + (taskArchived ? 3 : 2)).join("/")
+}
+
 /**
- * Batch-load the owning `task.md` and `log.md` metadata for all active task-folder candidate rows.
+ * Batch-load the owning `task.md` and `log.md` metadata for task-folder candidate rows.
  * One indexed IN-lookup over `docs.path`; zero filesystem I/O at query time.
  */
 export function loadTaskContext(db, rows) {
   const dirs = new Set()
   for (const row of rows) {
-    if (row.is_archived) continue
-    const dir = owningTaskDir(row.doc_path, row.track, row.task_slug)
+    const dir = row.is_archived ? archivedTaskDir(row.doc_path) : owningTaskDir(row.doc_path, row.track, row.task_slug)
     if (dir) dirs.add(dir)
   }
   const tasks = new Map()
@@ -373,14 +386,16 @@ export function loadTaskContext(db, rows) {
   for (const dir of dirs) {
     lookupPaths.push(`${dir}/task.md`, `${dir}/log.md`)
   }
-  const placeholders = lookupPaths.map(() => "?").join(",")
+  // Meaning search ranks the whole desk. One binding avoids SQLite's variable limit on large archives.
   const ownerRows = db
     .prepare(
-      `SELECT path, status, updated_at, log_entries
+      `SELECT path, status, updated_at, log_entries,
+              CASE WHEN is_archived AND status = 'cancelled' AND json_valid(frontmatter)
+                   THEN json_type(frontmatter, '$.pause_at_cancellation.operator_words') = 'text' END AS held
        FROM docs
-       WHERE path IN (${placeholders})`,
+       WHERE path IN (SELECT value FROM json_each(?))`,
     )
-    .all(...lookupPaths)
+    .all(JSON.stringify(lookupPaths))
 
   for (const owner of ownerRows) {
     const dir = path.posix.dirname(owner.path)
@@ -398,7 +413,16 @@ export function loadTaskContext(db, rows) {
  * Shared by `indexedSearch`, `indexedTimeline` and `desk_recall`'s meaning-based ranker.
  */
 export function enrichSearchRow({ row, owners, now }) {
-  const taskDir = row.is_archived ? null : owningTaskDir(row.doc_path, row.track, row.task_slug)
+  if (row.is_archived) {
+    const dir = archivedTaskDir(row.doc_path)
+    const log = owners.logs.get(dir)
+    // Even a hit in the log itself is only one passage; a later entry can withdraw it.
+    const task = owners.tasks.get(dir)
+    const extra = log && task ? { task_log: log.path } : {}
+    if (task?.held) extra.task_hold = task.path
+    return { status: row.status, stateStatus: row.status, multiplier: 1, extra }
+  }
+  const taskDir = owningTaskDir(row.doc_path, row.track, row.task_slug)
   const ownerTask = taskDir ? owners.tasks.get(taskDir) ?? null : null
   const ownerLog = taskDir ? owners.logs.get(taskDir) ?? null : null
   const isTaskChild = ownerTask !== null && row.doc_path !== ownerTask.path
@@ -435,7 +459,7 @@ export function enrichSearchRow({ row, owners, now }) {
     multiplier = FRESH_SIBLING_MULTIPLIER
   }
 
-  if (!row.is_archived && row.snapshot_date) {
+  if (row.snapshot_date) {
     extra.snapshot_date = row.snapshot_date
     const snapshotStale = assessSnapshotFreshness({
       snapshotDate: row.snapshot_date,
@@ -529,14 +553,58 @@ function lastChange(root, file) {
 
 const desksToRead = ({ deskRoot, env, person, statusContext }, desks) => readDesks({ deskRoot, env, person, primary: statusContext?.root?.worktree?.primary, desks })
 
+// The refs are looked at on both sides of the file read, and the count runs from the commit checked out before it to the
+// upstream seen after it: the commits the answer may lack. Counting between those two commits, not the names, keeps a
+// push or a save that lands meanwhile from making it unknown. A missing comparison is never evidence of zero lag.
+function crewRefs(target) {
+  if (!target.person) return null
+  try {
+    if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR || process.env.GIT_WORK_TREE) return null
+    const dot = path.join(target.path, ".git")
+    if (!lstatSync(dot, { throwIfNoEntry: false })?.isDirectory() || lstatSync(path.join(dot, "shallow"), { throwIfNoEntry: false })) return null
+    const refs = readUpstreamRefs(target.path)
+    return refs?.tracking === "refs/remotes/origin/main" ? refs : null
+  } catch {
+    return null
+  }
+}
+
+async function crewFreshness(targets, before, signal, note) {
+  const crew = targets.filter(target => target.person)
+  if (!crew.length) return {}
+  const freshness = await Promise.all(crew.map(async target => {
+    const refs = before.get(target.path)
+    let behind = null
+    const after = refs && crewRefs(target)
+    if (after) {
+      const result = await runGitRead({
+        root: target.path, args: ["rev-list", "--count", `${refs.head}..${after.target}`], timeoutMs: 5000,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" },
+      }, { signal })
+      signal?.throwIfAborted()
+      if (result.status === 0 && /^\d+\r?\n$/u.test(result.stdout) && Number.isSafeInteger(Number(result.stdout))) behind = Number(result.stdout)
+    }
+    return { desk: target.name, behind }
+  }))
+  const warnings = freshness.filter(row => row.behind !== 0).map(({ desk, behind }) => behind === null
+    ? `Freshness for ${desk} is unknown. Check the latest Crew files before relying on these local results.`
+    : `The local copy of ${desk} is ${behind} commit${behind === 1 ? "" : "s"} behind the last fetch of origin/main.`)
+  return { desk_freshness: freshness, ...(warnings.length ? { note: [note, ...warnings].filter(Boolean).join(" ") } : {}) }
+}
+
 // One file in full, as a hit names it, with the revision desk_save checks before it replaces the file.
 async function readWhole(context, desks, file) {
   const { targets } = desksToRead(context, desks)
+  const before = new Map(targets.map(target => [target.path, crewRefs(target)]))
   for (const target of targets) {
     const found = await readableFile(target.path, file, { person: target.person })
-    if (found !== null) return { desk: target.name, path: file, ...(await fileRevision(found)), content: await fs.readFile(found, "utf8"), ...lastChange(target.path, file) }
+    if (found !== null) return {
+      desk: target.name, path: file, ...(await fileRevision(found)), content: await fs.readFile(found, "utf8"),
+      ...lastChange(target.path, file), ...await crewFreshness([target], before, context.signal),
+    }
   }
-  throw Object.assign(new Error(`desk_search: Pass \`path\` as a search hit names it: no readable Markdown file is at ${JSON.stringify(file)}. Search for its words, or omit \`path\` and \`query\` to list files.`), { code: "desk_search_path_not_found" })
+  const { note } = await crewFreshness(targets, before, context.signal)
+  throw Object.assign(new Error(`desk_search: Pass \`path\` as a search hit names it: no readable Markdown file is at ${JSON.stringify(file)}. Search for its words, or omit \`path\` and \`query\` to list files.${note ? ` ${note}` : ""}`), { code: "desk_search_path_not_found" })
 }
 
 async function acrossDesks(context, desks, kind, input) {
@@ -544,6 +612,7 @@ async function acrossDesks(context, desks, kind, input) {
   const { deskRoot, env, person, statusContext, opts, search, queryRouter, signal } = context
   signal?.throwIfAborted()
   const { targets, skipped } = desksToRead(context, desks)
+  const before = new Map(targets.map(target => [target.path, crewRefs(target)]))
   const current = targets.find(target => target.current && !target.person && !search?.filesOnly)
   const others = targets.filter(target => target !== current)
   const recall = kind === "recall"
@@ -593,10 +662,20 @@ async function acrossDesks(context, desks, kind, input) {
   if (recall && files.length) {
     reply.note = [reply.note, `Exact words only: ${files.map(({ target }) => target.name).join(", ")}.`].filter(Boolean).join(" ")
   }
+  const page = results.slice(0, clampLimit(input.limit)).map(row => row.hit)
+  if (page.some(hit => hit.task_log)) {
+    reply.note = [reply.note, "Before asking again, read the archived task's log with desk_search (desks: [hit.desk], path: hit.task_log). Check the owner's dated words, scope and later changes; a card's status is not their answer."].filter(Boolean).join(" ")
+  }
+  if (page.some(hit => hit.task_hold)) {
+    reply.note = [reply.note, "For hits with task_hold, check the hold recorded at cancellation before relying on an earlier approval. Read pause_at_cancellation with desk_search (desks: [hit.desk], path: hit.task_hold)."].filter(Boolean).join(" ")
+  }
+  const searched = answers.map(({ target }) => target)
+  const freshness = await crewFreshness(searched, before, signal, reply.note)
   if (!recall && others.length) reply.latency_ms = Date.now() - started
   return {
-    ...reply, results: results.slice(0, clampLimit(input.limit)).map(row => row.hit),
-    desks_searched: answers.map(({ target }) => target.name), skipped_desks: skipped,
+    ...reply, results: page,
+    desks_searched: searched.map(target => target.name), skipped_desks: skipped,
+    ...freshness,
   }
 }
 
