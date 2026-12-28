@@ -1,1 +1,1 @@
-An agent that reads someone else's fix in an issue drain [now sends everything it found in one message and leaves the repair to the builder](./skills/draining-issues/SKILL.md#work-the-queue), so it isn't later checking its own design.
+In an issue drain, the agent that writes a fix now [passes its reader a short rule](./skills/draining-issues/SKILL.md#work-the-queue): report every fault in one message and leave the repair to the builder. A reader who designs part of the fix doesn't check that part.
