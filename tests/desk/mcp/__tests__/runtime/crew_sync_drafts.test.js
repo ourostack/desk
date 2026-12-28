@@ -108,6 +108,29 @@ test("a staged deletion never adopts the untracked replacement as a Crew draft (
   assert.equal(readFileSync(join(root, mine), "utf8"), "Private replacement")
 })
 
+test("files marked with git add -N are copied as working drafts, even over a staged deletion (#4025)", async () => {
+  const notes = "_shared/notes.md"
+  const { root, env, recover, head } = await mixedSquash([notes])
+  git(root, "rm", "-q", "--", mine, notes)
+  write(root, mine, "Written again")
+  write(root, notes, "Marked, then gone")
+  write(root, "new.md", "Never committed")
+  git(root, "add", "-N", "--", mine, notes, "new.md")
+  fs.unlinkSync(join(root, notes))
+  const before = git(root, "status", "--porcelain", "--no-renames", "-uno")
+  assert.equal(before, `DD ${notes}\nDA ${mine}\n A new.md`)
+  const result = await pushCli(root, env, { recover })
+  const ref = draftRef(result)
+  for (const file of [mine, notes, "new.md"]) assert.ok(result.output.includes(file), result.output)
+  assert.doesNotMatch(result.output, /not included in the backup/u)
+  assert.equal(git(root, "ls-tree", `${ref}~1`, "--", mine, notes, "new.md"), "")
+  assert.equal(git(root, "ls-tree", ref, "--", notes), "")
+  assert.equal(git(root, "show", `${ref}:${mine}`), "Written again")
+  assert.equal(git(root, "show", `${ref}:new.md`), "Never committed")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain", "--no-renames", "-uno"), before)
+})
+
 test("Crew draft readback preserves links, executable mode and missing working paths in a SHA-256 repository (#3826)", async t => {
   if (process.platform === "win32") return t.skip("symlinks and executable permissions require POSIX")
   const root = await mkTempRoot("crew-draft-modes-")
@@ -139,9 +162,11 @@ test("Crew draft readback preserves links, executable mode and missing working p
 test("invalid Crew reports and paths through non-directories never qualify for backup (#3826)", async () => {
   const { root, head } = await mixedSquash()
   const run = runner(spawnSync, root)
-  for (const status of [` M ${mine}`, " M ../outside\0", ` M ${mine}/child\0`, " M desks/red\0"]) {
+  for (const [status, named] of [[` M ${mine}`, "the Git index or status report"], [" M ../outside\0", '"../outside" (Git status " M"'],
+    [`UU ${mine}\0`, `${JSON.stringify(mine)} (Git status "UU"`], [` M ${mine}/child\0`, "child"], [" M desks/red\0", "desks/red"]]) {
     const held = preserveCrewDrafts({ top: root, head, git: run, status, current: () => true })
     assert.match(held.detail, /could not verify the tracked edits/u)
+    assert.ok(held.detail.includes(named), held.detail)
     assert.equal(held.drafts, undefined)
   }
   assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
