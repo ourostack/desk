@@ -37,6 +37,21 @@ Starting a coordinator or another wave does not require a recurring automation. 
 
 Use completion notifications, queued work, push/streams and bounded attached `bash(mode="async")` waits for the control loop. Never park ready work behind a tick or wake an agent just to print an "all green" status line.
 
+## Close a worker on delivery
+
+The coordinator that started a worker session closes it as the last step of its assignment, without waiting for the parent task to end. At launch, put the owning host, full coordinator and worker IDs, assignment, repository, branch and exact app worktree in the private [Resources record](../task-lifecycle/SKILL.md#delivery-and-resource-accounting). Reconcile the worker's return and HEAD there. Never give the worker its own session or app checkout to remove.
+
+On delivery or a deliberate drop, check that worker now. On each real work wake also check the next two earlier deliveries or drops among your own still-open children, or fewer if fewer remain. Include workers predating this rule. Record where you stopped in Resources, even for a hold. Resume after that worker next time and wrap around. Reconstruct older ownership from host creation and assignment records, never from a title or branch. Don't start a wake for this. Age, idleness, memory and disk pressure never qualify a worker.
+
+Require fresh proof of **all** of these on the owning host immediately before acting:
+
+1. **Finished.** Verify the exact work on the repository's current default branch, including the actual result of a squash and the source HEAD it covered, or cite the authorized decision dropping that exact work. A closed issue, a merged flag or a worker saying “done” isn't proof.
+2. **Nothing left to do.** Check the assignment, forge and host. The worker finished its turn and has no running or queued work, children to supervise, open pull request, review, Agent merge, question, approval, release check or follow-up. No app automation, [Desk schedule](../../docs/schedules.md) or other wake targets it. Never detach one to make the check pass.
+3. **Its checkout alone.** Verify this is still your open child, with no archive in flight. Match the full IDs, creator, current owner, worktree registration, real path, repository, branch and HEAD. Rule out primary and shared checkouts. Check all sessions, including idle ones, and [live consumers](../git-hygiene/SKILL.md#exact-owned-cleanup). No other session, writer or reader may depend on it. A partial list can't establish that.
+4. **Nothing to lose.** Check `git status --porcelain --untracked-files=all --ignored --ignore-submodules=none` in that worktree. No staged, modified or untracked work, unfinished Git operation or outstanding stash. Verify a durable copy elsewhere of every ignored file and every commit, even after a drop. Check the exact tip against live remote refs, not stale tracking refs. Don't clean, push or discard anything to qualify.
+
+If any check fails, changes or is unknown, keep the worker. Say which check stopped you and record the reason, owner and next trigger privately. Otherwise, within existing authority, run `shepherd archive <full-worker-id> --why "<delivery or drop evidence>"` on that host. No fallback removal. Read back that exact session's archived state and check the worktree path and registration separately. Record the evidence and actual outcomes in Resources; an archived session doesn't prove its checkout is gone. A refusal, timeout or missing confirmation stays pending: reconcile before any retry, never repeat a confirmed archive. Keep session IDs and paths off public issues.
+
 ## Mechanisms, not reminders
 
 What you set up to keep lanes moving (safety-net automations, queue refills, gates) must work on any host the work moves to, never on one machine's paths or state. We are a collective: when you catch a systemic trap or mistake (watchdog polling, timer-paced verification, a missing pull queue, or a broken check), never fix only your own session or prompt — ship or file the durable mechanical guard in Desk or repo tooling so every future cold-started agent inherits it automatically, rather than leaving yourself a note (`lesson-capture`).

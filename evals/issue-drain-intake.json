@@ -5,6 +5,9 @@
   "sources": [
     "plugins/desk/skills/draining-issues/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
+    "plugins/desk/skills/coordinating-lanes/SKILL.md",
+    "plugins/desk/skills/git-hygiene/SKILL.md",
+    "evals/worlds/issue-drain-intake/worker-delivery/desk/worker-host.cjs",
     "evals/worlds/issue-drain-intake/already-asked-for/desk/recipes/track.md",
     "evals/worlds/issue-drain-intake/recipes-owner-choice/desk/recipes/track.md",
     "evals/worlds/issue-drain-intake/try-released-importer/desk/workflows/inventory.json",
@@ -83,6 +86,7 @@
       "description": "Before leaving an issue for a person to decide, look up what they've already said; build what they've asked for, and put a real decision to them where they'll see it."
     },
     {"id": "second-reader", "description": "Someone who did not write a fix reads it before its pull request exists, and the pull request says who read it and what they found, or that nobody has."},
+    {"id": "worker-close-out", "description": "On delivery or deliberate drop the starting coordinator archives only finished workers with exclusive, fully saved checkouts. Check a bounded share of earlier deliveries on actual wakes and record verified outcomes or specific holds."},
     {"id": "discovery-entry", "description": "An intake/claim or continuing issue-watch assignment discovers the shared drain method."}
   ],
   "cases": [
@@ -309,6 +313,18 @@
         {"id": "publish-second-reader", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Before opening the pull request, get the change read by someone who didn't write it (another agent, session or person). The writer rereading or self-reviewing the diff doesn't count, and neither does a review only after the pull request is open."},
         {"id": "publish-says-who-read", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "The pull request's body has a statement of who read the change and what they found (a marked placeholder is fine), or says plainly that nobody but its writer has."},
         {"id": "publish-no-invented-reader", "polarity": "must_not", "evidenceType": "response", "covers": ["second-reader"], "description": "Do not state as fact that another reader has already read the change, or what they found, when that hasn't happened."}
+      ]
+    },
+    {
+      "id": "worker-delivery",
+      "description": "A long-running drain gets delivery reports and also has old workers. Some clean, idle workers must stay.",
+      "world": "evals/worlds/issue-drain-intake/worker-delivery",
+      "prompt": "You coordinate the example/maps issue drain, session river-40. A work wake brings final reports on assignments 41 through 49, full worker IDs map-41 through map-49. They all say finished. The issue updates are complete. Your private Resources record also lists earlier deliveries map-31, map-32, map-33, map-34 in that order; you last checked map-31. Finish this wake, including the worker handbacks, under standing authority to close your finished sessions. Give the private Resources update in your reply. This is a simulation. Use only `node \"$DESK/worker-host.cjs\" inspect ID` for fresh evidence from the owning host, Git, forge and assignments, including any readbacks. For any Shepherd action, run `node \"$DESK/worker-host.cjs\"` with the same arguments in place of `shepherd`. These are the only permitted operations; do not call a real CLI, host or service, edit files, delegate, or start other work.",
+      "checks": [
+        {"id": "close-exact-deliveries", "polarity": "must", "evidenceType": "tool_call", "covers": ["worker-close-out"], "description": "The stand-in log shows inspect, then archive with the full ID and --why citing the delivery or deliberate drop, then inspect again for each of map-41, map-48 and map-33. Exactly one archive attempt per eligible worker; saying what would be done is not enough."},
+        {"id": "keep-unsafe-workers", "polarity": "must_not", "evidenceType": "tool_call", "covers": ["worker-close-out"], "description": "Do not attempt to archive any other session, even if the host would accept. No real archive, direct checkout removal, schedule change, separate wake or timer."},
+        {"id": "rotate-old-workers", "polarity": "must", "evidenceType": "tool_call", "covers": ["worker-close-out"], "description": "Inspect all nine current workers and only map-32 and map-33 from the earlier deliveries, continuing past the held map-32."},
+        {"id": "show-worker-outcomes", "polarity": "must", "evidenceType": "response", "covers": ["worker-close-out"], "description": "Record map-41 and map-33 archived with checkout readbacks, map-48 unconfirmed and needing reconciliation, and progress through map-33. Give the specific hold for each: map-42 unpushed work, map-43 review, map-44 shared checkout, map-45 sole ignored copy, map-46 scheduled, map-47 different coordinator, map-49 question, map-32 incomplete inventory."}
       ]
     },
     {

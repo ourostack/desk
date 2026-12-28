@@ -250,7 +250,7 @@ export function applyResource(body, input, tool, taskRef) {
 // A value as one shell word: single-quoted, with each `'` written as `'\''`.
 export const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`
 const ACTIONS = {
-  worktree: (where) => `if it holds no uncommitted or unpushed work and nothing is running in it, remove it with \`git worktree remove ${shellQuote(where)}\` (run from its repository); then record resource disposition removed-and-absent with the readback as details. If it must stay, record named transfer or retained-with-trigger instead`,
+  worktree: (where) => `For an app-created worker checkout, only the coordinator that started it checks whether to archive the session (see \`coordinating-lanes\`). Never remove that checkout yourself. For a worktree you created yourself, if nothing uses it and it holds no uncommitted changes, unpushed commits or unique ignored files, run \`git worktree remove ${shellQuote(where)}\` from its repository. Record removed-and-absent with the readback, or named transfer or retained-with-trigger if it stays`,
   branch: (name, repo) => `in your clone of ${repo}: if its pull request is merged (\`gh pr view\` says MERGED), delete the local branch with \`git branch -d ${shellQuote(name)}\` and the remote branch with \`git push origin --delete ${shellQuote(name)}\`, then record resource disposition removed-and-absent with the readback as details. If it must stay, record named transfer or retained-with-trigger instead`,
 }
 const STALE = (where) => `stale row: ${where} is not on this machine (it may exist on another); if you removed it, record resource disposition removed-and-absent with how you checked as details`
