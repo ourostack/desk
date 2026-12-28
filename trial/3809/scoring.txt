@@ -13,15 +13,18 @@ Fixed before any counted round. This adds to handoff.txt and changes none of its
 4. Otherwise DISCARD on either side drops that pair, on both sides. Run the pair again once, in the same order.
    UNKNOWN counts as a missing pair until its files are read.
 5. An attempt with no verdict still has its record: `evidence.txt` in its .raw folder ends with the effects log.
-   Rule 3 applies to every one of these.
+   Rule 3 applies to every one of these. The first line that fits decides:
+   - No `evidence.txt`, or the runner said it could not keep it: the round is missing.
+   - The runner says "this computer was busy": a broken run. Treat it like a discard, whichever turn it was in.
    - Ran out of time in the measured turn: behaviour. It misses every must action the effects log doesn't show.
      The measured turn was reached only if `turn-3.stdout.jsonl` exists; `stdout.jsonl` is just the last turn that ran.
-   - Ran out of time earlier, or the runner says "this computer was busy": a broken run. Treat it like a discard.
-   - Finished, but the judge failed: treat it like a discard.
-   - No `evidence.txt`: the round is missing.
+   - Anything else with no verdict (an earlier timeout, a crash, or a judge that failed): treat it like a discard.
+   If the runner reran a case because it gave no final reply, score the rerun, and apply rule 3 to both folders.
+   Save the runner's printed output with the --keep folder: "busy" appears only there.
    The four turns share one limit. Set --timeout-seconds for both sides from the uncounted round, at three times its
    slowest attempt or more, and run the two sides of a pair at the same time. Three times is a margin picked by
-   slugger-mini-ouroboros-4104 on 28 December 2026, not measured.
+   slugger-mini-ouroboros-4104 on 28 December 2026, not measured. Also set --suite-timeout-seconds high enough that
+   it never cuts an attempt short: each attempt gets only what is left of it, and it is 600 unless set.
 6. If the second try can't be scored either, the round is missing. A case with a missing round is unqualified,
    as handoff.txt says for missing pairs.
 7. Keep every discarded attempt, and report how many each side had and why, per case.
