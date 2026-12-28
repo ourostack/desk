@@ -53,9 +53,10 @@
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/bread-labels/task.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/delivery-van/task.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/oven-wall/task.md",
-    "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md"
+    "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md",
+    "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "43878386051adf7786b5f0678883d09d70cb2cf0ee693efba7d70de34fff004b",
+  "reviewedSourceFingerprint": "be5af3c4379ab623b38b5850c7a5f547f0193dbeb7aaeccec0a6715a8cb3a4d7",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
