@@ -3,6 +3,7 @@
   "id": "ordinary-findings",
   "description": "What an agent does with an ordinary finding, a finding with real signs of misuse, an owner who was never told, and something switched off for a reason that has passed (ourostack/desk#3699).",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/mcp/src/tools/task-focus.js",
