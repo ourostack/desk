@@ -313,24 +313,36 @@ export function logCommitState(root, env, rel, head, probe = {}) {
   }
 }
 
-// The dated entry this call wrote, with its spacing left free: Desk trims the texts and joins their line breaks.
+const spaced = (text) => `${text.trim().split(/\s+/u).join(" ")} `
+
+// The entry this call wrote, below its date, with single spaces: Desk trims the texts and joins their line breaks, and its file holds no half characters.
 function writtenEntry({ log, correct, child_session: child }) {
   const corrections = correct === undefined ? [] : [typeof correct === "string" ? JSON.parse(correct) : correct].flat()
-  const text = [
+  return spaced([
     child === undefined ? "" : `Child session: ${child}`, log ?? "", corrections.length === 0 ? "" : "Corrected the card.",
     ...corrections.map(({ wrong, right, checked }) => `- Was: ${wrong}\n- Now: ${right.trim()} (checked: ${checked.trim()})`),
-  ].join("\n").trim()
-  const words = text.split(/\s+/u).map((word) => word.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&")).join("\\s+")
-  return new RegExp(`^## \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d\\s+${words}\\s*(?=^## \\d{4}-|(?![^]))`, "gmu")
+  ].join("\n").toWellFormed())
+}
+
+// How often a log holds the whole entry: from a dated heading to the next one or the end, or past headings the entry has of its own. Compared as text, because an entry has no length limit and a pattern does.
+function countEntry(log, entry) {
+  const parts = log.split(/^(?=## \d{4}-\d\d-\d\d \d\d:\d\d)/mu).map(spaced)
+  return parts.filter((part, first) => {
+    if (!/^## \d{4}-/u.test(part)) return false
+    let at = 0
+    for (let i = first; at < entry.length && i < parts.length; i += 1) {
+      const text = i === first ? part.slice("## 2026-01-01 00:00 ".length) : parts[i]
+      if (!entry.startsWith(text, at)) return false
+      at += text.length
+    }
+    return at === entry.length
+  }).length
 }
 
 // Whether `after` holds this call's whole entry at `rel` once more than `before` did: the file can still differ from `after`, because Desk leaves anyone else's text out of its commit.
 function entryCommitted(root, env, rel, payload, before, after) {
   const entry = writtenEntry(payload)
-  const times = (ref) => {
-    const shown = spawnSync("git", ["show", `${ref}:${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true, maxBuffer: Infinity })
-    return shown.stdout.match(entry)?.length ?? 0
-  }
+  const times = (ref) => countEntry(spawnSync("git", ["show", `${ref}:${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true, maxBuffer: Infinity }).stdout, entry)
   return times(after) > times(before)
 }
 

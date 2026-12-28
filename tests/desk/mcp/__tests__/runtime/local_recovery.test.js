@@ -1165,6 +1165,7 @@ test("an entry added to a log that already held a draft is reported committed, a
 for (const [name, value, draft] of [
   ["a correction without a log", { correct: [{ wrong: " One\r\ntwo (a+b). ", right: "Three.\nFour.", checked: " the config " }] }],
   ["a correction beside someone's draft", { correct: { wrong: "One", right: "Two", checked: "the config" } }, true],
+  ["a very long log with a dated heading, special characters and half an emoji", { log: `Read (a+b).\n\n## 2026-01-01 00:00\n\n${"word ".repeat(12000)}\ud83d`, correct: { wrong: "One", right: "Two", checked: "the config" } }],
   ["a correction as JSON text, with a log and a child session", { log: "  Read the config.\r\nIt changed. ", child_session: "child-1", correct: '[{"wrong":"One","right":"Two","checked":"the config"}]' }],
 ]) {
   test(`${name} is reported observed when its log entry is committed`, async () => {
