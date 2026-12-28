@@ -260,19 +260,25 @@ function repeatedPatches(git, omitted, cache) {
  */
 export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null, localOnly = false, patchIds }) {
   const git = runner(spawnGit, root)
-  const list = (ref, canRecheck = !OBJECT_ID.test(ref) || !OBJECT_ID.test(head)) => {
-    // A named tip can move between any two reads. Recheck the whole comparison once,
-    // never combining a new list with old counts or retrying a failed Git command.
+  const list = (ref, tip = head) => {
+    // A named tip can move between any two reads. Recheck the whole comparison once against fixed commits,
+    // never combining a new list with old counts or retrying a failed Git command. A later save waits for the next check.
     const inconsistent = (read, detail) => {
-      if (!canRecheck) return pendingFailure(read, detail)
-      const fresh = list(ref, false)
+      if (OBJECT_ID.test(ref) && OBJECT_ID.test(tip)) return pendingFailure(read, detail)
+      // One command, so a checkout that detaches between two lookups can't pair this branch's upstream with another HEAD.
+      const fixed = git(["rev-parse", `${ref}^{commit}`, `${tip}^{commit}`])
+      const ids = fixed.stdout.trim().split(/\r?\n/u)
+      if (fixed.status !== 0 || fixed.error || fixed.signal || ids.length !== 2 || ids.some(id => !OBJECT_ID.test(id))) {
+        return pendingFailure(fixed, "missing or invalid commit ID", "git rev-parse")
+      }
+      const fresh = list(...ids)
       if (!fresh.ok) fresh.failure.rechecked = true
       return fresh
     }
-    const result = pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${head}`], { localOnly })
+    const result = pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${tip}`], { localOnly })
     if (!result.ok) return result
     const local = (args, input, original) => git(args, undefined, { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", ...(original ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, input)
-    const range = `${ref}..${head}`
+    const range = `${ref}..${tip}`
     const done = new Set(delivered)
     const count = local(["rev-list", "--no-merges", "--count", range])
     if (count.status !== 0 || count.error || count.signal || !/^\d+\r?\n$/u.test(count.stdout)) return pendingFailure(count, "missing or invalid local commit count")
@@ -281,7 +287,7 @@ export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered =
     // A successful but truncated list can be missing a whole row. Require a separate count of
     // equivalent changes before treating even one omitted save as published.
     if (total > result.commits.length) {
-      const marked = local(["rev-list", "--right-only", "--cherry-mark", "--count", "--no-merges", `${ref}...${head}`])
+      const marked = local(["rev-list", "--right-only", "--cherry-mark", "--count", "--no-merges", `${ref}...${tip}`])
       const totals = /^(\d+)\t(\d+)\r?\n$/u.exec(marked.stdout)
       if (marked.status !== 0 || marked.error || marked.signal || !totals) return pendingFailure(marked, "missing or invalid pending and equivalent commit counts")
       if (Number(totals[1]) + Number(totals[2]) !== total) {
