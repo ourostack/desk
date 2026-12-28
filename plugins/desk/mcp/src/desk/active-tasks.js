@@ -129,12 +129,14 @@ function blockerOf(content) {
   return null
 }
 
-// A table row that is dated or says it is done tells what happened.
-const PAST_CELL = /^(?:\d{4}-\d\d-\d\d|(?:\[x\]|done|finished|completed?|cancelled|dropped|delivered|merged|removed)\s*$)/iu
-// A resource row whose terminal column says the resource is gone or somebody else's. In a person's own words that can still be a plan ("removed once the hold lifts"), which is open.
+// A table row that starts with a date or has a cell that says it is done tells what happened. "Finished worktrees" is a thing, not a state.
+const DATED_CELL = /^\d{4}-\d\d-\d\d/u
+const DONE_CELL = /^(?:\[x\]|[✅✔☑]|(?:done|finished|completed?|cancelled|dropped|delivered|merged|removed)(?=\s*(?:$|[,;:.(]|\d|(?:on|in|at|by)\s)))/iu
+const unmarked = (cell) => cell.replace(/[*`]/gu, "").trim()
+// A resource row whose terminal column says the resource is gone or somebody else's. In a person's own words part of it can still wait ("removed here; the branch stays until the hold lifts"), and then the row is open.
 const ENDED = /^(?:removed-and-absent|named transfer)\b/iu
 const ENDED_IN_WORDS = /^(?:removed|deleted|gone|handed (?:over|off|to)|transferred|given to|passed to|taken over)\b/iu
-const rowEnded = (terminal) => ENDED.test(terminal) || (ENDED_IN_WORDS.test(terminal) && !bodyWaitsForHold(terminal.split(/[,;:.](?:\s|$)/u)[0]))
+const rowEnded = (terminal) => ENDED.test(unmarked(terminal)) || (ENDED_IN_WORDS.test(unmarked(terminal)) && !bodyWaitsForHold(terminal))
 
 // The first line below the next step that waits for a hold: a heading such as `## When the hold lifts`, a rule such as "The hold applies: delete nothing", in a sentence or a table, or an open `## Resources` row. `## Steps` and `## Resources` have readers of their own, so their tables are skipped here. Dated entries and log sections, with everything under them, say what happened, so they are skipped.
 function holdLineOf(content, truncated) {
@@ -156,8 +158,8 @@ function holdLineOf(content, truncated) {
     if (indent === -1 || indent > datedIndent) continue
     datedIndent = /^\**\d{4}-\d\d-\d\d/u.test(line) ? indent : Infinity
     if (logLevel !== Infinity || datedIndent !== Infinity) continue
-    const cells = line.startsWith("|") ? splitCells(line).filter((cell) => cell !== "") : null
-    if (cells !== null && (ownReader || cells.some((cell) => PAST_CELL.test(cell)))) continue
+    const cells = line.startsWith("|") ? splitCells(line).map(unmarked).filter((cell) => cell !== "") : null
+    if (cells !== null && (ownReader || DATED_CELL.test(cells[0] ?? "") || cells.some((cell) => DONE_CELL.test(cell)))) continue
     const text = cells?.join("; ") ?? line
     if (bodyWaitsForHold(text)) return found(text)
   }

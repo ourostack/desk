@@ -2424,7 +2424,7 @@ test("desk_status names who is serving even when the runtime status misses its b
   assert.equal(compact.detail_pending, true)
   assert.deepEqual(compact.runtime, identity)
   assert.equal(compact.plugin_version, "9.8.7")
-  assert.deepEqual(compact.pending, ["activation", "write_scope", "sync"])
+  assert.deepEqual(compact.pending, ["activation", "write_scope", "sync", "waiting_for_hold"])
   runtime.callTool = async () => ({ content: [{ type: "text", text: JSON.stringify({ status: "ok", runtime: { node: "kept" } }) }] })
   assert.deepEqual(payload(await session.callTool({ name: "desk_doctor", input: {} })).runtime, { node: "kept", ...identity })
 })
