@@ -1081,7 +1081,10 @@ test("Desk reads its record only when every field is well formed, and refuses an
   const file = path.join(dir, `${id}.json`)
   writeFileSync(file, JSON.stringify(good))
   assert.equal(readCaptureRecord({ stateDir, id }).record.id, id)
-  const malformed = [null, "5", { ...good, schema_version: 2 }, { ...good, id: randomUUID() }, withoutId, { ...good, root: "" }, { ...good, paths: "t/x.md" }, { ...good, paths: [] }, { ...good, paths: [7] }, { ...good, message: 3 }, { ...good, before: "" }, { ...good, branch: "" }, { ...good, expected: "x" }, { ...good, expected: [""] }]
+  // The repository had no commit yet.
+  writeFileSync(file, JSON.stringify({ ...good, before: "" }))
+  assert.equal(readCaptureRecord({ stateDir, id }).record.before, "")
+  const malformed = [null, "5", { ...good, schema_version: 2 }, { ...good, id: randomUUID() }, withoutId, { ...good, root: "" }, { ...good, paths: "t/x.md" }, { ...good, paths: [] }, { ...good, paths: [7] }, { ...good, message: 3 }, { ...good, before: null }, { ...good, branch: "" }, { ...good, expected: "x" }, { ...good, expected: [""] }]
   for (const value of malformed) {
     writeFileSync(file, JSON.stringify(value))
     assert.ok(readCaptureRecord({ stateDir, id }).error, JSON.stringify(value))
