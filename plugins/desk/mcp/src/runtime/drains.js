@@ -1203,7 +1203,7 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
   }
   const tail = { exhausted: true, list: evidence.comments }
   for (const comment of evidence.changes) {
-    if (ownStatus(comment, api.login) || ignoredComment(comment, rules.comments) ||
+    if (ownStatus(comment, api.login, rules.claimAs) || ignoredComment(comment, rules.comments) ||
         (isBot(comment) && (comment.body.includes(DRAIN_STATUS_MARKER) ||
           (!before?.snapshot?.comments[comment.id] && await repeatsPrevious(api, repo, issue, comment, tail))))) continue
     changes.push([`comment ${comment.id} by ${comment.user.login}`, marker.snapshot.comments[comment.id]])
@@ -1213,7 +1213,7 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
     if (why) changes.push([why, event.id])
   }
   for (const event of evidence.newReferences) {
-    if (await selfCaused(api, repo, issue, event, evidence.comments, tail)) continue
+    if (await selfCaused(api, repo, issue, event, evidence.comments, tail, rules.claimAs)) continue
     const source = event.source.issue
     changes.push([`cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number}`, source.id, event.created_at])
   }
@@ -1250,7 +1250,7 @@ function sinceSeed(seed, evidence, rules, current, window) {
   if (seed.comments !== earlier && seed.comments !== earlier + tied) throw hold()
   const changes = evidence.comments.filter(comment => {
     if (!seed.comments || later(comment.created_at) || (tiedToRead(comment.created_at) && seed.comments === earlier)) return true
-    if (ownStatus(comment, rules.account) || ignoredComment(comment, rules.comments) ||
+    if (ownStatus(comment, rules.account, rules.claimAs) || ignoredComment(comment, rules.comments) ||
         (isBot(comment) && comment.body.includes(DRAIN_STATUS_MARKER))) return false
     if (tiedToRead(comment.updated_at)) throw hold()
     if (!later(comment.updated_at)) return false
