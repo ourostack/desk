@@ -67,7 +67,7 @@ Anything both people and agents read (PR descriptions, bug reports, runbooks, st
 
 Before opening a PR (including a draft), marking it ready or saying it is ready for review, read the full diff. If anything a person sees changes, including rendered documents, replies, errors or settings, put an inline image of the actual changed result in the body. A link, comment, terminal success line or general promise to add proof later does not count. Only wholly nonvisual work can use a standalone `No visual change: <specific accurate reason>` and `--visual-change no`. Privacy is not a no-visual-change reason.
 
-Run the bundled checker against the exact body to publish, using the actual loaded skill directory and an existing body file:
+Run the bundled checker against the exact body to publish, using the actual loaded skill directory and a body file of your own (PSH-015):
 
 ```sh
 node <loaded-desk-plugin>/skills/pr-surface-hygiene/check-visual-proof.cjs --body <pr-body-file> --visual-change yes
@@ -143,3 +143,9 @@ A "PR ready for review" chat post is not a short PR description. The reader is d
 4. Keep it to two to four short lines.
 
 Leave greeting, mentions and formality to the operator; `operator-voice-comments` covers the chat register.
+
+## PSH-015 — publish text only you can write
+
+Every session on a machine shares `/tmp`. Two that both chose `/tmp/body.md` each changed the other's pull request. Write the body in the folder `mktemp -d` prints, and use that one file for the check and for `--body-file`. Save a description you download to edit there too. Short text needs no file: `gh ouro-pr`, `gh pr create`, `gh pr edit` and `gh issue comment` take it on standard input with `--body-file -`.
+
+After you publish or edit, read the title and the whole description back from GitHub and check that they're yours.

@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { loadEmbedder, MODEL, tokenize } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -49,17 +50,155 @@ test("a damaged model file is downloaded again", async () => {
   assert.equal(readFileSync(path.join(dir, "tokenizer.json"), "utf8"), fixture.files["tokenizer.json"].toString("utf8"))
 })
 
+test("vectors are read from disk when a text needs them, and a file changed since it was checked is an error instead of a wrong vector (#3918)", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const loaded = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model })
+  const car = loaded.embed("car")
+  const file = path.join(stateDir, "embedding-model", "fixture-model-1", "model.safetensors")
+  writeFileSync(file, Buffer.alloc(readFileSync(file).length))
+  utimesSync(file, new Date(1_000_000), new Date(1_000_000))
+  assert.deepEqual(loaded.embed("car"), car, "a vector already read is kept")
+  assert.throws(() => loaded.embed("garden"), { code: "embedder_file_changed" }, "other contents of the same length")
+  const again = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model })
+  assert.ok(Math.hypot(...again.embed("garden")) > 0.99, "the next load repairs the file")
+  truncateSync(file, 200)
+  assert.throws(() => again.embed("car"), { code: "embedder_file_changed" })
+})
+
+test("a session keeps embedding after another installs its own identical copy", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const file = path.join(stateDir, "embedding-model", "fixture-model-1", "model.safetensors")
+  const installAgain = () => {
+    writeFileSync(`${file}.other`, fixture.files["model.safetensors"])
+    renameSync(`${file}.other`, file)
+  }
+  const loaded = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model })
+  installAgain()
+  assert.ok(Math.hypot(...loaded.embed("garden")) > 0.99)
+  installAgain()
+  assert.ok(Math.hypot(...loaded.embed("soup")) > 0.99)
+})
+
+test("a download uses the copy another session installed meanwhile", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const otherSessionFinishes = async (url) => {
+    const name = path.posix.basename(url)
+    writeFileSync(path.join(stateDir, "embedding-model", "fixture-model-1", name), fixture.files[name])
+    return fixture.fetch(url)
+  }
+  const loaded = await loadEmbedder({ stateDir, fetch: otherSessionFinishes, model: fixture.model, rename: () => assert.fail("no replacement expected") })
+  assert.ok(Math.hypot(...loaded.embed("car")) > 0.99)
+})
+
+test("a model file that is refused is closed again", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const loaded = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model })
+  const file = path.join(stateDir, "embedding-model", "fixture-model-1", "model.safetensors")
+  rmSync(file)
+  mkdirSync(file)
+  const nextDescriptor = () => {
+    const fd = openSync(path.join(path.dirname(file), "tokenizer.json"), "r")
+    closeSync(fd)
+    return fd
+  }
+  const before = nextDescriptor()
+  assert.throws(() => loaded.embed("garden"))
+  assert.equal(nextDescriptor(), before)
+})
+
+test("a download damaged on its way to disk is refused", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const damaging = async (partial, file) => writeFileSync(file, Buffer.alloc(readFileSync(partial).length))
+  await assert.rejects(loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model, rename: damaging }), { code: "embedder_run_it_again_to_download" })
+})
+
+test("a table shorter than its header says is an error instead of a vector of zeros", async () => {
+  const header = Buffer.from(JSON.stringify({ embeddings: { shape: [2, 2], data_offsets: [0, 16] } }))
+  const length = Buffer.alloc(8)
+  length.writeBigUInt64LE(BigInt(header.length))
+  const files = { "tokenizer.json": Buffer.from(JSON.stringify({ model: { vocab: { a: 0, b: 1 } } })), "model.safetensors": Buffer.concat([length, header, Buffer.alloc(8)]) }
+  const model = { id: "fixture/short@1", url: "https://models.invalid/short", files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])) }
+  const loaded = await loadEmbedder({ stateDir: await mkTempRoot("desk-embedder-"), model, fetch: async (url) => new Response(files[path.posix.basename(url)]) })
+  assert.throws(() => loaded.embed("b"), { code: "embedder_file_cut_short" })
+})
+
+test("a text with more word pieces than are kept in memory embeds the same", async () => {
+  const words = Array.from({ length: 5000 }, (_, i) => `w${i}`)
+  const table = Float32Array.from(words.flatMap((_, i) => [i + 1, 1]))
+  const tokenizer = Buffer.from(JSON.stringify({ model: { vocab: Object.fromEntries(words.map((word, i) => [word, i])) } }))
+  const header = Buffer.from(JSON.stringify({ embeddings: { shape: [words.length, 2], data_offsets: [0, table.byteLength] } }))
+  const length = Buffer.alloc(8)
+  length.writeBigUInt64LE(BigInt(header.length))
+  const files = { "tokenizer.json": tokenizer, "model.safetensors": Buffer.concat([length, header, Buffer.from(table.buffer)]) }
+  const model = { id: "fixture/many@1", url: "https://models.invalid/many", files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])) }
+  const loaded = await loadEmbedder({ stateDir: await mkTempRoot("desk-embedder-"), model, fetch: async (url) => new Response(files[path.posix.basename(url)]) })
+  const sum = [words.length * (words.length + 1) / 2, words.length]
+  const norm = Math.hypot(...sum)
+  for (let pass = 0; pass < 2; pass++) {
+    const vector = loaded.embed(words.join(" "))
+    assert.ok(Math.abs(vector[0] - sum[0] / norm) < 1e-6 && Math.abs(vector[1] - sum[1] / norm) < 1e-6)
+  }
+})
+
+test("a session that may not replace a file another session is reading uses that session's copy", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const dir = path.join(stateDir, "embedding-model", "fixture-model-1")
+  const fixture = fixtureModel()
+  const refused = () => Object.assign(new Error("file in use"), { code: "EEXIST" })
+  const otherSessionFinishedFirst = async (partial, file) => { writeFileSync(file, readFileSync(partial)); throw refused() }
+  const loaded = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model, rename: otherSessionFinishedFirst })
+  assert.ok(Math.hypot(...loaded.embed("car")) > 0.99)
+  assert.deepEqual(readdirSync(dir).sort(), ["model.safetensors", "tokenizer.json"])
+  writeFileSync(path.join(dir, "model.safetensors"), "damaged")
+  await assert.rejects(loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model, rename: async () => { throw refused() } }), { code: "EEXIST" })
+})
+
+test("one of two downloads at once can stop without breaking the other, and a killed one's leftovers are removed", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const dir = path.join(stateDir, "embedding-model", "fixture-model-1")
+  mkdirSync(dir, { recursive: true })
+  const [killed, underWay] = ["model.safetensors.1.partial", "model.safetensors.2.partial"]
+  for (const name of [killed, underWay]) writeFileSync(path.join(dir, name), "half")
+  utimesSync(path.join(dir, killed), new Date(0), new Date(0))
+  const fixture = fixtureModel()
+  const stopping = new AbortController()
+  let started
+  const writing = new Promise((resolve) => { started = resolve })
+  let stopped
+  const otherStopped = new Promise((resolve) => { stopped = resolve })
+  const held = (after) => async (url) => {
+    const { body } = await fixture.fetch(url)
+    return { ok: true, body: (async function* () { yield* body; await after() })() }
+  }
+  const first = loadEmbedder({ stateDir, model: fixture.model, fetch: held(async () => { started(); await otherStopped }) })
+  await writing
+  const second = loadEmbedder({ stateDir, model: fixture.model, signal: stopping.signal, fetch: held(async () => stopping.abort(new Error("closed"))) })
+  await assert.rejects(second, /closed/)
+  stopped()
+  assert.ok(Math.hypot(...(await first).embed("car")) > 0.99)
+  assert.deepEqual(readdirSync(dir).sort(), ["model.safetensors", underWay, "tokenizer.json"])
+  // One left by a process killed within the hour goes at a later start, when nothing needs downloading.
+  utimesSync(path.join(dir, underWay), new Date(0), new Date(0))
+  await loadEmbedder({ stateDir, model: fixture.model, fetch: () => assert.fail("no download expected") })
+  assert.deepEqual(readdirSync(dir).sort(), ["model.safetensors", "tokenizer.json"])
+})
+
 test("a failed or tampered download is refused", async () => {
   const stateDir = await mkTempRoot("desk-embedder-")
   const fixture = fixtureModel()
   await assert.rejects(loadEmbedder({ stateDir, model: fixture.model, fetch: async () => ({ ok: false, status: 503 }) }),
     /downloading tokenizer\.json failed with HTTP 503/)
-  await assert.rejects(loadEmbedder({ stateDir, model: fixture.model, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) }) }),
+  await assert.rejects(loadEmbedder({ stateDir, model: fixture.model, fetch: async () => new Response(new Uint8Array(4)) }),
     /does not match its pinned hash/)
+  assert.deepEqual(readdirSync(path.join(stateDir, "embedding-model", "fixture-model-1")), [], "no part of a refused download is left behind")
 })
 
 test("loadEmbedder supports both 4-byte aligned and unaligned safetensors embedding offsets", async () => {
-  const { createHash } = await import("node:crypto")
   const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
   const base = fixtureModel()
   const tokBytes = base.files["tokenizer.json"]
@@ -83,7 +222,7 @@ test("loadEmbedder supports both 4-byte aligned and unaligned safetensors embedd
     const loaded = await loadEmbedder({
       stateDir,
       model,
-      fetch: async (url) => ({ ok: true, arrayBuffer: async () => (url.endsWith("tokenizer.json") ? tokBytes : weights) }),
+      fetch: async (url) => new Response(url.endsWith("tokenizer.json") ? tokBytes : weights),
     })
     assert.ok(Math.abs(dot(loaded.embed("car"), loaded.embed("car")) - 1) < 1e-6)
   }
@@ -119,9 +258,9 @@ test("loadEmbedder passes its AbortSignal to fetch and stops before writing when
   assert.equal(receivedSignal, midFetch.signal)
   midFetch.abort(new Error("closed during download"))
   await assert.rejects(pending, /closed during download/)
-  assert.equal(existsSync(modelDir(midDir)), false)
+  assert.deepEqual(readdirSync(modelDir(midDir)), [])
 
-  // Even if a fetch implementation ignores the signal, aborting during body read stops before hashing or writing.
+  // Even if a fetch implementation ignores the signal, aborting while the body arrives leaves no file behind.
   const postFetch = new AbortController()
   const postDir = await mkTempRoot("desk-embedder-abort-post-")
   await assert.rejects(
@@ -131,12 +270,12 @@ test("loadEmbedder passes its AbortSignal to fetch and stops before writing when
       signal: postFetch.signal,
       fetch: async (url) => {
         const res = await fixture.fetch(url)
-        return { ok: true, arrayBuffer: async () => { postFetch.abort(new Error("aborted during body")); return res.arrayBuffer() } }
+        return { ok: true, body: (async function* () { postFetch.abort(new Error("aborted during body")); yield* res.body })() }
       },
     }),
     /aborted during body/,
   )
-  assert.equal(existsSync(modelDir(postDir)), false)
+  assert.deepEqual(readdirSync(modelDir(postDir)), [])
 
   // A live, non-aborted signal completes normally and caches both files.
   const liveDir = await mkTempRoot("desk-embedder-signal-ok-")
