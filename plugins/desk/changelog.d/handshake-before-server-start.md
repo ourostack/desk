@@ -1,0 +1,1 @@
+**Chats no longer open without Desk's browser on a very busy machine.** Copilot gives a server 60 seconds to answer when it starts, and Desk's browser server looked through the whole temporary folder for browsers left open before it answered. It now answers first and tidies up after the host has its tool list, reading only its own folders.
