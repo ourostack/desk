@@ -56,6 +56,8 @@ const POLL_SLACK_MS = 10_000
 const POLL_MS = 90_000
 const REPOSITORY_MS = 40_000
 const CHECKPOINT_MS = 5_000
+/** How long a poll waits to hear what became of its claims' pull requests. The next check asks again, so a quarter of the turn is plenty. */
+const PULL_ANSWER_MS = 10_000
 const READ_PAUSE = { kind: "deferred", message: "Wait for the next poll to finish this check. There was too little time for another read.", code: "drains_issues_deferred" }
 const LOGIN_MS = 24 * 3_600_000
 /** At or below this many calls left in the window a drain stops polling until the window resets. */
@@ -1116,7 +1118,8 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     if (drain.claimAs) {
       await includeClaims(api, drain, state, previous, deferred, now, desk, () => canSpend(api, state, now))
       state.history = state.history.slice(-HISTORY)
-      if (canRead()) await checkPulls(api, drain, state, now, () => canSpend(api, state, now))
+      const spare = remaining() - 2 * CHECKPOINT_MS
+      if (spare > 0) await checkPulls(api, drain, state, now, () => canSpend(api, state, now), Math.min(spare, PULL_ANSWER_MS))
     }
     if (!pickups) state.claimOwner = claimOwner(drain)
     if (!listed.untouched || deferred.length) {
@@ -1463,7 +1466,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     seen[key] = { updatedAt: issue.updated_at, digest, title: issue.title, ...(ignored ? { ignored } : {}), ...(before?.edits && before.digest === digest ? { edits: before.edits } : {}) }
     if (before?.notifiedHandoffs) seen[key].notifiedHandoffs = before.notifiedHandoffs
     if (before?.notifiedMerges) seen[key].notifiedMerges = before.notifiedMerges
-    if (before?.pull) seen[key].pull = before.pull
+    if (typeof before?.pull === "string") seen[key].pull = before.pull
     if (before?.dailyOffer) seen[key].dailyOffer = before.dailyOffer
     const baseline = !state.seeded || before?.updatedAt === issue.updated_at
     // Timestamps and counts cannot distinguish an in-place comment edit in the same second.

@@ -2,8 +2,8 @@ import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
 
 export const CARRY = "carry on"
-// `marker.pull` is the last answer about the claim's pull requests: true while one is still open, the merged ones' names once
-// none is, absent when there are none. A claim that names a pull request stays out until that answer says it merged.
+// `marker.pull` is the last answer about the claim's pull requests: the merged ones' names once none is open, or true when a wake
+// found one that keeps the claim out, until the claim is read again. A claim that names a pull request stays out until it merged.
 const mergedPull = marker => typeof marker.pull === "string" ? marker.pull : undefined
 const inPull = marker => marker.pull === true || Boolean(marker.pulls && !mergedPull(marker))
 export const carriable = marker => Boolean(marker.claim) && !inPull(marker)
@@ -27,11 +27,12 @@ export function claimAtRest(marker, now) {
 const held = /^drain:\s*needs /iu
 const paused = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu
 const released = /^claim released(?:[:. ]|$)/imu
-const pullLine = /^(?:pull request|PR):? (?:#(\d+)|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)(?:[:. ].*|$)/gimu
+const pullLine = /^(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)(?:[:. ].*|$)/gimu
 const pullLink = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/giu
+const pullRef = /(?<![\w/.-])([\w.-]+\/[\w.-]+)?#(\d+)\b/gu
 // Every pull request the claim says carries its work, as `owner/name#number`.
-const pullsNamed = (repo, ...texts) => [...new Set(texts.flatMap(text => [...text.matchAll(pullLine)]).flatMap(([line, number]) =>
-  [...(number ? [`${repo}#${number}`] : []), ...[...line.matchAll(pullLink)].map(([, where, id]) => `${where}#${id}`)]).map(name => name.toLowerCase()))]
+const pullsNamed = (repo, ...texts) => [...new Set(texts.flatMap(text => [...text.matchAll(pullLine)]).flatMap(([line]) =>
+  [...line.replace(pullLink, " $1#$2 ").matchAll(pullRef)].map(([, where, id]) => `${where ?? repo}#${id}`.toLowerCase())))]
 const accepted = /^review accepted\b/imu
 const claimed = /^\s*<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
@@ -125,7 +126,7 @@ export function claimText(repo, event, span) {
   const source = `https://github.com/${repo}/${commit ? `commit/${commit}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
   const news = event.why === CARRY ? "" : `; ${event.why}`
-  const state = waiting ? "blocked or waiting, with no time to look again" : merged ? "" : accepted ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
+  const state = waiting ? "blocked or waiting, with no time to look again" : merged && !handoff ? "" : accepted && !merged ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
   const step = [merged && "merged, issue still open: finish what's left, or close it", state].filter(Boolean).join("; ")
   return `#${number} (${step}; quiet ${age}${news}) ${source}`
 }
@@ -142,8 +143,9 @@ export function aliasFailures(errors, pattern = /^i\d+$/u) {
 }
 
 const PULL_STATES = new Set(["OPEN", "CLOSED", "MERGED"])
+// A line can also mention an issue, which is no pull request: its state is absent and counts for nothing.
 // A pull request GitHub will not show us could still be open, so it keeps the claim out. Any other failed read is null: ask again.
-const pullState = (pull, error) => error ? (["NOT_FOUND", "FORBIDDEN"].includes(error.type) ? "OPEN" : null) : PULL_STATES.has(pull?.state) ? pull.state : null
+const pullState = (pull, error) => error ? (["NOT_FOUND", "FORBIDDEN"].includes(error.type) ? "OPEN" : null) : pull?.__typename === "Issue" ? undefined : PULL_STATES.has(pull?.state) ? pull.state : null
 
 // What the claim's pull requests say about it: true while one is open, the merged ones' names once none is, false when there are
 // none, null when a read failed. Closed is not merged: a claim that names only closed ones stays out, as it always has.
@@ -171,11 +173,11 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
     const pullFields = named.map((pull, index) => {
       const [where, id] = pull.split("#")
       const [pullOwner, pullRepo] = where.split("/")
-      return ` q${index}: repository(owner: ${JSON.stringify(pullOwner)}, name: ${JSON.stringify(pullRepo)}) { pullRequest(number: ${id}) { state } }`
+      return ` q${index}: repository(owner: ${JSON.stringify(pullOwner)}, name: ${JSON.stringify(pullRepo)}) { issueOrPullRequest(number: ${id}) { __typename ... on PullRequest { state } } }`
     }).join("")
     const fields = batch.map(({ number, claim }) => {
       const commit = claim.handoff && claim.commit ? `c${number}: object(oid: ${JSON.stringify(claim.commit)}) { ... on Commit { oid } }` : ""
-      return `i${number}: issue(number: ${number}) { number state updatedAt closedByPullRequestsReferences(first: 20) { totalCount nodes { number state mergedAt repository { nameWithOwner } } } } ${commit}`
+      return `i${number}: issue(number: ${number}) { number state updatedAt closedByPullRequestsReferences(first: 100) { totalCount nodes { number state mergedAt repository { nameWithOwner } } } } ${commit}`
     })
     let answer
     try {
@@ -192,7 +194,7 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
     }
     const ofPull = error => typeof error?.path?.[0] === "string" && /^q\d+$/u.test(error.path[0])
     const failed = aliasFailures(errors.filter(error => !ofPull(error)), /^[ic]\d+$/u)
-    const states = new Map(named.map((pull, index) => [pull, pullState(data[`q${index}`]?.pullRequest, errors.find(error => ofPull(error) && error.path[0] === `q${index}`))]))
+    const states = new Map(named.map((pull, index) => [pull, pullState(data[`q${index}`]?.issueOrPullRequest, errors.find(error => ofPull(error) && error.path[0] === `q${index}`))]))
     for (const { number, updatedAt, claim, pulls = [], claimedAt } of batch) {
       const issue = data.repository?.[`i${number}`]
       const count = issue?.closedByPullRequestsReferences?.totalCount
@@ -200,7 +202,7 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
         ? pullAnswer(pulls.map(name => ({ name, state: states.get(name) })), linkedPulls(issue.closedByPullRequestsReferences), claimedAt) : null
       if (!failed || failed.has(`i${number}`) || failed.has(`c${number}`) ||
           issue?.number !== number || issue.state !== "OPEN" || Date.parse(issue.updatedAt) !== Date.parse(updatedAt) ||
-          answer === null || (answer === false && claim.handoff && claim.commit && data.repository[`c${number}`]?.oid !== claim.commit)) {
+          answer === null || (answer !== true && claim.handoff && claim.commit && data.repository[`c${number}`]?.oid !== claim.commit)) {
         deferred.push({ number, code: "drains_claim_unverified", message: "Check the issue, linked PRs and saved commit before resuming this claim." })
       } else result.set(number, answer)
     }
@@ -212,8 +214,9 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
 const PULL_CHECK_MS = 10 * 60_000
 
 // Ask what became of the claims' pull requests, and leave the answer on each marker. A merge found here makes the claim due,
-// so the next poll reads the claim again, checks it like any other and offers it. Nothing here can hold up this poll's wake.
-export async function checkPulls(api, drain, state, now, affordable) {
+// so the next poll reads the claim again, checks it like any other and offers it. `limit` keeps a slow answer from costing this
+// poll its wake. Only a merge is kept: every wake asks again about the rest.
+export async function checkPulls(api, drain, state, now, affordable, limit) {
   const claims = Object.entries(state.seen).filter(([, marker]) => marker.claim && marker.goneAt === undefined)
   if (!claims.length) {
     delete state.pullCheck
@@ -224,14 +227,20 @@ export async function checkPulls(api, drain, state, now, affordable) {
   const triedAt = new Date(now).toISOString()
   const left = []
   let answers = new Map()
+  let timer
+  let done = false
+  const slow = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("GitHub took too long to answer")), limit) })
   try {
     // The saved commit matters only to an offer, which checks it again.
-    answers = await api.claimChecks(drain.repo, claims.map(([key, { updatedAt, claim, pulls, claimedAt }]) =>
-      ({ number: Number(key), updatedAt, claim: { id: claim.id }, pulls, claimedAt })), drain.account, affordable, left)
+    answers = await Promise.race([slow, api.claimChecks(drain.repo, claims.map(([key, { updatedAt, claim, pulls, claimedAt }]) =>
+      ({ number: Number(key), updatedAt, claim: { id: claim.id }, pulls, claimedAt })), drain.account, () => !done && affordable(), left)])
   } catch (error) {
     left.push({ message: error.message })
+  } finally {
+    done = true
+    clearTimeout(timer)
   }
-  for (const [number, answer] of answers) if (state.seen[number]) savePull(state.seen[number], answer)
+  for (const [number, answer] of answers) savePull(state.seen[number], typeof answer === "string" && answer)
   state.pullCheck = { triedAt, ...(left.length ? { ...(last?.at ? { at: last.at } : {}), error: left[0].message } : { at: triedAt }) }
 }
 
