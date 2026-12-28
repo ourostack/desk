@@ -237,7 +237,7 @@ const rawChanges = (text) => [...text.matchAll(/:\d+ \d+ \S+ (\S+) [A-Z]\0([^\0]
 function branchOnlyNote({ git, onto, defaultBranch, specs, saved }) {
   const [committed, apart, published] = [["diff", `${onto}...HEAD`], ["diff", onto, "HEAD"], ["log", `HEAD..${onto}`]]
     .map(([verb, ...range]) => git([verb, "--raw", "--no-abbrev", "--no-renames", "--no-relative", ...(verb === "log" ? ["--format="] : []), "-z", ...range, "--", ...specs]))
-  if ([committed, apart, published].some((answer) => answer.status !== 0)) return { branch_note: `Git could not say whether this branch committed other changes at these paths that differ from ${defaultBranch}. Compare them with git diff ${REMOTE}/${defaultBranch}.` }
+  if ([committed, apart, published].some((answer) => answer.status !== 0)) return { branch_note: `Compare these paths with git diff ${REMOTE}/${defaultBranch}: this branch may have committed other changes there that this save left out. A Git command failed or was cut off while Desk looked for them.` }
   const [own, met] = [committed, published].map((answer) => new Set(rawChanges(answer.stdout).map(({ change }) => change)))
   const files = rawChanges(apart.stdout).filter(({ file, change }) => own.has(change) && !met.has(change) && !saved.includes(file)).map(({ file }) => file)
   if (files.length === 0) return {}

@@ -93,7 +93,7 @@ function subcommand(args) {
 export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false, patient = false } = {}) {
   const ask = (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
     const fast = !raw && spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
-    if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: "", signal: null, error: null, retried: false }
+    if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: fast.stderr, signal: null, error: null, retried: false }
     const env = remoteIdentityEnv({ root: cwd, args, env: { ...gitEnv(), ...extraEnv, ...(originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, spawn: spawnGit })
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: raw ? "buffer" : "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
     let limit = timeout
@@ -3115,8 +3115,13 @@ function treeBeforeMove(git, file, snapshot, head, tip) {
     const tree = run(["write-tree"])?.trim()
     return OBJECT_ID.test(tree ?? "") ? tree : null
   } finally {
-    removeWithRetry(file, { force: true })
+    removeScratchIndex(file)
   }
+}
+
+// A Git that was killed leaves its own lock beside the index it was writing, and that would refuse every later Git call on it.
+function removeScratchIndex(file) {
+  for (const left of [`${file}.lock`, file]) removeWithRetry(left, { force: true })
 }
 
 // No writer can stage a path between the rollback snapshot and read-tree.
@@ -3170,8 +3175,8 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
     return result
   } finally {
     if (!published && !keep) {
-      removeWithRetry(prepared, { force: true })
-      removeWithRetry(lock, { force: true })
+      try { removeScratchIndex(prepared) }
+      finally { removeWithRetry(lock, { force: true }) }
     }
   }
 }

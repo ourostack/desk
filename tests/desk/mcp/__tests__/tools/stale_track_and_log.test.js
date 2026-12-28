@@ -594,7 +594,7 @@ test("a folder save names ten of many files this branch committed, and says so w
   const spawnGit = (command, args, options) => args.some((arg) => arg.endsWith("...HEAD")) ? { status: 128, stdout: "", stderr: "fatal" } : spawnSync(command, args, options)
   const answer = await saveFolder(mine, undefined, { spawnGit })
   assert.equal(answer.status, "committed", JSON.stringify(answer))
-  assert.match(answer.branch_note, /^Git could not say whether/u)
+  assert.match(answer.branch_note, /A Git command failed or was cut off while Desk looked for them\.$/u)
 })
 
 for (const named of ["track/other", "track/other/log.md"]) test(`a folder save names a file this branch committed at a listed path with nothing new to save: ${named}`, async () => {
