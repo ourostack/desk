@@ -11,7 +11,7 @@ name: desk MCP tests
 # One tier (AGENTS.md, "CI tiers"). A pull request runs everything main runs: Quick checks first (every changed file parses and the
 # changed tests pass), then the coverage shards, the offline eval tests when the change touches them, unused code, the Linux, macOS and
 # Windows legs of the browser, Crew member-binding and black-box checks, the runtime packs, native Windows and the auto, rc and stable
-# release dry runs. The Windows suite (desk-windows-suite.yml, one machine for each shard) starts last, once the jobs that run only on Ubuntu passed and the pull request is not a
+# release dry runs. The Windows suite (desk-windows-suite.yml, one machine for each shard) starts last, once the checks that run only on Ubuntu passed and the pull request is not a
 # draft, so a commit that cannot merge yet never starts it (#4067). A pull request that changes only the docs no test reads
 # (the --outside list in Quick checks) skips all of that and still gets a green CI gate. The Desk release trusts these required
 # checks when the pull request was tested against the main it landed on; otherwise main's own run starts the release when it passes (release-gate.mjs).
@@ -1247,7 +1247,7 @@ jobs:
             exit 1
           fi
 
-  # The whole Windows suite, for a pull request that can merge. It waits for the jobs that run only on Ubuntu: they fail most often and finish in about 6 minutes.
+  # The whole Windows suite, for a pull request that can merge. It waits for the checks that run only on Ubuntu: they fail most often and finish in about 6 minutes.
   # The jobs with a Windows leg would add a wait for Windows machines. main-tests.yml calls the suite itself, so a push skips this.
   windows:
     name: Windows

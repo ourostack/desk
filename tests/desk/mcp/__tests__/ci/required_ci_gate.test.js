@@ -109,7 +109,7 @@ test("the CI gate fails for a job that had to run but was skipped, failed or was
   assert.equal(gateVerdict({ code: true, evals: true, quick: "failure", results: skipped(...jobIds) }), 1)
 })
 
-test("the Windows suite starts for a pull request that is not a draft, after every job that runs only on Ubuntu passed", () => {
+test("the Windows suite starts for a pull request that is not a draft, after every check that runs only on Ubuntu passed", () => {
   const { on, jobs } = workflow("desk-mcp-tests.yml")
   const { windows } = jobs
   assert.ok(on.pull_request.types.includes("ready_for_review"), "marking a draft ready starts the suite it went without")
