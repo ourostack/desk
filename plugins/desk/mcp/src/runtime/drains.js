@@ -2492,12 +2492,12 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     return { ok: response.ok, status: response.status, body, ...timing }
   }
   // GraphQL has its own quota window: its headers are kept apart from the REST reading, and a failure names this API.
-  const graphql = async (query, variables, { allowPartial = false } = {}) => {
+  const graphql = async (query, variables, { allowPartial = false, stop } = {}) => {
     const response = await readTwice("https://api.github.com/graphql", () => ({
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "desk-issue-drains", "Content-Type": "application/json" },
       body: JSON.stringify({ query, variables }),
-      signal: readSignal(),
+      signal: stop ? AbortSignal.any([readSignal(), stop]) : readSignal(),
     })).catch(readError)
     const remaining = response.headers.get("x-ratelimit-remaining")
     if (remaining !== null) meter.graphqlQuota = { remaining: Number(remaining), limit: Number(response.headers.get("x-ratelimit-limit")), reset: Number(response.headers.get("x-ratelimit-reset")), at: new Date().toISOString() }
@@ -2598,7 +2598,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     graphqlQuota: () => meter.graphqlQuota,
     editPage,
     graphqlCost: () => meter.graphqlCost,
-    claimChecks: (repo, candidates, account, affordable, deferred) => checkClaims(graphql, repo, candidates, account, NEWS_BATCH, affordable, deferred),
+    claimChecks: (repo, candidates, account, affordable, deferred, stop) => checkClaims((query, variables, options) => graphql(query, variables, { ...options, stop }), repo, candidates, account, NEWS_BATCH, affordable, deferred),
     // A batch is read only while `affordable()` (the GraphQL quota above its reserve). Each issue's comments and timeline follow
     // independent cursors across bounded follow-up rounds; alias-scoped GraphQL errors leave only the failed issue(s) to REST while
     // keeping sibling issues and remaining batches; a batch-wide or transport failure ends the read and keeps earlier completed answers.

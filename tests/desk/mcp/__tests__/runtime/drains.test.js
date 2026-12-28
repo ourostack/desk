@@ -2846,7 +2846,7 @@ for (const [name, note, { pulls, links }, offered] of [
   ["one merged, one that can't be opened", both, { pulls: { "acme/widgets#43": "MERGED", "acme/widgets#44": { type: "FORBIDDEN" } } }, false],
   ["one merged, one closed", both, { pulls: { "acme/widgets#43": "CLOSED", "acme/widgets#44": "MERGED" } }, true],
   ["two on one line, one still open", `Pull request: ${pullUrl(43)} and ${pullUrl(44)}`, { pulls: { "acme/widgets#43": "MERGED", "acme/widgets#44": "OPEN" } }, false],
-  ["two numbers on one line, one still open", "Pull request: #43 and #44", { pulls: { "acme/widgets#43": "MERGED", "acme/widgets#44": "OPEN" } }, false],
+  ["two numbers on one line, one still open", "Pull request: #43, #44", { pulls: { "acme/widgets#43": "MERGED", "acme/widgets#44": "OPEN" } }, false],
   ["a link and a number, the second still open", `Pull request: ${pullUrl(43)}, then acme/gears#9`, { pulls: { "acme/widgets#43": "MERGED", "acme/gears#9": "OPEN" } }, false],
   ["merged, on a line that also names an open issue", "Pull request: #43 for #7", { pulls: { "acme/widgets#43": "MERGED", "acme/widgets#7": "ISSUE" } }, true],
   ["named one closed, linked one merged", `Pull request: ${pullUrl(43)}`, { pulls: { "acme/widgets#43": "CLOSED" }, links: { 7: [link(45, "MERGED", T(30))] } }, true],
@@ -2864,6 +2864,7 @@ for (const [name, note, { pulls, links }, offered] of [
   const woken = [...await w.at(0), ...await w.at(1), ...await w.at(12), ...await w.at(70), ...await w.at(71)]
   assert.deepEqual(woken, offered ? [7] : [])
   assert.equal(w.state().lastError, undefined)
+  if (/on one line|a link and/u.test(name)) assert.equal(w.state().seen[7].pulls.length, 2)
 })
 
 test("a linked fix that merged before the claim was taken is not this claim's work", async () => {
@@ -2942,15 +2943,21 @@ test("a pull request check that never answers costs neither the poll's wake nor 
   const w = await pullWorld({ 7: claim(71, `Pull request: ${pullUrl(43)}`) }, { pulls: { "acme/widgets#43": "OPEN" } })
   await w.at(0)
   let asked = 0
-  w.api.claimChecks = () => { asked += 1; return new Promise(() => {}) }
+  let request
+  const api = await connectGithub(owner.account, {
+    login: owner.account, spawn: () => ({ status: 0, stdout: "synthetic" }), env: {},
+    fetchImpl: (_, init) => { asked += 1; request = init.signal; return new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason))) },
+  })
+  w.api.claimChecks = (...args) => { if (args[5]) return api.claimChecks(...args); return new Map() }
   w.issues.push({ ...issue(100, T(0)), state: "open", labels: [], comments: 0 })
   w.api.changedIssues = async () => ({ issues: [w.issues.at(-1)] })
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const poll = w.at(11)
-  while (!asked) await new Promise(setImmediate)
+  for (let turn = 0; !asked && turn < 1000; turn += 1) await new Promise(setImmediate)
   t.mock.timers.tick(10_000)
   assert.deepEqual(await poll, [100])
   assert.match(w.state().pullCheck.error, /took too long/u)
+  assert.equal(request.aborted, true, "an open request would keep the poll's process, and its wake, waiting")
   assert.deepEqual([await w.at(12), asked], [[], 1])
 })
 
@@ -2965,14 +2972,27 @@ test("a handoff or other news doesn't wait for the next check when a pull reques
   assert.match(w.sent[0][1], /#8 \(review the handoff;[^#]*#7 \(check the handoff;/u)
 })
 
+test("a linked pull request that is still open doesn't have its claim read again at every check", async () => {
+  const w = await pullWorld({ 7: claim(71, `Ready for review: ${work}`) }, { links: { 7: [link(43, "OPEN")] } })
+  let reads = 0
+  const get = w.api.get
+  w.api.get = route => { reads += 1; return get(route) }
+  for (let minute = 0; minute < 55; minute += 1) assert.deepEqual(await w.at(minute), [])
+  assert.equal(reads, 0)
+})
+
 test("work handed over after a merge is named as well, once its commit is really there", async () => {
   const w = await pullWorld({ 7: claim(71, `Pull request: ${pullUrl(43)}\nReady for review: ${work}`) }, { pulls: { "acme/widgets#43": "MERGED" } })
-  w.missing = true
-  assert.deepEqual([await w.at(0), await w.at(1)], [[], []])
-  assert.equal(w.state().lastErrorCode, "drains_claim_unverified")
-  w.missing = false
-  assert.deepEqual([await w.at(2), await w.at(3)], [[7], []])
+  assert.deepEqual([await w.at(0), await w.at(1), await w.at(2)], [[], [7], []])
   assert.ok(w.sent[0][1].includes(`#7 (${MERGED}; review the handoff; quiet`))
+  assert.ok(w.sent[0][1].includes(work))
+  const gone = await pullWorld({ 7: claim(71, `Pull request: ${pullUrl(43)}\nReady for review: ${work}`) }, { pulls: { "acme/widgets#43": "MERGED" } })
+  gone.missing = true
+  const polls = []
+  for (const minute of [0, 1, 2, 12, 60, 61, 62, 125, 126]) polls.push((await gone.at(minute)).length)
+  assert.deepEqual(polls, [0, 1, 0, 0, 0, 0, 0, 0, 0])
+  assert.ok(gone.sent[0][1].includes(`#7 (${MERGED}; quiet`) && !gone.sent[0][1].includes(work))
+  assert.equal(gone.state().lastError, undefined)
   const refused = await pullWorld({ 7: claim(71, "Working on it.") }, { links: { 7: [link(43, "OPEN")] } })
   assert.deepEqual(await refused.at(0), [])
   refused.issues.push({ ...issue(100, T(0)), state: "open", labels: [], comments: 0 })

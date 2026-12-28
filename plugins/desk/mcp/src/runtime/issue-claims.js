@@ -27,7 +27,7 @@ export function claimAtRest(marker, now) {
 const held = /^drain:\s*needs /iu
 const paused = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu
 const released = /^claim released(?:[:. ]|$)/imu
-const pullLine = /^(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)(?:[:. ].*|$)/gimu
+const pullLine = /^(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)(?:[:., ].*|$)/gimu
 const pullLink = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/giu
 const pullRef = /(?<![\w/.-])([\w.-]+\/[\w.-]+)?#(\d+)\b/gu
 // Every pull request the claim says carries its work, as `owner/name#number`.
@@ -200,6 +200,11 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
       const count = issue?.closedByPullRequestsReferences?.totalCount
       const answer = Number.isSafeInteger(count) && count >= 0
         ? pullAnswer(pulls.map(name => ({ name, state: states.get(name) })), linkedPulls(issue.closedByPullRequestsReferences), claimedAt) : null
+      // A merge is worth telling even when the commit a later handoff names isn't on GitHub.
+      if (typeof answer === "string" && claim.commit && failed && !failed.has(`c${number}`) && claim.handoff && data.repository?.[`c${number}`]?.oid !== claim.commit) {
+        delete claim.commit
+        delete claim.handoff
+      }
       if (!failed || failed.has(`i${number}`) || failed.has(`c${number}`) ||
           issue?.number !== number || issue.state !== "OPEN" || Date.parse(issue.updatedAt) !== Date.parse(updatedAt) ||
           answer === null || (answer !== true && claim.handoff && claim.commit && data.repository[`c${number}`]?.oid !== claim.commit)) {
@@ -228,19 +233,23 @@ export async function checkPulls(api, drain, state, now, affordable, limit) {
   const left = []
   let answers = new Map()
   let timer
-  let done = false
-  const slow = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("GitHub took too long to answer")), limit) })
+  const stop = new AbortController()
+  const slow = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("GitHub took too long to answer"))
+      stop.abort()
+    }, limit)
+  })
   try {
     // The saved commit matters only to an offer, which checks it again.
     answers = await Promise.race([slow, api.claimChecks(drain.repo, claims.map(([key, { updatedAt, claim, pulls, claimedAt }]) =>
-      ({ number: Number(key), updatedAt, claim: { id: claim.id }, pulls, claimedAt })), drain.account, () => !done && affordable(), left)])
+      ({ number: Number(key), updatedAt, claim: { id: claim.id }, pulls, claimedAt })), drain.account, () => !stop.signal.aborted && affordable(), left, stop.signal)])
   } catch (error) {
     left.push({ message: error.message })
   } finally {
-    done = true
     clearTimeout(timer)
   }
-  for (const [number, answer] of answers) savePull(state.seen[number], typeof answer === "string" && answer)
+  for (const [number, answer] of answers) savePull(state.seen[number], typeof answer === "string" ? answer : answer && state.seen[number].pull === true)
   state.pullCheck = { triedAt, ...(left.length ? { ...(last?.at ? { at: last.at } : {}), error: left[0].message } : { at: triedAt }) }
 }
 
