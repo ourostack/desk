@@ -173,33 +173,64 @@ function lineCounts(text) {
 
 const isHeading = (line) => /^#{1,6} /u.test(line)
 
-// Joins one place as `joinPlace` does, but only when `main` already has all of `mine` there: its lines in order, none of them under
-// a heading that only `main` has, and none of the old lines it took out.
+// Joins one place as `joinPlace` does, but only when `main` already has this side's change there: every line it added and none it took
+// out, in its order, and none under a heading only `main` has. Where that change only takes lines out, a line of `main`'s own may be a
+// new wording of one, so that isn't the same change.
 function heldPlace(base, main, mine) {
+  const [old, there, here] = [base, main, mine].map((side) => side.filter((line) => line.trim() !== ""))
+  const [added, removed] = [here.filter((line) => !old.includes(line)), old.filter((line) => !here.includes(line))]
+  const needed = added.length > 0 ? added : here
+  if (!needed.every((line) => there.includes(line)) || removed.some((line) => there.includes(line))) return null
+  if (added.length === 0 && removed.length > 0 && !there.every((line) => old.includes(line))) return null
+  const wanted = here.filter((line) => there.includes(line))
   let [at, passed] = [0, false]
-  for (const line of main) {
-    if (line !== mine[at] || (passed && line.trim() !== "" && !isHeading(line))) passed ||= isHeading(line)
-    else {
-      at += 1
-      passed &&= line.trim() === ""
-    }
+  for (const line of there) {
+    if (line === wanted[at] && (!passed || isHeading(line))) [at, passed] = [at + 1, false]
+    else passed ||= isHeading(line)
   }
-  return mine.length > 0 && at === mine.length && base.every((line) => mine.includes(line) || !main.includes(line)) ? main : null
+  return at === wanted.length ? main : null
 }
 
-// Whether the default branch ever had `head`'s change to `before` in `file`, each part in its own place.
-function everPublished({ git, file, onto, fork, scratch }, before, head) {
-  const log = git(["--literal-pathspecs", "log", "--reverse", "--first-parent", "-m", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=d", "--format=", `${fork}..${onto}`, "--", file]).out
-  const shas = [...log.matchAll(/^:\S+ \S+ \S+ (\S+)/gmu)].map((match) => match[1])
-  const old = lineCounts(before)
-  const added = [...lineCounts(head)].filter(([line, times]) => times > (old.get(line) ?? 0)).map(([line]) => line)
-  const same = (text) => withNewline(text).replace(UPDATED, "")
-  return shas.map((sha) => git(["cat-file", "blob", sha]).out.replaceAll("\r\n", "\n")).some((main) => {
-    const lines = lineCounts(main)
-    if (!added.every((line) => lines.has(line))) return false
-    const joined = joinEdits({ base: before, main, mine: head, git, scratch, join: heldPlace }).text
-    return joined !== undefined && same(joined) === same(main)
+// The texts `file` had in the commits `range` gives, oldest first.
+function versionsOf(git, file, range) {
+  const log = git(["--literal-pathspecs", "log", "--reverse", "-m", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=d", "--format=", ...range, "--", file]).out
+  const shas = [...new Set([...log.matchAll(/^:\S+ \S+ \S+ (\S+)/gmu)].map((match) => match[1]))]
+  let { out } = git(["cat-file", "--batch"], shas.map((sha) => `${sha}\n`).join(""))
+  return shas.map(() => {
+    const start = out.indexOf("\n") + 1
+    const end = start + Number(out.slice(0, start).split(" ")[2])
+    const text = out.slice(start, end)
+    out = out.slice(end + 1)
+    return text.replaceAll("\r\n", "\n")
   })
+}
+
+const sameText = (one, other) => withNewline(one).replace(UPDATED, "") === withNewline(other).replace(UPDATED, "")
+
+// Whether `main`, a version on the default branch, has everything that changed from `held` to `next` on this branch, each part in its own place.
+function hasChange({ git, scratch }, held, main, next) {
+  const [old, there, now] = [held, main, next].map(lineCounts)
+  const [added, removed] = [[now, old], [old, now]].map(([more, less]) => [...more].filter(([line, times]) => times > (less.get(line) ?? 0)).map(([line]) => line))
+  // Counting is quick, and rules out most versions before Git joins anything.
+  if (!added.every((line) => there.has(line)) || (removed.length > 0 && !removed.some((line) => (there.get(line) ?? 0) < old.get(line)))) return false
+  const joined = joinEdits({ base: held, main, mine: next, git, scratch, join: heldPlace }).text
+  return joined !== undefined && sameText(joined, main)
+}
+
+// The last of this branch's versions of `file` that the default branch took in: `before`, where the branch left it, when it took none. A
+// branch can be published in parts, and then change or undo what was published.
+function lastPublished({ git, file, onto, fork, scratch }, before) {
+  let held = before
+  let later = versionsOf(git, file, ["--ancestry-path", `${fork}..HEAD`])
+  for (const main of versionsOf(git, file, ["--first-parent", `${fork}..${onto}`])) {
+    for (const [i, next] of later.entries()) {
+      if (sameText(held, next) || !hasChange({ git, scratch }, held, main, next)) continue
+      held = next
+      later = later.slice(i + 1)
+      break
+    }
+  }
+  return held
 }
 
 // What `head` added to `before` and what it took out, each part after the heading it is under.
@@ -216,18 +247,19 @@ function changeIn({ git, scratch }, before, head) {
   return { lines: side("+", head), removed: side("-", before) }
 }
 
-// The change this branch committed to `file`, when a save would undo part of it and the default branch never had it. Else null.
+// What this branch committed to `file` after the default branch last took its changes in, when a save would undo any of that. Else null.
 function undoneChange({ git, gitDir, file, onto, fork }, texts) {
   const [before, head, main, mine] = texts.map((text) => text.replaceAll("\r\n", "\n"))
-  if (before === head) return null
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
   try {
-    // The save as it is when the change is the branch's edit, and when it is the version the save started from.
-    const [edited, started] = [before, head].map((base) => joinEdits({ base, main, mine, git, scratch }).text)
+    const held = lastPublished({ git, file, onto, fork, scratch }, before)
+    if (sameText(held, head)) return null
+    // The save when those commits are this branch's edits, and when they are where the save started.
+    const [edited, started] = [held, head].map((base) => joinEdits({ base, main, mine, git, scratch }).text)
     // The order of a log's entries says nothing.
     const said = (text) => (path.posix.basename(file) === "log.md" ? entriesOf(text).map(bare).sort().join("\n") : text)
     if (edited !== undefined && started !== undefined && said(edited) === said(started)) return null
-    return everPublished({ git, file, onto, fork, scratch }, before, head) ? null : changeIn({ git, scratch }, before, head)
+    return changeIn({ git, scratch }, held, head)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -240,7 +272,7 @@ function undoneChange({ git, gitDir, file, onto, fork }, texts) {
  * When the text here was made from `commit`, a published version, the lines are this session's additions to it, unless one was
  * published since then and taken out, or the file is marked as holding the branch's own text. `lines` is empty for additions.
  * A count can't see a line `main` has only somewhere else, or one the branch took out or moved (#4051). So when the save would undo
- * any of the branch's change and `main` never had it, `lines` and `removed` are that whole change.
+ * any change of the branch's that `main` never took in, that whole change is in `lines` and `removed` too.
  */
 function onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit, head, main, mine }) {
   const fork = git(["merge-base", "HEAD", onto]).out.trim()
@@ -249,7 +281,8 @@ function onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit, head, ma
   const [before, , published, here] = texts.map(lineCounts)
   const lines = [...lineCounts(head)].filter(([line, times]) => times > (before.get(line) ?? 0) && (published.get(line) ?? 0) < Math.min(times, here.get(line) ?? 0)).map(([line]) => line)
   if (commit !== "" && !holdsOwnText(git, file)) return { left, lines: lines.length > 0 && publishedSince({ git, file, commit, onto }, lines) ? lines : [], removed: [] }
-  return { left, lines, removed: [], ...undoneChange({ git, gitDir, file, onto, fork }, texts) }
+  const undone = undoneChange({ git, gitDir, file, onto, fork }, texts) ?? { lines: [], removed: [] }
+  return { left, lines: [...lines.filter((line) => !undone.lines.includes(line)), ...undone.lines], removed: undone.removed }
 }
 
 // Whether the default branch gained one of `lines` in `file` at any point after `commit`.
