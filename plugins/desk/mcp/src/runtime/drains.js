@@ -2027,7 +2027,11 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       const result = contested.map(drain => {
         const state = live[drain.repo]
         // The other writer may be a poll that already offers this work to a newly configured session.
-        const current = configured().find(entry => entry.repo === drain.repo)
+        // A config that can't be read right now leaves this wake to the next poll, not every wake.
+        let current
+        try {
+          current = configured().find(entry => entry.repo === drain.repo)
+        } catch { /* current stays unset */ }
         const wake = current?.session === drain.session ? namedWake(drain, state, true) : undefined
         if (wake) saveOffer(drains, state, wake, now)
         return { repo: drain.repo, state, wake }
