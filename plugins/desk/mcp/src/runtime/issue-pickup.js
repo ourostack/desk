@@ -225,6 +225,7 @@ export async function ackPickup({ paths, repo, wake, session, error, now, config
 
 const heldBack = (code, reason) => Object.assign(new Error(reason), { code })
 const obsolete = reason => heldBack("drains_pickup_obsolete", reason)
+const otherSettings = () => heldBack("drains_pickup_changed", "The drain settings are missing or differ from the ones it was saved under. Restore the original config, state path, account, filters and pickupJournal before any other poll, then check it again.")
 const RECEIPT_POLL = "Run an ordinary poll --pickup-receipts and dispatch only what it offers."
 
 /**
@@ -232,15 +233,16 @@ const RECEIPT_POLL = "Run an ordinary poll --pickup-receipts and dispatch only w
  * Every poll writes the shared journal or local state, so afterwards compare only what decides this pickup.
  */
 export async function checkPickup({ drain, key, state, paths, command, env, configured, openPickup, checkIssue, signal }) {
+  // An ordinary poll drops the saved pickups of a drain missing from the config, so never suggest one here.
+  if (!drain?.pickupJournal) throw otherSettings()
   const attempt = state?.pickupAttempts?.[key]
-  if (!drain?.pickupJournal || !attempt?.receipt) {
+  if (!attempt?.receipt) {
     throw heldBack("drains_pickup_not_saved", `This observer has no saved pickup for it. A newer change or a claim may have replaced it. ${RECEIPT_POLL}`)
   }
   const context = { drain, paths, command }
   if (state.pickupPin !== pickupPin(drain) || attempt.receipt.id !== pickupId(context, attempt, attempt.receipt.body)) {
-    throw heldBack("drains_pickup_changed", "It was saved under different drain settings. Restore the original config, state path, account, filters and pickupJournal, then check it again.")
+    throw otherSettings()
   }
-  const offer = localOffer(context, state, key)
   const read = async () => {
     signal.throwIfAborted()
     return (await openPickup(drain, env, true, paths.state, signal)).current
@@ -251,11 +253,14 @@ export async function checkPickup({ drain, key, state, paths, command, env, conf
   if (!owns(attempt, current.issues[key])) throw obsolete(`A newer change or a claim replaced this pickup. ${RECEIPT_POLL}`)
   if (seen.goneAt !== undefined) throw obsolete("The issue is closed or gone, so there is nothing to dispatch. If it reopens, an ordinary poll offers it as a new pickup.")
   if (seen.change !== attempt.change) throw obsolete(`The issue changed after this pickup was offered. ${RECEIPT_POLL}`)
+  // A poll that lost this pickup to another observer leaves local state that no longer matches it, so read the journal first.
+  const offer = localOffer(context, state, key)
   await checkIssue(seen)
   const shared = ({ issues, seen }) => [issues[key]?.owner, issues[key]?.status, issues[key]?.updatedAt, seen[key]?.change, seen[key]?.goneAt, seen[key]?.snapshot.proof]
   const local = entry => {
     const listed = entry?.pickupState?.find(item => item.number === attempt.event.number)
-    return [entry?.pickupPin, entry?.pickupAttempts?.[key], listed?.status, listed?.updatedAt, listed?.runnerSave]
+    const known = entry?.seen?.[key]
+    return [entry?.pickupPin, entry?.pickupAttempts?.[key], known?.change, known?.goneAt, listed?.status, listed?.updatedAt, listed?.runnerSave]
   }
   if (!same(shared(current), shared(await read())) || !same(drain, configured()) || !same(local(state), local(readStates(paths.state)[drain.repo]))) {
     throw heldBack("drains_pickup_moved", "This pickup or the drain settings changed during the check. Check it again.")

@@ -165,7 +165,7 @@ Upgrade the runner first. Refresh `run.mjs` with the updated Desk’s `drains.js
 | `drains_pickup_moved` | This pickup or the drain settings changed while the check ran. | Check it again. |
 | `drains_pickup_obsolete` | The issue closed or changed, or a newer change or a claim replaced this pickup. | Don't dispatch it. An ordinary receipt poll offers any new work, including after a reopen. |
 | `drains_pickup_not_saved` | This observer has no saved pickup for that issue. | Dispatch only what an ordinary receipt poll offers. |
-| `drains_pickup_changed` | The pickup was saved under different settings. | Restore the original config, state path, account, filters and `pickupJournal`, then check again. |
+| `drains_pickup_changed` | The drain settings are missing or differ from the ones the pickup was saved under. | Restore the original config, state path, account, filters and `pickupJournal`, then check again. Do this before an ordinary poll, which drops the saved pickups of a drain missing from the config. |
 
 Polls and updates to other issues during the check don't affect it. `pickupState` keeps listing a saved pickup as `unconfirmed` after its issue closes, without `resume` arguments.
 

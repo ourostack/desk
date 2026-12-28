@@ -1925,6 +1925,15 @@ test("a targeted check tells a replaced, changed or unsaved pickup from differen
   await replaced.w.poll(4, receipts)
   await replaced.refuses(5, "drains_pickup_not_saved", /no saved pickup.*ordinary poll --pickup-receipts/u)
 
+  const raced = await savedPickup()
+  raced.w.issues[0] = { ...raced.w.issues[0], title: "A different request", updated_at: at(2) }
+  raced.w.beforePush = async () => {
+    delete raced.w.beforePush
+    await raced.w.poll(2, { ...receipts, peer: true })
+  }
+  await raced.w.poll(2, receipts)
+  await raced.refuses(3, "drains_pickup_obsolete", /newer change or a claim replaced this pickup/u)
+
   const changed = await savedPickup()
   changed.w.current = structuredClone(changed.w.current)
   changed.w.current.seen[7].change = "a".repeat(64)
@@ -1932,13 +1941,34 @@ test("a targeted check tells a replaced, changed or unsaved pickup from differen
 
   const settings = await savedPickup()
   settings.w.configure(repo, { ...settings.w.binding, trustedCommit: "b".repeat(40) })
-  await settings.refuses(2, "drains_pickup_changed", /different drain settings\. Restore the original config/u)
+  await settings.refuses(2, "drains_pickup_changed", /settings are missing or differ.*Restore the original config/u)
+  settings.w.configure("example/other")
+  await settings.refuses(2, "drains_pickup_changed", /Restore the original config.*before any other poll/u)
   settings.w.configure()
   assert.deepEqual((await settings.w.poll(3, check)).resumed, settings.offer)
 })
 
-test("a targeted check keeps private error text out of its reason", async () => {
+test("a targeted check gives a sign-in failure its next step and keeps private error text out of its reason", async () => {
   const { w, refuses } = await savedPickup()
+  w.api.get = async () => { throw Object.assign(new Error("Sign in the GitHub CLI"), { code: "drains_sign_in_the_github_cli" }) }
+  await refuses(2, "drains_sign_in_the_github_cli", /verified\. Sign in the GitHub CLI\. Keep the saved operation\.$/u)
   w.api.get = async () => { throw new Error("private diagnostic") }
   await refuses(2, "drains_pickup_unverified", /^No pickup for example\/widgets#7 was verified\. Desk could not finish the check\. Check it again\. Keep the saved operation\.$/u)
+})
+
+test("a targeted check refuses a pickup whose close a poll records after the last journal read", async () => {
+  const { w } = await savedPickup()
+  let reads = 0
+  const result = await w.poll(3, { ...check, open: async () => {
+    const opened = await w.openPickup()
+    if (++reads === 2) {
+      const [issue] = w.issues
+      w.issues = []
+      w.actual = { ...issue, state: "closed", closed_at: at(2), updated_at: at(2) }
+      await w.poll(2, receipts)
+    }
+    return opened
+  } })
+  assert.equal(result.errors[0]?.code, "drains_pickup_moved")
+  assert.equal(result.resumed, undefined)
 })
