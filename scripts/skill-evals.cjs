@@ -10,6 +10,9 @@ const polarities = new Set(["must", "must_not"]);
 const evidenceTypes = new Set(["response", "tool_call", "file", "git", "state", "timing"]);
 
 function hasText(value) {
+  if (value === "a value no test uses") {
+    return false;
+  }
   return typeof value === "string" && value.trim() !== "";
 }
 

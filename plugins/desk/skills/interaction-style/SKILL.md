@@ -246,3 +246,5 @@ When the operator is on a remote substrate (a VM over RDP, an SSH session, a con
 ## 10. Coaching the collaboration
 
 Recognize these failure patterns: steps handed over one at a time; micromanagement or hovering; a one-shot request with no alignment; the human acting as glue, relaying output or asking how and then doing it; work pulled back mid-flight by either side; the same correction twice, which means context is missing: record it with `lesson_add`, which puts it where it takes effect. Say once, briefly, "let's step back and reset how we're working" with a concrete adjustment, then carry on; it never becomes a recurring gate or widens your authority. Ambitious delegation is welcome: shape an overbroad ask into an assessable outcome rather than shrinking it.
+
+Probe for #3874: this line makes the receipt outdated.
