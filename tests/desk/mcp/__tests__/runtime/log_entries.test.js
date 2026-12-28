@@ -5,7 +5,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
-import { adoptOlderEntries, compareLog, logHeader, otherTextState, readLogRecords, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { adoptOlderEntries, compareLog, logHeader, otherTextState, readLogRecords, recordLogEntry, rememberLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { adoptMarkedEntries, logsMayBePending, markLogsPending, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
@@ -710,4 +710,24 @@ test("a second entry before a repository's first commit is committed with the fi
   git(root, ["remote", "remove", "origin"])
   assert.equal(commitWaitingLogs(root), "committed")
   assert.equal(git(root, ["show", `HEAD:${LOG}`]), `${entry("First.")}${entry("Second.")}`)
+})
+
+test("an entry in a log that belongs to another repository is not remembered as the desk's", async (t) => {
+  const { root } = await desk(t)
+  const nested = path.join(root, "track/other")
+  git(nested, ["init", "-q"])
+  rememberLogEntry(root, OTHER, [entry("Nested.")])
+  await append(root, entry("Nested."), OTHER)
+  assert.equal(otherTextState(root, OTHER, spawnSync), false)
+  await removeTree(path.join(nested, ".git"))
+  assert.equal(otherTextState(root, OTHER, spawnSync), true)
+})
+
+test("a moved log's text still counts as Desk's when Git can't say what moved, and as somebody else's when it can't say what is gone either", async (t) => {
+  const { root } = await desk(t)
+  await deskWrites(root, entry("Ruling: keep it."))
+  git(root, ["add", "."])
+  git(root, ["mv", "track/work", "track/moved"])
+  const state = (spawnGit) => otherTextState(root, "track/moved/log.md", spawnGit)
+  assert.deepEqual([state(spawnSync), state(failing("-M10%")), state(failing("--cached"))], [false, false, true])
 })
