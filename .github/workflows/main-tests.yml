@@ -1,0 +1,76 @@
+name: Main tests
+
+# Runs both full suites on main, at most once every 30 minutes, always both on the same commit (docs/ci.md, "Main test runs").
+# Each suite's own file still runs it on pull requests and by hand; this workflow is the only one that starts them for a push to main.
+#
+# Every push starts a run here, and `turn` decides whether it goes on to the suites. One run at a time holds the turn and only the newest
+# waits behind it: GitHub cancels the one it replaces, and the newer commit carries the replaced one's changes. A run that got its turn never
+# shares a group again, so nothing cancels it and it always finishes. A replaced run ends "cancelled", which the release gate reads as no verdict.
+
+on:
+  push:
+    branches:
+      - main
+    # The same docs Quick checks lets a pull request skip (windows_suite_shards.test.js keeps the lists equal).
+    paths-ignore:
+      - "docs/**"
+      - "SETUP.md"
+      - "LICENSE"
+
+permissions: {}
+
+jobs:
+  turn:
+    name: Wait for a turn
+    runs-on: ubuntu-latest
+    # The wait is at most 30 minutes.
+    timeout-minutes: 45
+    # Held only until the suites start, so test runs overlap instead of waiting for each other. A re-run is someone asking for this commit: it goes at once, and no merge replaces it.
+    concurrency:
+      group: main-tests-turn${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      base: ${{ steps.turn.outputs.base }}
+    # A failed step leaves the job green with no base, which the suites read as "unknown", so a fault here can neither skip the suites nor turn a passing run red.
+    steps:
+      - name: Check out the turn script
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for a turn
+        id: turn
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: node .github/scripts/main-turn.mjs
+
+  # Skipped only when `turn` was replaced or the run was cancelled; even a lost runner there still runs the suites.
+  linux:
+    name: Linux
+    needs: turn
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' }}
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/desk-mcp-tests.yml
+    with:
+      base: ${{ needs.turn.outputs.base }}
+
+  windows:
+    name: Windows
+    needs: turn
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' }}
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/desk-windows-suite.yml
+    with:
+      base: ${{ needs.turn.outputs.base }}
