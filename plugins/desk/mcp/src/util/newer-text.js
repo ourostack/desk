@@ -208,28 +208,35 @@ function versionsOf(git, file, range) {
 // A join drops a blank line at the end, and every save restamps `updated`.
 const sameText = (...texts) => new Set(texts.map((text) => text.replace(/\n+$/u, "").replace(UPDATED, ""))).size === 1
 
-// Whether `main`, a version on the default branch, has everything that changed from `held` to `next` on this branch, each part in its own place.
-function hasChange({ git, scratch }, held, main, next) {
+// Whether `main`, a version on the default branch, has everything that changed from `held` to `next` on this branch: that change is all
+// that made `main` out of `earlier`, the version before it, or `main` has each part in its own place.
+function hasChange({ git, scratch }, { held, earlier, main, next }) {
   const [old, there, now] = [held, main, next].map(lineCounts)
   const [added, removed] = [[now, old], [old, now]].map(([more, less]) => [...more].filter(([line, times]) => times > (less.get(line) ?? 0)).map(([line]) => line))
   // Counting is quick, and rules out most versions before Git joins anything.
   if (!added.every((line) => there.has(line)) || (removed.length > 0 && !removed.some((line) => (there.get(line) ?? 0) < old.get(line)))) return false
-  const joined = joinEdits({ base: held, main, mine: next, git, scratch, join: heldPlace }).text
-  return joined !== undefined && sameText(joined, main)
+  const gives = (sides) => {
+    const { text } = joinEdits({ base: held, mine: next, git, scratch, ...sides })
+    return text !== undefined && sameText(text, main)
+  }
+  return (!sameText(earlier, main) && gives({ main: earlier })) || gives({ main, join: heldPlace })
 }
 
 // The last of this branch's versions of `file` that the default branch took in: `before`, where the branch left it, when it took none. A
 // branch can be published in parts, and then change or undo what was published.
 function lastPublished({ git, file, onto, fork, scratch }, before) {
   let held = before
+  let earlier = before
   let later = versionsOf(git, file, ["--ancestry-path", `${fork}..HEAD`])
-  for (const main of versionsOf(git, file, ["--first-parent", `${fork}..${onto}`])) {
-    for (const [i, next] of later.entries()) {
-      if (sameText(held, next) || !hasChange({ git, scratch }, held, main, next)) continue
+  // After a merge commit, `--first-parent` alone also gives versions from before the merge, which never had this branch's text.
+  for (const main of versionsOf(git, file, ["--first-parent", "--ancestry-path", `${fork}..${onto}`])) {
+    const left = later
+    for (const [i, next] of left.entries()) {
+      if (sameText(held, next) || !hasChange({ git, scratch }, { held, earlier, main, next })) continue
       held = next
-      later = later.slice(i + 1)
-      break
+      later = left.slice(i + 1)
     }
+    earlier = main
   }
   return held
 }

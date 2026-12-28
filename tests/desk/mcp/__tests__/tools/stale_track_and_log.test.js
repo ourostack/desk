@@ -634,6 +634,7 @@ for (const [what, track, ours, main_, here, says] of [
   ["a line main has under another heading, when this save also renames the title", RISKS, ["Intro.", "Intro.\n\nNone yet."], ["Ask intro.", "Ask intro.\n\nNone yet."], ["# Track\n", "# Garden\n"], /added "## Risks\\nNone yet\."/u],
   ["a line main has under another label", LABELS, ["Intro.", "Intro.\n\nNone yet."], ["Ask intro.", "Ask intro.\n\nNone yet."], ["Why it exists.", "Saved later."], /added "## Notes\\nNone yet\."/u],
   ["a line taken out under one label while main took it out under another", inOrder("**Risks**", "None yet.", "Middle.", "**Asks**", "None yet.", "End."), ["**Risks**\n\nNone yet.\n\n", "**Risks**\n\n"], ["**Asks**\n\nNone yet.\n\n", "**Asks**\n\n"], ["Why it exists.", "Saved later."], /took out .*None yet\./u],
+  ["a line main has under another heading, beside main's own new line", RISKS, ["Intro.", "Intro.\n\nNone yet."], ["Intro.\n\n## Asks\n\nAsk intro.", "Intro.\n\nTheir risk.\n\n## Asks\n\nAsk intro.\n\nNone yet."], ["Why it exists.", "Saved later."], /added "## Risks\\nNone yet\."/u],
   ["a new order", inOrder("Alpha", "Beta", "Gamma", "Delta"), ["Alpha\n\nBeta\n\nGamma", "Gamma\n\nAlpha\n\nBeta"], ["", ""], ["Why it exists.", "Saved later."], /This branch moved .*Gamma/u],
 ]) test(`a branch's own commit is shown, not undone: ${what}`, async () => {
   const { mine, theirs, main } = await fixture({ track })
@@ -672,10 +673,16 @@ for (const [what, steps, says] of [
   ["put back text main took out", [[(text) => text.replace("First note.\n", ""), "both"], [(text) => `${text}First note.\n`, "mine"]], /added "## Notes\\nFirst note\."/u],
   ["took back text main has and made another edit", [[PARA, "both"], [(text) => text.replace("\n\nBranch paragraph", "").replace("garden work", "tree work"), "mine"]], /added "scope: tree work.*took out .*Branch paragraph/u],
   ["added a line after a long published one", [[(text) => text.replace("First note.", `$&\n\n${LONG}`), "both"], [(text) => `${text}\nSecond point.\n`, "mine"]], /This branch added "(?!.*Published words).*Second point\./u],
+  ["took back text a merge commit gave main", [[PARA, "mine"], [(text) => text.replace("# Track", "# Their track"), "theirs"], [null, "merge"], [(text) => text.replace("\n\nBranch paragraph", ""), "mine"]], /took out "## Notes\\nBranch paragraph"/u],
   ["took a line out where main has reworded it", [[(text) => text.replace("First note.\n", ""), "mine"], [(text) => text.replace("First note.", "First note, theirs."), "theirs"]], /took out "## Notes\\nFirst note\."/u],
 ]) test(`a save shows only what main hasn't taken in when the branch ${what}`, async () => {
-  const { mine, theirs, main } = await fixture()
+  const { mine, other, theirs, main } = await fixture()
   for (const [change, where] of steps) {
+    if (where === "merge") {
+      git(other, "merge", "-q", "--no-ff", "--no-edit", "mine")
+      git(other, "push", "-q", "origin", "main")
+      continue
+    }
     if (where !== "theirs") await commitOwn(mine, TRACK, change)
     if (where !== "mine") await theirs(TRACK, change)
   }
@@ -708,6 +715,21 @@ test("an edit main took in beside its own new wording of the line before doesn't
   await theirs(TRACK, (text) => text.replace("First note.", "First note, theirs.\n\nTheir paragraph\n\nBranch paragraph"))
   const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
   await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const saved = await again(mine, TRACK)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.equal(main(TRACK), wanted)
+})
+
+const SECOND = (text) => text.replace("Why it exists.", "$&\n\nSecond point.")
+for (const [what, ours, main_] of [
+  ["two commits in one squash merge, one of them moved since", [PARA, SECOND], [(text) => SECOND(PARA(text)), (text) => `${text.replace("\n\nSecond point.", "")}\n## Settled\n\nSecond point.\n`]],
+  ["a paragraph after a line main had reworded", [PARA], [(text) => text.replace("First note.", "First note, theirs."), (text) => text.replace("First note, theirs.", "$&\n\nBranch paragraph")]],
+]) test(`a branch can save after main took in ${what}`, async () => {
+  const { mine, theirs, main } = await fixture({ track: `${TABLE}\n## End\n\nLast note.\n` })
+  for (const change of ours) await commitOwn(mine, TRACK, change)
+  for (const change of main_) await theirs(TRACK, change)
+  const wanted = main(TRACK).replace("garden work", "Saved later")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("garden work", "Saved later"))
   const saved = await again(mine, TRACK)
   assert.equal(saved.status, "committed", JSON.stringify(saved))
   assert.equal(main(TRACK), wanted)
