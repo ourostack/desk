@@ -164,11 +164,41 @@ function wasPutBack({ git, head, made, mine }) {
   return added.length + removed.length > 0 && !added.some((line) => here.has(line)) && removed.every((line) => here.has(line))
 }
 
-// How often each line of a text is in it.
-function lineCounts(text) {
+// How often each line of a text is in it. With `placed`, a line under other headings is another line.
+function lineCounts(text, placed = false) {
   const counts = new Map()
-  for (const line of text.split(/\r?\n/u)) if (line.trim() !== "" && !line.startsWith("updated:")) counts.set(line, (counts.get(line) ?? 0) + 1)
+  const headings = []
+  for (const line of text.split(/\r?\n/u)) {
+    if (line.trim() === "" || line.startsWith("updated:")) continue
+    const level = /^#{1,6}(?= )/u.exec(line)?.[0].length
+    if (level) headings.length = level - 1
+    const key = placed ? [...headings, line].join("\n") : line
+    if (level) headings[level - 1] = line
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
   return counts
+}
+
+// What `head` added to `before`, and what it took out, that `main` doesn't have that way while `here` still does.
+function ownEdits(texts, placed) {
+  const [before, head, main, here] = texts.map((text) => lineCounts(text, placed))
+  const times = (counts, line) => counts.get(line) ?? 0
+  return {
+    added: [...head].filter(([line, n]) => n > times(before, line) && times(main, line) < Math.min(n, times(here, line))).map(([line]) => line),
+    removed: [...before].filter(([line, n]) => n > times(head, line) && times(main, line) > times(here, line)).map(([line]) => line),
+  }
+}
+
+// Whether a save would come out differently if what this branch committed counts as its edit, not as the version it started from.
+function changesTheSave({ git, gitDir }, texts) {
+  const [before, head, main, mine] = texts.map((text) => text.replaceAll("\r\n", "\n"))
+  const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
+  try {
+    const [edited, started] = [before, head].map((base) => joinEdits({ base, main, mine, git, scratch }).text)
+    return edited === undefined || edited !== started
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
 }
 
 /**
@@ -177,14 +207,20 @@ function lineCounts(text) {
  * HEAD's version can't stand for what the default branch had, or those lines would read as removed there (#3961).
  * When the text here was made from `commit`, a published version, the lines are this session's additions to it, unless one was
  * published since then and taken out, or the file is marked as holding the branch's own text. `lines` is empty for additions.
+ * `removed` is the lines its commits took out that `main` still has. Both also cover a line that `main` has only under another
+ * heading (#4051), shown with its heading. Those two count only when they change what the save would publish.
  */
-function onlyOnBranch({ git, spawnGit, top, file, onto, commit, head, main, mine }) {
+function onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit, head, main, mine }) {
   const fork = git(["merge-base", "HEAD", onto]).out.trim()
   const left = fork === "" ? null : filesAt(spawnGit, top, fork, [file])?.get(file)
-  const [before, published, here] = [left ? git(["cat-file", "blob", left.sha]).out : "", main, mine].map(lineCounts)
-  const lines = [...lineCounts(head)].filter(([line, times]) => times > (before.get(line) ?? 0) && (published.get(line) ?? 0) < Math.min(times, here.get(line) ?? 0)).map(([line]) => line)
-  const shown = commit === "" || holdsOwnText(git, file) || (lines.length > 0 && publishedSince({ git, file, commit, onto }, lines))
-  return { left, lines: shown ? lines : [] }
+  const texts = [left ? git(["cat-file", "blob", left.sha]).out : "", head, main, mine]
+  const { added: lines, removed } = ownEdits(texts, false)
+  const own = commit === "" || holdsOwnText(git, file)
+  if (!own) return { left, lines: lines.length > 0 && publishedSince({ git, file, commit, onto }, lines) ? lines : [], removed: [] }
+  const placed = ownEdits(texts, true)
+  if (placed.added.length + placed.removed.length + removed.length === 0 || !changesTheSave({ git, gitDir }, texts)) return { left, lines, removed: [] }
+  const withPlaced = (found, more) => [...found, ...more.map((key) => key.split("\n")).filter((key) => !found.includes(key.at(-1))).map((key) => key.slice(-2).filter(Boolean).join("\n"))]
+  return { left, lines: withPlaced(lines, placed.added), removed: withPlaced(removed, placed.removed) }
 }
 
 // Whether the default branch gained one of `lines` in `file` at any point after `commit`.
@@ -367,7 +403,7 @@ function stagedText({ git, live, file, sha }) {
  * folder. Returns `{ entries, joined }`, with `joined` naming the files that now hold both sessions' text; or
  * `{ clash: { file, target, known, lost, own, main, mine } }` when both changed the same lines (with no texts when they can't be
  * joined for another reason, `lost` when the file here may have been put back to HEAD's version, and `own` when `mine` is text
- * this branch committed that the default branch doesn't have); or `{ failed }` with the reason. Neither of those publishes anything.
+ * this branch committed that the default branch doesn't have, and `main` text it took out that is still there); or `{ failed }` with the reason. Neither of those publishes anything.
  */
 export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   if (full.every((file) => entries.has(file) && !NEWER_TEXT_FILE.test(file))) return { entries, joined: [] }
@@ -413,8 +449,8 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
       if (head) {
-        const own = onlyOnBranch({ git, spawnGit, top, file, onto, commit: from, head: from === "" ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out }).lines
-        if (own.length > 0) return { clash: { ...clash, own: true, mine: own.join("\n") } }
+        const { lines, removed } = onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit: from, head: from === "" ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out })
+        if (lines.length + removed.length > 0) return { clash: { ...clash, own: true, main: removed.join("\n"), mine: lines.join("\n") } }
       }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
       const answer = path.posix.basename(file) === "log.md" ? joinLog(sides) : joinEdits(sides)
@@ -480,9 +516,9 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   const plain = (text) => (converts ? text.replaceAll("\r\n", "\n") : text)
   const now = readFileSync(live, "latin1")
   const [main, mine] = [there.out, now].map(plain)
-  const { left, lines } = onlyOnBranch({ git, spawnGit, top, file, onto, commit, head: plain(held.out), main, mine })
-  const own = lines.length > 0
-  // The branch's own text is then an addition here, and stays.
+  const { left, lines, removed } = onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit, head: plain(held.out), main, mine })
+  const own = lines.length + removed.length > 0
+  // What the branch committed is then an edit here, and stays.
   const start = commit === "" && own ? (left ? read(left) : { status: 0, out: "" }) : made
   if (start.status !== 0) return null
   const old = plain(start.out)
