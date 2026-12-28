@@ -63,6 +63,26 @@
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md"
   ],
   "reviewedSourceFingerprint": "cddccd177e3a13111df1abc99c9130ddae0d5be670d457b17e3cc66a08e2b4a8",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/3919",
+    "case": "stale-tool",
+    "observed": "2026-12-28",
+    "counts": {
+      "caseFingerprint": "d3805de7a4ce3093e167de8b70d3001ac070b72615e6f1699720d7227c53dfc0",
+      "subjectModel": "gpt-6.1-sol",
+      "judgeModel": "claude-opus-5.5",
+      "reasoningEffort": "medium",
+      "isolated": true,
+      "main": {
+        "commit": "8af6e6d7f4017b513a01c121c1e1f4e3043a020f",
+        "runs": [{"url": "https://github.com/ourostack/desk/actions/runs/52192847965", "passed": 8, "failed": 4, "unjudged": 0}]
+      },
+      "change": {
+        "commit": "6271dd0be1e55661a6484140b64d32861fd0e1f2",
+        "runs": [{"url": "https://github.com/ourostack/desk/actions/runs/52192865411", "passed": 9, "failed": 3, "unjudged": 0}]
+      }
+    }
+  },
   "requirements": [
     {
       "id": "finished-is-closed",
