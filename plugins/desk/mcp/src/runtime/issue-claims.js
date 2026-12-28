@@ -236,7 +236,7 @@ export async function checkPulls(api, drain, state, now, affordable, limit) {
   const stop = new AbortController()
   const slow = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error("GitHub took too long to answer"))
+      reject(Object.assign(new Error("Wait ten minutes for Desk to check again: GitHub took too long to answer."), { code: "drains_pulls_timeout" }))
       stop.abort()
     }, limit)
   })
