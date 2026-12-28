@@ -214,7 +214,7 @@ function pendingFailure(result, invalidOutput, command = "git rev-list") {
 }
 
 // A process can handle SIGTERM and exit zero after spawnSync timed out. Check even the second answer for a spawn error.
-function pendingList(spawnGit, root, args, { localOnly = false, patient = false } = {}) {
+function pendingList(spawnGit, root, args, { localOnly = false, patient }) {
   const git = runner(spawnGit, root, { retryTimedOutExit: true, patient })
   const env = localOnly ? { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } : {}
   const result = git(["rev-list", "--reverse", "--no-merges", ...args], undefined, env)
@@ -3158,7 +3158,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
       if (!tree.ok) return { state: "behind", reason: "moved" }
       base = tree.tree
     }
-    if (obstacles?.matches.length && !stageMatchingFiles(run, head, obstacles.matches)) return git.slow && !obstacles.blocked.length ? { state: "behind", reason: "moved" } : refusedCheckout(obstacles)
+    if (obstacles?.matches.length && !stageMatchingFiles(run, head, obstacles.matches)) return git.slow ? { state: "behind", reason: "moved" } : refusedCheckout(obstacles)
     const snapshot = existsSync(prepared) ? readFileSync(prepared) : null
     const rollbackTree = tip => treeBeforeMove(git, `${prepared}-before`, snapshot, head, tip)
     if (obstacles && !stillAtHead()) return { state: "behind", reason: "moved" }

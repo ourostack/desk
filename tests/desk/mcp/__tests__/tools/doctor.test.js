@@ -1,10 +1,11 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdtempSync, readFileSync, mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, mkdirSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import matter from "gray-matter"
+import { gitUpkeepFindings } from "../../../../../plugins/desk/mcp/src/util/git-upkeep.js"
 
 import { callTool, TOOL_IMPLS } from "../../../../../plugins/desk/mcp/src/server.js"
 import { TOOL_DESCRIPTIONS, TOOL_NAMES } from "../../../../../plugins/desk/mcp/src/tool-names.js"
@@ -393,7 +394,7 @@ test("#4057: desk_doctor says when a desk's Git upkeep has stopped and how to re
   t.after(() => removeTreeSync(root))
   const ago = (days) => new Date(Date.now() - days * 24 * 60 * 60_000)
   const git = (args, committed = 0) => {
-    const result = spawnSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { encoding: "utf8", env: { ...process.env, GIT_COMMITTER_DATE: ago(committed).toISOString() } })
+    const result = spawnSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "maintenance.auto=false", ...args], { encoding: "utf8", env: { ...process.env, GIT_COMMITTER_DATE: ago(committed).toISOString() } })
     assert.equal(result.status, 0, result.stderr)
   }
   const doctor = () => doctorRuntime({ deskRoot: root, input: {} })
@@ -422,4 +423,14 @@ test("#4057: desk_doctor says when a desk's Git upkeep has stopped and how to re
   renameSync(path.join(root, ".git", lock), path.join(root, ".git", `${lock}.old`))
   git(["commit-graph", "write", "--reachable", "--split"])
   assert.equal((await doctor()).git_upkeep, undefined)
+  daysAgo(chain, 20)
+  git(["symbolic-ref", "HEAD", "refs/heads/empty"])
+  assert.equal((await doctor()).git_upkeep, undefined, "no newest commit to compare with")
+})
+
+test("#4057: a Git folder that can't be read gives no upkeep findings instead of stopping desk_doctor", { skip: process.platform === "win32" }, (t) => {
+  const root = makeRoot()
+  t.after(() => removeTreeSync(root))
+  symlinkSync(".git", path.join(root, ".git"))
+  assert.deepEqual(gitUpkeepFindings(root), [])
 })

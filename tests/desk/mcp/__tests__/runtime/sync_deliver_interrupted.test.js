@@ -10,6 +10,7 @@ import { commit, git, intercept, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
@@ -686,6 +687,7 @@ test("#4057: a sync that Git never answered names the command, replaces an older
   assert.match(result.checkout_warning, /`git [^`]*merge-base[^`]*` did not answer within \d+ seconds/u)
   assert.ok(result.checkout_warning.includes(since))
   assert.doesNotMatch(JSON.stringify(result), /gone\.md|local_changes/u)
+  assert.ok(syncSummary({ sync: result }).startsWith(result.checkout_warning))
   assert.equal(readSyncStatus({ root: desk, env }).checkout.reason, "git_timed_out")
   await sync()
   assert.equal(workers, 1)
@@ -704,6 +706,7 @@ test("#4057: a sync that Git never answered names the command, replaces an older
 for (const [name, slow, command] of [
   ["check of the files in the way", has("ls-files", "--modified"), /ls-files/u],
   ["check of what is already staged", has("diff-index", "--cached", "--name-only"), /diff-index/u],
+  ["check before staging what the stopped move wrote", has("diff-index", "--name-only", "--no-relative"), /diff-index/u],
 ]) {
   test(`#4057: a slow ${name} blames Git, not the files`, async () => {
     const { desk } = await interruptedAndSlow(Infinity)
@@ -721,6 +724,18 @@ test("#4057: a history question Git never answered isn't called synced when the 
   const result = catchUpBehind({ root: desk, spawnGit })
   assert.equal(result.reason, "git_timed_out")
   assert.match(result.detail, /merge-base/u)
+})
+
+test("#4057: a checkout with nothing interrupted also names the question about history Git never answered", async () => {
+  const desk = await usual()
+  const failed = { status: 128, stdout: "", stderr: "fatal: made-up failure", signal: null }
+  const both = (cmd, args, opts) => args.includes("merge-base") ? timeout : args.includes("rev-list") ? failed : spawnSync(cmd, args, opts)
+  assert.match(catchUpBehind({ root: desk, spawnGit: both }).detail, /merge-base/u)
+
+  await commit(desk, "mine.md", "mine\n", "a save")
+  const unsent = catchUpBehind({ root: desk, spawnGit: intercept(has("rev-list"), () => timeout) })
+  assert.equal(unsent.reason, "git_timed_out")
+  assert.match(unsent.detail, /`git rev-list` did not answer in time/u)
 })
 
 test("#4057: the worker waits minutes for answers about history and finishes the interrupted move", async () => {
