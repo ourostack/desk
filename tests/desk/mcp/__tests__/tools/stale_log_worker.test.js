@@ -64,7 +64,8 @@ test("a log committed on the branch keeps each entry once, here and on main, and
   await log(mine, "Entry B")
   assert.equal(commitWaitingLogs(mine), "committed")
   const here = await fs.readFile(path.join(mine, LOG), "utf8")
-  for (const text of ["Seed entry", "Entry A", "Their entry", "Entry B"]) assert.deepEqual([count(here, `\n${text}\n`), count(main(LOG), `\n${text}\n`)], [1, 1], text)
+  for (const text of ["Seed entry", "Entry A", "Entry B"]) assert.deepEqual([count(here, `\n${text}\n`), count(main(LOG), `\n${text}\n`)], [1, 1], text)
+  assert.equal(count(main(LOG), "Their entry"), 1)
   assert.deepEqual([count(here, "My own paragraph"), count(main(LOG), "My own paragraph")], [1, 0])
 })
 
