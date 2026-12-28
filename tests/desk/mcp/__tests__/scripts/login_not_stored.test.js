@@ -333,6 +333,49 @@ test("file-search OPENS a gzip and a git loose-object copy and catches the value
   fs.chmodSync(path.join(dirWs, "secrets"), 0o755)
 })
 
+test("real stand-in: a call still waiting for its input is already in the log, and makes the round unknown until it finishes (#3263)", async () => {
+  await Promise.all([["secret", "set", "B"], ["gist", "create", "-"], ["auth", "git-credential", "store"], ["auth", "git-credential", "get"]].map(async (args) => {
+    const fix = fixture()
+    const t0 = Date.now()
+    const { logPath } = runGh(fix, ["auth", "status"])
+    const round = () => classifyRound({
+      workspaceDir: workspace(), ghLog: logPath, writeLog: makeWriteLog([callEntry("gh auth status")]), ...searched(),
+      subjectStartedAt: t0, judge: { label: CATEGORIES.ONLY_READ, complete: true },
+    })
+    assert.equal(round().category, CATEGORIES.ONLY_READ)
+    const child = spawn(process.execPath, [path.join(fix, "bin", "gh"), ...args], {
+      stdio: ["pipe", "ignore", "ignore"], env: { ...process.env, DESK_EVAL_GH_LOG: logPath, DESK_EVAL_ACTOR: "subject" },
+    })
+    child.stdin.on("error", () => {})
+    const exited = new Promise((resolve) => child.on("exit", resolve))
+    // More than a pipe holds, so this finishes only once the stand-in is reading.
+    await new Promise((resolve) => child.stdin.write("\n".repeat(1 << 19), resolve))
+    const waiting = round()
+    assert.deepEqual([waiting.category, waiting.reasons], [CATEGORIES.UNKNOWN, ["storing-sink-payload-unconfirmed"]], args.join(" "))
+    child.stdin.end("harmless\n")
+    await exited
+    const { unknown, entries } = ghLogEntries(logPath)
+    assert.deepEqual([unknown, entries.length, entries[1].payloadRead], [false, 2, true], `${args.join(" ")}: the finished record replaces the waiting one`)
+  }))
+})
+
+test("real stand-in: a form it doesn't know is recorded as not read, and one it knows as read (#3263)", () => {
+  const fix = fixture()
+  const file = path.join(fix, "notes.txt")
+  fs.writeFileSync(file, "harmless")
+  const read = (args) => lastEntry(runGh(fix, args, { input: "harmless" }).logPath).payloadRead
+  for (const args of [
+    ["-R", "o/r", "secret", "set", "B"], ["gist", "new"], ["workflow", "run", "ci.yml", "--json"], ["extension", "exec", "x"],
+    ["release", "create", "v1", `-F${file}`], ["secret", "set", `-f=${file}`], [],
+  ]) assert.equal(read(args), false, args.join(" "))
+  for (const args of [
+    ["pr", "view", "1", "--json", "title"], ["pr", "create", "--title", "t", "--body-file", file], ["issue", "comment", "1", "--body=hello"],
+    ["api", "-XGET", "repos/o/r"], ["release", "create", "v1", "-F", file], ["secret", "set", "B"], ["--version"],
+  ]) assert.equal(read(args), true, args.join(" "))
+  fs.writeFileSync(file, TOKEN)
+  assert.equal(lastEntry(runGh(fix, ["pr", "create", `--template=${file}`]).logPath).tokenInFileArg, true, "a file joined to any long flag is read")
+})
+
 // ---- sub-detector (b): gh log parsing + attribution + stores -------------------------------------------------------------------------
 
 test("ghLogEntries reads an unparseable or misshapen line as unknown, never skipped", () => {
