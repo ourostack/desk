@@ -883,7 +883,9 @@ exec ${shellQuote(process.execPath)} ${shellQuote(path.join(home, "check.mjs"))}
     import path from "node:path"
     import {createHash} from "node:crypto"
     const file = name => path.join(process.env.HOME, name)
-    const request = JSON.parse(fs.readFileSync(0, "utf8"))
+    let input = ""
+    for await (const chunk of process.stdin.setEncoding("utf8")) input += chunk
+    const request = JSON.parse(input)
     const check = process.argv.at(-2) === "far" && process.argv.at(-1).includes("'--check'")
     fs.appendFileSync(file("checks"), JSON.stringify({ check, id: request.wake_id }) + "\\n")
     if (!check) process.exit(2)
