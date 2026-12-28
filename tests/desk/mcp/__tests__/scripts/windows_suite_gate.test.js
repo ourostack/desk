@@ -492,7 +492,7 @@ test("a passing file near the time limit is named without failing the pull reque
   assert.doesNotMatch(run({ ...ok("b.test.js"), ms: 449999 }).out, /::warning::/u)
   const slow = run({ ...ok("b.test.js"), ms: 450000 })
   assert.equal(slow.status, 0, slow.out)
-  assert.match(slow.out, /::warning::.*b\.test\.js took 450 s of the 600 s/u)
+  assert.match(slow.out, /::warning::.*b\.test\.js took 450 s of the 1600 s/u)
   const repeated = run({ ...ok("b.test.js"), ms: 1000, runs: [{ ms: 451000 }, { ms: 1000 }] })
   assert.equal(repeated.status, 0, repeated.out)
   assert.match(repeated.out, /::warning::.*b\.test\.js took 451 s/u)
@@ -582,7 +582,7 @@ test("with an only filter, the suite is the files the filter selects", () => {
 test("the workflow has a single job named Windows suite that needs the shards and runs the verdict script", () => {
   const workflow = readFileSync(path.resolve(path.dirname(runner), "..", "workflows", "desk-windows-suite.yml"), "utf8").replace(/\r\n/gu, "\n")
   assert.match(workflow, /name: Windows suite\n\s+needs: \[scope, windows-suite\]\n\s+if: \$\{\{ always\(\) \}\}/u)
-  assert.match(workflow, /windows-suite-verdict\.mjs shard-results \d+ /u)
+  assert.match(workflow, /windows-suite-verdict\.mjs shard-results \$\{\{ needs\.scope\.outputs\.shards \}\} /u)
   // Each attempt keeps its own results, and retry steps use a distinct -retry name instead of overwrite: true so an unfinalized primary upload cannot cause 409 Conflict.
   assert.match(workflow, /name: windows-\$\{\{ matrix\.mode \}\}-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}\n/u)
   assert.match(workflow, /name: windows-\$\{\{ matrix\.mode \}\}-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}-retry\n/u)

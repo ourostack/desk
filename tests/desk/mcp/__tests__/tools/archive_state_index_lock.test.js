@@ -4,8 +4,7 @@ import fs from "node:fs/promises"
 import { appendFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
-import { git, interrupted, retry, taskWithLog, lockedArchive } from "./_archive_state_helpers.js"
-import { assertRoute } from "./_route_around.js"
+import { archiveWhileLocked, git, interrupted, retry, taskWithLog, lockedArchive } from "./_archive_state_helpers.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 for (const [name,unrelated,batch] of [
@@ -192,7 +191,7 @@ const trackLinks = {
   "a plain list":"- [Proof](mode-proof/task.md)\n",
   "a list beside a literal U+FFFD":"\uFFFD\n\n- [Proof](mode-proof/task.md)\n",
 }
-// A real index.lock that outlasts task_archive's wait, on a desk whose track.md links the task.
+// The same lock on a desk whose track.md links the task.
 async function lockedTrackArchive(links = trackLinks["a plain list"],edit = "") {
   const f = await taskWithLog()
   const track = path.join(f.root,"t/track.md")
@@ -200,19 +199,7 @@ async function lockedTrackArchive(links = trackLinks["a plain list"],edit = "") 
   git(f.root,"add","--","t/track.md")
   git(f.root,"commit","-qm","track")
   if (edit) appendFileSync(track,edit)
-  const original = git(f.root,"rev-parse",`HEAD:${source}`)
-  const lock = path.join(f.root,".git","index.lock")
-  await fs.writeFile(lock,"other writer",{flag:"wx"})
-  process.env.DESK_GIT_YIELD = "1"
-  const pending = await retry(f).finally(() => { delete process.env.DESK_GIT_YIELD })
-  assert.equal(pending.status,"archive_pending")
-  assert.match(pending.commit.reason,/index\.lock/u)
-  assert.equal(await fs.readFile(lock,"utf8"),"other writer")
-  await fs.unlink(lock)
-  assertRoute(pending.route_around)
-  const [check,recover] = pending.route_around.steps
-  const read = () => spawnSync(check.argv[0],check.argv.slice(1),{encoding:"utf8"})
-  return {...f,track,original,read,recover,after:trackHead + links.replace("(mode-proof/","(_archive/mode-proof/")}
+  return {...await archiveWhileLocked(f),track,after:trackHead + links.replace("(mode-proof/","(_archive/mode-proof/")}
 }
 
 for (const [place,links] of Object.entries(trackLinks))

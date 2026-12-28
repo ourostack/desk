@@ -4,11 +4,11 @@ import fs, { readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
 import { test } from "node:test"
-import { mine, shared, other, pushCli, git, write, save, crew } from "./_crew_sync_fixtures.js"
+import { mine, shared, other, pushCli, git, write, save, crew, publishedCrew } from "./_crew_sync_fixtures.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
-import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { catchUpBehind, deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { readGitTimestampContextAsync } from "../../../../../plugins/desk/mcp/src/desk/freshness.js"
 
 test("a default recall and search warn about the old Crew result, even with no hits or a whole-file read (#3229)", async () => {
@@ -633,4 +633,37 @@ for (const [action, draft, edit] of [
     assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
   }
   assert.equal(fs.existsSync(join(root, ".git/index.lock")), false)
+})
+
+test("#4057: a Crew checkout names the Git command that never answered, and drops that once Git answers", async () => {
+  const timeout = { status: null, signal: "SIGTERM", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" }
+  const slow = match => (cmd, args, opts) => (match(args) ? timeout : spawnSync(cmd, args, opts))
+  const { root, env } = await crew()
+  for (const [match, command] of [
+    [args => args.includes("merge-base"), /merge-base/u],
+    [args => args.includes("status") && args.includes("--untracked-files=no"), /status --porcelain/u],
+  ]) {
+    const result = catchUpBehind({ root, env, spawnGit: slow(match) })
+    assert.equal(result.reason, "git_timed_out")
+    assert.match(result.detail, command)
+    assert.equal(result.fix, undefined)
+  }
+
+  const published = await publishedCrew()
+  const head = published.local(other, "A later save")
+  let pushed = false
+  const outcome = deliver({ root: published.root, env: published.env, spawnGit: (cmd, args, opts) => {
+    if (pushed && args.includes("--is-ancestor") && args.at(-2) === head) return timeout
+    if (args.includes("push")) pushed = true
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.equal(outcome.state, "delivered", outcome.error)
+  assert.equal(outcome.checkout.reason, "git_timed_out", JSON.stringify(outcome))
+
+  const later = await publishedCrew()
+  later.local(other, "A later save")
+  updateSyncStatus(later.root, later.env, { checkout: outcome.checkout })
+  const sync = await syncWorkspace({ root: later.root, env: later.env, scheduleDelivery: () => {} })
+  assert.equal(sync.state, "synced", sync.diagnostic)
+  assert.equal(readSyncStatus({ root: later.root, env: later.env }).checkout, null)
 })
