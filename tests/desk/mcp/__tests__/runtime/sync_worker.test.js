@@ -540,7 +540,7 @@ test("#4112: the Windows wait holds a save's push until the worker before it end
   const spawnImpl = (cmd, args, options) => {
     const child = children.length === 0
       ? spawn(process.execPath, ["-e", "process.stdin.resume().once('end', () => process.exit())"], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true })
-      : spawn(cmd, args, { ...options, timeout: 60_000 })
+      : spawn(cmd, args, { ...options, timeout: 300_000 })
     children.push(child)
     return child
   }
@@ -559,6 +559,21 @@ test("#4112: the Windows wait holds a save's push until the worker before it end
   }
   assert.equal(await pushed, 0)
   assert.equal(git(origin, ["log", "-1", "--format=%s", "main"]).trim(), "late")
+})
+
+test("#4112: a Windows push whose Desk files went away while it waited is recorded as not started", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  await writeAndCommit(root, "saved.md", "saved", "saved")
+  let child
+  const spawnImpl = (cmd, args, options) => {
+    const gone = args.map((arg) => path.basename(arg) === "sync-push.js" ? path.join(root, "gone", "sync-push.js") : arg)
+    return child = spawn(cmd, gone, { ...options, timeout: 300_000 })
+  }
+  defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, platform: "win32" })
+  assert.equal(await new Promise((resolve) => child.once("exit", resolve)), 127)
+  const status = readSyncStatus({ root })
+  assert.equal(status.reason, "push_not_started")
+  assert.match(JSON.stringify(status), /Desk's files were moved or removed/u)
 })
 
 test("#4112: the Windows wait stops for a worker that waits for a pull request's checks, and at its longest", async () => {

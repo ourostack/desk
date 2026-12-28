@@ -9,4 +9,10 @@ import { waitForTurn } from "../src/runtime/push-turn.js"
 const [debounce, before, turn, longest, statusFile, script, ...args] = process.argv.slice(2)
 await waitForTurn({ debounceS: Number(debounce), before: Number(before), turnS: Number(turn), longestS: Number(longest), statusFile })
 process.argv = [process.execPath, script, ...args]
-await import(pathToFileURL(script))
+try {
+  await import(pathToFileURL(script))
+} catch (error) {
+  console.error(`worker_not_loaded: the push did not start, so the save is only on this machine (${error.message}). Run ${script} --root <desk> to push it.`)
+  // The code a shell gives for a command it could not start. The server that saved records it as a push that did not start.
+  process.exitCode = 127
+}

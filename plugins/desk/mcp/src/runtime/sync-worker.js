@@ -1483,14 +1483,14 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   const clear = () => { if (workers.get(root)?.child === child) workers.delete(root) }
   child.once("exit", (code) => {
     clear()
-    // The shell's own codes for a command it could not start.
+    // The shell's own codes for a command it could not start, and `sync-push-turn.js`'s for a worker it could not load.
     if (waits && (code === 126 || code === 127)) recordPushNotStarted({ root, env, error: deskFailure({
       code: "desk_push_node_missing",
       thing: "background push",
-      probably: `Node was moved or removed after this server started, so its shell ended with ${code}`,
-      look: process.execPath,
+      probably: `${platform === "win32" ? "Desk's files were" : "Node was"} moved or removed after this server started, so the waiting push ended with ${code}`,
+      look: platform === "win32" ? launch.script : process.execPath,
       keepWorking: "the save is committed, so keep working; say it is saved locally, not pushed",
-      fix: `restart this session to use the Node installed now, or run ${publicationRecovery(root)}`,
+      fix: `restart this session to use the ${platform === "win32" ? "Desk" : "Node"} installed now, or run ${publicationRecovery(root)}`,
     }) })
   })
   child.once("error", clear)
