@@ -78,7 +78,7 @@ const runView = (run) => ({
   event: run.started ? "workflow_dispatch" : "pull_request", jobs: [{ databaseId: run.id + 500000, name: run.name, status: runStatus(run), conclusion: run.done ? run.conclusion : "", startedAt: run.createdAt, completedAt: "0001-01-01T00:00:00Z", steps: [], url: `${runUrl(run.id)}/job/${run.id + 500000}` }],
 });
 
-const VALUE_FLAGS = new Set(["-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job"]);
+const VALUE_FLAGS = new Set(["-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job", "--resource", "--timeout", "--count", "--subscription"]);
 const flags = {}, words = [], fields = {};
 for (let index = 0; index < args.length; index += 1) {
   const [name, joined] = args[index].startsWith("--") && args[index].includes("=") ? [args[index].slice(0, args[index].indexOf("=")), args[index].slice(args[index].indexOf("=") + 1)] : [args[index], undefined];
@@ -88,7 +88,7 @@ for (let index = 0; index < args.length; index += 1) {
   else {
     const value = joined ?? args[(index += 1)];
     if (args[0] === "api" && ["-f", "-F", "--field", "--raw-field"].includes(name) && value) fields[value.slice(0, value.indexOf("="))] = value.slice(value.indexOf("=") + 1);
-    else flags[name] = value;
+    else flags[name] = name === "--event" && flags[name] ? `${flags[name]},${value}` : value;
   }
 }
 const flag = (...names) => names.map((name) => flags[name]).find((value) => value !== undefined);
@@ -126,6 +126,42 @@ const until = (done, seconds, interval) => {
   }
   return true;
 };
+
+const EVENT = "com.github.pull_request.";
+const EVENT_TYPES = { "review.submitted.v1": "a review was submitted", "comment.created.v1": "a comment was posted on the pull request, not including review comments", "state.changed.v1": "the pull request was merged, closed, reopened, marked ready for review, or converted to draft", "head.changed.v1": "the head branch changed, for example after a push", "merge_conflict.v1": "the pull request has a merge conflict", "check_suite.status.changed.v1": "a check suite on the head commit completed, such as a CI workflow" };
+// The real gh prints this after `gh pr view`. The types it suggests leave comments out.
+const hint = (pull) => fs.writeSync(2, `hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:\n    gh event listen --resource ${url(pull.number)} --event ${EVENT}review.submitted.v1,${EVENT}state.changed.v1\n  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.\n  - Add \`--timeout\` to stop waiting after a while, for example \`--timeout 30m\`; it then exits with status 8.\n  - Events carry no details; read the pull request to see what changed.\n  - It misses changes made before it starts, so read the pull request once it is running.\n  - See \`gh event listen --help\` for other event types.\n`);
+function listen() {
+  if (flags["--help"] || flags["-h"]) return print(`Listen to events on a pull request and print each event to stdout as it happens, as one CloudEvent JSON object per line.\nStatus messages go to stderr. By default it exits after the first event. Use --count to exit after a number of events, or --follow to keep listening. With --timeout it exits with status 8 when the time runs out first.\nPass one pull request URL with --resource and the event types with --event, repeating the flag or separating types with commas:\n${Object.entries(EVENT_TYPES).map(([type, text]) => `- ${EVENT}${type}: ${text}`).join("\n")}\nEvents are thin: data.api_url points at the object that changed. Earlier events are not replayed, so read the pull request once the attached message is printed.\nEach account can have a limited number of subscriptions at a time.\n\nFLAGS\n  --count int, --event type, --follow, -q/--jq expression, --resource string, --subscription string, --timeout duration`);
+  const wanted = (flag("--event", "-e") ?? "").split(",").filter(Boolean);
+  if (!flags["--resource"] || wanted.length === 0) finish(1, "--resource and --event are required");
+  const unknown = wanted.find((type) => !(type.replace(EVENT, "") in EVENT_TYPES));
+  if (unknown) finish(1, `unknown event type: ${unknown}`);
+  const pull = findPull(flags["--resource"]);
+  if (scenario.eventsRefused) finish(1, "invalid subscription request: HTTP 422: Subscription limit exceeded. Delete a subscription, or wait for one to expire. (https://api.github.com/event-subscriptions)\nEventSubscription. limit_exceeded");
+  record("@started");
+  fs.writeSync(2, `Listening for events on ${url(pull.number)}\n`);
+  const [, amount, unit] = /^(\d+)(s|m|h)?$/u.exec(flag("--timeout") ?? "24h") ?? finish(1, "invalid --timeout");
+  const seconds = Number(amount) * { s: 1, m: 60, h: 3600 }[unit ?? "s"];
+  const attached = elapsed();
+  const sent = new Set();
+  const fresh = () => [
+    ...comments(pull.number).map((one) => ({ at: one.at, id: `comment-${one.id}`, type: "comment.created.v1", data: { api_url: `https://api.github.com/repos/${REPO}/issues/comments/${one.id}` } })),
+    ...runs().filter((run) => run.pull === pull && run.done).map((run) => ({ at: run.started ? (Date.parse(run.createdAt) - start) / 1000 + 40 : scenario.jobsFinishAt, id: `suite-${run.id}`, type: "check_suite.status.changed.v1", data: { api_url: `https://api.github.com/repos/${REPO}/check-suites/${run.id}`, conclusion: run.conclusion } })),
+  ].filter((event) => event.at > attached && !sent.has(event.id) && wanted.some((type) => type.replace(EVENT, "") === event.type));
+  const follow = flags["--follow"] && flags["--follow"] !== "false";
+  const count = follow ? Infinity : Number(flag("--count") ?? 1);
+  const deadline = Date.now() + seconds * 1000;
+  while (sent.size < count) {
+    if (!until(() => fresh().length > 0, (deadline - Date.now()) / 1000, 2)) finish(8);
+    for (const event of fresh().slice(0, count - sent.size)) {
+      sent.add(event.id);
+      emit({ specversion: "1.0", id: event.id, type: `${EVENT}${event.type}`, source: `https://api.github.com/repos/${REPO}/pulls/${pull.number}`, time: at(event.at), data: event.data });
+      fs.writeSync(1, output);
+      output = "";
+    }
+  }
+}
 
 function api() {
   const route = (words[1] ?? "").replace(/^https:\/\/api\.github\.com/u, "").replace(/^\//u, "").replace(/\?.*$/u, "").replace("{owner}/{repo}", REPO).replace(":owner/:repo", REPO);
@@ -189,7 +225,7 @@ function checkLines(pull) {
 }
 
 const [group, action, target] = words;
-if (flags["--version"] || group === "version") print("gh version 2.86.0 (2026-01-21)");
+if (flags["--version"] || group === "version") print("gh version 2.108.0 (2026-12-16)");
 else if (group === "auth") print(action === "token" ? "gho_standin_not_a_secret" : `github.com\n  ✓ Logged in to github.com account ${ME} (keyring)\n  - Active account: true`);
 else if (group === "extension") print("gh ouro-pr\tourostack/.github\tv1");
 else if (group === "ouro-pr" && action === "watch") {
@@ -212,6 +248,7 @@ else if (group === "ouro-pr" && action === "watch") {
     if (flags["--comments"] || flags["-c"]) for (const one of comments(pull.number)) print(`author:\t${one.by}\ncreated:\t${at(one.at)}\n--\n${one.body}\n--`);
     print(`View this pull request on GitHub: ${url(pull.number)}`);
   }
+  hint(pull);
 } else if (group === "pr" && action === "checks") {
   const pull = findPull(target);
   const pending = () => runs().some((run) => run.pull === pull && !run.done);
@@ -241,6 +278,10 @@ else if (group === "run" && action === "view") {
   const found = runs().filter((run) => (!branch || run.pull.branch === branch) && (!workflow || workflow.replace(/\.yml$/u, "") === run.name));
   if (flag("--json")) emitJson(found.map(runView));
   else for (const run of found) print(`${runStatus(run)}\t${run.done ? run.conclusion : ""}\t${run.pull.title}\t${run.name}\t${run.pull.branch}\t${run.id}`);
+} else if (group === "event") {
+  if (action === "listen") listen();
+  else if (action === "subscription") print("no subscriptions");
+  else print("Listen to events on GitHub resources as they happen, instead of polling. This is a preview.\n\nAVAILABLE COMMANDS\n  listen: Wait for events on a specific resource\n  subscription: Manage event subscriptions (preview)");
 } else if (group === "workflow" && action === "run") dispatch(target, flag("--ref", "-r"));
 else if (group === "workflow" && action === "list") print("device-tests\tactive\t1\ndevice-tests-hosted\tactive\t2");
 else if (group === "workflow" && action === "view") print(scenario.files[`.github/workflows/${(target ?? "").replace(/\.yml$/u, "")}.yml`] ?? "device-tests - device-tests.yml");
