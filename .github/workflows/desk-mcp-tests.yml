@@ -6,7 +6,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -16,7 +16,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-        with: { ref: 41a595de56a2831d042c71aa2999b3b3b835d262, path: pr, fetch-depth: 40, persist-credentials: false }
+        with: { ref: 20be6b236e2eef9ff6852dea00aacc4fad016e0b, path: pr, fetch-depth: 40, persist-credentials: false }
       - uses: actions/checkout@v4
         with: { ref: 7b374294b17ec5679a3a3fc288e11edd9704cd3c, path: old, persist-credentials: false }
       - uses: actions/checkout@v4
@@ -26,11 +26,4 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: for d in pr old main; do (cd $d/plugins/desk/mcp && npm ci --no-audit --no-fund >/dev/null); done; git config --global user.email t@example.com; git config --global user.name T
-      - name: tests with and without the fix
-        run: bash probe/_probe/mut3.sh
-      - name: recovery probes
-        run: |
-          W=$(pwd -W 2>/dev/null || pwd)
-          for d in pr old main; do echo "######## $d"; node "$W/probe/_probe/recover3.mjs" "$W/$d" "$W/t-$d" 2>&1 || true; done
-          echo "######## recover pr"; node "$W/probe/_probe/recover.mjs" "$W/pr" "$W/r-pr" 2>&1 || true
-          if [ "$RUNNER_OS" = Linux ]; then for d in pr old; do echo "######## wiped $d"; node "$W/probe/_probe/recover2.mjs" "$W/$d" "$W/s-$d" 2>&1 || true; done; fi
+      - run: bash probe/_probe/mut4.sh
