@@ -1,1 +1,0 @@
-A `task_update` that changes the card and adds a log entry in one call now also says in `uncommitted_text` when that log holds text someone else wrote and nobody has committed. Before, only an update that just added an entry said so.
