@@ -959,7 +959,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       ...(pushedAt && deliveredCount ? { published: deliveredCount } : {}) } : { result: "ok" }
   }
   let fewestPending = Infinity
-  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+  for (let round = 0; ; round += 1) {
     const pending = delivery.pending(pushedAt)
     if (!pending.ok) return pending
     // Count rounds without progress, not successful batches. New saves cannot reset this bound.
@@ -990,6 +990,12 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       if (checkout.reason === "publication_unverified") return unverified(checkout, statusBefore)
       if (!checkout.pending) return finishCheckout(checkout, statusBefore, { confirmedMerged })
     }
+    // Decided after a fresh read, because the last round or another worker may have pushed what was left (#4026).
+    if (round === MAX_ROUNDS) return recordBlocked({
+      root, env, spawnGit, fileProblem, pushedAt,
+      reason: "push_incomplete", paths: [], error: null, pendingCount: pending.commits.length || undefined,
+      fixAttempt: `ran delivery up to ${MAX_ROUNDS} rounds against upstream, but local commits remained undelivered`,
+    })
     const headBeforeDeliver = run(spawnGit, root, ["rev-parse", pending.head]).stdout.trim()
     onHeadObserved?.(headBeforeDeliver)
     // When settlement already polled this checkout's open non-conflicting PR (or its rebased replacement) and its required
@@ -1177,21 +1183,16 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           : "attempted delivery against upstream",
     })
   }
-  return recordBlocked({
-    root, env, spawnGit, fileProblem, pushedAt,
-    reason: "push_incomplete", paths: [], error: null,
-    fixAttempt: `ran delivery up to ${MAX_ROUNDS} rounds against upstream, but local commits remained undelivered`,
-  })
 }
 
 function recordBlocked({
   root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null, observedDelivery,
-  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, unpushed, fixAttempt, retryPendingRead, checkpoint,
+  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, unpushed, pendingCount, fixAttempt, retryPendingRead, checkpoint,
 }) {
   // null when Git could not list them: an unreadable count is never recorded as zero.
   const queue = unpushed === undefined && crewQueue(root, env, spawnGit, readSyncStatus({ root, env }))
   const count = unpushed !== undefined ? unpushed : queue?.reason === "publication_unverified" ? null
-    : queue?.waiting ?? queue?.pending?.length ?? localPendingCount(root, env, spawnGit)
+    : queue?.waiting ?? queue?.pending?.length ?? pendingCount ?? localPendingCount(root, env, spawnGit)
   let changed
   const after = updateSyncStatus(root, env, (current) => {
     changed = (observedDelivery && !isDeepStrictEqual(current, observedDelivery)) ||
