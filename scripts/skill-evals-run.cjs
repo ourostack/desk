@@ -2208,7 +2208,8 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
       try {
         gatherEvidence();
       } catch (error) {
-        context.log(`  ${context.suiteId}/${testCase.id}: could not keep what the stopped attempt did: ${error.message}`);
+        // A hosted log is public and the reason can quote the attempt's files, so only a local run prints it.
+        context.log(`  ${testCase.id} ${attemptId}: could not keep what the stopped attempt did${context.isolated ? "" : `: ${error.message}`}`);
       }
     }
     const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun, ", so the case didn't run")}`;

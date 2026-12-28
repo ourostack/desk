@@ -260,7 +260,7 @@ else {
   fs.writeFileSync(file, JSON.stringify(withEarlier(["garble the log", "second wake"])));
   const unread = run("evals/private-trial.json", "--keep", garbled);
   assert.notEqual(unread.status, 0);
-  assert.match(unread.stdout + unread.stderr, /could not keep what the stopped attempt did/u);
+  assert.match(unread.stdout + unread.stderr, /could not keep what the stopped attempt did: \S/u);
   assert.match(unread.stdout + unread.stderr, /exited 3/u, "the attempt's own failure is still the one reported");
   assert.equal(fs.existsSync(path.join(rawOf(garbled)[0], "evidence.txt")), false);
   fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake", "second wake"])));
