@@ -1435,6 +1435,9 @@ function crewCheckout(git, local, ref, recovering) {
       if (!recovering && !rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
       if (!rollback?.release) copyFileSync(index, lock, constants.COPYFILE_EXCL)
       owned = true
+      // A Git killed while it used index.lock as its index leaves its own lock beside it. Holding index.lock, and
+      // starting no Git until this is gone, means no running Git of Desk's can own that file.
+      removeWithRetry(`${lock}.lock`, { force: true })
       copyIndex(index, lock)
       scratch = mkdtempSync(path.join(dir, "desk-crew-"))
       proposal = path.join(scratch, "index")
