@@ -187,6 +187,26 @@ test("text that arrives once the staged log is checked is not committed with it"
   assert.match(await fs.readFile(log, "utf8"), /Their draft/u)
 })
 
+test("text someone commits once the staged log is checked stays committed", async () => {
+  const shared = await fixture()
+  const log = path.join(shared.root, "track/existing/log.md")
+  await queue(shared.root, "Queued entry.")
+  let staged = false
+  let theirs = null
+  commitLogForArchive(shared.root, path.dirname(log), (command, args, options) => {
+    const result = spawnSync(command, args, options)
+    if (args.includes("add")) staged = true
+    else if (staged && theirs === null && args.includes("cat-file")) {
+      appendFileSync(log, "Their text\n")
+      git(shared.root, ["commit", "-qm", "Their commit", "--", "track/existing/log.md"])
+      theirs = git(shared.root, ["rev-parse", "HEAD"])
+    }
+    return result
+  })
+  assert.notEqual(theirs, null)
+  assert.equal(git(shared.root, ["rev-parse", "HEAD"]), theirs)
+})
+
 test("text that arrives while Desk writes its entry is not taken for Desk's", async () => {
   const shared = await fixture()
   const log = path.join(shared.root, "track/existing/log.md")

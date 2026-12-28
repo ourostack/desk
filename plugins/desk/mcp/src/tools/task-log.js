@@ -88,7 +88,8 @@ export function commitLogForArchive(root, taskDir, spawnGit) {
     const shown = git("cat-file", "blob", object)
     return shown.status === 0 ? textDigest(shown.stdout) : ABSENT
   }
-  if (!run.held.has(textOf(`HEAD:./${rel}`)) || !run.held.has(textOf(`:./${rel}`)) || !stagePaths(root, [rel], spawnGit).ok) return
+  const head = git("rev-parse", "--verify", "-q", "HEAD").stdout.trim()
+  if (!run.held.has(textOf(`${head}:./${rel}`)) || !run.held.has(textOf(`:./${rel}`)) || !stagePaths(root, [rel], spawnGit).ok) return
   const [staged, full] = git("ls-files", "-s", "-z", "--full-name", "--", rel).stdout.split("\0")[0].split("\t")
   const [mode, sha, stage] = staged.split(" ")
   // Another writer's text can arrive between the check and the staging. It goes back to being uncommitted.
@@ -96,10 +97,10 @@ export function commitLogForArchive(root, taskDir, spawnGit) {
     git("reset", "--quiet", "--", rel)
     return
   }
-  // The checked blob itself is committed, never the file, so text that arrives from here on stays uncommitted.
+  // The checked blob is committed on the checked HEAD, never the file: text that arrives from here on stays uncommitted, or committed if its writer did that.
   const message = `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`
   const defaultBranch = defaultBranchForPublication(root, spawnGit)
-  if (defaultBranch === null) commitIndexPaths(root, [rel], [{ mode, sha, stage, path: rel }], message, spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+  if (defaultBranch === null) commitIndexPaths(root, [rel], [{ mode, sha, stage, path: rel }], message, spawnGit, undefined, { head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
   // A checkout that has diverged from the default branch needs the log in its own HEAD too, as the archive's own commit does.
   else publishCardCommit({ root, relPaths: [rel], message, defaultBranch, spawnGit, keepLocal: true, expectedEntries: [`${mode} ${sha}\t${full}`] })
 }
