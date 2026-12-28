@@ -7,10 +7,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, node: 22.23.2 }
           - { os: ubuntu-latest, node: 24 }
           - { os: macos-latest, node: 22.22.0 }
-          - { os: macos-latest, node: 24 }
           - { os: windows-latest, node: 22.23.2 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -21,17 +19,17 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-        with: { ref: 7d1c7d101731cd228e55c20c9a371ed11bb3fa17, path: pr, fetch-depth: 40, persist-credentials: false }
+        with: { ref: fe8db10d8f2de628d6da4793112f62dd093b0b96, path: pr, fetch-depth: 40, persist-credentials: false }
       - uses: actions/checkout@v4
-        with: { ref: 7b374294b17ec5679a3a3fc288e11edd9704cd3c, path: old, persist-credentials: false }
-      - uses: actions/checkout@v4
-        with: { ref: 52b027a733ecec7e62612d639e3772eb4398d465, path: main, persist-credentials: false }
+        with: { ref: 7d1c7d101731cd228e55c20c9a371ed11bb3fa17, path: prev, persist-credentials: false }
       - uses: actions/checkout@v4
         with: { path: probe, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "${{ matrix.node }}" }
-      - run: for d in pr old main; do (cd $d/plugins/desk/mcp && npm ci --no-audit --no-fund >/dev/null); done; git config --global user.email t@example.com; git config --global user.name T
+      - run: for d in pr prev; do (cd $d/plugins/desk/mcp && npm ci --no-audit --no-fund >/dev/null); done; git config --global user.email t@example.com; git config --global user.name T
+      - run: bash probe/_probe/mut7.sh
       - run: |
-          W=$(pwd -W 2>/dev/null || pwd)
-          node "$W/probe/_probe/rx.mjs" "$W/pr/plugins/desk/mcp/scripts/local-recovery.js"
-          for d in pr old main; do echo "######## $d"; node "$W/probe/_probe/recover4.mjs" "$W/$d" "$W/t-$d" "^[AKLMNUV] " 2>&1 || true; done
+          W=$(pwd -W 2>/dev/null || pwd); S=plugins/desk/mcp/scripts/local-recovery.js
+          node "$W/probe/_probe/cmp.mjs" "$W/prev/$S" "$W/pr/$S" || true
+          for d in pr prev; do echo "######## $d"; node "$W/probe/_probe/recover5.mjs" "$W/$d" "$W/t-$d" 2>&1 || true; done
+          if [ "$RUNNER_OS" = Linux ]; then echo "######## wiped pr"; node "$W/probe/_probe/recover2.mjs" "$W/pr" "$W/s-pr" 2>&1 || true; fi
