@@ -1,0 +1,1 @@
+On Windows, saves close together now share one background push at a time, as they do on macOS and Linux. Each used to start its own, and together they could slow the hooks that run after a tool past their 5-second limit.

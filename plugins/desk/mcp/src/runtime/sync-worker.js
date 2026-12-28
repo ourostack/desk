@@ -12,8 +12,8 @@
 // processes remain independent: the same commits on the same base always build the same commit, branch and pull request.
 //
 // A worker holds about 120 MB, so while it only waits it is a small shell (`WAIT_THEN_PUSH`), which becomes the worker
-// when its turn comes. The shell is detached like the worker, so a save is still pushed when its server is killed. On a
-// small machine that is short of memory it first gives the job that made the save a while to end: the two together can
+// when its turn comes. On Windows it is a Node that has loaded nothing yet (`sync-push-turn.js`). Either is
+// detached like the worker, so a save is still pushed when its server is killed. On a small machine that is short of memory it first gives the job that made the save a while to end: the two together can
 // leave a 1 GB machine without an answer for minutes (#3876).
 //
 // The push: sleep `debounceMs` (letting a burst of
@@ -53,6 +53,7 @@ import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { formatDeskProblem } from "./index-drift.js"
 import { clearCheckout, crewCountSource, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
+import { processLives } from "./push-turn.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -81,6 +82,7 @@ const GIT_TIMEOUT_MS = 10_000
 export const DEFAULT_DEBOUNCE_MS = 2000
 
 const SYNC_PUSH_SCRIPT = fileURLToPath(new URL("../../scripts/sync-push.js", import.meta.url))
+const SYNC_PUSH_TURN_SCRIPT = fileURLToPath(new URL("../../scripts/sync-push-turn.js", import.meta.url))
 const FILE_DESK_PROBLEM_SCRIPT = fileURLToPath(new URL("../../scripts/file-desk-problem.js", import.meta.url))
 
 function run(spawnGit, root, args) {
@@ -1418,6 +1420,10 @@ const ROOM_WAIT_S = 120
 
 const running = (child) => child.exitCode === null && child.signalCode === null && !child.killed
 
+// Whether `before` is certain not to have ended, so the worker waiting for it hasn't started. Elsewhere an ended process stays visible
+// until this server has seen its exit. On Windows the waiting worker can see it first, for example while a save's Git command holds this server up.
+const stillWaits = (before, platform, lives) => running(before) && (platform !== "win32" || lives(before.pid))
+
 // What a waiting worker will push, or null when that is not certain. A changed or uncertain checkout needs a worker of its own, which checks before it waits.
 // Git replaces HEAD when detaching and reattaching, even to the same branch. A commit moves the branch tip instead.
 function debounceTarget(root, env) {
@@ -1444,7 +1450,7 @@ function debounceTarget(root, env) {
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo", cgroup = "/sys/fs/cgroup" }) {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo", cgroup = "/sys/fs/cgroup", lives = processLives }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
   const target = debounceMs === DEFAULT_DEBOUNCE_MS && launch.version === null ? debounceTarget(root, env) : null
   const last = workers.get(root)
@@ -1453,13 +1459,14 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   // bound or rely on the server surviving to launch again.
   const started = now()
   if (target !== null && last?.target?.key === target.key && last.env === env && last.spawnImpl === spawnImpl && running(last.child) &&
-      started >= last.started && started - last.started < debounceMs + (last.before && running(last.before) ? last.turnMs : 0)) return
+      started >= last.started && started - last.started < debounceMs + (last.before && stillWaits(last.before, platform, lives) ? last.turnMs : 0)) return
   const before = last && running(last.child) && last.child.pid > 0 ? last.child : null
   // With its Node gone (an upgrade under a running server), the direct start below fails at once and says so. The shell would hide it.
-  const waits = target !== null && platform !== "win32" && existsSync(process.execPath)
+  const waits = target !== null && existsSync(process.execPath)
   const push = [launch.script, "--root", root, ...(waits ? ["--branch", target.branch, "--debounce-ms", "0"] : ["--debounce-ms", String(debounceMs)])]
-  const [command, args] = waits
-    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), meminfo, String(ROOM_KB), String(ROOM_WAIT_S), cgroup, process.execPath, ...push]]
+  const turn = [String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env })]
+  const [command, args] = waits && platform === "win32" ? [process.execPath, [SYNC_PUSH_TURN_SCRIPT, ...turn, ...push]]
+    : waits ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", ...turn, meminfo, String(ROOM_KB), String(ROOM_WAIT_S), cgroup, process.execPath, ...push]]
     : [process.execPath, push]
   const child = spawnImpl(command, args, {
     detached: true,

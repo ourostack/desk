@@ -27,6 +27,7 @@ import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-
 import { DESK_TEST_REAL_STATE } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { deskProblemCard } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-template.js"
 import { recordPendingIsolation } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
+import { processLives, waitForTurn } from "../../../../../plugins/desk/mcp/src/runtime/push-turn.js"
 import {
   DEFAULT_DEBOUNCE_MS,
   aheadBehindCounts,
@@ -501,6 +502,88 @@ test("one server has one push worker at work: a save made while it runs waits fo
   time = 38_000
   save()
   assert.equal(children.length, 4, "the worker before it ended and its own debounce is over")
+})
+
+test("#4112: on Windows a save made while a worker runs waits for it too, and later saves share that wait only until that worker has ended", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  const children = []
+  const ended = new Set()
+  let time = 0
+  const spawnImpl = (cmd, args) => {
+    const child = Object.assign(new EventEmitter(), { pid: 1000 + children.length, exitCode: null, signalCode: null, killed: false, unref() {}, cmd, args })
+    children.push(child)
+    return child
+  }
+  const save = () => defaultSpawnWorker({
+    root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, now: () => time, platform: "win32", lives: (pid) => !ended.has(pid),
+  })
+  save()
+  time = 4000
+  save()
+  assert.equal(children[1].cmd, process.execPath)
+  assert.equal(path.basename(children[1].args[0]), "sync-push-turn.js")
+  assert.deepEqual(children[1].args.slice(1, 6), ["2", "1000", "30", "3600", syncStatusPath({ root, env: process.env })])
+  assert.equal(path.basename(children[1].args[6]), "sync-push.js")
+  assert.deepEqual(children[1].args.slice(7), ["--root", root, "--branch", "main", "--debounce-ms", "0"])
+  time = 20_000
+  save()
+  assert.equal(children.length, 2, "a save shares a worker that is still waiting for its turn")
+  ended.add(1000)
+  save()
+  assert.equal(children.length, 3, "the first worker has ended, so the next may have started before this server saw the exit")
+})
+
+test("#4112: the Windows wait holds a save's push until the worker before it ends, then pushes it", async () => {
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  await writeAndCommit(root, "late.md", "late\n", "late")
+  const children = []
+  const spawnImpl = (cmd, args, options) => {
+    const child = children.length === 0
+      ? spawn(process.execPath, ["-e", "process.stdin.resume().once('end', () => process.exit())"], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true })
+      : spawn(cmd, args, { ...options, timeout: 60_000 })
+    children.push(child)
+    return child
+  }
+  let time = 0
+  const save = () => defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, now: () => time, platform: "win32" })
+  save()
+  time = 4000
+  save()
+  const pushed = new Promise((resolve) => children[1].once("exit", resolve))
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 5000))
+    assert.equal(children[1].exitCode, null, "it waits while the worker before it runs")
+    assert.equal(originCommitCount(origin), 1)
+  } finally {
+    children[0].stdin.end()
+  }
+  assert.equal(await pushed, 0)
+  assert.equal(git(origin, ["log", "-1", "--format=%s", "main"]).trim(), "late")
+})
+
+test("#4112: the Windows wait stops for a worker that waits for a pull request's checks, and at its longest", async () => {
+  const statusFile = path.join(await mkTempRoot("desk-push-turn-"), "status.json")
+  const slept = async (pending, limits) => {
+    writeFileSync(statusFile, pending === null ? "{" : JSON.stringify({ publication: { pending_checks: pending } }))
+    const sleeps = []
+    await waitForTurn({ debounceS: 2, before: process.pid, statusFile, sleep: async (seconds) => { sleeps.push(seconds) }, ...limits })
+    return sleeps
+  }
+  assert.deepEqual(await slept(true, { turnS: 3, longestS: 9 }), [2, 1, 1, 1])
+  assert.equal((await slept(false, { turnS: 3, longestS: 9 })).length, 10)
+  assert.equal((await slept(null, { turnS: 3, longestS: 9 })).length, 10)
+  assert.deepEqual(await slept(false, { turnS: 3, longestS: 9, before: 0 }), [2], "nothing runs yet, so only the debounce is waited out")
+})
+
+test("#4112: whether a process is there is never asked with a number that names a group of processes", () => {
+  const asked = []
+  const answer = (code) => (pid, signal) => { asked.push([pid, signal]); if (code) throw Object.assign(new Error(code), { code }) }
+  for (const pid of [-1, 0, 1, Number.NaN]) assert.equal(processLives(pid, answer()), false)
+  assert.deepEqual(asked, [])
+  assert.equal(processLives(4000, answer()), true)
+  assert.equal(processLives(4000, answer("EPERM")), true)
+  assert.equal(processLives(4000, answer("ESRCH")), false)
+  assert.deepEqual(asked, Array(3).fill([4000, 0]))
 })
 
 test("a checkout whose HEAD cannot be read gets a worker of its own, which checks before it waits", async () => {
