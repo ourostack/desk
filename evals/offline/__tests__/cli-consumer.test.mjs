@@ -349,7 +349,8 @@ test("every path the status routing calls relevant also starts the public workfl
   assert.match(main, /^ {4}uses: \.\/\.github\/workflows\/desk-mcp-tests\.yml$/mu, "a push to main starts it through main-tests.yml");
   assert.equal(workflowPathFilters(main).length, 0);
   const blocks = workflowPathFilters(main, "paths-ignore");
-  assert.match(workflow, /^on:\n  pull_request:\n  # .*\n  workflow_call:\n/mu, "every pull request starts the workflow, so no path can miss it");
+  const uncommented = workflow.replace(/^ *#.*\n/gmu, "");
+  assert.match(uncommented, /^on:\n  pull_request:\n    types: \[opened, synchronize, reopened, ready_for_review\]\n  workflow_call:\n/mu, "every pull request starts the workflow, so no path can miss it");
   assert.equal(blocks.length, 1, "only the push to main declares path filters");
   const probes = [
     "AGENTIC-ENGINEERING-V2.md", "evals/offline/cases/v2-alpha-v1/dataset.json", "evals/engineering-v2-kernel.json",
