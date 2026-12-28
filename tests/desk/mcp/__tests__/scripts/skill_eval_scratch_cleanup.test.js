@@ -1,0 +1,95 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { createRequire } from "node:module"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { once } from "node:events"
+
+const require = createRequire(import.meta.url)
+const scratchPath = require.resolve("../../../../../scripts/skill-evals-scratch.cjs")
+const runnerPath = require.resolve("../../../../../scripts/skill-evals-run.cjs")
+const { markScratch, removeAbandoned } = require(scratchPath)
+
+test("only complete records of confirmed-dead runners are removed", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-check-"))
+  try {
+    const make = (name, record) => {
+      const directory = fs.mkdtempSync(path.join(root, `skill-eval-${name}-`))
+      if (record !== undefined) fs.writeFileSync(path.join(directory, ".skill-eval-runner.json"), record)
+      return directory
+    }
+    const record = (pid, start = "linux:boot:123", isolated = false) => JSON.stringify({ pid, start, isolated })
+    const absent = make("absent", record(101))
+    const reused = make("reused", record(102))
+    const live = make("live", record(103))
+    const unknown = make("unknown", record(104))
+    const denied = make("denied", record(105))
+    const broken = make("broken", "{")
+    const unmarked = make("unmarked")
+    const retained = make("retained", record(101))
+    const keep = path.join(retained, "results")
+    fs.mkdirSync(keep)
+    const own = make("own")
+    markScratch(own, false)
+    const stopped = []
+    await removeAbandoned(root, {
+      keep,
+      stop: async directory => stopped.push(directory),
+      removeIsolated: () => assert.fail("not isolated"),
+      kill: pid => {
+        if (pid === 101) throw Object.assign(new Error("gone"), { code: "ESRCH" })
+        if (pid === 105) throw Object.assign(new Error("denied"), { code: "EPERM" })
+      },
+      startOf: pid => ({ 102: "linux:boot:456", 103: "linux:boot:123", 104: null, [process.pid]: JSON.parse(fs.readFileSync(path.join(own, ".skill-eval-runner.json"))).start })[pid],
+    })
+    assert.deepEqual(new Set(stopped), new Set([absent, reused]))
+    for (const directory of [absent, reused]) assert.equal(fs.existsSync(directory), false)
+    for (const directory of [live, unknown, denied, broken, unmarked, retained, own]) assert.equal(fs.existsSync(directory), true)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("a later start removes a killed run while a concurrent run stays", { skip: process.platform === "win32", timeout: 30000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-runs-"))
+  const children = []
+  const program = `
+    const fs = require("node:fs"), path = require("node:path")
+    const { markScratch, removeAbandoned } = require(${JSON.stringify(scratchPath)})
+    const { stopScratchProcesses } = require(${JSON.stringify(runnerPath)})
+    ;(async () => {
+      const root = process.argv[1]
+      await removeAbandoned(root, { stop: (dir) => stopScratchProcesses(dir, { delayMs: 20 }), removeIsolated: () => {} })
+      const dir = fs.mkdtempSync(path.join(root, "skill-eval-"))
+      markScratch(dir, false)
+      process.send(dir)
+      setInterval(() => {}, 1000)
+    })().catch(error => { console.error(error); process.exit(1) })
+  `
+  const start = async () => {
+    const child = spawn(process.execPath, ["-e", program, root], { stdio: ["ignore", "ignore", "inherit", "ipc"] })
+    children.push(child)
+    const [directory] = await once(child, "message")
+    return { child, directory }
+  }
+  try {
+    const first = await start()
+    const second = await start()
+    const reader = spawn(process.execPath, ["-e", "process.send('ready'); setInterval(() => {}, 1000)", first.directory], { stdio: ["ignore", "ignore", "ignore", "ipc"] })
+    children.push(reader)
+    await once(reader, "message")
+    const readerExit = once(reader, "exit")
+    first.child.kill("SIGKILL")
+    await once(first.child, "exit")
+    const third = await start()
+    assert.equal(fs.existsSync(first.directory), false)
+    assert.equal(fs.existsSync(second.directory), true)
+    assert.equal(fs.existsSync(third.directory), true)
+    await readerExit
+  } finally {
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

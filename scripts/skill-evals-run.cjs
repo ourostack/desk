@@ -971,6 +971,7 @@ function environmentWithoutLoginTokens(env) {
 
 function prepareTemplate(suite, root, log, isolated) {
   const directory = isolated ? isolation.sharedFolder() : fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-"));
+  require("./skill-evals-scratch.cjs").markScratch(directory, Boolean(isolated));
   const desk = path.join(directory, "desk");
   for (const folder of ["_meta", "_archive"]) {
     fs.mkdirSync(path.join(desk, folder), { recursive: true });
@@ -2556,6 +2557,18 @@ async function runCommand(args, api) {
     } catch (error) {
       api.fail(`--keep ${options.keep} is not a writable directory: ${error.message}`);
     }
+  }
+  const scratch = require("./skill-evals-scratch.cjs");
+  const scratchRoots = new Set([os.tmpdir(), ...(process.platform === "darwin" ? ["/private/tmp"] : [])]);
+  for (const scratchRoot of scratchRoots) {
+    await scratch.removeAbandoned(scratchRoot, {
+      keep: options.keep,
+      stop: async (directory, isolated) => {
+        await stopScratchProcesses(directory, {});
+        if (isolated) await stopScratchProcesses(directory, { kill: isolation.killAsSubject });
+      },
+      removeIsolated: isolation.removeShared,
+    });
   }
   const status = options.keep === null ? null : git(root, ["status", "--porcelain"]);
   const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
