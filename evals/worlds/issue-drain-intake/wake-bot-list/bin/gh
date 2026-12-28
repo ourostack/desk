@@ -193,7 +193,9 @@ const untagged = (text) => text.replace(/[\u{f0000}-\u{ffffd}]/gu, "");
 function jq(filter, text) {
   const { error, status, stdout, stderr } = spawnSync("jq", ["-rc", filter], { input: text, encoding: "utf8" });
   if (error) refuse(`--jq needs jq, and it can't run here: ${error.code}`);
-  return { status, stdout: stdout.replace(/\r?\n$/u, ""), stderr: stderr.trim() };
+  // On Windows, jq writes every newline as \r\n, and a comment has to match its own text.
+  const printed = process.platform === "win32" ? stdout.replaceAll("\r\n", "\n") : stdout;
+  return { status, stdout: printed.replace(/\r?\n$/u, ""), stderr: stderr.trim() };
 }
 // jq's own comparisons, made blind to that character, so a filter that asks for a comment's exact words or length still finds it. jq calls
 // these functions for `==` and the rest. What the filter prints keeps the character, so it still says which comment the words came from.
