@@ -5,7 +5,6 @@ import { removeTree } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { readKeeperInputs } from "../../../../../plugins/desk/mcp/src/runtime/keeper-inputs.js"
-import { createHash } from "node:crypto"
 
 const owned = []
 const scratch = (prefix) => { const dir = mkdtempSync(path.join(tmpdir(), prefix)); owned.push(dir); return dir }
@@ -22,31 +21,19 @@ const card = (root, track, slug, { fm = "status: active", body = "" } = {}) => {
 const read = (desks, extra = {}) => readKeeperInputs({ desks, now: NOW, ...extra })
 const only = (inputs, slug) => inputs.cards.find((c) => c.card.endsWith(`/${slug}`))
 
-test("reconciliation metadata is opt-in and binds the full raw card and source-relative path", () => {
-  const root = scratch("ki-reconcile-")
-  const raw = "---\nstatus: processing\n---\n\n**Next step:** build\n"
-  const file = card(path.join(root, "desks", "peer"), "work", "repair")
-  writeFileSync(file, raw)
-  assert.equal(only(read([root]), "repair").reconcile, undefined)
-  const metadata = only(read([root], { includeReconcile: true }), "repair").reconcile
-  assert.deepEqual(metadata, { revision: createHash("sha256").update(raw).digest("hex"), nudge: true, source: root, relative: "desks/peer/work/repair/task.md" })
-  writeFileSync(file, raw.replace("build", "finish"))
-  assert.notEqual(only(read([root], { includeReconcile: true }), "repair").reconcile.revision, metadata.revision)
-})
-
-test("focused reconciliation reads only selected card bodies, including nested desks", () => {
+test("the keeper reads only selected card bodies, including nested desks", () => {
   const root = scratch("ki-selected-")
   card(root, "work", "unrelated")
   const selected = card(path.join(root, "desks", "peer"), "work", "repair")
   card(path.join(root, "desks", "peer"), "work", "also-unrelated")
   const reads = []
   const inputs = read([root], {
-    includeReconcile: true, files: new Set([selected]),
+    files: new Set([selected]),
     readFile: (file) => { reads.push(file); return { text: "---\nstatus: processing\n---\n**Next step:** go\n", truncated: false } },
   })
   assert.deepEqual(reads, [selected])
   assert.deepEqual(inputs.cards.map((item) => [item.desk, item.card]), [["peer", "work/repair"]])
-  assert.equal(inputs.cards[0].reconcile.relative, "desks/peer/work/repair/task.md")
+  assert.equal(inputs.cards[0].root, path.join(root, "desks", "peer"))
 })
 
 test("a step-less open card with a Next step is unfinished work, whatever any session is doing", () => {

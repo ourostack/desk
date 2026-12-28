@@ -12,7 +12,9 @@
 // processes remain independent: the same commits on the same base always build the same commit, branch and pull request.
 //
 // A worker holds about 120 MB, so while it only waits it is a small shell (`WAIT_THEN_PUSH`), which becomes the worker
-// when its turn comes. The shell is detached like the worker, so a save is still pushed when its server is killed.
+// when its turn comes. The shell is detached like the worker, so a save is still pushed when its server is killed. On a
+// small machine that is short of memory it first gives the job that made the save a while to end: the two together can
+// leave a 1 GB machine without an answer for minutes (#3876).
 //
 // The push: sleep `debounceMs` (letting a burst of
 // near-simultaneous commits land before the one push this coalesces them
@@ -68,7 +70,7 @@ import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
-import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
+import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
@@ -702,8 +704,54 @@ function deliveredSoFar(root, env) {
   return Array.isArray(recorded) ? recorded : []
 }
 
+const localPending = (root, env, spawnGit) => undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true })
+
 function localPendingCount(root, env, spawnGit) {
-  return undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true })?.length ?? null
+  return localPending(root, env, spawnGit)?.length ?? null
+}
+
+// Whether the commits a recorded block counted have since reached the remote, so the block is out of date: something other
+// than the push worker, such as a push by hand, delivered them (#3846). Either nothing is left here, or this clone has
+// pushed since and all that is left was written since. An author date survives a rebase, a commit date doesn't; without
+// the push, a squash that nobody pushed would look the same. Anything unknown keeps the block.
+export function blockDelivered({ root, spawnGit, recorded, pending }) {
+  if (pending === null || !countedHere(root, recorded)) return false
+  if (pending.length === 0) return true
+  // A reply waits for this, so Git is asked only after a push, and not for long.
+  return pushedSince(root, recorded) &&
+    allAfter(runner(spawnGit, root)(["log", "--no-walk=unsorted", "--format=%at", "--stdin"], 500, NO_NETWORK, `${pending.join("\n")}\n`), recorded)
+}
+
+// Whether this clone's last push to the upstream came after the block, from the reflog file, without starting Git.
+function pushedSince(root, recorded) {
+  try {
+    const log = readFileSync(path.join(gitDirs(root).commonDir, "logs", readUpstreamRefs(root).tracking), "utf8")
+    const pushed = log.split("\n").findLast((line) => line.endsWith("\tupdate by push"))
+    return Number(/ (\d+) [+-]\d{4}\t/u.exec(pushed)?.[1]) * 1000 > Date.parse(recorded.at)
+  } catch {
+    return false
+  }
+}
+
+// The branch and upstream a block is about: a new branch from origin/main follows the same upstream as main.
+export function blockedRef(root) {
+  const refs = readUpstreamRefs(root)
+  return { blocked_ref: refs ? `${refs.branch} ${refs.tracking}` : undefined }
+}
+
+// Whether a block counted commits, on the branch and upstream this checkout is still on. One about a pull request or a Crew
+// delivery is the worker's to settle.
+const countedHere = (root, recorded) => !recorded.crew_delivery && !recorded.publication && recorded.unpushed > 0 && !Number.isNaN(Date.parse(recorded.at ?? "")) &&
+  typeof recorded.blocked_ref === "string" && blockedRef(root).blocked_ref === recorded.blocked_ref
+
+const allAfter = ({ status, stdout }, recorded) => status === 0 && stdout.trim().split("\n").every((second) => Number(second) * 1000 > Date.parse(recorded.at))
+
+/** `blockDelivered` for desk_status, off the main thread. It counts a commit the remote has under another id as still here. */
+export async function blockDeliveredAsync({ root, recorded, signal }) {
+  if (!countedHere(root, recorded)) return false
+  const dates = await runAsync(root, ["log", "--format=%at", "@{u}..HEAD"], signal, NO_NETWORK)
+  if (dates.status === 0 && dates.stdout.trim() === "") return true
+  return allAfter(dates, recorded) && pushedSince(root, recorded)
 }
 
 // Git's patch IDs can count a squash's old drafts or hide a whitespace change.
@@ -1133,6 +1181,7 @@ function recordBlocked({
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at: new Date().toISOString(),
       pending_read_retry: retryPendingRead || undefined,
+      ...blockedRef(root),
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
     if (checkpoint && !isDeepStrictEqual(current, checkpoint.before)) return failure
@@ -1140,7 +1189,7 @@ function recordBlocked({
       ...failure,
       ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
       ...(paths === undefined ? {} : {
-        ...checkpoint?.patch(current), paths, blocking, partial_delivery: partialDelivery,
+        ...checkpoint?.patch(current), paths: [...new Set(paths)], blocking, partial_delivery: partialDelivery,
         last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(quarantine !== undefined ? { quarantine } : {}),
       }),
@@ -1239,7 +1288,7 @@ export async function runPushWorker(options) {
   }
 }
 
-// Whether the checkout moved to another branch while this worker waited for its turn: that branch's commits are not the ones it was
+// Whether the checkout moved to another branch while this worker waited for its turn or for memory: that branch's commits are not the ones it was
 // started for. A Git read that failed says nothing about the branch, so the worker goes on. A save left behind is recorded, because its reply said a push was coming.
 function leftBranch({ root, env = process.env, spawnGit = spawnSync, branch }) {
   const head = run(spawnGit, root, ["symbolic-ref", "-q", "HEAD"])
@@ -1251,7 +1300,7 @@ function leftBranch({ root, env = process.env, spawnGit = spawnSync, branch }) {
     recordNotStarted({ root, env, error: deskFailure({
       code: "desk_push_left_branch",
       thing: "background push",
-      probably: `the checkout left branch ${branch} while this push waited for the one before it`,
+      probably: `the checkout left branch ${branch} while this push waited for the one before it, or for memory`,
       look: `git log '${branch}@{upstream}..${branch}'`,
       keepWorking: "the save is committed on that branch, so keep working",
       fix: `switch back to ${branch}, then run ${publicationRecovery(root)}`,
@@ -1321,10 +1370,16 @@ const workers = new Map()
 
 // Sleeps $1 seconds, then waits while process $2 lives, however slow it is: a second worker beside a slow one is what fills a small machine.
 // It waits no longer than $3 seconds for a worker that only waits for a pull request's checks (the status file $5 says so), which can take
-// hours, and never longer than $4, in case the process number was reused. Then it becomes the command that follows.
-const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; shift 5; exec "$@"'
+// hours, and never longer than $4, in case the process number was reused. Then, while Linux's memory file $6 says that less than $7 kB can be
+// had, it waits up to $8 seconds more; without that file it doesn't. Then it becomes the command that follows.
+const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; '
+  + 'short() { while read -r k v u; do [ "$k" != MemAvailable: ] || { [ "$v" -lt "$2" ]; return; }; done 2>/dev/null < "$1"; return 1; }; '
+  + 'n=0; while [ "$n" -lt "$8" ] && [ -r "$6" ] && short "$6" "$7"; do sleep 1 || break; n=$((n+1)); done; shift 8; exec "$@"'
 const TURN_WAIT_S = 30
 const LONGEST_WAIT_S = 3600
+// What a worker, its Git commands and a little room need.
+const ROOM_KB = 192 * 1024
+const ROOM_WAIT_S = 120
 
 const running = (child) => child.exitCode === null && child.signalCode === null && !child.killed
 
@@ -1354,7 +1409,7 @@ function debounceTarget(root, env) {
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform }) {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo" }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
   const target = debounceMs === DEFAULT_DEBOUNCE_MS && launch.version === null ? debounceTarget(root, env) : null
   const last = workers.get(root)
@@ -1369,7 +1424,7 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   const waits = target !== null && platform !== "win32" && existsSync(process.execPath)
   const push = [launch.script, "--root", root, ...(waits ? ["--branch", target.branch, "--debounce-ms", "0"] : ["--debounce-ms", String(debounceMs)])]
   const [command, args] = waits
-    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), process.execPath, ...push]]
+    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), meminfo, String(ROOM_KB), String(ROOM_WAIT_S), process.execPath, ...push]]
     : [process.execPath, push]
   const child = spawnImpl(command, args, {
     detached: true,
@@ -1736,7 +1791,7 @@ function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
   const after = updateSyncStatus(root, env, current => {
     if (!isDeepStrictEqual(snapshot(current), snapshot(existing ?? {}))) return {}
     if (current.blocked) return queue || unknown ? counted : {}
-    return { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() }
+    return { blocked: true, reason, paths: current.paths ?? [], ...counted, ...blockedRef(root), at: new Date().toISOString() }
   })
   // The receipt can predate a new save. Check the current tips, then recount once against the new delivery record.
   if (!rechecked && after?.blocked === false && after.unpushed === 0) {
@@ -1822,8 +1877,8 @@ function pushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePu
   if (queued === "blocked" || queued === "skipped")
     return { ...saved, desk_push: "blocked", desk_push_blocked: "push_not_started", desk_note: `${local} Desk did not start a push. Check desk_status for details.` }
   if ("desk_push_blocked" in result) result.desk_note = logs
-    ? `${local} Desk scheduled a new push. Check desk_status for the previous push problem.`
-    : `Desk scheduled a new push. ${result.desk_note}`
+    ? `${local} Desk scheduled a new push for it. Check desk_status for the problem with the last push${failedWhen(result.desk_push_failed_at)}.`
+    : `This save is queued: Desk scheduled a new push. ${result.desk_note}`
   return { ...result, desk_push: "pending" }
 }
 
@@ -1849,17 +1904,19 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
     const unrecorded = unrecordedStartFailures.get(root)
     let recorded = state === "present" ? readSyncStatus({ root, env }) : null
     if (state === "unreadable") recorded = { blocked: true, reason: "status_unreadable" }
-    else if (unrecorded !== undefined && recorded?.blocked !== true && !(Date.parse(recorded?.last_push_at ?? "") > unrecorded.at)) recorded = { blocked: true, reason: "push_not_started", error: unrecorded.error }
+    else if (unrecorded !== undefined && recorded?.blocked !== true && !(Date.parse(recorded?.last_push_at ?? "") > unrecorded.at)) recorded = { blocked: true, reason: "push_not_started", error: unrecorded.error, at: new Date(unrecorded.at).toISOString() }
     const crew = crewQueue(root, env, spawnGit, recorded)
     if (crew?.reason === "publication_unverified" && !recorded.blocked)
-      recorded = { ...recorded, blocked: true, reason: crew.reason, error: crew.detail }
+      recorded = { ...recorded, blocked: true, reason: crew.reason, error: crew.detail, at: undefined }
+    const when = failedWhen(recorded?.at)
+    const failedAt = when === "" ? {} : { desk_push_failed_at: recorded.at }
     const count = crew?.waiting ?? crew?.pending?.length
     if (count) {
-      const why = recorded.blocked ? ` The last push stopped because ${blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blockingEntriesFor(recorded))}.` : ""
+      const why = recorded.blocked ? ` The last push stopped${when} because ${blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blockingEntriesFor(recorded))}.` : ""
       return {
         desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} Desk retries on the next write or session sync. To retry now, run ${publicationRecovery(root)}.`,
         desk_unpushed: count,
-        ...(recorded.blocked ? { desk_push_blocked: recorded.reason } : {}),
+        ...(recorded.blocked ? { desk_push_blocked: recorded.reason, ...failedAt } : {}),
         ...(recorded.reason === "publication_blocked" ? { desk_publication: recorded.publication } : {}),
       }
     }
@@ -1867,7 +1924,8 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       if (unrecorded !== undefined) unrecordedStartFailures.delete(root)
       return { desk_note: note }
     }
-    const countLocal = localPendingCount(root, env, spawnGit)
+    const pending = localPending(root, env, spawnGit)
+    const countLocal = pending?.length ?? null
     // A desk with no push target has nothing to be blocked on; an unreadable list is not an empty one.
     if (countLocal === null && upstreamAbsent(root, spawnGit)) return { desk_note: note }
     const left = recorded.reason === "publication_unverified" || crew?.reason === "publication_unverified" ? null : countLocal
@@ -1876,13 +1934,14 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       unrecordedStartFailures.delete(root)
       return { desk_note: note }
     }
+    if (left !== null && blockDelivered({ root, spawnGit, recorded, pending })) return { desk_note: note }
     const blocking = blockingEntriesFor(recorded)
     const why = recorded.reason === "publication_unverified" && recorded.error ? recorded.error
       : blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blocking)
     const publication = recorded.reason === "publication_blocked"
     const partial = recorded.partial_delivery === true
     const unreadableStatus = recorded.reason === "status_unreadable"
-    const detail = recorded.error ?? why
+    const detail = `${recorded.error ?? why}${when === "" ? "" : ` (last tried${when})`}`
     const waitingMaybe = (uncounted) => left === null ? uncounted : left === 0 ? "local Desk changes are waiting on this machine" : `up to ${left} local Desk commit(s) may still be only on this machine`
     const desk_note = deskFailure({
       code: "desk_push_blocked",
@@ -1896,12 +1955,12 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
         : unreadableStatus
           ? `Desk committed this, but could not confirm it reached the remote: its push status record could not be read, so ${waitingMaybe("the commits waiting could not be counted either")}`
         : left === null
-          ? `Desk committed this, but it may not be on the remote yet: the last push failed because ${why}, and Desk could not count the local commits waiting, so treat this as only on this machine`
+          ? `Desk committed this, but it may not be on the remote yet: the last push failed${when} because ${why}, and Desk could not count the local commits waiting, so treat this as only on this machine`
         : left === 0
-          ? `Desk saved this locally, but it is not on the remote yet: the last push failed because ${why}, so local Desk changes are only on this machine`
+          ? `Desk saved this locally, but it is not on the remote yet: the last push failed${when} because ${why}, so local Desk changes are only on this machine`
           : partial
-            ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because ${why}`
-            : `Desk committed this, but it is not on the remote yet: the last push failed because ${why}, so ${left} local Desk commit(s) are only on this machine`,
+            ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because the last push stopped${when}: ${why}`
+            : `Desk committed this, but it is not on the remote yet: the last push failed${when} because ${why}, so ${left} local Desk commit(s) are only on this machine`,
       look: "call desk_status and read its sync section",
       keepWorking: "Desk retries with every write and at session start, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed, and run no git for it",
       ...(publication ? {} : { fix: `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
@@ -1910,6 +1969,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       desk_note,
       ...(left === null || unreadableStatus || left === 0 ? {} : { desk_unpushed: left }),
       desk_push_blocked: recorded.reason ?? null,
+      ...failedAt,
       ...(partial ? { desk_partial_delivery: true } : {}),
       ...(blocking.length > 0 ? { desk_blocking: blocking } : {}),
       ...(publication ? { desk_publication: recorded.publication ?? null } : {}),

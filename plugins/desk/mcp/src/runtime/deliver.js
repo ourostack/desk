@@ -165,8 +165,8 @@ const BLOCKED_WORDS = {
 /** Plain words for why a push is blocked, from the reason the push worker recorded. */
 export function blockedWords(reason, paths = [], blocking = []) {
   const words = BLOCKED_WORDS[reason] ?? `the push failed (${reason ?? "reason unknown"})`
-  if (Array.isArray(blocking) && blocking.length > 0) return `${words}: ${formatBlockingSummary(blocking)}`
-  return paths.length > 0 ? `${words}: ${paths.join(", ")}` : words
+  if (Array.isArray(blocking) && blocking.length > 0) return `${words}: ${formatBlockingSummary(blocking, { includeReason: true })}`
+  return paths.length > 0 ? `${words}: ${[...new Set(paths)].join(", ")}` : words
 }
 
 // ---------------------------------------------------------------------------

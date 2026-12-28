@@ -23,7 +23,7 @@ A coordinator doesn't stop because its lanes have finished or the next milestone
 
 When no product work is ready, pull the highest-value factory defect within existing go instead of doing a status-only pass.
 
-The keeper's optional card reconciler handles or explicitly holds exact cards on an active pass: `keepers poll` acts on primary lane evidence; `keepers check` previews it. `stalled poll` and the in-session status fallback consult the same reconciler only for would-nudge cards, preserve holds and keep legacy recovery for unmanaged, preview, disabled and failed non-creating cases. Uncertain creating effects keep their journal-backed same-key fence even when inspection fails or launch is switched off; errors stay visible without a competing continue instruction. Do not add a competing card timer or route actively managed gaps back to a coordinator. Launch/restart stay disabled until a durable ensure-by-key host binding is qualified; see [Keep the work moving](../../docs/keep-the-work-moving.md#keeping-each-authorized-card-moving).
+When a keeper reports [unattended work](../../docs/keep-the-work-moving.md#when-a-keeper-reports-unattended-work), check the card’s owner and the session’s activity. Silence alone doesn’t mean the agent stopped. Confirm the previous writer has stopped before reusing its checkout.
 
 ## Red-team pass: what here is silly?
 
