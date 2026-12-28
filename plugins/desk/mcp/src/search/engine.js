@@ -182,7 +182,7 @@ const MODEL_RETRY_MS = 60_000
 // How long a search waits for the model to load. Loading a downloaded model takes well under a second, so a new
 // session's first search on a desk whose vectors are already stored answers by meaning.
 const MODEL_WAIT_MS = 3000
-// Drop the 30 MB embedding model when a session stops searching, so active non-searching sessions stay small.
+// Drop the embedding model's word list and recent vectors when a session stops searching, so active non-searching sessions stay small.
 const MODEL_IDLE_MS = 60_000
 
 export const SEARCH_WORDING = Object.freeze({
@@ -533,6 +533,16 @@ export function createSearchEngine(options) {
     return { total, ready: total - pending, pending }
   }
 
+  // The model reads its vectors from a file. When that fails, the next use loads the model again, which downloads a damaged or missing file.
+  function embedText(text) {
+    try {
+      return model.embed(text)
+    } catch (error) {
+      model = null
+      throw error
+    }
+  }
+
   function embedInBackground() {
     if (store === null || closed || db === null || pendingHashes().length === 0) return null
     clearModelTimer()
@@ -551,12 +561,12 @@ export function createSearchEngine(options) {
           for (let start = 0; start < pending.length && !closed; start += batchSize) {
             // A section edited away since the pass began has no text left to embed.
             const batch = pending.slice(start, start + batchSize).map((hash) => [hash, textOf.get(hash)]).filter(([, text]) => text !== undefined)
-            store.save(batch.map(([hash, text]) => [hash, model.embed(text)]))
+            store.save(batch.map(([hash, text]) => [hash, embedText(text)]))
             await new Promise((resolve) => setTimeout(resolve, pauseMs))
           }
         }
       } catch {
-        // A vector that could not be saved is embedded again at the next desk change.
+        // A vector that could not be read or saved is embedded again at the next desk change.
       } finally {
         embedding = null
         scheduleModelUnload()
@@ -649,7 +659,11 @@ export function createSearchEngine(options) {
     await loading
     await current()
     embedInBackground()
-    if (model === null) {
+    let meaning = null
+    try {
+      if (model !== null) meaning = embedText(topic)
+    } catch { /* answered by exact words */ }
+    if (meaning === null) {
       return { topic, results: await exactWords(topic, scope, limit, effectiveNow, coverageFirst), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
     }
     scheduleModelUnload()
@@ -658,7 +672,7 @@ export function createSearchEngine(options) {
     // Fuse the same full public page for every multi-desk limit, after ranking the entire lexical match set.
     const pool = coverageFirst ? MAX_LIMIT : Math.max(limit * 5, MAX_LIMIT)
     const { pending, total } = sectionCounts()
-    const rankings = [rankByMeaning(model.embed(topic), sections(), scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow, coverageFirst)]
+    const rankings = [rankByMeaning(meaning, sections(), scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow, coverageFirst)]
     const results = fuseRankings([...rankings, rankByPath(topic, rankings.flat())], limit, coverageFirst)
     if (pending === 0) return { topic, results, search_mode: "meaning" }
     return { topic, results, search_mode: "meaning_and_exact_words", note: SEARCH_WORDING.recallPreparing(pending, total) }

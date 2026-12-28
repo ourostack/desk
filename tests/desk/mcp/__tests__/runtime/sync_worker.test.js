@@ -1653,18 +1653,20 @@ function duringPostPushRead(root, changeCheckout, readNumber = 1, spawnGit = spa
   }
 }
 
-test("saves arriving between the post-push list and both counts are delivered without filing a problem (#3684)", async () => {
+for (const [when, ...steps] of [
+  ["between the post-push list and both counts are delivered without filing a problem (#3684)", "--cherry-pick", "--count"],
+  ["during the post-push check and again during its recheck are delivered without filing a problem (#3935)", "--cherry-pick", "--cherry-pick"],
+]) test(`saves arriving ${when}`, async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
   let pushed = false
-  const arrivals = new Map([["--cherry-pick", "later"], ["--count", "last"]])
+  const names = ["later", "last"]
   const spawnGit = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
     if (args.includes("push") && result.status === 0) pushed = true
-    const step = args.find(arg => arrivals.has(arg))
-    if (pushed && args.includes("rev-list") && step) {
-      const name = arrivals.get(step)
-      arrivals.delete(step)
+    if (pushed && args.includes("rev-list") && args.includes(steps[0])) {
+      steps.shift()
+      const name = names.shift()
       writeFileSync(path.join(cloneA, `${name}.md`), `${name}\n`)
       git(cloneA, ["add", `${name}.md`])
       git(cloneA, ["commit", "-qm", name])
@@ -1682,16 +1684,18 @@ for (const [fault, detail] of [
   ["missing row", /pending commit list and count disagree/u],
   ["inconsistent total", /counts disagree with the local count/u],
   ["invalid count", /invalid local commit count/u],
+  ["invalid tip", /git rev-parse.*invalid commit ID/u],
 ]) test(`post-push ${fault}: the count stays unknown and the report names the failed check (#3684)`, async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
   let queued = false
   const spawnGit = duringPostPushRead(cloneA, () => { queued = true }, 1, (cmd, args, opts) => {
     if (queued && args.includes("rev-list")) {
-      if (fault === "missing row" && args.includes("--cherry-pick")) return { status: 0, stdout: "", stderr: "" }
+      if (["missing row", "invalid tip"].includes(fault) && args.includes("--cherry-pick")) return { status: 0, stdout: "", stderr: "" }
       if (fault === "inconsistent total" && args.includes("--count") && !args.includes("--cherry-mark")) return { status: 0, stdout: "2\n", stderr: "" }
       if (fault === "invalid count" && args.includes("--count")) return { status: 0, stdout: "private-data\n", stderr: "warning: unrelated Git setting\n" }
     }
+    if (queued && fault === "invalid tip" && args.includes("rev-parse") && args.at(-1).endsWith("^{commit}")) return { status: 0, stdout: "private-data\n", stderr: "" }
     return spawnSync(cmd, args, opts)
   })
   const reports = []
@@ -1706,7 +1710,7 @@ for (const [fault, detail] of [
   assert.match(reports[0].fixAttempt, /completed an earlier delivery round/u)
   assert.equal(reports[0].reason, `pending_unreadable: ${status.error}`)
   assert.match(status.error, detail)
-  assert.equal(reports[0].fixAttempt.includes("rechecked"), fault !== "invalid count")
+  assert.equal(reports[0].fixAttempt.includes("rechecked"), !fault.startsWith("invalid"))
   assert.doesNotMatch(reports[0].fixAttempt, /timeout/u)
   assert.doesNotMatch(status.error, /private-data|unrelated Git setting|no stderr|refs\/|[0-9a-f]{40}/u)
 })
