@@ -44,6 +44,7 @@
   "ci/file_identity_arithmetic.test.js": 0.5,
   "ci/file_timing_reporter.test.js": 1.8,
   "ci/isolated_skill_evals.test.js": 1.6,
+  "ci/main_turn.test.js": 0.3,
   "ci/quick_checks.test.js": 0.6,
   "ci/release_gate.test.js": 0.2,
   "ci/report_main_health.test.js": 0.2,
