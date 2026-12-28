@@ -291,6 +291,8 @@ test("a cut-off move never publishes the deletion without the new file", async (
   assert.equal(onMain(root, NEW), "new\n", "a file that is no part of the move still lands")
   assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path), [CARD])
   await desk_save({ deskRoot: root, input: { paths: [moved], message: "Again" }, schedulePush: () => {} })
+  await finishWaitingSaves({ root, env: process.env, spawnGit: cutAt("--name-only") })
+  assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", CARD]).trim(), CARD, "held while Git can't say that the new file landed")
   await worker(root)
   assert.deepEqual([CARD, moved].map((file) => onMain(root, file)), ["", "edited\n"])
   assert.equal(hasWaitingSaves({ root }), false)
