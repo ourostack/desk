@@ -1,0 +1,1 @@
+**Desk remembers your focused task when a busy machine is slow to wake it.** After a quiet spell Desk restarts on the next message and puts the focused task back. It used to give up after two seconds, forget the task and start once more, which made a busy machine slower still. It now waits up to ten seconds. A restart that answers sooner is as quick as before.

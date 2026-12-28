@@ -71,6 +71,8 @@ const GATE_REJOINS = 3
 const GATE_RETRY = Symbol("gate retry")
 // How long task_focus waits for a session that is still admitting: short, because the call is a declaration, not work.
 const FOCUS_WAIT_MS = 2000
+// The most a focus restore may wait, whatever the proxy asks for: the same as RESTORE_WAIT_MS in idle-proxy.cjs.
+const RESTORE_WAIT_MS = 10000
 const HEAD_DEBOUNCE_MS = 100
 // How often the HEAD watch checks .git/HEAD. A HEAD change is noticed within this time plus the debounce.
 const HEAD_POLL_MS = 500
@@ -932,7 +934,7 @@ export function createDeskSession(deps) {
   const activeRestores = new Set()
   const validTask = (task) => task === null || (task !== null && typeof task === "object" && typeof task.track === "string" && typeof task.slug === "string")
 
-  // Puts back the focus a previous server held, or notes honestly that it cannot. It only reads (the card's existence); it never declares, creates, writes or reports status. Every path is bounded by `budgetMs` (at most FOCUS_WAIT_MS), and an abort or that deadline releases the operation queue and keeps late work from committing.
+  // Puts back the focus a previous server held, or notes honestly that it cannot. It only reads (the card's existence); it never declares, creates, writes or reports status. Every path is bounded by `budgetMs` (at most RESTORE_WAIT_MS), and an abort or that deadline releases the operation queue and keeps late work from committing.
   async function restoreFocus(request, { budgetMs = FOCUS_WAIT_MS, signal } = {}) {
     if (signal?.aborted || disposed) return { outcome: "unknown" }
     const result = (outcome, note) => {
@@ -942,7 +944,7 @@ export function createDeskSession(deps) {
     const snapshot = request?.snapshot
     if (snapshot === undefined) return request?.unknown === undefined ? result("undeclared") : result("unknown", { kind: "unknown" })
     if (snapshot === null || typeof snapshot !== "object" || snapshot.declared !== true || !validTask(snapshot.task) || typeof snapshot.scope !== "string") return result("unknown", { kind: "unknown" })
-    const wait = Math.min(FOCUS_WAIT_MS, Math.max(0, Number.isFinite(budgetMs) ? budgetMs : 0))
+    const wait = Math.min(RESTORE_WAIT_MS, Math.max(0, Number.isFinite(budgetMs) ? budgetMs : 0))
     let aborted = false
     let timer
     let abort

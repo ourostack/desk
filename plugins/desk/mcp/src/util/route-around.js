@@ -262,12 +262,14 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   }
   if (committed.beforePush) return { status: "failed", reason: committed.stderr, route_around: beforePushRoute({ root, paths, committed }) }
   if (committed.newer) {
-    const { top, files, remoteRef, again, staged } = committed.newer
+    const { top, files, remoteRef, again, staged, own } = committed.newer
     const compare = ["git", "-C", top, "diff", "--exit-code", ...(staged ? ["--cached", "--no-renames"] : []), remoteRef, "--", ...files]
     return {
       status: "failed", reason: committed.stderr,
       route_around: {
-        summary: "Another session changed this card on the default branch first. Take that change in, then make yours again on top of it.",
+        summary: own
+          ? "This branch committed text in this file that the default branch doesn't have. Decide which of it the default branch should have, then save the file on top of that branch's version."
+          : "Another session changed this card on the default branch first. Take that change in, then make yours again on top of it.",
         steps: [
           { step: "Read how your version differs from the one on the default branch.", argv: compare },
           { step: `${again}.` },
@@ -348,7 +350,7 @@ export function withNext(answer, kind = UNFINISHED.COMMIT) {
 }
 
 /** Desk's record of a change it could not finish, or null when the state folder cannot be written (the route is then held). */
-function recordCapture({ root, paths, message, capture, deskRoot }) {
+export function recordCapture({ root, paths, message, capture, deskRoot }) {
   try {
     return writeCaptureRecord({ stateDir: resolveDeskStateDir(), root, paths, message, capture, deskRoot })
   } catch {

@@ -132,6 +132,7 @@ export function runCoverageCommand(options = {}) {
     const parity = assertCoverageCommandParity({
       packageJsonPath: paths.packageJsonPath,
       workflowPath: paths.workflowPath,
+      pushWorkflowPath: paths.pushWorkflowPath,
     })
     const issues = [...shardIssues, ...coverage.issues, ...parity.issues]
     if (issues.length) {
@@ -554,6 +555,7 @@ function defaultPaths() {
     shardWeightsPath: path.join(toolRoot, "config", "coverage-shards.json"),
     packageJsonPath: path.join(defaultMcpRoot, "package.json"),
     workflowPath: path.join(defaultRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"),
+    pushWorkflowPath: path.join(defaultRepoRoot, ".github", "workflows", "main-tests.yml"),
   }
 }
 

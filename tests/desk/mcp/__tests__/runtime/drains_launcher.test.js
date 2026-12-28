@@ -653,7 +653,7 @@ test("only a complete terminal no-credit record can free the exact legacy callba
   assert.deepEqual(present(), [false, false])
 })
 
-// Point DESK_TEST_SHEPHERD at the paired checkout's bin/shepherd.mjs, as CI's "Paired Shepherd tests" job does. Only the local libraries and fake home are used.
+// Point DESK_TEST_SHEPHERD at the paired checkout's bin/shepherd.mjs or its installed command, as CI's "Paired Shepherd tests" job does. Only the local libraries and fake home are used.
 test("the paired CLI retires one legacy landing and the next gate produces a fresh offer", { skip: !process.env.DESK_TEST_SHEPHERD }, async () => {
   const { root, dir, refresh, file, slot, pin, held, state, debt, occurrence, report } = await legacyCopies()
   const config = path.join(root, ".config", "shepherd")

@@ -5,7 +5,7 @@ name: Rerun a job whose machine was lost
 
 on:
   workflow_run:
-    workflows: ["desk MCP tests", "desk MCP tests on Windows"]
+    workflows: ["Main tests", "desk MCP tests", "desk MCP tests on Windows"]
     types: [completed]
 
 permissions:
