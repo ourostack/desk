@@ -2,6 +2,7 @@ import { mock, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -849,6 +850,12 @@ test("#3971: a cache that can't be put right names the wrong file", { timeout: 6
       rmSync(folder)
       mkdirSync(folder)
       writeFileSync(file, good)
+    }
+    // Root and Windows read a file whatever its mode.
+    if (process.platform !== "win32" && process.getuid() !== 0) {
+      chmodSync(file, 0)
+      assert.deepEqual(find(), { path: file, problem: "has the wrong contents or can't be read", delete_to_repair: true })
+      chmodSync(file, 0o644)
     }
 
     const marker = path.join(runtimeCacheDir, ".complete.json")
