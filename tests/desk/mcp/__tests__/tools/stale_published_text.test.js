@@ -68,7 +68,7 @@ const saveTrack = async (mine, change, spawnGit) => {
 const showsPrivateLine = async (mine) => {
   const answer = await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-  assert.match(answer.commit.reason, /text this branch committed.*My private line/su)
+  assert.match(answer.commit.reason, /changes this branch committed.*My private line/su)
 }
 
 test("an entry main removed stays off it though another session's entry came before it", async () => {
