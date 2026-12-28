@@ -1543,8 +1543,11 @@ export async function bootOnce({
     // `codedError` wrapping) always attaches both `.message` and `.path` to,
     // so neither field falls back to a placeholder here.
     degraded.push(`root: ${root.message}`)
+    const carryOn = "Continue independent authorized work through trusted available tools."
     return { ...emptyResult({ status: root.status, degraded, pending, root, host }), migrations: migrationSummary, instructions: [
-      `Desk operations unavailable: the desk configured at ${root.path} is missing or unreadable. Never use a different desk to work around this. Continue independent authorized work through trusted available tools. Preserve the binding and diagnostic; restoration or rebinding is separate scoped work, not a prerequisite for the independent task.`,
+      root.reason === "project_unopenable"
+        ? `Desk operations unavailable: ${root.message} ${carryOn}`
+        : `Desk operations unavailable: the desk configured at ${root.path} is missing or unreadable. Never use a different desk to work around this. ${carryOn} Preserve the binding and diagnostic; restoration or rebinding is separate scoped work, not a prerequisite for the independent task.`,
     ] }
   }
   if (stopForMigration) {

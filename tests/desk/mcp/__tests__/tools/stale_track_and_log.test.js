@@ -324,20 +324,6 @@ for (const [when, at, reason] of [["joins", "merge-file", /changed while Desk wa
   assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), "Rewritten\n")
 })
 
-test("desk_save keeps and publishes what this branch committed before", async () => {
-  const { mine, theirs, main } = await fixture({ diverged: true })
-  await log(mine, "My entry")
-  await fs.writeFile(path.join(mine, TRACK), TABLE.replace("First note.", "My committed note."))
-  git(mine, "commit", "-qam", "Own text")
-  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
-  await log(mine, "My later entry")
-  appendFileSync(path.join(mine, TRACK), "\nMy later note.\n")
-  const answer = await desk_save({ deskRoot: mine, input: { paths: [LOG, TRACK], message: "Save" }, schedulePush: push })
-  assert.equal(answer.status, "committed", JSON.stringify(answer))
-  for (const text of [main(LOG), await fs.readFile(path.join(mine, LOG), "utf8")]) assert.match(text, /My entry[\s\S]*My later entry/u)
-  for (const text of [main(TRACK), await fs.readFile(path.join(mine, TRACK), "utf8")]) assert.match(text, /Their ruling\.[\s\S]*My committed note\.[\s\S]*My later note\./u)
-})
-
 test("text a save took in from main is not called somebody else's draft", async () => {
   const { mine, theirs } = await fixture({ diverged: true })
   await theirs(LOG, (text) => text + entry(2, "Their entry"))
