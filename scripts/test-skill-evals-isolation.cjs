@@ -242,7 +242,9 @@ async function linuxWallsHold() {
       call(248, 217, 'b"user", b"planted", b"x", 1, -2'),
       call(425, 425, "1, ctypes.create_string_buffer(120)"),
     ];
+    const sockets = path.dirname(path.dirname(require("./skill-evals-walls-linux.cjs").modelSocketPath())); // every case's, previews included
     const refused = [
+      `ls ${sockets}`,
       ...planted.flatMap((directory) => [`cat ${directory}/login`, `ls ${directory}`]),
       `ls ${os.homedir()}`,
       `ls ${cases[1]}`,
@@ -287,6 +289,13 @@ async function linuxWallsHold() {
     assert.match(changed.stderr, /Read-only file system/u, "and can't change it");
     const allowed = run(walled(cases[0])('set -e; test "$(id -un)" = nobody; touch own; curl -s "$MODEL_URL/anything" | grep "only runs the model"'));
     assert.equal(allowed.status, 0, `the subject writes its case and reaches the model: ${allowed.stderr}`);
+
+    // A preview that can't start leaves nothing listening, or the run would never end.
+    const taken = net.createServer();
+    await new Promise((resolve, reject) => taken.once("error", reject).listen(0, "::1", resolve));
+    await assert.rejects(isolation.servePreview(taken.address().port), { code: "EADDRINUSE" });
+    assert.notEqual(run(["/bin/sh", "-c", connect("AF_INET", `("127.0.0.1", ${taken.address().port})`)]).status, 0, "a preview that failed to start stops listening");
+    taken.close();
 
     // A Mac subject can bind only $PORT. Here it can bind any port, but on a network of its own, so nobody outside can open it.
     const other = isolation.freeLoopbackPort();

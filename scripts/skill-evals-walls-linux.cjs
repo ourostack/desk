@@ -157,6 +157,7 @@ async function servePreview(port) {
   const dialled = net.createServer((link) => {
     keep(link);
     links.push(link);
+    link.on("close", () => { if (links.includes(link)) links.splice(links.indexOf(link), 1); });
     pair();
   });
   dialled.maxConnections = 64; // the subject can dial too, and must not use up this process's files
