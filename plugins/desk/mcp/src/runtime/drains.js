@@ -369,7 +369,7 @@ const NEWS_BATCH = 20
 const NEWS_MAX_PAGES = 5
 const ACTOR = "{ __typename login }"
 const SOURCE = "number body repository { nameWithOwner } labels(first: 100) { nodes { name } }"
-const NEWS_COMMENTS = `totalCount pageInfo { hasNextPage endCursor } nodes { databaseId body createdAt updatedAt author ${ACTOR} }`
+const NEWS_COMMENTS = `totalCount pageInfo { hasNextPage endCursor } nodes { databaseId body createdAt updatedAt authorAssociation author ${ACTOR} }`
 const NEWS_ITEMS = `pageInfo { hasNextPage endCursor } nodes { __typename
   ... on LabeledEvent { createdAt actor ${ACTOR} label { name } } ... on UnlabeledEvent { createdAt actor ${ACTOR} label { name } }
   ... on ReopenedEvent { createdAt actor ${ACTOR} }
@@ -400,7 +400,7 @@ function applyCommentsPage(slot, conn) {
   slot.commentsPages += 1
   for (const n of nodes) {
     if (!n) continue
-    const mapped = { id: n.databaseId, user: restUser(n.author), body: n.body, created_at: n.createdAt, updated_at: n.updatedAt }
+    const mapped = { id: n.databaseId, user: restUser(n.author), author_association: n.authorAssociation, body: n.body, created_at: n.createdAt, updated_at: n.updatedAt }
     const existing = slot.comments.get(mapped.id)
     if (!existing || beforeTime(existing.updated_at, mapped.updated_at)) slot.comments.set(mapped.id, mapped)
     if (validTime(mapped.updated_at) && (slot.commentsFloor === null || beforeTime(mapped.updated_at, slot.commentsFloor))) slot.commentsFloor = mapped.updated_at
@@ -1808,7 +1808,7 @@ export function drainReport(paths, drains, states, now, poll) {
 
 const CHECK_REASONS = new Set(["drains_pickup_not_saved", "drains_pickup_changed", "drains_pickup_obsolete", "drains_pickup_moved", "drains_pickup_unverified",
   "drains_pickup_journal_invalid", "drains_pickup_snapshot_incomplete", "drains_pickup_account", "drains_rate_limited", "drains_poll_timeout",
-  "drains_sign_in_the_github_cli", "drains_check_gh_auth_status_then", "drains_github_refused", "work_journal_history_mismatch"])
+  "drains_sign_in_the_github_cli", "drains_check_gh_auth_status_then", "drains_github_refused", "work_journal_history_mismatch", "work_journal_sign_in"])
 
 async function recheckPickup({ drains, paths, connect, now, env, openPickup, resume, budget }) {
   const [repo, key] = resume.split("#")
