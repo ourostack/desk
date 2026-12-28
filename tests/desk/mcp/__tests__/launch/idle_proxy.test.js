@@ -743,10 +743,11 @@ test("tool protocol 1 promises every tool the host may have cached: removing or 
 // Focus handoff: the proxy keeps the server's focus in its own memory across an idle stop and gives it back to the next server over a private IPC channel, never over the host's stdio.
 const RESUME = "desk-idle-proxy-resume"
 const WINDOW = 2000
-const TOTAL = 5000
 // A restore waits longer than the hello: a slow machine needs more than 2 s to admit the next server (#4071).
 const RESTORE = 10000
 const RETIRED = 13000
+// So does the focus of the server being stopped (#4115).
+const ASKED = 10000
 const SNAPSHOT = { declared: true, task: { track: "t", slug: "s" }, scope: "scope-a" }
 const PING = { jsonrpc: "2.0", method: "notifications/ping" }
 const ipcOps = (child, op) => child.ipcSent.filter((message) => message.op === op)
@@ -806,7 +807,7 @@ test("each server gets its own private token, and nothing of the handoff reaches
   assert.ok(![...first.written, ...next.written].some((line) => /focus-handoff/u.test(JSON.stringify(line))), "stdio to the server carries no handoff")
 })
 
-test("an idle stop keeps the server's stdin open until its focus arrives, then ends it; a server that never answers is ended at 2000 ms and killed at the one 5000 ms deadline", async () => {
+test("an idle stop keeps the server's stdin open until its focus arrives, then ends it; one that answers late still hands it over, and one that never answers is ended at 10 s and killed 5 s later", async () => {
   const answered = harness({ ipc: true })
   await handshaken(answered)
   answered.last().hello()
@@ -829,14 +830,36 @@ test("an idle stop keeps the server's stdin open until its focus arrives, then e
   answer(silent.last(), 2)
   await silent.flush()
   await silent.advance(IDLE)
-  await silent.advance(WINDOW - 1)
+  await silent.advance(ASKED - 1)
   assert.equal(silent.last().ended, false)
+  assert.deepEqual(silent.last().killed, [], "a busy server is not killed while it is being asked")
   await silent.advance(1)
-  assert.equal(silent.last().ended, true, "ended at 2000 ms")
-  await silent.advance(TOTAL - WINDOW - 1)
+  assert.equal(silent.last().ended, true, "ended at 10 s")
+  assert.match(silent.stderr.join(""), /snapshot_unavailable: no answer in 10000 ms/u)
+  await silent.advance(GRACE - 1)
   assert.deepEqual(silent.last().killed, [])
   await silent.advance(1)
-  assert.deepEqual(silent.last().killed, ["SIGKILL"], "killed 5000 ms after the stop began, not 5000 ms after the stdin closed")
+  assert.deepEqual(silent.last().killed, ["SIGKILL"], "it gets 5000 ms to leave once its stdin is closed")
+
+  const slow = harness({ ipc: true })
+  const busy = await idleWithFocus(slow, null)
+  await slow.advance(ASKED - 1)
+  busy.ipc("snapshot-result", { id: ipcOps(busy, "snapshot")[0].id, snapshot: SNAPSHOT })
+  assert.equal(busy.ended, true)
+  await slow.advance(GRACE - 1)
+  assert.deepEqual(busy.killed, [], "a late answer leaves the whole 5000 ms to shut down")
+  const next = await resumedAfter(slow, busy)
+  next.hello()
+  await slow.flush()
+  assert.deepEqual(ipcOps(next, "restore")[0].snapshot, SNAPSHOT, "the late focus reaches the next server")
+
+  const left = harness({ ipc: true })
+  const asking = await idleWithFocus(left, null)
+  left.stdin.end()
+  await left.flush()
+  assert.equal(asking.ended, true, "a host that leaves meanwhile ends the wait")
+  await left.advance(GRACE)
+  assert.deepEqual(asking.killed, ["SIGKILL"], "and the server still has only 5000 ms to go")
 })
 
 test("a supporting server's idle stop taken after the host's stream ended, or from a server with no private channel, keeps nothing and waits for nothing", async () => {
@@ -1244,6 +1267,8 @@ test("a snapshot that cannot be asked for or read leaves the focus unknown after
     next.hello()
     await h.flush()
     assert.equal(ipcOps(next, "restore")[0].unknown, "snapshot_unavailable", fail)
+    const why = { sendFails: /could not be sent/u, sendThrows: /could not be sent/u, disconnect: /the channel closed/u, malformed: /the answer could not be read/u }
+    assert.match(h.stderr.join(""), why[fail])
   }
   const h = harness({ ipc: true })
   await handshaken(h)
@@ -1319,7 +1344,7 @@ test("a snapshot that never arrives times out, a late send failure after the ans
   answer(quiet, 2)
   await silent.flush()
   await silent.advance(IDLE)
-  await silent.advance(WINDOW)
+  await silent.advance(ASKED)
   const afterTimeout = await resumedAfter(silent, quiet)
   afterTimeout.hello()
   await silent.flush()
