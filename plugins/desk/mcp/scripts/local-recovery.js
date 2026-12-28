@@ -326,37 +326,38 @@ function objectAt(root, env, commit, rel) {
   return r.status === 0 ? r.stdout.trim() : r.status === null ? undefined : null
 }
 
-// Whether HEAD still holds the archive this call reported: the newest commit since `before` on either path took the source away, and
-// HEAD has the destination exactly as that commit left it. Another session that has since moved, replaced or restored it fails this.
+// Whether HEAD still holds the archive this call reported: the newest commit since `before` that changed either path added the
+// destination and left no source (Git may never have tracked the source), and HEAD has the destination exactly as that commit left it. A merge is passed over: it repeats one side's change. Another session that has since moved, replaced or restored it fails this.
 function archiveStands(root, env, result, before, head) {
   if (typeof result.path !== "string") return false
   const to = typeof result.from === "string" ? result.path : path.posix.dirname(result.path)
   const from = result.from ?? to.replace(/\/_archive\/([^/]+)$/u, "/$1")
   if (from === to) return false
-  const newest = spawnSync("git", ["--literal-pathspecs", "log", "-1", "--full-history", "--format=%H", `${before}..${head}`, "--", from, to],
+  const newest = spawnSync("git", ["--literal-pathspecs", "log", "-1", "--full-history", "--no-merges", "--format=%H", `${before}..${head}`, "--", from, to],
     { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
   const commit = newest.status === 0 ? newest.stdout.trim() : ""
   if (commit === "") return false
   const archived = objectAt(root, env, commit, to)
-  return Boolean(archived) && Boolean(objectAt(root, env, `${commit}^`, from)) && objectAt(root, env, commit, from) === null &&
+  return Boolean(archived) && objectAt(root, env, `${commit}^`, to) === null && objectAt(root, env, commit, from) === null &&
     objectAt(root, env, head, to) === archived && objectAt(root, env, head, from) === null
 }
 
-// The text this call asked Desk to add to the log: the entry itself, and each correction's old wording.
+// The text this call asked Desk to add to the log: the entry itself, and the lines `correctBody` writes for each correction.
 function requestedLogTexts({ log, correct }) {
   let corrections = correct ?? []
   if (typeof corrections === "string") try { corrections = JSON.parse(corrections) } catch { corrections = [] }
-  return [log, ...[corrections].flat().map((item) => typeof item?.wrong === "string" ? `- Was: ${oneLine(item.wrong)}` : undefined)]
+  return [log, ...[corrections].flat().map((item) => ["wrong", "right", "checked"].every((key) => typeof item?.[key] === "string")
+    ? `- Was: ${oneLine(item.wrong)}\n- Now: ${oneLine(item.right)} (checked: ${oneLine(item.checked)})` : undefined)]
     .filter((text) => typeof text === "string" && text.trim() !== "").map((text) => text.trim().replaceAll("\r\n", "\n"))
 }
 
 // Whether the log at `head` holds each requested text more often than at `before`. The working file can't show this: a clean filter can
-// drop the entry on its way into Git, and the filtered file still matches.
+// drop the entry on its way into Git, and the filtered file still matches. Each version is read as a checkout would write it, so a log that a filter encrypts is still readable.
 function entryReached(root, env, rel, texts, before, head) {
   const read = (commit) => {
     const blob = objectAt(root, env, commit, rel)
     if (blob === null) return ""
-    const r = blob && spawnSync("git", ["cat-file", "blob", blob], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true, maxBuffer: 1 << 28 })
+    const r = blob && spawnSync("git", ["cat-file", "--filters", `${commit}:./${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true, maxBuffer: 1 << 28 })
     return r && r.status === 0 && !r.error ? r.stdout.replaceAll("\r\n", "\n") : null
   }
   if (typeof rel !== "string" || texts.length === 0 || !before || !head) return false

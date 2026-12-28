@@ -397,6 +397,15 @@ for (const [operation, value, expected] of [
 
 for (const file of [undefined, "notes.md"]) for (const [other, change, expected] of [
   ["commits elsewhere", (root) => writeFileSync(path.join(root, "work/other.md"), "other\n"), "observed"],
+  ["merges unrelated work", (root) => {
+    git(root, "checkout", "-q", "-b", "side", "HEAD^")
+    writeFileSync(path.join(root, "side.md"), "side\n")
+    git(root, "add", "side.md")
+    git(root, "commit", "-m", "side")
+    git(root, "checkout", "-q", "main")
+    git(root, "merge", "--no-ff", "--no-edit", "side")
+    writeFileSync(path.join(root, "work/other.md"), "other\n")
+  }, "observed"],
   ["replaces it", (root, to) => writeFileSync(path.join(root, to), "an unrelated card\n"), "unknown"],
   ["moves it away", (root, to) => renameSync(path.join(root, to), path.join(root, "work/elsewhere.md")), "unknown"],
   ["puts it back", (root, to, from) => { mkdirSync(path.dirname(path.join(root, from)), { recursive: true }); renameSync(path.join(root, to), path.join(root, from)) }, "unknown"],
@@ -424,6 +433,21 @@ for (const file of [undefined, "notes.md"]) for (const [other, change, expected]
   assert.equal(report.result?.status, "archived", JSON.stringify(report))
   assert.equal(git(root, "log", "-1", "--format=%s"), "Another session's work")
   assert.equal(report.effects.commit, expected, JSON.stringify(report))
+})
+
+for (const file of [undefined, "notes.md"]) test(`archiving a ${file ? "file" : "card"} that Git never tracked reads observed`, async () => {
+  const root = fixture()
+  const seed = file ? "work/one/notes.md" : "work/one/seed.md"
+  writeFileSync(path.join(root, seed), "text\n")
+  if (!file) {
+    git(root, "rm", "-q", "--cached", "work/one/task.md")
+    git(root, "add", seed)
+    git(root, "commit", "-m", "card not committed yet")
+  }
+  const { report, exitCode } = await recover(root, { track: "work", slug: "one", ...(file ? { file } : { outcome: "cancelled" }) }, [], launch, "task_archive")
+  assert.equal(report.result?.status, "archived", JSON.stringify(report))
+  assert.equal(report.effects.commit, "observed", JSON.stringify(report))
+  assert.equal(exitCode, 0)
 })
 
 test("person authority denial preserves card and HEAD", async () => {
@@ -892,14 +916,24 @@ function dropsEntryText(root) {
   git(root, "config", "filter.striptext.clean", `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(d.split(String.fromCharCode(10)).filter(l=>!l||l[0]==='#').join(String.fromCharCode(10))))"`)
   writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md filter=striptext\n")
 }
+function swapsLetters(root) {
+  for (const way of ["clean", "smudge"]) git(root, "config", `filter.swap.${way}`, "tr a-zA-Z n-za-mN-ZA-M")
+  writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md filter=swap\n")
+}
+function dropsNewWording(root) {
+  git(root, "config", "filter.dropnow.clean", `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(d.split(String.fromCharCode(10)).filter(l=>!l.startsWith('- Now')).join(String.fromCharCode(10))))"`)
+  writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md filter=dropnow\n")
+}
 const correction = { track: "work", slug: "one", correct: [{ wrong: "The API listens on 4410.", right: "It listens on 4700.", checked: "config" }] }
 for (const [name, value, text, answer] of [
   ["a log entry", logOnly, logOnly.log, { status: "logged", path: "work/one/log.md" }],
   ["a log entry beside a card change", { ...logOnly, status: "processing" }, logOnly.log, { status: "updated", log: { path: "work/one/log.md" } }],
-  ["a correction", correction, "- Was: The API listens on 4410.\n- Now: It listens on 4700.", { status: "updated", log: { path: "work/one/log.md" } }],
+  ["a correction", correction, "- Was: The API listens on 4410.\n- Now: It listens on 4700. (checked: config)", { status: "updated", log: { path: "work/one/log.md" } }],
 ]) for (const [when, prepare, expected] of [
   ["reached HEAD", () => {}, "observed"],
   ["was dropped by a clean filter", dropsEntryText, "unknown"],
+  ["was encrypted by a filter that a checkout reverses", swapsLetters, "observed"],
+  ...(name === "a correction" ? [["lost its new wording to a clean filter", dropsNewWording, "unknown"]] : []),
   ["was already there before the call", (root, log) => { writeFileSync(path.join(root, "work/one/log.md"), log); git(root, "add", "."); git(root, "commit", "-m", "older") }, "unknown"],
 ]) test(`${name} published from a worktree reads ${expected} when it ${when}`, async () => {
   const root = fixture()
@@ -912,7 +946,7 @@ for (const [name, value, text, answer] of [
     launch: fakeServer(root, { onDispatch: () => {
       writeFileSync(path.join(root, "work/one/log.md"), log)
       commitCard(root)
-      git(root, "add", "-A", "work", ...(expected === "unknown" && when.includes("filter") ? [".gitattributes"] : []))
+      git(root, "add", "-A", "work", ...(when.includes("filter") ? [".gitattributes"] : []))
       git(root, "commit", "--allow-empty", "-m", "log")
       const head = git(root, "rev-parse", "HEAD")
       Object.assign(reply, { desk_commit: head, desk_pr: { url: "https://github.example/example/desk/pull/1", head } })
@@ -988,7 +1022,7 @@ for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
 // The log lives in a directory literally named "[ab]"; an unrelated dirty file matches that name as a glob.
 const globFixture = (root) => {
   mkdirSync(path.join(root, "work/[ab]"), { recursive: true })
-  writeFileSync(path.join(root, "work/[ab]/log.md"), "# Log\n\n## entry\n")
+  writeFileSync(path.join(root, "work/[ab]/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`)
 }
 const globAnswer = { ...MIXED, log: { path: "work/[ab]/log.md", commit: "queued" } }
 const dirtyGlobMatch = (root) => {
