@@ -26,6 +26,8 @@ import { deskVersion } from "../package-metadata.js"
 import { markInUse } from "./old-runtimes.js"
 
 const cacheMarkerFile = ".desk-runtime-cache.json"
+// Named apart from older Desks' `.desk-verified-pack.json`, which lists names without sizes: they share this cache and could not read the sizes.
+const verifiedPackFile = ".desk-verified-files.json"
 const sourceMirrorDir = "source-mirror"
 const sourceMirrorAdmissionFile = ".desk-source-mirror.json"
 const embeddedArchiveShaMarker = "<archive-sha256-recorded-in-sidecar>"
@@ -259,6 +261,7 @@ export function inspectRuntimeDependencyPack({
   arch = process.arch,
   nodeAbi = process.versions.modules,
   supportMatrix,
+  verifiedCache = null,
   verifyPack = verifyBootstrapRuntimeDependencyPack,
 }) {
   const currentTarget = target ?? `${platform}-${arch}-node-${nodeAbi}`
@@ -377,6 +380,13 @@ export function inspectRuntimeDependencyPack({
       platform: pack.platform,
       arch: pack.arch,
       nodeAbi: pack.nodeAbi,
+      knownEntries: (manifest) => (verifiedCache === null ? undefined : readVerifiedEntries(resolveRuntimeCacheDir({
+        configuredRuntimeCacheDir: verifiedCache.runtimeCacheDir,
+        env: verifiedCache.env,
+        packageJson,
+        target: pack.target,
+        prodDependencyLockHash: path.basename(resolvedPackPaths.packDir),
+      }), manifest)),
     })
   } catch (error) {
     return corruptPackInspection({
@@ -438,12 +448,14 @@ function directoryIsValid(validateDestination, candidate) {
 }
 
 // `build`, when given, fills `stagingDir`, and runs only while the destination is not valid. Servers that start together may each build a copy: the
-// destination is named by its content, so whichever rename lands first is everyone's copy and the others drop theirs.
+// destination is named by its content, so whichever rename lands first is everyone's copy and the others drop theirs. What the replaced destination
+// holds in its `keepFolder` moves into the new one.
 export function publishDirectoryAtomically({
   stagingDir,
   destinationDir,
   validateDestination,
   build = null,
+  keepFolder = null,
   onPhase = () => {},
   rename = renameSync,
 }) {
@@ -481,7 +493,27 @@ export function publishDirectoryAtomically({
     throw error
   } finally {
     rmSync(stagingDir, { recursive: true, force: true })
+    // Here, so that it also happens when another server's copy won.
+    if (hadDestination && keepFolder !== null) moveEntries(path.join(backupDir, keepFolder), path.join(destinationDir, keepFolder))
     rmSync(backupDir, { recursive: true, force: true })
+  }
+}
+
+// Never throws: the new destination is already in use, so an entry that can't move must not fail its publication.
+function moveEntries(from, to) {
+  let names
+  try {
+    names = readdirSync(from)
+    mkdirSync(to, { recursive: true })
+  } catch {
+    return
+  }
+  for (const name of names) {
+    try {
+      renameSync(path.join(from, name), path.join(to, name))
+    } catch {
+      // The new destination already has this one, or it can't move; the others may.
+    }
   }
 }
 
@@ -525,6 +557,7 @@ export function restoreRuntimeDependencies({
     arch,
     nodeAbi,
     supportMatrix: supportMatrix ?? { targets: [{ id: target }] },
+    verifiedCache: { runtimeCacheDir },
   })
   if (!inspection.ok) {
     throw runtimeDependencyPackError({
@@ -543,6 +576,7 @@ export function restoreRuntimeDependencies({
     expectedPlugin: inspection.manifest.plugin,
     requiredCacheEntries: inspection.archiveEntries,
   })) {
+    rememberVerifiedEntries(runtimeCacheDir, inspection)
     return { restored: false, runtimeCacheDir }
   }
   if (existsSync(runtimeCacheDir) && !statSync(runtimeCacheDir).isDirectory()) {
@@ -586,6 +620,8 @@ export function restoreRuntimeDependencies({
       onPhase,
       stagingDir,
       build,
+      // Other releases may be running from their copies here, and load some files only when they need them.
+      keepFolder: sourceMirrorDir,
       destinationDir: runtimeCacheDir,
       validateDestination: (candidate) => runtimeCacheIsCurrent({
         runtimeCacheDir: candidate,
@@ -595,15 +631,48 @@ export function restoreRuntimeDependencies({
         requiredCacheEntries: inspection.archiveEntries,
       }),
     })
+    rememberVerifiedEntries(runtimeCacheDir, inspection)
     return {
       restored: publication?.reused !== true,
       runtimeCacheDir,
     }
+  } catch (error) {
+    const wrong = findWrongCacheFile({ packDir: packPaths.packDir, runtimeCacheDir })
+    // Deleting a file helps only when the next start can put it back, and this one just failed to.
+    throw Object.assign(error, { wrong_cache_file: wrong && { ...wrong, delete_to_repair: false } })
   } finally {
     rmSync(stagingDir, { recursive: true, force: true })
   }
 }
 
+// Unpacking the archive to check it costs a start tens of MB, so a cache remembers the entries, as [name, size], of the pack it was checked against. The manifest names the archive's checksum, its lock file and this Desk's version, so any change to one of them means a full check again.
+function readVerifiedEntries(runtimeCacheDir, manifest) {
+  try {
+    const verified = readJson(path.join(runtimeCacheDir, verifiedPackFile))
+    return verified.sha256 === verifiedPackHash(manifest, verified.entries) ? verified.entries : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function verifiedPackHash(manifest, entries) {
+  return sha256(JSON.stringify([manifest, entries]))
+}
+
+function rememberVerifiedEntries(runtimeCacheDir, { manifest, archiveEntries }) {
+  if (readVerifiedEntries(runtimeCacheDir, manifest) !== undefined) return
+  const file = path.join(runtimeCacheDir, verifiedPackFile)
+  const staged = siblingWorkPath(file, "stage")
+  try {
+    writeFileSync(staged, JSON.stringify({ sha256: verifiedPackHash(manifest, archiveEntries), entries: archiveEntries }), "utf8")
+    renameSync(staged, file)
+  } catch {
+    // A cache that cannot be written still works; the next start checks the archive in full.
+    rmSync(staged, { force: true })
+  }
+}
+
+/** Checks the shipped pack. `knownEntries(manifest)` may return the archive's entries, as [name, size], from an earlier full check of the same pack; the archive is then checked by its checksum and not unpacked. */
 export function verifyBootstrapRuntimeDependencyPack({
   packageJson,
   packageLockPath,
@@ -612,6 +681,7 @@ export function verifyBootstrapRuntimeDependencyPack({
   platform,
   arch,
   nodeAbi,
+  knownEntries = () => undefined,
 }) {
   const errors = []
   const manifest = readOptionalJson(packPaths.manifestPath, errors, "runtime-deps.manifest.json")
@@ -653,6 +723,8 @@ export function verifyBootstrapRuntimeDependencyPack({
       }
     }
   }
+  const known = errors.length === 0 ? knownEntries(manifest) : undefined
+  if (known !== undefined) return { ok: true, errors, manifest, archiveEntries: known }
   const archiveEntries = archiveBytes === undefined ? undefined : readRuntimeArchiveEntries(archiveBytes, errors)
   if (manifest !== undefined && archiveEntries !== undefined) {
     const archivePackageJson = parseArchiveJson(archiveEntries.get("package.json"), "package.json", errors)
@@ -685,7 +757,7 @@ export function verifyBootstrapRuntimeDependencyPack({
     ok: errors.length === 0,
     errors,
     manifest,
-    archiveEntries: archiveEntries === undefined ? [] : [...archiveEntries.keys()].sort(),
+    archiveEntries: archiveEntries === undefined ? [] : [...archiveEntries.keys()].sort().map((name) => [name, archiveEntries.get(name).length]),
   }
 }
 
@@ -1053,7 +1125,56 @@ function runtimeCacheIsCurrent({ runtimeCacheDir, archiveSha, target, expectedPl
       && runtimeManifestArchiveShaIsCurrent(cachedRuntimeManifest, archiveSha)
       && existsSync(path.join(runtimeCacheDir, "node_modules"))
       && existsSync(path.join(runtimeCacheDir, "package-lock.json"))
-      && requiredCacheEntries.every((entry) => existsSync(path.join(runtimeCacheDir, entry)))
+      && requiredCacheEntries.every(([name, size]) => cacheFileProblem(path.join(runtimeCacheDir, name), size) === null)
+  } catch {
+    return false
+  }
+}
+
+// Every start checks sizes: that finds an emptied or cut-short file for the price of asking whether it exists. Some shipped files are empty, so only the archive says what size is right.
+function cacheFileProblem(file, size) {
+  let found
+  try {
+    found = statSync(file, { throwIfNoEntry: false })
+  } catch (error) {
+    return `can't be read (${error.code})`
+  }
+  if (found === undefined) return "is missing"
+  if (!found.isFile()) return "is not a file"
+  if (found.size === size) return null
+  return found.size === 0 ? "is empty" : `is ${found.size} bytes and should be ${size}`
+}
+
+/** Compares a runtime cache with the archive it was made from, contents included. Returns a wrong file as `{ path, problem, delete_to_repair }`, one a start would notice before one it would not, or null when none is found or there is no cache yet. `delete_to_repair` marks a file of the right size, which a start puts back only once it is gone. It unpacks the archive, so call it only after a failure. */
+export function findWrongCacheFile({ packDir, runtimeCacheDir }) {
+  if (!existsSync(path.join(runtimeCacheDir, "node_modules"))) return null
+  for (const marker of [cacheMarkerFile, ".complete.json"]) {
+    const file = path.join(runtimeCacheDir, marker)
+    try {
+      readJson(file)
+    } catch {
+      return { path: file, problem: "is missing or unreadable", delete_to_repair: false }
+    }
+  }
+  let entries
+  try {
+    entries = readRuntimeArchiveEntries(readFileSync(path.join(packDir, "runtime-deps.tgz")), []) ?? []
+  } catch {
+    return null
+  }
+  let changed = null
+  for (const [name, body] of entries) {
+    const file = path.join(runtimeCacheDir, name)
+    const problem = cacheFileProblem(file, body.length)
+    if (problem !== null) return { path: file, problem, delete_to_repair: false }
+    if (changed === null && !hasContents(file, body)) changed = { path: file, problem: "has the wrong contents or can't be read", delete_to_repair: true }
+  }
+  return changed
+}
+
+function hasContents(file, body) {
+  try {
+    return readFileSync(file).equals(body)
   } catch {
     return false
   }

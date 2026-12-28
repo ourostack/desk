@@ -16,10 +16,9 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
-import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines } from "./cas-commit.js"
+import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
-import { isLogBatch, withLogPlaces } from "../runtime/log-places.js"
 
 // Bounds every git call so a hung hook or a held lock can never block a tool
 // call indefinitely. Git hooks stay enabled — disabling them is not this
@@ -32,11 +31,11 @@ export const COMMIT_RETRY_TIMEOUT_MS = 60_000
 export const QUALIFY_AGAIN = 3
 const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT" // the same name `desk/card-commit-guard.js` exports; card_commit_guard.test.js checks they match
 
-// Older installed prepare-commit-msg hooks copy these variables verbatim.
-function commitEnvironment() {
-  const { COPILOT_AGENT_SESSION_ID, AGENCY_SESSION_ID, ...env } = process.env
-  return { ...env, [TOOL_COMMIT_ENV]: "1" }
+/** `from` without the chat IDs, which installed prepare-commit-msg hooks copy verbatim into the commit. */
+export function withoutChatIds({ COPILOT_AGENT_SESSION_ID, AGENCY_SESSION_ID, ...from }) {
+  return from
 }
+const commitEnvironment = () => ({ ...withoutChatIds(process.env), [TOOL_COMMIT_ENV]: "1" })
 
 /**
  * Why Desk must not stage or commit in `root` right now, or null when it may. A detached HEAD is always refused. Beyond that, `stateBranch` says what the caller knows:
@@ -58,8 +57,8 @@ export function commitBranchRefusal(root, spawnGit, stateBranch) {
 // Another Git process (often Desk's own background loop committing an improvement card) can hold the desk's index or a ref lock
 // for a moment. Staging waits for an observed index lock before dispatch; a failed mutation is never redispatched,
 // because its hooks or filters may already have taken effect, unless Git refused it for the index lock, which it takes before them. Desk's background writers run with DESK_GIT_YIELD=1 and never wait.
-const LOCK_WAIT_MS = 3000
-const LOCK_RETRY_MS = 50
+export const LOCK_WAIT_MS = 3000
+export const LOCK_RETRY_MS = 50
 const LOCK_HELD = /Unable to create '[^']*\.lock'|\.lock': File exists|cannot lock ref/u
 const INDEX_LOCK_HELD = /Unable to create '[^']*index\.lock'/u
 export const YIELD_ENV = "DESK_GIT_YIELD"
@@ -230,12 +229,27 @@ export function stagedChanges(root, relPaths, spawnGit) {
 /** The index entries at exactly `relPaths`: `[{ mode, sha, stage, path }]`, or `null` when Git fails. A path the index does not hold has no entry. */
 export function indexEntries(root, relPaths, spawnGit) {
   const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...relPaths])
-  if (result.status !== 0) return null
+  if (result.error || result.status !== 0) return null
   return result.stdout.split("\0").filter(Boolean).map((record) => {
-    const [meta, entryPath] = record.split("\t")
+    const [meta, entryPath] = detailsAndPath(record)
     const [mode, sha, stage] = meta.split(" ")
     return { mode, sha, stage, path: entryPath }
   })
+}
+
+/**
+ * Sets the index to exactly `entries` (`[{ mode, sha, path }]`, paths from the checkout's top, which `root` must be) at their paths, never reading the files there.
+ * A refusal for the index lock changed nothing, so it is tried again within the usual wait. True when Git took them.
+ */
+export function setIndexEntries(root, entries, spawnGit) {
+  const input = entries.map(({ mode, sha, path: file }) => `${mode} ${sha}\t${file}\0`).join("")
+  const deadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
+  for (;;) {
+    const result = run(spawnGit, root, ["update-index", "-z", "--index-info"], { input })
+    if (!result.error && result.status === 0) return true
+    if (!INDEX_LOCK_HELD.test(String(result.stderr)) || Date.now() >= deadline) return false
+    sleepSync(LOCK_RETRY_MS)
+  }
 }
 
 // #561: a commit Git was killed for (a post-commit hook such as Git LFS's outlasting GIT_TIMEOUT_MS) or reported as failed can
@@ -263,7 +277,7 @@ function treeEntries(root, commit, relPaths, spawnGit) {
   const tree = run(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...relPaths])
   if (tree?.status !== 0) return null
   return nulList(tree).map((record) => {
-    const [meta, entryPath] = record.split("\t")
+    const [meta, entryPath] = detailsAndPath(record)
     const [mode, , sha] = meta.split(" ")
     return `${mode} ${sha}\t${entryPath}`
   }).sort()
@@ -360,9 +374,6 @@ function branchOf(root, spawnGit) {
  * is then older than what HEAD holds, and committing it would undo that commit. Never throws on a Git failure.
  */
 export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS, head } = {}) {
-  const batch = withLogPlaces(root, relPaths, message, spawnGit, entries, (paths, extra) =>
-    commitIndexPaths(root, paths, [...entries, ...extra], message, spawnGit, stateBranch, { budgetMs, head }))
-  if (batch) return batch
   const deadline = { at: Date.now() + budgetMs }
   const step = budgeted(spawnGit, deadline)
   const refusal = commitBranchRefusal(root, step, stateBranch)
@@ -387,7 +398,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   const operation = operationAnswer(step, root)
   if (operation) return failed(operation.reason, false)
   if (sameEntries(before === "" ? [] : treeEntries(root, before, relPaths, step), expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
-  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
+  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
   // Another writer moved the branch while this commit was being qualified. Nothing was changed, so it is qualified again on the branch as it now is, here, within the same budget, rather than handed back.
   for (let again = 0; answer.state === "held" && answer.moved === true && again < QUALIFY_AGAIN; again += 1) {
     const now = headOf(root, step)
@@ -399,7 +410,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     if (overtaken && !inHead) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
     before = now
     if (inHead) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead }
-    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
+    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
@@ -410,7 +421,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
 
 /**
  * `git add` exactly `relPaths` (relative to `root`); `all: true` adds `-A`, so a deletion in the working tree is staged too,
- * still only at those paths. Returns `{ ok, stderr }`; never throws on a Git failure. A call that runs past `GIT_TIMEOUT_MS` is
+ * still only at those paths. Returns `{ ok, stderr }`; never throws on a Git failure. A call that runs past `COMMIT_RETRY_TIMEOUT_MS` is
  * killed and reported as `{ ok: false, stderr: "timeout" }`.
  */
 export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false } = {}) {
@@ -422,7 +433,7 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   }
   // `--sparse` stages a path a sparse checkout leaves out, such as a screenshot added in a hosted desk that excludes media; on a full checkout it
   // changes nothing, and with `-A` it never stages a left-out file as deleted.
-  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths])
+  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths], { timeout: COMMIT_RETRY_TIMEOUT_MS })
   let result = add()
   // A writer can take the lock between the check above and the add. `git add` takes the index lock before it reads or filters anything, so an
   // add refused for the lock did nothing: when nothing is staged at these paths it is run again, within the same wait. A refusal that may have
@@ -513,10 +524,6 @@ const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === 
  * and reported as `{ ok: false, stderr: "timeout" }`. `keepNewer` names the cards whose newer published version is kept (`publishCardCommit`).
  */
 export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0 } = {}) {
-  // A reconstructed index can report the same log as both deleted and
-  // untracked. Staging restores one entry, so capture that path just once.
-  const logBatch = spawnGit === spawnSync && isLogBatch(message, relPaths)
-  if (logBatch) relPaths = [...new Set(relPaths)]
   // Index counts cannot distinguish deliberate deletions from damage. Publication builds from the target tree and
   // checks every change against relPaths; local commits also start from HEAD, not from unrelated index entries.
   // A checkout on another branch (a worktree) publishes the commit to the remote's default branch instead of committing on its own branch.
@@ -531,12 +538,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   const entries = indexEntries(root, relPaths, spawnGit)
   const expected = capturedPaths(root, relPaths, spawnGit, entries)
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
-  // A second append can already be on disk. Committing the worktree instead of
-  // the captured log would publish it without the corresponding place.
-  if (logBatch && (!entries || entries.some(entry => entry.stage !== "0") || entries.length !== relPaths.length)) {
-    return { ok: false, stderr: "Check git status: Git did not return one unconflicted index entry per log. Nothing was committed.", readback: "absent" }
-  }
-  if (spawnGit === spawnSync && (expected !== null || logBatch) && relPaths.every(plainRelative)) {
+  if (spawnGit === spawnSync && expected !== null && relPaths.every(plainRelative)) {
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
     if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
       const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })

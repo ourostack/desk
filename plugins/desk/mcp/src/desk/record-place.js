@@ -81,17 +81,36 @@ export function placeText(record, { session, machine, at }) {
   return `${JSON.stringify({ version: 1, record, session, machine, at })}\n`
 }
 
-export function savePlace(place, file, kind, { part = "", occurrence = 1, offset, lane, queue } = {}) {
-  if (place.status !== "known") return []
+/** The place file a record beside `file` gets, as `{ name, text }`, or null when this chat isn't known. Nothing is written. */
+export function newPlace(place, file, kind, { part = "", occurrence = 1 } = {}) {
+  if (place.status !== "known") return null
   const record = recordAddress(file, kind, part, occurrence)
-  const name = `${prefix(kind, record)}${randomUUID()}.json`
+  return { name: `${prefix(kind, record)}${randomUUID()}.json`, text: placeText(record, { ...place, at: new Date().toISOString() }) }
+}
+
+export function savePlace(place, file, kind, { part, occurrence, lane, queue } = {}) {
+  const made = newPlace(place, file, kind, { part, occurrence })
+  if (made === null) return []
+  const target = path.join(path.dirname(file), made.name)
+  lane?.capture(target, made.text)
+  writeFileSync(target, made.text, { flag: "wx", mode: 0o600 })
+  queue?.(target, made.text)
+  return [made.name]
+}
+
+/**
+ * Writes the place file `made` beside `file` when it isn't there yet, because its writer stopped first. True when the file is then a plain one
+ * with exactly those bytes, so it may be committed; one somebody changed, linked or replaced is left alone.
+ */
+export function ensurePlace(file, { name, text }) {
   const target = path.join(path.dirname(file), name)
-  const text = placeText(record, { ...place, at: new Date().toISOString() })
-  lane?.capture(target, text)
-  const write = () => writeFileSync(target, text, { flag: "wx", mode: 0o600 })
-  if (queue) queue(target, Buffer.from(text), { length: part.length, occurrence, offset }, write)
-  else write()
-  return [name]
+  try {
+    writeFileSync(target, text, { flag: "wx", mode: 0o600 })
+  } catch (error) {
+    if (error.code !== "EEXIST") return false
+  }
+  const stat = lstatSync(target, { throwIfNoEntry: false })
+  return stat?.isFile() === true && stat.nlink === 1 && stat.size === Buffer.byteLength(text) && readFileSync(target, "utf8") === text
 }
 
 export function validPlace(row, record) {

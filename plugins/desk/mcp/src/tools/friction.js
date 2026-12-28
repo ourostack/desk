@@ -175,7 +175,8 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
  * name) becomes `<home>`, each other machine path `<path>` and each email address `<email>`, and the result's `rewrote` says what
  * changed. Text that looks like it holds a credential is shown first (`friction_add_looks_like_a_credential`, nothing saved), and
  * the same call again files it. Desk's own parts also keep the improvement card; the other
- * tools get the issue alone. The result gains `issue` ("filed" | "known"), `issue_url` and `repo`. A `plugin` that names no
+ * tools get the issue alone. The result gains `issue` ("filed" | "known"), `issue_url` and `repo`; a filed one also gains
+ * `closest_issues`, the open issues nearest to it, and `closest_next`, which asks what is new about it. A `plugin` that names no
  * owned tool gains `issue: "unknown_tool"` and `issue_next`, which names the argument that files it. A filing that fails
  * writes the entry (with the paste-ready text), then throws `friction_add_issue_not_filed`. `error_code` reports and a
  * `fileIssue` of `null` (a caller that must not file, such as lesson_add) file nothing. Deferred publication keeps
@@ -311,6 +312,10 @@ async function recordFriction({ deskRoot, input, person = null, search, env = pr
   if (issue?.url) {
     result.status = "filed"
     if (!keepsCard) result.url = issue.url
+  }
+  if (issue?.closest) {
+    result.closest_issues = issue.closest
+    result.closest_next = `Your issue is filed. What's new about it? One of these open issues may already cover it, so read any that looks close before you move on. If one covers it, comment there with whatever yours adds, then close yours: gh issue close ${issue.url} --duplicate-of <that issue's link>. If none does, leave yours open. Sharing a topic isn't enough: it has to be the same problem.`
   }
   if (card !== null && !reporting && fileIssue !== null && tool === null) {
     result.issue = "unknown_tool"

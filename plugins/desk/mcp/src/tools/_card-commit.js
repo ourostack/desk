@@ -11,7 +11,7 @@ import { isGitRepository, hasUnstagedWork, headHoldsStaged, keepsUnstagedWork, i
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { chatPlace, savePlace } from "../desk/record-place.js"
-import { pendingImprovementPlace, queuePlace } from "../runtime/log-places.js"
+import { pendingImprovementPlace, queuePlace } from "../runtime/improvement-places.js"
 
 const GIT_TIMEOUT_MS = 10_000
 const CARD_FOLDER = "improvement"

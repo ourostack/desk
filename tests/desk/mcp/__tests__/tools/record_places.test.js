@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import fs, { readFileSync, writeFileSync, readdirSync, mkdirSync, linkSync, symlinkSync, renameSync } from "node:fs"
+import fs, { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, linkSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { randomUUID } from "node:crypto"
 import * as path from "node:path"
@@ -17,13 +17,13 @@ import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction
 import { lesson_add } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
 import { readPlace as read, chatPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { checkoutOf, readLogRecords } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { checkSafetyNet } from "../../../../../plugins/desk/hooks/lib/safety-net.cjs"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { readCards } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import { pollSchedules } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
 import { installSessionTrailerHooks } from "../../../../../plugins/desk/mcp/src/runtime/session-trailer.js"
 import { desk_search } from "../../../../../plugins/desk/mcp/src/tools/search.js"
-import { commitIndexPaths, commitPaths, indexEntries, stagePaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 
 const session = "synthetic:chat@example.invalid/+15550123456"
 const card = { track: "travel", slug: "book-flights", title: "Book flights" }
@@ -229,6 +229,8 @@ test("a non-Git desk keeps its place locally without a queue", async () => {
   const text = readFileSync(file, "utf8")
   assert.equal(read(file, "log", text.slice(text.indexOf("\n## "))).session, read(cardFile(deskRoot), "task").session)
   assert.equal(places(file).length, 2)
+  await moveTask({ deskRoot, env, input: { track: card.track, slug: card.slug, to_slug: "book-trains" } })
+  assert.equal(places(path.join(deskRoot, card.track, "book-trains", "log.md")).length, 2)
 })
 
 test("identical appends prepared against the same absent log keep both writers in order", async () => {
@@ -281,20 +283,21 @@ function killLogWriter(options, point, task = card) {
   return file
 }
 
-for (const afterWrite of [false, true]) test(`a writer killed ${afterWrite ? "after" : "before"} writing the entry cannot block or claim a later append`, async () => {
+for (const afterWrite of [false, true]) for (const known of [false, true]) test(`a writer killed ${afterWrite ? "after" : "before"} writing the entry cannot block or claim a later append by ${known ? "another" : "an unknown"} chat`, async () => {
   const options = await fixture()
   const { deskRoot, env } = options
   await task_create({ ...options, input: card })
   const file = killLogWriter(options, afterWrite ? "after-entry" : "before-entry")
-  const next = afterWrite ? { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() } : {}
+  const next = known ? { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() } : {}
   const append = await prepareCardLog({ ...options, ...card, env: next, person: null, admission: null, spawnGit: spawnSync, text: "Same entry", now: new Date(2026, 0, 2, 10, 0) })
   append()
   const entry = "\n## 2026-01-02 10:00\n\nSame entry\n"
   assert.equal(readFileSync(file, "utf8").split(entry).length - 1, afterWrite ? 2 : 1)
-  assert.deepEqual(read(file, "log", entry), { status: "unknown" })
-  if (afterWrite) assert.equal(read(file, "log", entry, 2).session, (await chatPlace(next, deskRoot)).session)
   assert.equal(commitWaitingLogs(deskRoot), "committed")
-  assert.equal(git(deskRoot, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(name => name.includes(".desk-place-log-")).length, afterWrite ? 1 : 0)
+  const [killed, later] = [await chatPlace(env, deskRoot), await chatPlace(next, deskRoot)]
+  const writers = afterWrite ? [killed, later] : [later]
+  writers.forEach((writer, index) => assert.equal(read(file, "log", entry, index + 1).session, writer.session))
+  assert.equal(git(deskRoot, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(name => name.includes(".desk-place-log-")).length, writers.filter(writer => writer.status === "known").length)
   assert.equal(git(deskRoot, "status", "--porcelain"), "")
 })
 
@@ -316,87 +319,30 @@ for (const point of ["before-place", "after-place"]) test(`the worker saves the 
   assert.equal(read(path.join(copy, moved.to, "log.md"), "log", entry).session, writer.session)
 })
 
-function logQueues(deskRoot) {
-  const gitDir = path.join(deskRoot, ".git")
-  return readdirSync(gitDir).filter(name => name.startsWith("desk-pending-places-")).map(name => path.join(gitDir, name))
-}
-
-test("damaged log position data holds the whole save instead of stranding a companion", async () => {
-  const options = await fixture()
-  const { deskRoot } = options
-  await task_create({ ...options, input: card })
-  const { path: rel } = await task_update({ ...options, input: { track: card.track, slug: card.slug, log: "First" } })
-  const [dir] = logQueues(deskRoot)
-  const receipt = path.join(dir, readdirSync(dir).find(name => name.endsWith(".json")))
-  const saved = JSON.parse(readFileSync(receipt, "utf8"))
-  const head = git(deskRoot, "rev-parse", "HEAD")
-  for (const change of [{ length: saved.length + 1 }, { occurrence: 2 }, { occurrence: 0 }, { length: undefined }, { offset: saved.offset + 1 }]) {
-    writeFileSync(receipt, JSON.stringify({ ...saved, ...change }))
-    assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
-    assert.equal(git(deskRoot, "rev-parse", "HEAD"), head)
-  }
-  writeFileSync(receipt, JSON.stringify(saved))
-  const file = path.join(deskRoot, rel)
-  const original = readFileSync(file, "utf8")
-  writeFileSync(file, `A different position\n${original}`)
-  assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
-  assert.equal(git(deskRoot, "rev-parse", "HEAD"), head)
-  writeFileSync(file, original)
-  assert.equal(commitWaitingLogs(deskRoot), "committed")
-  assert.equal(git(deskRoot, "status", "--porcelain"), "")
-})
-
-test("identical entries on different tasks cannot exchange pending origins, even with the filenames", async () => {
-  const options = await fixture()
-  const { deskRoot, env } = options
-  const other = { ...options, env: { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() } }
-  const second = { ...card, slug: "book-trains" }
-  await task_create({ ...options, input: card })
-  await task_create({ ...other, input: second })
-  const left = killLogWriter(options, "before-place")
-  const [a] = logQueues(deskRoot)
-  const right = killLogWriter(other, "before-place", second)
-  const b = logQueues(deskRoot).find(dir => dir !== a)
-  const pending = dir => readdirSync(dir).find(name => name.endsWith(".json.pending"))
-  const x = pending(a)
-  const y = pending(b)
-  const swap = (from, to) => {
-    renameSync(path.join(from, x), path.join(to, x))
-    renameSync(path.join(to, y), path.join(from, y))
-  }
-  const head = git(deskRoot, "rev-parse", "HEAD")
-  swap(a, b)
-  assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
-  assert.equal(git(deskRoot, "rev-parse", "HEAD"), head)
-  for (const file of [left, right]) assert.equal(places(file).filter(name => name.startsWith(".desk-place-log-")).length, 0)
-  swap(b, a)
-  assert.equal(commitWaitingLogs(deskRoot), "committed")
-  const entry = "\n## 2026-01-02 10:00\n\nSame entry\n"
-  assert.equal(read(left, "log", entry).session, (await chatPlace(env, deskRoot)).session)
-  assert.equal(read(right, "log", entry).session, (await chatPlace(other.env, deskRoot)).session)
-  assert.equal(git(deskRoot, "status", "--porcelain"), "")
-})
-
-test("an interrupted write never restores unverified metadata or replaces a later file", async () => {
+test("the worker never replaces another writer's file where a killed writer's place should be", async () => {
   const options = await fixture()
   const { deskRoot } = options
   await task_create({ ...options, input: card })
   const file = killLogWriter(options, "before-place")
-  const [dir] = logQueues(deskRoot)
-  const name = readdirSync(dir).find(name => name.endsWith(".json.pending"))
-  const pending = path.join(dir, name)
-  const saved = JSON.parse(readFileSync(pending, "utf8"))
-  for (const session of ["not a token", "0".repeat(64)]) {
-    writeFileSync(pending, JSON.stringify({ ...saved, place: { ...saved.place, session } }))
-    assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
-    assert.equal(places(file).filter(item => item.startsWith(".desk-place-log-")).length, 0)
-  }
-  writeFileSync(pending, JSON.stringify(saved))
-  const target = path.join(path.dirname(file), name.slice(0, -".pending".length))
+  const [{ place }] = readLogRecords(checkoutOf(deskRoot))
+  const target = path.join(path.dirname(file), place.name)
   writeFileSync(target, "another writer", { flag: "wx" })
-  assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
+  assert.equal(commitWaitingLogs(deskRoot), "stage_failed")
   assert.equal(readFileSync(target, "utf8"), "another writer")
-  assert.doesNotMatch(git(deskRoot, "log", "--all", "-p"), /another writer/u)
+  assert.doesNotMatch(git(deskRoot, "log", "--all", "-p"), /another writer|Same entry/u)
+})
+
+test("an entry somebody committed by hand still gets its place", async () => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  await task_create({ ...options, input: card })
+  const { path: rel } = await task_update({ ...options, input: { track: card.track, slug: card.slug, log: "First" } })
+  git(deskRoot, "add", rel)
+  git(deskRoot, "commit", "-qm", "By hand")
+  assert.equal(commitWaitingLogs(deskRoot), "committed")
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+  const text = readFileSync(path.join(deskRoot, rel), "utf8")
+  assert.equal(read(path.join(deskRoot, rel), "log", text.slice(text.indexOf("\n## "))).session, (await chatPlace(env, deskRoot)).session)
 })
 
 test("a failed append leaves no evidence for another chat's identical entry", async t => {
@@ -421,24 +367,7 @@ test("a failed append leaves no evidence for another chat's identical entry", as
   second()
   assert.equal(commitWaitingLogs(deskRoot), "committed")
   assert.equal(read(file, "log", "\n## 2026-01-02 10:00\n\nSame entry\n").session, (await chatPlace(other, deskRoot)).session)
-  assert.equal(git(deskRoot, "status", "--porcelain"), "")
-})
-
-test("a later append between staging and commit cannot make Git publish an entry without its place", async () => {
-  const options = await fixture()
-  const { deskRoot } = options
-  await task_create({ ...options, input: card })
-  const log = text => task_update({ ...options, input: { track: card.track, slug: card.slug, log: text } })
-  const { path: rel } = await log("First")
-  assert.equal(commitPaths(deskRoot, [rel], "task_update: log travel/book-flights", spawnSync).ok, false)
-  assert.ok(stagePaths(deskRoot, [rel], spawnSync).ok)
-  await log("Second")
-  const result = commitPaths(deskRoot, [rel], "task_update: log travel/book-flights", spawnSync)
-  assert.ok(result.ok)
-  assert.doesNotMatch(git(deskRoot, "show", `HEAD:${rel}`), /Second/u)
-  assert.equal(commitWaitingLogs(deskRoot), "committed")
-  assert.equal(git(deskRoot, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(name => name.includes(".desk-place-log-")).length, 2)
-  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+  assert.equal(git(deskRoot, "status", "--porcelain"), "M travel/book-flights/log.md", "only the heading Desk did not write stays uncommitted")
 })
 
 test("log publication from another branch carries the entry's writer to main", async () => {
@@ -461,6 +390,38 @@ test("log publication from another branch carries the entry's writer to main", a
   assert.equal(read(file, "log", text.slice(text.indexOf("\n## "))).session, (await chatPlace(env, deskRoot)).session)
 })
 
+test("an entry committed by hand on a branch keeps its place until that branch is published", async () => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  await task_create({ ...options, input: card })
+  const origin = await mkTempRoot("place-origin-")
+  git(origin, "init", "--bare", "-q", "-b", "main")
+  git(deskRoot, "remote", "add", "origin", origin)
+  git(deskRoot, "push", "-q", "-u", "origin", "main")
+  git(deskRoot, "remote", "set-head", "origin", "main")
+  const worktree = await mkTempRoot("place-tree-")
+  git(deskRoot, "worktree", "add", "-qb", "feature", worktree, "origin/main")
+  const { path: rel } = await task_update({ ...options, deskRoot: worktree, input: { track: card.track, slug: card.slug, log: "Keep the date." } })
+  git(worktree, "add", rel)
+  git(worktree, "commit", "-qm", "By hand")
+  const [{ file: record }] = readLogRecords(checkoutOf(worktree))
+  const kept = JSON.parse(readFileSync(record, "utf8"))
+  const age = (days) => writeFileSync(record, JSON.stringify({ ...kept, at: Date.now() - days * 24 * 60 * 60_000 }))
+  age(31)
+  assert.equal(commitWaitingLogs(worktree), "empty")
+  assert.equal(existsSync(record), false, "a branch nobody publishes doesn't keep its record for good")
+  age(2)
+  assert.equal(commitWaitingLogs(worktree), "empty")
+  git(worktree, "push", "-q", "origin", "feature:main")
+  git(worktree, "fetch", "-q", "origin")
+  assert.equal(commitWaitingLogs(worktree), "committed")
+  const copy = await mkTempRoot("place-main-")
+  git(copy, "clone", "-q", origin, ".")
+  const file = path.join(path.dirname(cardFile(copy)), "log.md")
+  const text = readFileSync(file, "utf8")
+  assert.equal(read(file, "log", text.slice(text.indexOf("\n## "))).session, (await chatPlace(env, deskRoot)).session)
+})
+
 test("the worker refuses a replaced companion rather than committing someone else's words", async () => {
   const options = await fixture()
   const { deskRoot } = options
@@ -469,52 +430,11 @@ test("the worker refuses a replaced companion rather than committing someone els
   const name = places(cardFile(deskRoot)).find(item => item.startsWith(".desk-place-log-"))
   const file = path.join(path.dirname(cardFile(deskRoot)), name)
   writeFileSync(file, "private draft")
-  assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
+  assert.equal(commitWaitingLogs(deskRoot), "stage_failed")
   assert.doesNotMatch(git(deskRoot, "log", "--all", "-p"), /private draft/u)
   assert.doesNotMatch(git(deskRoot, "diff", "--cached"), /private draft/u)
   linkSync(file, path.join(deskRoot, "linked"))
-  assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
-})
-
-test("an entry arriving after the worker captured the log waits for the next commit", async () => {
-  const options = await fixture()
-  const { deskRoot } = options
-  await task_create({ ...options, input: card })
-  const log = async text => task_update({ ...options, input: { track: card.track, slug: card.slug, log: text } })
-  const { path: rel } = await log("First")
-  const head = git(deskRoot, "rev-parse", "HEAD")
-  assert.ok(stagePaths(deskRoot, [rel], spawnSync).ok)
-  const entries = indexEntries(deskRoot, [rel], spawnSync)
-  await log("Second")
-  const [dir] = logQueues(deskRoot)
-  writeFileSync(path.join(dir, "unrelated"), "private")
-  const commit = captured => commitIndexPaths(deskRoot, [rel], captured, "task_update: log travel/book-flights", spawnSync, undefined, { head })
-  assert.equal(commit([]).ok, false)
-  assert.equal(commit([{ ...entries[0], sha: "0".repeat(40) }]).ok, false)
-  const file = path.join(deskRoot, rel)
-  const original = readFileSync(file, "utf8")
-  writeFileSync(file, original.replace("Second", "Edited"))
-  assert.equal(commit(entries).ok, false)
-  assert.equal(git(deskRoot, "rev-parse", "HEAD"), head)
-  writeFileSync(file, original)
-  git(deskRoot, "config", "core.hooksPath", ".git/hooks")
-  writeFileSync(path.join(deskRoot, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
-  assert.equal(commit(entries).ok, false)
-  renameSync(path.join(deskRoot, ".git", "hooks", "pre-commit"), path.join(deskRoot, ".git", "hooks", "refused"))
-  assert.equal(commit(entries).ok, true)
-  const count = () => git(deskRoot, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(name => name.includes(".desk-place-log-")).length
-  assert.equal(count(), 1)
-  assert.equal(commitWaitingLogs(deskRoot), "committed")
-  assert.equal(count(), 2)
-  const elsewhere = await mkTempRoot("place-not-here-")
-  const linked = path.join(elsewhere, "link")
-  linkSync(path.join(dir, "turn.sqlite"), linked)
-  await assert.rejects(log("Third"), { code: "desk_log_turn_unsafe" })
-  renameSync(dir, `${dir}-previous`)
-  const otherQueue = await mkTempRoot("place-not-queue-")
-  symlinkSync(otherQueue, dir, process.platform === "win32" ? "junction" : "dir")
-  await assert.rejects(log("Third"), /outside its checkout/u)
-  assert.deepEqual(readdirSync(otherQueue), [])
+  assert.equal(commitWaitingLogs(deskRoot), "stage_failed")
 })
 
 test("an ignored origin holds its log until both can be saved", async () => {
@@ -524,7 +444,7 @@ test("an ignored origin holds its log until both can be saved", async () => {
   const ignore = path.join(deskRoot, ".git", "info", "exclude")
   writeFileSync(ignore, ".desk-place-log-*.json\n")
   await task_update({ ...options, input: { track: card.track, slug: card.slug, log: "Unpublished" } })
-  assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
+  assert.equal(commitWaitingLogs(deskRoot), "stage_failed")
   assert.doesNotMatch(git(deskRoot, "log", "-p"), /Unpublished/u)
   writeFileSync(ignore, "")
   assert.equal(commitWaitingLogs(deskRoot), "committed")

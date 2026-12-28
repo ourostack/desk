@@ -53,15 +53,14 @@ import { writeHookAtomic } from "../util/write-hook.js"
 export const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT"
 /** The first marker line of the hooks Desk writes. */
 export const HOOK_MARKER = "# desk-card-commit-guard"
-const HOOK_VERSION = 10
+const HOOK_VERSION = 11
 export const CHAINED_NAME = "pre-commit.desk-chained"
 export const PRE_PUSH_CHAINED_NAME = "pre-push.desk-chained"
 /** Set by the hooks while they run; a second entry (e.g. pre-commit.legacy chaining back) exits 0 instead of looping. */
 const RUNNING_ENV = "DESK_CARD_GUARD_RUNNING"
 const PUSH_RUNNING_ENV = "DESK_CARD_PUSH_GUARD_RUNNING"
-/** How both done notes say to add evidence. `task_update` can add it to a live card already committed as done; on an archived card it takes only resource rows, so that one is edited by hand. */
+/** How both done notes say to add evidence, to a live card or an archived one. */
 const ADD_EVIDENCE = 'Add the evidence with task_update: frontmatter: { evidence: { kind: "pr", ref: "<pull request URL>" } }. The kind can also be commit, ci_run or non_code.'
-const ADD_ARCHIVED_EVIDENCE = 'Add the evidence to an archived card by hand, under its status line, and commit it: evidence: { kind: pr, ref: "<pull request URL>" }.'
 /** Beside the hook: one line naming this install's `scripts/local-recovery.js`, so the note can give a command that works when the session's Desk tools are down. */
 export const RECOVERY_POINTER_NAME = "pre-commit.desk-recovery"
 const RECOVERY_SCRIPT = fileURLToPath(new URL("../../scripts/local-recovery.js", import.meta.url))
@@ -320,8 +319,7 @@ desk_ref_was_done() {
   [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]
 }
 desk_add_evidence() {
-  if echo "$1" | grep -qv '_archive/'; then echo '${ADD_EVIDENCE}'; fi
-  if echo "$1" | grep -q '_archive/'; then echo '${ADD_ARCHIVED_EVIDENCE}'; fi
+  echo '${ADD_EVIDENCE}'
 }`
 
 /** The `pre-commit` hook's text: a POSIX shell script with LF line endings, so it runs wherever git runs hooks (Git for Windows ships `sh`). */
@@ -363,13 +361,13 @@ desk_done_evidence_note() {
   done)
   [ -n "$missing" ] || return 0
   {
-    desk_add_evidence "$missing"
+    desk_add_evidence
     echo "This commit moves a task card to status: done without evidence:"
     echo "$missing" | sed 's/^/  /'
     if echo "$missing" | grep -qv '_archive/'; then
       echo "If the work isn't finished, call task_update with the status it is really in and a return_reason."
-      echo '${hint}'
     fi
+    echo '${hint}'
   } >&2
 }
 desk_card_note() {
@@ -509,7 +507,7 @@ desk_done_evidence_push_note() {
   done | awk '!seen[$0]++')
   [ -n "$bad" ] || return 0
   {
-    desk_add_evidence "$bad"
+    desk_add_evidence
     echo "This push carries a commit that moves a task card to status: done without evidence:"
     echo "$bad" | sed 's/^/  /'
   } >&2
