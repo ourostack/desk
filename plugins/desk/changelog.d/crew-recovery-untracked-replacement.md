@@ -1,0 +1,1 @@
+When a Crew checkout holds a staged deletion, `--recover-crew` now says that a new, untracked file written in the deleted file's place isn't in the saved copy and stays in the checkout. Before, it said it had saved the edits to that file ([#3826](https://github.com/ourostack/desk/issues/3826)).
