@@ -1432,7 +1432,8 @@ test("root host verifier reports each startup-composition drift and hook failure
       mutate: (root) => writeText(root, "plugins/desk/hooks/copilot-session-start.cjs", [
         "// spawnSync readdirSync path.join(pluginRoot, \"skills\", \"session-start\")",
         "// \"node:child_process\"",
-        "process.stdout.write(\"{}\")",
+        // session-start.sh takes only whole lines and would answer for the hook without this one's newline.
+        "process.stdout.write(\"{}\\n\")",
         "",
       ].join("\n")),
       patterns: [
