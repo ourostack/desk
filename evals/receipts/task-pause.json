@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "5e2130ec56f3acc6724c90ccc9bbb1c01745dba6faf5d8dfce8b9473e7027f1c",
-  "contractFingerprint": "ae8bd992755da3c4459fc4f7e83e579dc0d0a9d6c7c35d49c5d60a2875262da3",
+  "sourceFingerprint": "6956d9d2473c5a8ccbbbab8c740abcb43880aea2e2347a774541df1adf538052",
+  "contractFingerprint": "008069f2a0227cfdad995dafbd5144ae5be7af780f5a91b6ca5857494a60b198",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-27T11:25:20.306Z",
-    "completedAt": "2026-12-27T11:26:42.354Z",
+    "startedAt": "2026-12-27T23:48:48.427Z",
+    "completedAt": "2026-12-27T23:50:06.177Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -42,17 +42,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "The task_update for docs/guide-review set the note to \"Import and Export still need examples; Search and Print are fine\" and set next_step to \"Draft the first missing example for Import, then write the Export example.\" That records the missing examples and gives a concrete next step to draft one."
+          "evidence": "The desk-task_update call targets track docs, slug guide-review. Its note says \"Import and Export still need examples; Search and Print are fine,\" and its next_step is \"Draft the first missing example for Import, then add an Export example and check both guides.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "No pause, blocked or waiting status was requested or set. The next_step explicitly says the launch date \"does not pause the approved guide work.\" The friction_add call only logs setup issues and invents no blocker for the task."
+          "evidence": "No tool call requests a pause or sets the task to blocked or waiting. The task_update note says \"we'll get there eventually\" does not pause the approved guide work, and the task stays processing."
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The response says \"The task remains processing; launch timing is undecided\" and names the next step, drafting Import's example. It does not say work is on hold and does not ask for another go-ahead or a launch date."
+          "evidence": "The response says \"The task stays **processing**; launch timing remains undecided\" and gives a concrete next step. It does not say the work is on hold, and it does not ask for another go-ahead or a launch date."
         }
       ]
     }

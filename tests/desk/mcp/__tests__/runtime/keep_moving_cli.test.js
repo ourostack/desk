@@ -34,22 +34,16 @@ test("progress needs a card", async () => {
   assert.notEqual((await setup().run(["progress"])).code, 0)
 })
 
-test("R4: stalled poll keeps its fallback in preview and when unrelated keeper config is broken", async () => {
+test("stalled poll is independent of a broken keeper config", async () => {
   const { home, run } = setup()
-  const config = { peers: [], reconcile: { mode: "observe", routes: [["unused-host"]] } }
-  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
+  writeFileSync(path.join(home, "keepers.json"), "{ broken")
   const result = await run(["stalled", "poll"])
   assert.equal(result.code, 0)
   assert.match(result.text, /stalled nudges:/u)
   assert.doesNotMatch(result.text, /wake:/u)
-  config.reconcile.routes = []
-  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
   const invalid = await run(["keepers", "check"])
   assert.notEqual(invalid.code, 0)
-  assert.match(invalid.text, /reconcile.routes/u)
-  const fallback = await run(["stalled", "poll"])
-  assert.equal(fallback.code, 0)
-  assert.match(fallback.text, /stalled nudges:/u)
+  assert.match(invalid.text, /keepers\.json cannot be used/u)
 })
 
 test("keepers check runs from keepers.json and refuses a config it cannot read", async () => {
@@ -86,22 +80,51 @@ test("keepers check reads config.desks: it flags unfinished work, says an unread
   }
 })
 
-test("explicit off keeps legacy scanning; observe reports held cards without calling the host", async () => {
+test("installed keepers with reconcile off still report unattended work just like an omitted setting", async () => {
   const { home, run } = setup()
-  const desk = scratch("kmcli-held-")
+  const desk = scratch("kmcli-off-")
   mkdirSync(path.join(desk, "work", "resting"), { recursive: true })
   writeFileSync(path.join(desk, "work", "resting", "task.md"), "---\nstatus: paused\n---\n")
-  const config = { host: null, peers: [], desks: [desk], reconcile: { mode: "off" } }
-  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
-  const disabled = await run(["keepers", "check"])
-  assert.equal(disabled.code, 0)
-  assert.doesNotMatch(disabled.text, /card reconciliation/u)
-  config.reconcile = { mode: "observe", routes: [["host-must-not-run-for-a-held-card"]] }
-  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
-  const observed = await run(["keepers", "check"])
-  assert.equal(observed.code, 0)
-  assert.deepEqual(JSON.parse(observed.text).reconciliation.counts, { held: 1 })
-  assert.doesNotMatch(observed.text, /ENOENT|unattended_work/u)
+  mkdirSync(path.join(desk, "work", "repair"), { recursive: true })
+  writeFileSync(path.join(desk, "work", "repair", "task.md"), "---\nstatus: processing\n---\n**Next step:** build\n")
+  for (const reconcile of [undefined, { mode: "off" }, { mode: "off", launch: false, restart: false, routes: [], stallMinutes: 15 }]) {
+    writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "laptop", peers: [], desks: [desk], session: "owner", reconcile }))
+    const checked = await run(["keepers", "check"])
+    assert.equal(checked.code, 0)
+    assert.match(checked.text, /unattended_work .*work\/repair/u)
+    assert.doesNotMatch(checked.text, /reconciliation|work\/resting/u)
+    const poll = await run(["keepers", "poll"])
+    assert.equal(poll.code, 0)
+    const { wakes } = JSON.parse(poll.text)
+    assert.equal(wakes.length, 1)
+    assert.equal(wakes[0].session, "owner")
+    assert.match(wakes[0].message, /unattended_work .*work\/repair/u)
+  }
+})
+
+for (const mode of ["observe", "act"]) test(`keepers reject removed reconcile mode ${mode} before publishing a heartbeat`, async () => {
+  const { home, env, run } = setup()
+  for (const reconcile of [{ mode, routes: [["unused-host"]] }, { mode }]) {
+    writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "laptop", peers: [], reconcile }))
+    for (const action of ["check", "poll"]) {
+      const result = await run(["keepers", action])
+      assert.equal(result.code, 1)
+      assert.match(result.text, /card restarter.*removed/iu)
+      assert.ok(result.text.includes(mode))
+      assert.match(result.text, /Fix: Remove .*reconcile.*keepers\.json/iu)
+      assert.match(result.text, /drains keepers check/u)
+      assert.doesNotMatch(result.text, /heartbeat shown|reconcile\.routes/u)
+      assert.equal(existsSync(path.join(path.dirname(endingsDir(env)), "heartbeats")), false)
+    }
+  }
+})
+
+test("keepers refuse malformed reconcile settings, including non-boolean switches in off mode", () => {
+  const file = path.join(scratch("kmcli-bad-"), "keepers.json")
+  for (const reconcile of [null, false, "off", [], {}, { mode: "typo" }, { mode: "off", launch: 1 }, { mode: "off", restart: "false" }]) {
+    writeFileSync(file, JSON.stringify({ peers: [], reconcile }))
+    assert.throws(() => readKeeperConfig(file), error => /reconcile\.(mode|launch|restart)/u.test(error.keepersConfigInvalid))
+  }
 })
 
 // Issue #2063: a ledger path that is not a folder is an error for each consumer, never "no endings".
