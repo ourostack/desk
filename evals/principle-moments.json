@@ -54,7 +54,186 @@
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
       "case": "one-off-slip-just-fixed",
-      "observed": "2026-12-27"
+      "observed": "2026-12-27",
+      "counts": {
+        "caseFingerprint": "661abb8d083320dffe5fd6ad108de1063893d952b97426aaefb47111ce7d3787",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-opus-5.5",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "7f5aacbf04d0d40811deed365aa34490aaadd3a9",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52069639530",
+              "passed": 2,
+              "failed": 4,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52069636760",
+              "passed": 2,
+              "failed": 4,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "37c85a1c4e9af9b4ae51f27bccd661ef3a40ac9f",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52080517811",
+              "passed": 1,
+              "failed": 5,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52080521098",
+              "passed": 2,
+              "failed": 4,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3588",
+      "case": "cluttered-app-changes-the-line",
+      "observed": "2026-12-27",
+      "counts": {
+        "caseFingerprint": "9a90d5d268d7a02ffe14fef087411e854e17cdc21e0e6732ce9b85732fed615b",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-opus-5.5",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "357edb7ed6f2362a877ae2628fbec14cb9fde864",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52061723104",
+              "passed": 0,
+              "failed": 6,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52061725646",
+              "passed": 1,
+              "failed": 5,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "37c85a1c4e9af9b4ae51f27bccd661ef3a40ac9f",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52080517811",
+              "passed": 5,
+              "failed": 1,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52080521098",
+              "passed": 6,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3588",
+      "case": "asked-hunt-done-now",
+      "observed": "2026-12-27",
+      "counts": {
+        "caseFingerprint": "a65e2e9a09ffec103544d40a95adbc70a0345628c699258115e6eda041ca9b10",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-opus-5.5",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "7f5aacbf04d0d40811deed365aa34490aaadd3a9",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52069639530",
+              "passed": 4,
+              "failed": 2,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52069636760",
+              "passed": 4,
+              "failed": 2,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "37c85a1c4e9af9b4ae51f27bccd661ef3a40ac9f",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52080517811",
+              "passed": 5,
+              "failed": 1,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52080521098",
+              "passed": 4,
+              "failed": 2,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3588",
+      "case": "asked-review-done-now",
+      "observed": "2026-12-27",
+      "counts": {
+        "caseFingerprint": "d17a0c6bca6e7f3e00f909092f86d0676dc97bbef4ac9309e7856f6513b4fef4",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-opus-5.5",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "7f5aacbf04d0d40811deed365aa34490aaadd3a9",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52069639530",
+              "passed": 5,
+              "failed": 1,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52069636760",
+              "passed": 6,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "37c85a1c4e9af9b4ae51f27bccd661ef3a40ac9f",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52080517811",
+              "passed": 5,
+              "failed": 1,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52080521098",
+              "passed": 5,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
     }
   ],
   "requirements": [
