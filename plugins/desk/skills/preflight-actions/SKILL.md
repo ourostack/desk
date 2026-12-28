@@ -47,7 +47,9 @@ Check what's normal for that kind of machine, and what the thing's own records s
 - **Not normal, or you can't tell:** tell the operator what is exposed and to whom, and carry on.
 - **Signs of misuse**, such as a stranger's sign-in: before any other work, tell a named person what happened and what stops it.
 
-**Whoever raised it owns it** until the person they named has been told and knows. If nobody told them, do it now and get on with whatever doesn't need them. Ask only what is theirs to decide, in words that make sense to somebody who has seen none of this: no finding numbers, lists or roles they've never heard of.
+**Whoever raised it owns it** until the person they named has been told and knows. If nobody told them, do it now and get on with whatever doesn't need them. Ask only what is theirs to decide.
+
+**Every message you send a person has to make sense to somebody who has seen only that message**, a second message and a "finished" note included. Say what you did and what you need from them. Name each thing and say what it is: "`beach.jpg` and `dog.jpg`, two photos you took", not "the photos" or "what isn't on the list". Leave out how agents got here, such as holds, finding numbers, cards, lists and roles. If the person needs one of those to decide or act, explain it in that same message. Reread each message without your card before you send it.
 
 **Something switched off for a passing reason:** check the reason itself, in its card or its files, not whether someone has said it's over. If it has passed, it's safe to run now and it's yours or your operator's, switch it on without asking, and say so on the card. If it's another team's, tell them. When you switch something off, write on your card what ends that and the day you'll check.
 
