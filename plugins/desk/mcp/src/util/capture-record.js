@@ -67,6 +67,11 @@ export function settleCapture({ stateDir, record, now = Date.now() }) {
   replaceRecord(stateDir, { ...record, settled: new Date(now).toISOString() })
 }
 
+/** Keeps what a person has been told about this record, so it is said once. */
+export function noteTold({ stateDir, record, told }) {
+  replaceRecord(stateDir, { ...record, told })
+}
+
 const isText = (value) => typeof value === "string" && value.length > 0
 const isRecord = (record) => record !== null && typeof record === "object" && record.schema_version === 1 && ID.test(record.id ?? "") &&
   isText(record.root) && Array.isArray(record.paths) && record.paths.length > 0 && record.paths.every(isText) &&

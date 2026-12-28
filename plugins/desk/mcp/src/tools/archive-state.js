@@ -15,7 +15,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, com
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { defaultBranchLacking } from "./committed-card.js"
 import { commitFailure, commitRoute, recordCapture, withNext } from "../util/route-around.js"
-import { archiveCaptureRecord, archiveCaptureRecords, removeCaptureRecord, settleCapture } from "../util/capture-record.js"
+import { archiveCaptureRecord, archiveCaptureRecords, removeCaptureRecord, noteTold, settleCapture } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { archivedTrackTexts, planRetryTrackLinks, recoverLinkedFiles, retryLinkState } from "./archive-links.js"
 
@@ -357,27 +357,30 @@ function recordedArchive(git, source, destination) {
   const wrote = new Map()
   for (const line of record.wrote) {
     const [, mode, sha, file] = /^(\d+) ([0-9a-f]+)\t(.*)$/su.exec(line)
-    wrote.set(file, [...wrote.get(file) ?? [], { mode, sha, path: file, stage: "0", before: record.before }])
+    // Desk records a write just before it makes it, so only the last one can be missing from the disk.
+    wrote.set(file, [...wrote.get(file) ?? [], { mode, sha, path: file, stage: "0", before: record.before, ...(line === record.wrote.at(-1) ? { recordedAt: Date.parse(record.created) } : {}) }])
   }
   return wrote
 }
 const stoppedRecords = (git, source, destination) =>
   archiveCaptureRecords({ stateDir: resolveDeskStateDir(), root: git.root, source, destination }).filter(record => record.settled === undefined)
+function changeRecord(change) {
+  try {
+    change(resolveDeskStateDir())
+  } catch {
+    // The archive itself is done; at worst a later retry checks or names this move's links again.
+  }
+}
 // Nothing is left for these records to finish. They stay readable, because an agent may still be following a check that names one.
 function settleStopped(git, source, destination) {
-  for (const record of stoppedRecords(git, source, destination)) {
-    try {
-      settleCapture({ stateDir: resolveDeskStateDir(), record })
-    } catch {
-      // The archive itself is done; at worst a later retry checks this move's links again.
-    }
-  }
+  for (const record of stoppedRecords(git, source, destination)) changeRecord(stateDir => settleCapture({ stateDir, record }))
 }
 /**
  * What is known of an archive that stopped after moving a folder which HEAD now holds: `git` is false for a desk without Git, and `stopped` says
  * whether Desk has a record of such an archive that nothing has finished since. When it has, `waiting` lists the files that hold exactly what the
- * archive wrote and that nobody has committed, `before(file)` is a file's text when the archive started (empty when Git has none), and
- * `settle()` marks the record finished.
+ * archive wrote and that nobody has committed, `before(file)` is a file's text when the archive started (null when Git has none), `ignored(file)`
+ * whether Git ignores it, and `updated(file, ...texts)` the first of `texts` the archive recorded writing there (undefined for none of them, null
+ * when it recorded nothing). `told` is what `tell` last kept, and `settle()` marks the record finished.
  */
 export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnGit }) {
   const git = await gitContext(effectiveRoot, spawnGit)
@@ -395,7 +398,18 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
   }
   return {
     git: true, stopped: true, waiting,
-    before: file => runGit(git.root, ["show", `${records[0].before}:${gitPath(git, file)}`], spawnGit).stdout,
+    before(file) {
+      const shown = runGit(git.root, ["show", `${records[0].before}:${gitPath(git, file)}`], spawnGit)
+      return shown.status === 0 ? shown.stdout : null
+    },
+    ignored: file => runGit(git.root, ["check-ignore", "-q", "--", gitPath(git, file)], spawnGit).status === 0,
+    updated(file, ...texts) {
+      const lines = [...wrote].filter(line => line.endsWith(`\t${gitPath(git, file)}`))
+      if (lines.length === 0) return null
+      return texts.find(text => lines.some(line => line.includes(` ${cleanHash(git, file, Buffer.from(text), false)}\t`)))
+    },
+    told: records[0].told ?? [],
+    tell: told => changeRecord(stateDir => noteTold({ stateDir, record: records[0], told })),
     settle: () => settleStopped(git, source, destination),
   }
 }
@@ -454,9 +468,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   // Recorded before every write, not once at the end: an archive that stops in between leaves files only this record can tell from another writer's.
   // A moved file keeps every version, because the index or an interrupted write can still hold an earlier one.
   function record({ paths = git?.scope, message = `task_archive: ${path.basename(path.dirname(srcDir))}/${slug}`, expected = [...wrote], wrote: lines = [] } = {}) {
-    if (!git?.head || !git.branch) return null
+    if (!git?.head) return null
     recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, id: recordId,
-      capture: { before: git.unsavedHead ?? git.head, branch: git.branch, expected, wrote: [...new Set([...wrote, ...lines])] } })
+      capture: { before: git.unsavedHead ?? git.head, branch: git.branch || "HEAD", expected, wrote: [...new Set([...wrote, ...lines])] } })
     return recordId
   }
   const writing = (key, { mode, sha }) => {
@@ -567,7 +581,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         // More links to the archived task than HEAD has mean the archive did write here, so the card may mix its edit with another writer's.
         const archived = text => text.split(`_archive/${slug}`).length
         // A track card this archive already updated is taken as it stands, even when its row could still say more; otherwise a planned update is made below.
-        const updated = stagedRelocation || !trackPlan || mine || archived(written) > archived(before)
+        // One that is still exactly as committed was never reached, though the move itself is staged.
+        const untouched = written.replaceAll("\r\n", "\n") === before.replaceAll("\r\n", "\n") && indexMatches(indexEntries(git.root, [key], spawnGit), byPath(held))
+        const updated = (stagedRelocation && !untouched) || !trackPlan || mine || archived(written) > archived(before)
         if (updated && (mine || full !== null)) {
           const lines = text => text.replaceAll("\r\n", "\n")
           const after = mine ? written : row !== null && lines(written) === lines(row) ? row : full
@@ -643,14 +659,18 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     const disk = { path: key, stage: "0", mode: gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, held, git), sha: cleanHash(git, file, bytes) }
     const index = indexEntries(git.root, [key], spawnGit)
     // Another writer has committed this file or put it back, or the archive stopped just before it wrote it, so only its links to the old place are worth naming.
-    if (entriesAgree([disk], byPath([held])) && indexMatches(index, byPath([held]))) return unfinished({ reason: "it is as it was last committed, without the update the archive recorded for it" })
+    if (entriesAgree([disk], byPath([held])) && indexMatches(index, byPath([held]))) {
+      // Stopped between recording the update and making it: nobody has touched the file since, so this archive updates it like any other.
+      if (own.recordedAt !== undefined && stat.ctimeMs < own.recordedAt) return null
+      return unfinished({ reason: "it is as it was last committed, without the update the archive recorded for it" })
+    }
     if (!entriesAgree([disk], byPath([own])) || !unchangedSince(git, own.before, key) || !indexCovered(index, byPath([held]), byPath([own]))) return edited
     git.scope.push(key)
     inbound.set(key, { file, after: bytes, mode: own.mode, sha: own.sha, previous: index[0] })
     wrote.add(`${own.mode} ${own.sha}\t${key}`)
     return true
   }
-  let linkedFiles = { rewritten: [], not_rewritten: [], not_rewritten_count: 0, left: [] }
+  let linkedFiles = { rewritten: [], not_rewritten: [], left: [] }
   if (relocated && git) {
     followHead(git)
     linkedFiles = await recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDir, staged: stagedRelocation,
