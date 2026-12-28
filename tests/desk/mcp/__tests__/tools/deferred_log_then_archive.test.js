@@ -132,6 +132,17 @@ test("without deferral, today's batching is kept (the log is queued, not committ
   assert.notEqual(logged.committer, "this_session")
 })
 
+test("an ordinary move is refused, and commits nothing, when Git can't stage the log entry waiting there", async () => {
+  const { root } = await fixture()
+  const env = { ...process.env, DESK_PUBLICATION: "" }
+  await update(root, { log: "Waiting note." }, env)
+  const head = git(root, ["rev-parse", "HEAD"])
+  const spawnGit = (cmd, args, opts) => args.includes("add") ? { status: 1, stdout: "", stderr: "fatal: unable to write new index file" } : spawnSync(cmd, args, opts)
+  await assert.rejects(moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed" }, schedulePush() {}, env, spawnGit }), { code: "move_commit_or_finish_that_work" })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.match(readFileSync(path.join(root, "track/existing/log.md"), "utf8"), /Waiting note\./u)
+})
+
 test("an edit that lands between Desk's append and its commit stays out of the commit", async () => {
   const { root } = await fixture()
   const log = path.join(root, "track/existing/log.md")
