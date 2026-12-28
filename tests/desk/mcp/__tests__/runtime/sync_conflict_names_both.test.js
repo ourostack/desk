@@ -146,16 +146,19 @@ test("#3908: only a file the remote changed too is named as in the way, and an u
   git(elsewhere, ["push", "-q", "origin", "main"])
   await write(desk, "notes/shared.md", "another session is mid-edit\n")
   assert.deepEqual(deliver({ root: desk }).checkout, { state: "behind", reason: "local_changes", paths: ["notes/shared.md"] })
-  for (const unread of ["--no-relative", "ls-files"]) {
-    const failing = intercept(args => args.includes(unread), () => ({ status: 128, stdout: "", stderr: "fatal: unreadable\n" }))
-    assert.deepEqual(deliver({ root: desk, spawnGit: failing }).checkout, held, unread)
+  // Delivery makes other reads with these options, so fail only the two that say what is in the way.
+  const incoming = args => args.includes("diff") && args.some(arg => arg.includes("..."))
+  const uncommitted = args => args.includes("ls-files") && args.includes("--modified")
+  for (const unread of [incoming, uncommitted]) {
+    const failing = intercept(unread, () => ({ status: 128, stdout: "", stderr: "fatal: unreadable\n" }))
+    assert.deepEqual(deliver({ root: desk, spawnGit: failing }).checkout, held, unread.name)
   }
 })
 
 test("#3908: beside a conflict, a file in the way of an incoming folder is named, and so is one in a folder an incoming file replaces", async () => {
-  for (const [mine, theirs] of [["notes", "notes/a.md"], ["notes/draft.md", "notes"]]) {
+  for (const [mine, theirs] of [["guides", "guides/a.md"], ["guides/draft.md", "guides"]]) {
     const { desk, elsewhere } = await movedOn()
-    await commit(elsewhere, theirs, "from elsewhere\n", "notes")
+    await commit(elsewhere, theirs, "from elsewhere\n", "guides")
     git(elsewhere, ["push", "-q", "origin", "main"])
     await commit(desk, script, version("local"), "local edit")
     await write(desk, mine, "another session is mid-edit\n")
