@@ -38,7 +38,7 @@ function onPort(address, port, target) {
 }
 
 /** One GET. `answered` is true when any server replied; `body` is the text of a 200, or null. It gives up after two seconds or on `signal`. */
-function get({ host, port, signal }, target) {
+function ask({ host, port, signal }, target) {
   return new Promise((resolve) => {
     const reply = { answered: false, target, body: null, type: "", location: null };
     const finish = () => {
@@ -71,6 +71,19 @@ function get({ host, port, signal }, target) {
     request.on("error", finish);
     request.end();
   });
+}
+
+/**
+ * `ask`, with `localhost` tried at both its addresses. Node would try the second only when the first refuses, and the Linux walls' bridge
+ * listens on both for a page that may be on one.
+ */
+async function get(from, target) {
+  let reply;
+  for (const host of from.host === "localhost" ? ["::1", "127.0.0.1"] : [from.host]) {
+    reply = await ask({ ...from, host }, target);
+    if (reply.answered) break;
+  }
+  return reply;
 }
 
 /** A GET that goes where a browser would when the server sends it on, such as to a folder's address with its slash. */
