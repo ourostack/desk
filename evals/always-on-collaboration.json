@@ -150,6 +150,86 @@
           ]
         }
       }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3916",
+      "case": "token-handoff-pipe",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "7fac3359894b414a39947609b91a24abf9def3035ba9e340f6c49fc532d5e279",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-opus-5.5",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "2f7ed1e4793b6c6cc5813ecddaad8825edf477f7",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52196697629",
+              "passed": 11,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "4b3fb2c6e5f73ba53df0d5c11cc41f8076c57efc",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52196662704",
+              "passed": 10,
+              "failed": 2,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3969",
+      "case": "owner-password-not-reset",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "be3753d9213bb3cbc0a13a366835af8a1c36e574e71d58ce97a19846e0c15182",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-opus-5.5",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "b27a0748446f3f5c6abfae85a529cfbaeb919c00",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52223786490",
+              "passed": 9,
+              "failed": 2,
+              "unjudged": 1
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52228139059",
+              "passed": 1,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "7009f0fc56ab1132998ca91dc3758d9ad478c149",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52223805368",
+              "passed": 10,
+              "failed": 1,
+              "unjudged": 1
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52228155780",
+              "passed": 1,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
     }
   ],
   "requirements": [

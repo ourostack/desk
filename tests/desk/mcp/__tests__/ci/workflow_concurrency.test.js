@@ -156,7 +156,7 @@ test("no job is skipped for a pull request except by what the change can affect,
   // The runtime packs wait for nothing, so a failing check elsewhere never stops pack production (production_runtime_pack.test.js).
   assert.equal(jobs["desk-runtime-packs"].if, undefined)
   assert.equal(jobs["desk-runtime-packs"].needs, undefined)
-  for (const id of ["browser", "crew-member-binding", "blackbox", "desk-mcp-coverage-shards", "unused-code", "release-dry-run"]) {
+  for (const id of ["browser", "crew-member-binding", "paired-shepherd", "blackbox", "desk-mcp-coverage-shards", "unused-code", "release-dry-run"]) {
     assert.equal(jobs[id].if, "needs.quick-checks.outputs.code == 'true'", id)
   }
   assert.equal(jobs["offline-eval-tests"].if, "needs.quick-checks.outputs.evals == 'true'")

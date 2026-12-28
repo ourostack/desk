@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browser, CLAUDE, client, connect, HERE, person, rpc, startService } from "./service.js";
+import { browser, CLAUDE, client, connect, HERE, KEY, person, rpc, startService } from "./service.js";
 
 let service;
 before(async () => { service = await startService(); });
@@ -471,7 +472,10 @@ test("a repository that lost everything gets all of it again with the next save"
 test("a twenty-first new desk from one network in a day is refused, and people with desks still get in", async () => {
   const [known, office] = [person(), "192.0.2.1"];
   await connect(service, known, office);
-  await service.rows("UPDATE limits SET count = 20");
+  // Tomorrow's count is filled too, so midnight UTC passing before the next sign-in changes nothing.
+  const days = [0, 1].map((ahead) => new Date(Date.now() + ahead * 86_400_000).toISOString().slice(0, 10));
+  const keys = days.map((day) => createHmac("sha256", KEY).update(`network ${office} ${day}`).digest("hex"));
+  await service.rows(`INSERT OR REPLACE INTO limits VALUES ${keys.map((key) => `('${key}', 20, ${Date.now() + 2 * 86_400_000})`).join(", ")}`);
   await assert.rejects(connect(service, person(), office), /Too many new desks today/);
   await connect(service, known, office);
   await connect(service, person());

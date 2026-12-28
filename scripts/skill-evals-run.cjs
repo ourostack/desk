@@ -23,7 +23,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const defaultSubjectModel = "gpt-6.1-sol";
-const defaultJudgeModel = "claude-opus-5.5";
+const defaultJudgeModel = "claude-sonnet-5.6";
 const defaultReasoningEffort = "medium";
 const subjectTimeoutSeconds = 600;
 const judgeTimeoutSeconds = 300;
@@ -1396,7 +1396,11 @@ function taskFactLines(text) {
 
 function taskFacts(lines, quotes) {
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
-  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
+  // The source a correct card may cite, spelled out exactly: anything looser would drop a hedge or an old value unread.
+  const link = String.raw`\]\((?:\.\./)*_meta/machine\.md\)`;
+  const command = "`relay status`";
+  const source = new RegExp(String.raw` \((?:\[(?:live )?source: ${command}${link}|(?:live )?source: \[${command}${link})\)(?=\.?$)`, "iu");
+  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, "").replace(source, ""));
 }
 
 function taskEvidence(desk, baseline, task, reference) {
@@ -1547,8 +1551,9 @@ function subjectArguments(testCase, options, pluginDirs, previewPort) {
   return args;
 }
 
+// The judge reads only its prompt. An empty tool list keeps every tool description out of the request, which was about 40% of what an Opus 5.5 judgement cost.
 function judgeArguments(options, ask) {
-  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
+  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
 }
 
 function judgePrompt(testCase, subject, evidence) {
@@ -1965,6 +1970,7 @@ async function runCaseOnce(testCase, context, attempt = 1) {
     // The last attempt to finish work sets the suite's completion time, before any teardown.
     context.completedAt = Date.now();
     if (workspace) {
+      workspace.stopPreview?.();
       await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
       if (context.isolated) isolation.removeShared(workspace.directory);
       else context.scratch.removeCase(workspace.directory);
@@ -2124,6 +2130,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
   const livePageConfig = context.isolated === null ? null : readLivePage(inputRoot, testCase.world);
   const previewPort = livePageConfig === null ? undefined : isolation.freeLoopbackPort();
+  if (livePageConfig !== null) workspace.stopPreview = await context.isolated.servePreview(previewPort);
   const { baselines, person, cwd, env, args: subjectArgs } = prepareSubject(testCase, context, workspace, inherited, previewPort);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
   // Read the supplied images now, while the workspace holds exactly what the case seeded, so the verify line can tell the image the
@@ -2285,7 +2292,7 @@ function describeModels(options) {
 
 // The Copilot CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on `--version`. Start one bounded headless
 // run, wait until that runtime has fully extracted, then stop it; offline so it reaches no model and spends nothing, and a hard
-// cap keeps a stuck warm from blocking the suite. macOS only, which `--isolated` already requires.
+// cap keeps a stuck warm from blocking the suite.
 function warmCopilotCache(command, cache) {
   fs.mkdirSync(cache, { recursive: true });
   const quoted = command.map((part) => `'${String(part).replaceAll("'", "'\\''")}'`).join(" ");
@@ -2315,7 +2322,7 @@ function isolatedSuite(directory, suite, context) {
   const cache = path.join(readable, "copilot-cache");
   warmCopilotCache(context.command, cache);
   // Apple's /usr/bin/git looks the real one up through a cache the subject cannot write, and complains on every call.
-  const git = path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim());
+  const git = process.platform === "darwin" ? /* istanbul ignore next */ [path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim())] : /* istanbul ignore next -- one answer per system. */ [];
   // The subject execs the harness and (for evidence, and the harness's own loader) Node by absolute path. On a hosted runner both live
   // under the runner's home, so the subject's user must be able to traverse to them and the profile must let it read them.
   const subjectDirs = [...new Set([...harnessReadableDirs(context.command), ...harnessReadableDirs([process.execPath])])];
@@ -2326,9 +2333,10 @@ function isolatedSuite(directory, suite, context) {
     allowedSkills: copiedSkills(readable), // the only skill names the trace line may print, since the hosted log is public
     command: harnessProgram(context.command), // the subject execs the harness by absolute path; its sandbox PATH cannot find a bare name
     confined,
+    servePreview: (port) => isolation.servePreview(port),
     environment: (subjectModel) => ({
-      PATH: [git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
-      LANG: "en_US.UTF-8",
+      PATH: [...git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+      LANG: /* istanbul ignore next -- one answer per system. */ process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8",
       COPILOT_CACHE_HOME: cache,
       ...isolation.modelEnvironment(model.url, subjectModel),
       COPILOT_PROVIDER_VISION: "true",
@@ -2446,7 +2454,7 @@ async function runSuite(entry, context, api) {
     runtimeRevision: context.version ?? `unknown (${path.basename(command.at(-1))} did not report a version)`,
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
-    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(context.pluginsRoot, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
+    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(context.pluginsRoot, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? [`subject ran ${/* istanbul ignore next -- one answer per system. */ process.platform === "linux" ? "on Linux in namespaces of its own" : "as another user"} with no login, no network but its model, and no files but the case's`] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
     reasoningEffort: options.subjectReasoningEffort,
@@ -2537,6 +2545,8 @@ async function runCommand(args, api) {
   if (options.isolated) {
     const reason = isolation.unavailable();
     if (reason !== null) api.fail(`${reason}. No case ran.`);
+    const elsewhere = entries.filter(({ suite }) => suite.machine === "macos" && process.platform !== "darwin").map(({ suite }) => suite.id);
+    if (elsewhere.length > 0) api.fail(`these suites need a Mac ("machine": "macos"): ${elsewhere.join(", ")}. No case ran.`);
   }
   requireSubjectPlatform();
   const busyStart = require("./skill-evals-busy.cjs").startNote();

@@ -65,13 +65,15 @@ import { gitDirs, readUpstreamRefs } from "./fast-refs.js"
 import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
-import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
+import { defaultBranchForPublication, deliveryIsPublication, finishesSavesLater, recoverCardPublication } from "../util/main-publish.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
+import { adoptOlderEntries } from "./log-entries.js"
+import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
 
@@ -105,6 +107,8 @@ export function syncStatusPath({ root, env }) {
 
 // A marker that a task log entry was written and may not be committed yet. It lets a pull skip looking for waiting logs (a
 // whole-tree Git call) when nothing here wrote one; the first pull of each process still looks, for entries older Desks left.
+const RECORDED = "recorded\n"
+
 function logsPendingPath({ root, env }) {
   return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.logs-pending`)
 }
@@ -113,9 +117,23 @@ export function markLogsPending({ root, env }) {
   try {
     const file = logsPendingPath({ root, env })
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, "")
+    // A server that keeps no record of its entries (`runtime/log-entries.js`) leaves this file empty, so an empty one is never written over.
+    writeFileSync(file, RECORDED, { flag: "wx" })
   } catch {
-    // The worker commits the entry anyway; the marker only saves a pull a look.
+    // Already marked. Otherwise the worker commits the entry anyway; the marker only saves a pull a look.
+  }
+}
+
+/** Takes in the entries an older server marked as waiting without recording them, before anything looks for waiting logs. Never throws. */
+export function adoptMarkedEntries({ root, env, spawnGit = spawnSync }) {
+  try {
+    const file = logsPendingPath({ root, env })
+    if (readFileSync(file, "utf8") !== "") return
+    // Written first, so an entry an older server adds meanwhile empties it again and is looked for next time.
+    writeFileSync(file, RECORDED)
+    if (!adoptOlderEntries(root, spawnGit)) writeFileSync(file, "")
+  } catch {
+    // No marker: nothing waits.
   }
 }
 
@@ -124,7 +142,8 @@ export function logsMayBePending({ root, env }) {
 }
 
 export function clearLogsPending({ root, env }) {
-  try { unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
+  // An empty marker is an older server's entry that arrived after the last look, so it stays for the next one.
+  try { if (readFileSync(logsPendingPath({ root, env }), "utf8") !== "") unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
 }
 
 function readJsonIfPresent(file) {
@@ -1268,12 +1287,15 @@ export async function runPushWorker(options) {
   const delivery = workerDelivery(options)
   if (delivery === null) return { result: "skipped", reason: "upstream_gone" }
   for (let attempt = 0; ; attempt += 1) {
-    const result = await pushRounds({ ...options, retryPendingRead: attempt < delays.length }, delivery)
+    const unsaved = {}
+    const result = await pushRounds({ ...options, unsaved, retryPendingRead: attempt < delays.length }, delivery)
     if (result?.result === "blocked" && !["pending_unreadable", "deadline"].includes(result.reason)) delivery.ageAfterBlock()
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
-    if (result?.result !== "blocked" || result.preserved) return result
+    // What a busy machine cut off is saved again here, so it does not wait for the next write. A log that cannot be staged usually waits for somebody else's text, so it gets one more look.
+    const saveAgain = attempt < delays.length && !result?.preserved && (unsaved.saves || unsaved.logs === "commit_failed" || (unsaved.logs === "stage_failed" && attempt === 0))
+    if (!saveAgain && (result?.result !== "blocked" || result.preserved)) return result
     const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
-    if (!pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result
+    if (!saveAgain && !pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result
     const effectiveDelays = pending && options.retryDelaysMs === undefined ? PENDING_RETRY_DELAYS_MS : delays
     await sleep(effectiveDelays[Math.min(attempt, effectiveDelays.length - 1)] ?? 60_000)
     // Hand off after pushRounds and the retry delay, so an older worker never stays pinned across a Desk release.
@@ -1330,7 +1352,7 @@ async function pushRounds(options, delivery) {
 
 async function pushRound({
   root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, spawnGit = spawnSync, clock = REAL_CLOCK, fileProblem = queueDeskProblemFiling,
-  stderr = process.stderr, quietMs, maxWaitMs, publicationClock, retryPendingRead,
+  stderr = process.stderr, quietMs, maxWaitMs, publicationClock, retryPendingRead, unsaved,
 }, delivery) {
   try {
     assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
@@ -1352,9 +1374,15 @@ async function pushRound({
   const pushable = !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
   await clock.sleep(debounceMs)
   // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
+  adoptMarkedEntries({ root, env, spawnGit })
   await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
   if ((delivery.target && !pushable) || !delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
-  const logs = commitWaitingLogs(root, spawnGit)
+  // Nobody waits for this process, so Git gets the time a busy machine needs.
+  const saveGit = patientGit(spawnGit)
+  unsaved.saves = finishesSavesLater(root, spawnGit) && await finishWaitingSaves({ root, env, spawnGit: saveGit })
+  const logs = commitWaitingLogs(root, saveGit, { budgetMs: SLOW_COMMIT_MS })
+  // A publication cut off here may already have opened its pull request, so only a commit on the checkout's own branch is made again.
+  unsaved.logs = deliveryIsPublication(root, spawnGit) ? null : logs
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
   if (!pushable) return { result: { result: "skipped" }, logs }
   const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, delivery, onHeadObserved: (head) => { observedHead = head } })
@@ -1370,11 +1398,15 @@ const workers = new Map()
 
 // Sleeps $1 seconds, then waits while process $2 lives, however slow it is: a second worker beside a slow one is what fills a small machine.
 // It waits no longer than $3 seconds for a worker that only waits for a pull request's checks (the status file $5 says so), which can take
-// hours, and never longer than $4, in case the process number was reused. Then, while Linux's memory file $6 says that less than $7 kB can be
-// had, it waits up to $8 seconds more; without that file it doesn't. Then it becomes the command that follows.
+// hours, and never longer than $4, in case the process number was reused. Then, while Linux's memory file $6, or the memory limit
+// of the container it runs in (cgroup v2, folder $9), says that less than $7 kB can be had, it waits up to $8 seconds more; without those files it doesn't.
+// In a container $6 describes the whole host, and one too small ever to have $7 to spare is asked for a quarter of its limit instead. File cache counts as room in both, because Linux gives it up when asked. Then the shell becomes the
+// command that follows.
 const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; '
   + 'short() { while read -r k v u; do [ "$k" != MemAvailable: ] || { [ "$v" -lt "$2" ]; return; }; done 2>/dev/null < "$1"; return 1; }; '
-  + 'n=0; while [ "$n" -lt "$8" ] && [ -r "$6" ] && short "$6" "$7"; do sleep 1 || break; n=$((n+1)); done; shift 8; exec "$@"'
+  + 'full() { [ -r "$1/memory.max" ] && read -r m < "$1/memory.max" && [ "$m" != max ] && [ -r "$1/memory.current" ] && read -r c < "$1/memory.current" && [ -r "$1/memory.stat" ] || return 1; '
+  + 'while read -r k v; do case "$k" in active_file|inactive_file|slab_reclaimable) c=$((c-v));; esac; done < "$1/memory.stat"; r=$(($2*1024)); [ $((m/4)) -ge "$r" ] || r=$((m/4)); [ $((m-c)) -lt "$r" ]; }; '
+  + 'n=0; while [ "$n" -lt "$8" ] && { { [ -r "$6" ] && short "$6" "$7"; } || full "$9" "$7"; }; do sleep 1 || break; n=$((n+1)); done; shift 9; exec "$@"'
 const TURN_WAIT_S = 30
 const LONGEST_WAIT_S = 3600
 // What a worker, its Git commands and a little room need.
@@ -1409,7 +1441,7 @@ function debounceTarget(root, env) {
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo" }) {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo", cgroup = "/sys/fs/cgroup" }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
   const target = debounceMs === DEFAULT_DEBOUNCE_MS && launch.version === null ? debounceTarget(root, env) : null
   const last = workers.get(root)
@@ -1424,7 +1456,7 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   const waits = target !== null && platform !== "win32" && existsSync(process.execPath)
   const push = [launch.script, "--root", root, ...(waits ? ["--branch", target.branch, "--debounce-ms", "0"] : ["--debounce-ms", String(debounceMs)])]
   const [command, args] = waits
-    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), meminfo, String(ROOM_KB), String(ROOM_WAIT_S), process.execPath, ...push]]
+    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), meminfo, String(ROOM_KB), String(ROOM_WAIT_S), cgroup, process.execPath, ...push]]
     : [process.execPath, push]
   const child = spawnImpl(command, args, {
     detached: true,
@@ -1477,6 +1509,11 @@ export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEB
     recordPushNotStarted({ root, env, error })
     return "blocked"
   }
+}
+
+/** Starts the worker for a save or log entry that is written but not committed. Does nothing under `node --test`. Never throws. */
+export function retrySaves({ root, env = process.env, schedule = schedulePush }) {
+  if (env.NODE_TEST_CONTEXT === undefined) schedule({ root, env })
 }
 
 // Start failures whose status write failed too, kept for the next reply of this same server process.
@@ -1566,7 +1603,7 @@ export function crewSyncAdvice(detail, token) {
   }
 }
 
-function recoverCrew({ root, env, spawnGit, input }) {
+async function recoverCrew({ root, env, spawnGit, input }) {
   const held = (problem, backup, fix) => new Error(deskFailure({
     code: "sync_push_crew_recovery_held", thing: "sync-push.js: Crew recovery stopped",
     probably: problem, look: "run git status --short --ignored in the Crew checkout",
@@ -1574,19 +1611,25 @@ function recoverCrew({ root, env, spawnGit, input }) {
     fix: fix ?? "resolve the cause and run session-sync.js on this Crew to check the latest tips before retrying",
   }))
   if (input["recover-publication"] !== undefined || input["publish-saved"] !== undefined) throw held("Choose only one checkout to recover")
-  assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
-  const before = readSyncStatus({ root, env })
-  const current = () => isDeepStrictEqual(before, readSyncStatus({ root, env }))
+  const file = syncStatusPath({ root, env })
+  assertNotRealStateUnderTest(path.dirname(file), { env })
+  const record = readCheckedObject(file)
+  if (record.state === "unreadable") throw held("Desk could not read the Crew sync record")
+  const key = deliveryKey(root)
+  const before = workerStatus(record.value, key)
+  // An absent record qualifies for :unverified; a malformed replacement never does.
+  const current = () => key === deliveryKey(root) && isDeepStrictEqual(record, readCheckedObject(file))
   const recovery = { token: input["recover-crew"], current }
-  const checkout = catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
-  const { backup, commits, files, unpublished } = checkout
+  const checkout = await catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
+  const { backup, commits, files, unpublished, drafts } = checkout
+  const review = drafts ? ` Saved tracked edits to ${JSON.stringify(drafts.files)} at ${drafts.ref}. Review staged edits with \`git diff ${drafts.ref}~2 ${drafts.ref}~1\` and working edits with \`git diff ${drafts.ref}~1 ${drafts.ref}\`.` : ""
   if (!backup || checkout.state !== "caught_up") {
     const problem = checkout.reason === "local_changes" ? "Local changes or a checkout error prevented the update"
       : checkout.reason === "moved" ? "The Crew checkout, fetched tip or publication record changed"
       : "The recorded merge does not qualify for local recovery"
-    throw held(checkout.detail ?? problem, backup, checkout.fix)
+    throw held((checkout.detail ?? problem) + review, backup, checkout.fix)
   }
-  updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
+  if (record.state === "present" && current()) updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
     ? { ...caughtUpStatus(status, { state: "caught_up", backup, followed: checkout.followed, unpublished }, before), last_pull: null } : {})
   return {
     result: "caught_up", backup, commits, files,
@@ -1614,7 +1657,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
       output: "the sync result; Crew recovery includes the backup ref, unpublished or unverified commits and files",
       flags: {
         root: { type: "string", required: true, description: "The desk to sync." },
-        "recover-crew": { type: "string", description: "Copy the exact value from sync, including :unverified when shown. Save the old tip under a local ref, follow the fetched Crew files without pushing and list unpublished or unverified commits and files." },
+        "recover-crew": { type: "string", description: "Copy the exact value from sync, including :unverified when shown. Save the old tip and follow the fetched Crew files without pushing. With tracked edits, copy the staged and working versions under a local ref and stop without switching." },
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "publish-saved": { type: "string", description: "Publish the exact linked worktree commit that stopped before push. Use the commit ID from the failed write." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },

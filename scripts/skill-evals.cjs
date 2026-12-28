@@ -45,8 +45,8 @@ function knownFailures(suite) {
 }
 
 function contractFingerprint(suite) {
-  // knownFailure annotates a rerun's outcome; it is not part of the behavior contract a receipt covers.
-  const { knownFailure, ...contract } = suite;
+  // knownFailure annotates a rerun's outcome and machine says where to run; neither is part of the behavior contract a receipt covers.
+  const { knownFailure, machine, ...contract } = suite;
   return crypto.createHash("sha256").update(JSON.stringify(contract)).digest("hex");
 }
 
@@ -621,6 +621,7 @@ function validateWorld(suite, testCase, repoRoot, label) {
 }
 
 // Windows reports no execute permission on any file, so there it comes from Git, which keeps the bit in every checkout.
+// Ask the system itself: tests set process.platform to another one.
 function gitExecutables(root) {
   const listed = require("node:child_process").execFileSync("git", ["ls-files", "--stage", "-z", "--", "evals"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true });
   return new Set(listed.split("\0").filter((entry) => entry.startsWith("100755 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1)));
@@ -629,7 +630,7 @@ function gitExecutables(root) {
 // Include the inputs the runner copies, even when the suite lists only part of the fixture.
 function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
   const root = fs.realpathSync(repoRoot);
-  const executables = process.platform === "win32" ? gitExecutables(root) : null;
+  const executables = require("node:os").type() === "Windows_NT" ? gitExecutables(root) : null;
   const executeBits = (name, file) => executables ? (executables.has(name) ? 0o111 : 0) : fs.statSync(file).mode & 0o111;
   const files = [];
   function collect(relative, fixture) {
@@ -697,6 +698,7 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
   if (suite.schemaVersion !== schemaVersion) fail(`${label}: schemaVersion must be ${schemaVersion}`);
   if (!hasText(suite.id)) fail(`${label}: suite id must be a non-empty string`);
   if (!hasText(suite.description)) fail(`${label}: suite description must be a non-empty string`);
+  if (suite.machine !== undefined && suite.machine !== "macos") fail(`${label}: machine must be "macos", for a suite that needs a Mac, or left out`);
   if (!Array.isArray(suite.sources) || suite.sources.length === 0) fail(`${label}: sources must be a non-empty array`);
   if (!/^[a-f0-9]{64}$/u.test(suite.reviewedSourceFingerprint)) fail(`${label}: reviewedSourceFingerprint must be a SHA-256 hex string`);
   if (!Array.isArray(suite.requirements) || suite.requirements.length === 0) fail(`${label}: requirements must be a non-empty array`);

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
@@ -22,11 +22,12 @@ const skill = "plugins/p/skills/read/SKILL.md"
 const choices = ["main", "candidate"]
 const api = { fail: assert.fail, validateReasoningEffort() {} }
 
-test("hosted comparisons are marked Partial: and run from main, and the title names the ref and suites", () => {
-  // The Partial: prefix (that the main-health gate reads) stays at the front; the ref and suites follow the workflow name, so a glance at
+test("hosted comparisons and chosen-case runs are marked Partial: and run from main, and the title names the ref and suites", () => {
+  // The Partial: prefix (that the main-health gate reads) stays at the front, and a run of chosen cases writes no receipt, so it is
+  // marked too: a dispatch naming a case main doesn't have yet must not turn main red; the ref and suites follow the workflow name, so a glance at
   // the runs list says whose run it is without opening it.
-  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }} (${{ inputs.suites }})")
-  assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate'\) && 'Partial: ' \|\| '' \}\}/u)
+  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }} (${{ inputs.suites }})")
+  assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate' \|\| inputs\.cases != ''\) && 'Partial: ' \|\| '' \}\}/u)
   assert.ok(workflow["run-name"].includes("${{ inputs.ref }}") && workflow["run-name"].includes("${{ inputs.suites }}"))
   assert.equal(job.if, "github.ref == 'refs/heads/main'")
   const [runner, wording] = job.steps.filter(({ uses }) => uses?.startsWith("actions/checkout@"))
@@ -403,14 +404,45 @@ for (const suites of choices) for (const plugins of choices) {
 
 const previewStep = previewJob.steps.find(({ name }) => name === "Preview every suite")
 
-test("a Linux preview without the login has to pass before the run asks for a Mac", () => {
+test("a Linux preview without the login has to pass before the run asks for its machine", () => {
   assert.equal(previewJob["runs-on"], "ubuntu-latest")
   assert.equal(job.needs, "preview")
   assert.equal(previewJob.if, job.if)
   assert.equal(previewJob.environment, undefined)
   assert.doesNotMatch(JSON.stringify(previewJob), /secrets\./u)
   // Both steps read every shared input from the same place.
-  for (const [name, value] of Object.entries(previewStep.env)) assert.equal(value, step.env[name], name)
+  const { SUITES: previewed, ...shared } = previewStep.env
+  assert.equal(previewed, "${{ inputs.suites }}")
+  for (const [name, value] of Object.entries(shared)) assert.equal(value, step.env[name], name)
+})
+
+test("each suite runs once, on the machine chosen for the run or the one it says it needs", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "eval-machines-"))
+  try {
+    const chooser = previewJob.steps.find(({ id }) => id === "machines")
+    for (const base of [main, path.join(main, "wording-under-test")]) mkdirSync(path.join(base, "evals"), { recursive: true })
+    mkdirSync(path.join(main, "scripts"))
+    symlinkSync(path.join(root, "scripts/eval-machines.cjs"), path.join(main, "scripts/eval-machines.cjs")) // a link, so coverage counts the real file
+    writeFileSync(path.join(main, "evals/plain.json"), "{}")
+    writeFileSync(path.join(main, "evals/mac.json"), '{"machine":"macos"}')
+    writeFileSync(path.join(main, "wording-under-test/evals/plain.json"), '{"machine":"macos"}')
+    const machines = (MACHINE, SUITES, SUITES_FROM = "main") => {
+      const output = path.join(main, "output")
+      writeFileSync(output, "")
+      const result = spawnSync("bash", ["-e", "-c", chooser.run], { cwd: main, encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: output, MACHINE, SUITES, SUITES_FROM } })
+      return result.status === 0 ? JSON.parse(readFileSync(output, "utf8").replace("machines=", "")) : result.stderr
+    }
+    assert.deepEqual(machines("suite", "evals/plain.json mac --changed"), [{ os: "ubuntu-latest", suites: "evals/plain.json --changed" }, { os: "macos-latest", suites: "mac" }])
+    assert.deepEqual(machines("suite", "evals/plain.json", "candidate"), [{ os: "macos-latest", suites: "evals/plain.json" }], "the suite under test decides, not main's copy")
+    assert.deepEqual(machines("macos", "plain\nmac"), [{ os: "macos-latest", suites: "plain mac" }])
+    assert.deepEqual(machines("linux", "plain mac"), [{ os: "ubuntu-latest", suites: "plain mac" }], "the runner itself then refuses the suite that needs a Mac")
+    assert.match(machines("windows", "plain"), /choose macos, linux or suite, not windows/u)
+    assert.equal(job.strategy.matrix.include, "${{ fromJSON(needs.preview.outputs.machines) }}")
+    assert.equal(job["runs-on"], "${{ matrix.os }}")
+    assert.equal(step.env.SUITES, "${{ matrix.suites }}")
+  } finally {
+    removeTreeSync(main)
+  }
 })
 
 function previewResult(main, { stub = "", ...env }) {
