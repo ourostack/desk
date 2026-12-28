@@ -1,7 +1,7 @@
-// The lock Desk holds on a checkout's index while it moves the checkout, and what clears it once that Desk is dead.
-// Sync takes it (`runtime/deliver.js`); a save that meets a dead one clears it too (`util/git-stage.js`).
+// The lock Desk holds on a checkout's index while it moves the checkout or stages an archive, and what clears it once that Desk is dead.
+// Sync (`runtime/deliver.js`) and archives (`tools/archive-state.js`) take it; a save that meets a dead one clears it too (`util/git-stage.js`).
 
-import { existsSync, linkSync, lstatSync, readFileSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, linkSync, lstatSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
 import { uptime } from "node:os"
 
 import { processIsAlive } from "../readiness/leftovers.js"
@@ -18,15 +18,49 @@ const CLEARING_MS = 60_000
 // Git calls, so a Desk that dies would leave it to refuse every later save here.
 // The lock therefore says which process holds it and what it is doing, and the
 // prepared index is a separate file.
-const DESK_LOCK = /^Desk process ([1-9]\d*) is (moving|repairing) this checkout to ([0-9a-f]{40}(?:[0-9a-f]{24})?)\. Its prepared index is index\.desk-\1\.\n(?:Branch: (\S+)\n)?$/u
+const DESK_LOCK = /^Desk process ([1-9]\d*) is (?:(moving|repairing) this checkout to ([0-9a-f]{40}(?:[0-9a-f]{24})?)|archiving in this checkout)\. Its prepared index is index\.desk-\1\.\n(?:Branch: (\S+)\n)?$/u
 
 export function deskLock(index) {
   try {
-    const [text, pid, kind, target, branch] = DESK_LOCK.exec(readFileSync(`${index}.lock`, "utf8")) ?? []
+    const [text, pid, kind = "archiving", target, branch] = DESK_LOCK.exec(readFileSync(`${index}.lock`, "utf8")) ?? []
     return text ? { text, pid: Number(pid), kind, target, branch, prepared: `${index}.desk-${pid}`, at: lstatSync(`${index}.lock`).mtimeMs } : null
   } catch {
     return null
   }
+}
+
+/**
+ * Takes `index`'s lock for this process: "locked", "held" when another writer has it, or the error that refused it.
+ * `doing` is one of the phrases DESK_LOCK reads. The holder prepares the new index at `index.desk-<pid>`.
+ */
+export function lockIndex(index, doing, more = "") {
+  const claim = `${index}.desk-${process.pid}-claim`
+  try {
+    const text = `Desk process ${process.pid} is ${doing}. Its prepared index is index.desk-${process.pid}.\n${more}`
+    writeFileSync(claim, text)
+    try {
+      // A link appears with its text, so a lock never exists without its owner.
+      linkSync(claim, `${index}.lock`)
+    } catch (error) {
+      if (error.code === "EEXIST") return "held"
+      // Some disks have no links.
+      writeFileSync(`${index}.lock`, text, { flag: "wx" })
+    }
+    return "locked"
+  } catch (error) {
+    return error.code === "EEXIST" ? "held" : error
+  } finally {
+    try { removeWithRetry(claim, { force: true }) } catch { /* A folder nobody can write holds no claim. */ }
+  }
+}
+
+// Git compares a file's time with the index's to decide whether an edit in the same
+// second needs its content read. A copy with a newer time would hide that edit, and
+// the move would overwrite it. Whole seconds, rounded down, only add checks.
+export function copyIndex(from, to, flags) {
+  copyFileSync(from, to, flags)
+  const seconds = Math.floor(lstatSync(from).mtimeMs / 1000)
+  utimesSync(to, seconds, seconds)
 }
 
 // Keep the original target and branch on the first two lines. A resumed move
@@ -146,8 +180,11 @@ export function clearDeadLock(git, index) {
   const taken = `${index}.desk-${process.pid}-dead`
   try {
     if (deskLock(index)?.text !== held.text) return
-    if (reached === 1) recordUnfinished(index, held)
-    else if (existsSync(held.prepared)) renameWithRetry(held.prepared, index)
+    // An archive never moved the checkout, and the index in place is whole on either side of its rename.
+    if (held.kind !== "archiving") {
+      if (reached === 1) recordUnfinished(index, held)
+      else if (existsSync(held.prepared)) renameWithRetry(held.prepared, index)
+    }
     renameWithRetry(lock, taken)
     if (readFileSync(taken, "utf8") !== held.text) linkSync(taken, lock)
     else for (const file of [`${held.prepared}.lock`, `${held.prepared}-before`, held.prepared]) removeWithRetry(file, { force: true })
