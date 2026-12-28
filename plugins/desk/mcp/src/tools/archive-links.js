@@ -5,9 +5,9 @@ import * as path from "node:path"
 import { rewriteForMove } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
-import { planCitationRewrites } from "../util/citations.js"
+import { planCitationRewrites, rewriteCitations } from "../util/citations.js"
 import { setTaskArchiveLinks } from "./track-row.js"
-import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
+import { changedNames, readOnlyEnv, readsWorktreeNames } from "../util/read-only-git.js"
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache", "_worktrees"])
 const MAX_EXAMPLES = 5
@@ -64,18 +64,50 @@ export function archivedTrackTexts({ text, slug, effectiveRoot, trackFile, srcDi
   return { row, full: full === text ? null : full }
 }
 
-// After an interruption the original inbound plan is gone. Report possible link edits in the stage without taking another writer's changes.
-export function stagedArchiveLinks({ physicalRoot, head, scope, spawnGit }, slug) {
-  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+/** The text an archive leaves in the desk file `rel` that held `text`: Markdown links, or the task paths a JSON record cites. */
+function archivedText({ text, rel, effectiveRoot, srcDir, archiveDir }) {
+  const sourcePrefix = deskPath(effectiveRoot, srcDir), destinationPrefix = deskPath(effectiveRoot, archiveDir)
+  return rel.endsWith(".md") ? rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix }).text
+    : rewriteCitations(text, sourcePrefix, destinationPrefix).text
+}
+
+// The files outside the archive that differ from HEAD in a line naming the task, on disk or (`--cached`) in the index.
+function changedLinks({ physicalRoot, head, scope, spawnGit }, slug, skip, cached = []) {
   const name = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const changed = git(spawnGit, physicalRoot, [
-    "diff", "--cached", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=M", "--name-only", "-z",
+    "diff", ...cached, "--relative", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=M", "--name-only", "-z",
     `-G(^|[/("<])${name}(/|[?#)">\`[:space:]]|$)`, head, "--", "*.md", "_shared/*.json", "pages/*.json",
     ...scope.map(key => `:(exclude,top,literal)${key}`),
+    ...skip.map(file => `:(exclude,literal)${file}`),
     ...[...SKIP_DIRS].map(dir => `:(exclude,glob)**/${dir}/**`),
-  ])
-  if (!changed.ok) noteMiss(state, { file: ".", reason: `Git could not check staged links: ${changed.stderr}. Run git diff --cached to check for unfinished link updates.` })
-  else for (const file of changed.stdout.split("\0").filter(Boolean))
+  ], { env: readOnlyEnv() })
+  return changed.ok ? { files: changed.stdout.split("\0").filter(Boolean) } : { files: [], error: changed.stderr }
+}
+
+/**
+ * The link report for the files outside the archive, once the interruption has lost the plan that rewrote them. `wrote` names the files Desk recorded writing.
+ * `adopt(file, archived)` takes a file that holds exactly what was recorded into the commit (true), leaves any other alone (false), or finds nothing unfinished in it (null).
+ */
+export async function recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDir, staged, wrote }, adopt) {
+  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  const slug = path.basename(srcDir)
+  const unchecked = error => noteMiss(state, { file: ".", reason: `Asked for the changed files that link to ${slug}, Git answered: ${error}. Run git diff and git diff --cached to check for unfinished link updates.` })
+  const changed = changedLinks(git, slug, [deskPath(effectiveRoot, path.join(path.dirname(srcDir), "track.md"))])
+  if (changed.error !== undefined) unchecked(changed.error)
+  const left = []
+  for (const file of new Set([...wrote, ...changed.files])) {
+    const adopted = await adopt(file, text => archivedText({ text, rel: file, effectiveRoot, srcDir, archiveDir }))
+    if (adopted) state.rewritten.push(file)
+    else if (adopted === false) {
+      left.push(file)
+      noteMiss(state, { file, reason: `The recovered move left this file alone because someone else has changed it. Check its links to ${slug}; git diff and git diff --cached show any changes not yet committed.` })
+    }
+  }
+  if (!staged || changed.error !== undefined) return state
+  const index = changedLinks(git, slug, left, ["--cached"])
+  /* istanbul ignore next -- defensive: Git answered the same read a moment ago. */
+  if (index.error !== undefined) unchecked(index.error)
+  else for (const file of index.files)
     noteMiss(state, { file, reason: `The recovered move leaves this file's staged changes in place. Run git diff --cached to check its links to ${slug} before publishing them.` })
   return state
 }
@@ -137,18 +169,17 @@ export async function planRetryTrackLinks({ effectiveRoot, srcDir, archiveDir, t
   return { state, trackPlan: await composeTrackLinks({ plan, trackPlan, trackFile, trackRel: deskPath(effectiveRoot, trackFile), trackText, effectiveRoot, spawnGit }) }
 }
 
-/** The link report of a retry: what its plan found, corrected when the recovery left the card alone, plus the links another writer has staged. */
-export function retryLinkState({ state, trackLeft, stagedLinks, effectiveRoot, trackFile }) {
+/** The link report of a retry: what its plan found, corrected when the recovery left the card alone, plus the links in other files. */
+export function retryLinkState({ state, trackLeft, linkedFiles, effectiveRoot, trackFile }) {
   if (trackLeft) {
     const trackRel = deskPath(effectiveRoot, trackFile)
     state.rewritten = []
     if (!state.not_rewritten.some(miss => miss.file === trackRel && !miss.destination))
-      noteMiss(state, { file: trackRel, reason: "the recovered move left the track card alone; update its links to the task by hand" })
+      noteMiss(state, { file: trackRel, reason: "the recovered move left the track card alone; check the task's row and links there by hand" })
   }
-  if (stagedLinks) {
-    state.not_rewritten_count += stagedLinks.not_rewritten_count
-    state.not_rewritten = [...state.not_rewritten, ...stagedLinks.not_rewritten].slice(0, MAX_EXAMPLES)
-  }
+  state.rewritten.push(...linkedFiles.rewritten)
+  state.not_rewritten_count += linkedFiles.not_rewritten_count
+  state.not_rewritten = [...state.not_rewritten, ...linkedFiles.not_rewritten].slice(0, MAX_EXAMPLES)
   return state
 }
 
@@ -214,7 +245,12 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
     const file = path.join(archiveDir, name)
     const rel = `${destinationPrefix}/${name}`
     try {
-      const text = utf8Text(await fs.readFile(file))
+      const buffer = await fs.readFile(file)
+      if (!prepared.holds(name, buffer)) {
+        noteMiss(state, { file: rel, reason: "it changed after the archive read it" })
+        continue
+      }
+      const text = utf8Text(buffer)
       if (text === null) {
         noteMiss(state, { file: rel, reason: NOT_UTF8 })
         continue

@@ -359,7 +359,7 @@ export function withNext(answer, kind = UNFINISHED.COMMIT) {
 }
 
 /** Desk's record of a change it could not finish, or null when the state folder cannot be written (the route is then held). */
-function recordCapture({ root, paths, message, capture, deskRoot }) {
+export function recordCapture({ root, paths, message, capture, deskRoot }) {
   try {
     return writeCaptureRecord({ stateDir: resolveDeskStateDir(), root, paths, message, capture, deskRoot })
   } catch {
