@@ -232,17 +232,17 @@ function joinedAnswer(joined, defaultBranch) {
 
 const rawChanges = (text) => [...text.matchAll(/:\d+ \d+ \S+ (\S+) [A-Z]\0([^\0]+)/gu)].map(([, sha, file]) => ({ file, change: `${sha} ${file}` }))
 
-// A folder save publishes what changed since this branch's last commit. This names the other files in the folder that the branch committed itself and
-// `onto` never held in that version, so the answer can't read as if they were published too.
+// A save publishes what changed since this branch's last commit. This names the other files at `specs` that the branch's own commits left different from
+// `onto`, so the answer can't read as if they were published too. `onto` may have their text in another version, or have taken it out, so the note claims neither.
 function branchOnlyNote({ git, onto, defaultBranch, specs, saved }) {
   const [committed, apart, published] = [["diff", `${onto}...HEAD`], ["diff", onto, "HEAD"], ["log", `HEAD..${onto}`]]
     .map(([verb, ...range]) => git([verb, "--raw", "--no-abbrev", "--no-renames", "--no-relative", ...(verb === "log" ? ["--format="] : []), "-z", ...range, "--", ...specs]))
-  if ([committed, apart, published].some((answer) => answer.status !== 0)) return { branch_note: `Git could not say whether the saved folders hold other files this branch committed that ${defaultBranch} doesn't have. Compare them with git diff ${REMOTE}/${defaultBranch}.` }
+  if ([committed, apart, published].some((answer) => answer.status !== 0)) return { branch_note: `Git could not say whether this branch committed other changes at these paths that differ from ${defaultBranch}. Compare them with git diff ${REMOTE}/${defaultBranch}.` }
   const [own, met] = [committed, published].map((answer) => new Set(rawChanges(answer.stdout).map(({ change }) => change)))
   const files = rawChanges(apart.stdout).filter(({ file, change }) => own.has(change) && !met.has(change) && !saved.includes(file)).map(({ file }) => file)
   if (files.length === 0) return {}
   const names = files.length > SHOWN_FILES ? `${files.slice(0, SHOWN_FILES).join(", ")} and ${files.length - SHOWN_FILES} more` : files.join(", ")
-  return { branch_note: `Not published: ${names}. This branch committed ${files.length === 1 ? "that version" : "those versions"} with Git, and ${defaultBranch} never had ${files.length === 1 ? "it" : "them"}. This save took only what changed since then.` }
+  return { branch_note: `This save left out changes this branch had already committed with Git, in ${names}. ${defaultBranch} differs there: it may lack them, have them in another version or have taken them out. Compare with git diff ${REMOTE}/${defaultBranch} before you publish any of them.` }
 }
 
 const SHOWN_FILES = 10
@@ -284,7 +284,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
  * `staged`, when supplied, is what `stagedEntries` read for the caller: each of those changes must still be in the index.
  * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
- * `merge_note` names it. With `asked`, `branch_note` names the files there that only this branch's own commits have.
+ * `merge_note` names it. With `asked`, `branch_note` names other files there that this branch's own commits left different.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
  * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
  * `logs`, when supplied, publishes task logs without the index: `logs.build(commit)` gives the entries to put on top of each fetched commit (a map of
@@ -401,7 +401,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         entries = taken.entries
         if (asked) {
           full.push(...[...entries.keys()].filter((file) => !full.includes(file)))
-          branchOnly = branchOnlyNote({ git: probe, onto, defaultBranch, specs: asked.specs, saved: full })
+          branchOnly = branchOnlyNote({ git: probe, onto, defaultBranch, specs: asked.listing, saved: full })
         }
         wanted = linesOf(entries)
         for (const file of taken.joined) joined.add(file)

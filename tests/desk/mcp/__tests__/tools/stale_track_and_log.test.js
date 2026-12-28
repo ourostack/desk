@@ -556,7 +556,7 @@ test("the log here is left as it is when Git can't read the version the branch l
 
 const PLAN = "track/outcome/plan.md"
 const saveFolder = (root, paths = ["track/outcome"], extra = {}) => desk_save({ deskRoot: root, input: { paths, message: "Save" }, schedulePush: push, ...extra })
-for (const [how, paths] of [["by name", ["track/outcome"]], ["with an exclusion", ["track/outcome", ":!track/outcome/task.md"]]]) test(`a folder saved ${how} names the files in it that only this branch's own commits have, and publishes none of them`, async () => {
+for (const [how, paths] of [["by name", ["track/outcome"]], ["with an exclusion", ["track/outcome", ":!track/outcome/task.md"]]]) test(`a folder saved ${how} names the files in it that this branch's own commits changed, and publishes none of them`, async () => {
   const { mine, theirs, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, "Branch paragraph"))
   await commitOwn(mine, "track/outcome/task.md", (text) => text.replace("# Outcome", "# Outcome, mine"))
@@ -565,8 +565,8 @@ for (const [how, paths] of [["by name", ["track/outcome"]], ["with an exclusion"
   const answer = await saveFolder(mine, paths)
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.match(answer.branch_note, how === "by name"
-    ? /^Not published: track\/outcome\/log\.md, track\/outcome\/task\.md\. This branch committed those versions/u
-    : /^Not published: track\/outcome\/log\.md\. This branch committed that version/u)
+    ? /^This save left out changes .* in track\/outcome\/log\.md, track\/outcome\/task\.md\. main differs there/u
+    : /^This save left out changes .* in track\/outcome\/log\.md\. main differs there/u)
   assert.equal(main(PLAN), "Plan\n")
   assert.equal(main("track/outcome/other.md"), "Theirs\n")
   assert.doesNotMatch(main(LOG) + main("track/outcome/task.md"), /Branch paragraph|Outcome, mine/u)
@@ -583,7 +583,7 @@ test("a folder save has no note about files main once had as this branch committ
   assert.equal(answer.branch_note, undefined)
 })
 
-test("a folder save names ten of many files only this branch has, and says so when Git can't tell", async () => {
+test("a folder save names ten of many files this branch committed, and says so when Git can't tell", async () => {
   const { mine } = await fixture()
   for (let i = 10; i < 22; i += 1) await fs.writeFile(path.join(mine, `track/outcome/n${i}.md`), `${i}\n`)
   git(mine, "add", ".")
@@ -595,4 +595,20 @@ test("a folder save names ten of many files only this branch has, and says so wh
   const answer = await saveFolder(mine, undefined, { spawnGit })
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.match(answer.branch_note, /^Git could not say whether/u)
+})
+
+for (const named of ["track/other", "track/other/log.md"]) test(`a folder save names a file this branch committed at a listed path with nothing new to save: ${named}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs("track/outcome/gone.md", () => "Kept on main\n")
+  git(mine, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+  await fs.mkdir(path.join(mine, "track/other"))
+  await fs.writeFile(path.join(mine, "track/other/log.md"), "Branch paragraph\n")
+  git(mine, "rm", "-q", "track/outcome/gone.md")
+  git(mine, "add", ".")
+  git(mine, "commit", "-qm", "Own text and a removal")
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const answer = await saveFolder(mine, ["track/outcome", named])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.branch_note, /in track\/other\/log\.md, track\/outcome\/gone\.md\. main differs there: it may lack them, have them in another version or have taken them out/u)
+  assert.equal(main("track/outcome/gone.md"), "Kept on main\n")
 })

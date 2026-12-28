@@ -567,7 +567,7 @@ const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === 
  * commit. Returns `{ ok, stderr }`; never throws on a Git failure. A call
  * that runs past `GIT_TIMEOUT_MS` (a hung commit hook, most often) is killed
  * and reported as `{ ok: false, stderr: "timeout" }`. `keepNewer` names the cards whose newer published version is kept (`publishCardCommit`).
- * `saves`, from a caller whose `relPaths` can hold folders and patterns, is the files it found staged there: `{ files, staged, folders }`, with `files` relative to `root`
+ * `saves`, from a caller whose `relPaths` can hold folders and patterns, is the files it found staged there: `{ files, staged, listing, folders }`, with `files` relative to `root` and `listing` every path the caller gave,
  * in the order of `staged` (`stagedEntries`). Exactly those are committed, and nothing is when the index no longer holds one of them as read. `folders` is
  * where a publication may put a log that only the default branch has.
  */
@@ -580,7 +580,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     if (target !== null) {
       // A folder can't stand in for its files here: publishing it would undo what others published in it since this checkout last took them in.
       if (saves !== null && !fitsCommandLine(saves.files)) return { ok: false, stderr: `these ${saves.files.length} files are too many for one save from a worktree, so nothing was published; save one part of them at a time`, readback: "absent" }
-      return publishCardCommit({ root, relPaths: saves?.files ?? relPaths, staged: saves?.staged, asked: saves && { specs: relPaths, folders: saves.folders }, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
+      return publishCardCommit({ root, relPaths: saves?.files ?? relPaths, staged: saves?.staged, asked: saves && { specs: relPaths, listing: saves.listing, folders: saves.folders }, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
     }
   }
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
