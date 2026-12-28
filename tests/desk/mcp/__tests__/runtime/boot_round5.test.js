@@ -140,7 +140,7 @@ test("bootOnce: an account lookup that failed is reported as unknown push access
   const gh = async (args) => (args[0] === "--version" ? { code: 0, stdout: VERSION_OK, stderr: "" } : { code: 127, stdout: "", stderr: "", spawnError: "ENOENT" })
   const result = await boot(await mkDesk({ one: CARD("acme/widgets") }), { gh, taskQuery: "one" })
   const line = result.instructions.find((entry) => entry.startsWith("Push access for acme/widgets"))
-  assert.match(line, /could not be checked \(gh_missing\): treat it as unknown/u)
+  assert.match(line, /is unknown \(gh_missing\)\. Only if you come to push there/u)
   assert.ok(result.instructions.includes(line))
 })
 

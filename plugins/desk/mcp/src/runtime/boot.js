@@ -1151,7 +1151,7 @@ function prereqAction(name, check) {
   if (name === "auth" && check.reason === "auth_stale") {
     return `Re-authenticate: run \`gh auth login --hostname github.com\` (gh said: ${check.detail.replace(/\s+/gu, " ")}).`
   }
-  return `Fix the ${name} prerequisite (${check.reason}) before continuing.`
+  return `Repair ${name} (${[check.reason, (check.detail ?? "").replace(/\s+/gu, " ")].filter(Boolean).join(": ")}).`
 }
 
 function cardLocation(entry) {
@@ -1278,7 +1278,7 @@ function pushInstruction(entry, where) {
     return null
   }
   if (entry.result === "pending" || entry.result === "not_a_github_repo") return null
-  return `Push access for ${store} (${where}) could not be checked (${entry.result}): treat it as unknown and verify with \`gh auth status\` before pushing.`
+  return `Push access for ${store} (${where}) is unknown (${entry.result}). Only if you come to push there, run \`gh auth status\` first.`
 }
 
 // One line per store and outcome: boot checks push routes only for the task the operator named, so every line is that task's.
@@ -1392,7 +1392,8 @@ function buildInstructionItems(ctx) {
   if (ctx.notes) add(notesInstruction(ctx.notes))
   for (const [name, check] of Object.entries(prereqResults)) {
     if (check.ok || check.soft === true || check.reason.endsWith("_timeout")) continue
-    add(`Prerequisite unavailable: ${prereqAction(name, check)} Only operations depending on ${name} are affected. Do not use an unverified identity, bypass a real access denial or protected write, or claim this check passed. Continue independent authorized work through available trusted tools.`)
+    if (name === "auth" && check.reason === "gh_missing") continue
+    add(`Prerequisite unavailable: ${prereqAction(name, check)} Do this only when a step needs ${name === "jq" ? "jq" : "GitHub"}; until then, don't check it again. Do not use an unverified identity, bypass a real access denial or protected write, or claim this check passed. Continue independent authorized work through available trusted tools.`)
   }
   const syncLine = syncInstruction(sync, root)
   if (syncLine !== null) add(syncLine)
@@ -1619,7 +1620,7 @@ export async function bootOnce({
   for (const [name, check] of Object.entries(prereqs)) {
     if (check.ok) continue
     if (check.soft === true) {
-      pending.push(`${name}: Could not verify GitHub sign-in (${check.why}); continuing; pushes may fail until it clears`)
+      pending.push(`${name}: Could not verify GitHub sign-in (${check.why}); only steps that need GitHub are affected, so check it then`)
     } else if (check.reason.endsWith("_timeout")) {
       pending.push(`${name}: ${check.reason}`)
     } else {
