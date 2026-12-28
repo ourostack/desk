@@ -521,6 +521,29 @@ test("prepareRuntime restores dependencies, reuses current cache, and imports up
   }
 })
 
+test("#3979: repairing the cache keeps the code another running release has not loaded yet", { timeout: 60_000 }, async () => {
+  const { importRuntimeServer } = await loadBootstrap()
+  const fixture = makeMcpFixture()
+  const runtimeCacheDir = path.join(fixture.root, "runtime-cache")
+  const start = () => importRuntimeServer({ mcpRoot: fixture.mcpRoot, runtimeCacheDir, platform: fixturePlatform, arch: fixtureArch, nodeAbi: fixtureNodeAbi })
+  try {
+    await writeRuntimePack({ mcpRoot: fixture.mcpRoot })
+    writeText(path.join(fixture.mcpRoot, "src", "later.js"), 'export const later = "loaded"\n')
+    writeText(path.join(fixture.mcpRoot, "src", "server.js"), 'export const loadLater = () => import("./later.js")\n')
+    const older = await start()
+
+    writeServer(fixture.mcpRoot, "newer")
+    const cached = path.join(runtimeCacheDir, "node_modules", "fixture-package", "package.json")
+    rmSync(cached)
+    assert.equal((await start()).marker, "newer")
+    assert.equal(existsSync(cached), true, "the cache was repaired")
+    assert.equal((await older.loadLater()).later, "loaded")
+    assert.deepEqual(readdirSync(fixture.root).filter((name) => name.includes(".backup-")), [])
+  } finally {
+    removeTreeSync(fixture.root)
+  }
+})
+
 test("exact admitted source identity reuses a validated source mirror without rehashing changed source", { timeout: 60_000 }, async () => {
   const {
     importRuntimeServer,
@@ -2040,6 +2063,43 @@ test("a publisher builds its staging tree only while the destination is missing,
     assert.deepEqual(third, { destinationDir: raced, published: false, reused: true })
     assert.equal(readFileSync(path.join(raced, "complete"), "utf8"), "first\n", "the copy already in use stays")
     assert.deepEqual(readdirSync(root).sort(), ["cache", "raced"])
+  } finally {
+    removeTreeSync(root)
+  }
+})
+
+test("#3979: a kept folder survives when another server publishes first, and one that can't be kept doesn't fail the publication", { timeout: 60_000 }, async () => {
+  const { publishDirectoryAtomically } = await loadBootstrap()
+  const root = makeTempDir()
+  const destinationDir = path.join(root, "cache")
+  const stagingDir = path.join(root, "cache.stage-a")
+  const complete = path.join(destinationDir, "complete")
+  const publish = (rename) => publishDirectoryAtomically({
+    destinationDir,
+    stagingDir,
+    validateDestination: (candidate) => existsSync(path.join(candidate, "complete")),
+    build: () => writeText(path.join(stagingDir, "complete"), "ours\n"),
+    keepFolder: "copies",
+    ...(rename === undefined ? {} : { rename }),
+  })
+  try {
+    writeText(path.join(destinationDir, "copies", "older", "code.js"), "older\n")
+    writeText(path.join(destinationDir, "copies", "both", "code.js"), "ours\n")
+    const lost = publish((from, to) => {
+      if (from === destinationDir) return renameSync(from, to)
+      writeText(complete, "theirs\n")
+      writeText(path.join(destinationDir, "copies", "both", "code.js"), "theirs\n")
+      throw Object.assign(new Error("destination exists"), { code: "ENOTEMPTY" })
+    })
+    assert.equal(lost.reused, true)
+    assert.equal(readFileSync(path.join(destinationDir, "copies", "older", "code.js"), "utf8"), "older\n")
+    assert.equal(readFileSync(path.join(destinationDir, "copies", "both", "code.js"), "utf8"), "theirs\n", "a copy already there stays")
+
+    rmSync(complete)
+    removeTreeSync(path.join(destinationDir, "copies"))
+    writeText(path.join(destinationDir, "copies"), "not a folder\n")
+    assert.equal(publish().published, true)
+    assert.deepEqual(readdirSync(root), ["cache"])
   } finally {
     removeTreeSync(root)
   }

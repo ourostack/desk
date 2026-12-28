@@ -447,12 +447,14 @@ function directoryIsValid(validateDestination, candidate) {
 }
 
 // `build`, when given, fills `stagingDir`, and runs only while the destination is not valid. Servers that start together may each build a copy: the
-// destination is named by its content, so whichever rename lands first is everyone's copy and the others drop theirs.
+// destination is named by its content, so whichever rename lands first is everyone's copy and the others drop theirs. What the replaced destination
+// holds in its `keepFolder` moves into the new one.
 export function publishDirectoryAtomically({
   stagingDir,
   destinationDir,
   validateDestination,
   build = null,
+  keepFolder = null,
   onPhase = () => {},
   rename = renameSync,
 }) {
@@ -490,7 +492,27 @@ export function publishDirectoryAtomically({
     throw error
   } finally {
     rmSync(stagingDir, { recursive: true, force: true })
+    // Here, so that it also happens when another server's copy won.
+    if (hadDestination && keepFolder !== null) moveEntries(path.join(backupDir, keepFolder), path.join(destinationDir, keepFolder))
     rmSync(backupDir, { recursive: true, force: true })
+  }
+}
+
+// Never throws: the new destination is already in use, so an entry that can't move must not fail its publication.
+function moveEntries(from, to) {
+  let names
+  try {
+    names = readdirSync(from)
+    mkdirSync(to, { recursive: true })
+  } catch {
+    return
+  }
+  for (const name of names) {
+    try {
+      renameSync(path.join(from, name), path.join(to, name))
+    } catch {
+      // The new destination already has this one, or it can't move; the others may.
+    }
   }
 }
 
@@ -597,6 +619,8 @@ export function restoreRuntimeDependencies({
       onPhase,
       stagingDir,
       build,
+      // Other releases may be running from their copies here, and load some files only when they need them.
+      keepFolder: sourceMirrorDir,
       destinationDir: runtimeCacheDir,
       validateDestination: (candidate) => runtimeCacheIsCurrent({
         runtimeCacheDir: candidate,
