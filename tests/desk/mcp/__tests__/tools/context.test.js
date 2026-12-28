@@ -211,10 +211,24 @@ for (const gap of ["\n", "\n\n"]) {
     assert.deepEqual(task.unfinished_steps, ["Lights", "Irrigation", "Seating"])
     assert.ok(log_tail.truncated)
     assert.match(log_tail.entries.at(-1).text, /^Checked bed 149 /u)
-    assert.ok(budget.used_chars <= budget.char_budget)
+    assert.ok(JSON.stringify(log_tail).length <= budget.char_budget)
     assert.deepEqual(log_tail.read_full, { desks: "current", path: "garden/spring-plan/log.md" })
   })
 }
+
+test("dated bullets fit the reply budget including field names and escaped text", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan", token_budget: 1200 }
+  await writeFile(deskRoot, "garden/spring-plan/task.md", "Check.")
+  for (const log of ["- 2026-03-04: x\n".repeat(150), `- 2026-03-04: ${"x\\\\".repeat(2000)}`]) {
+    await writeFile(deskRoot, "garden/spring-plan/log.md", log)
+    const reply = await desk_context({ deskRoot, input })
+    assert.ok(JSON.stringify(reply).length <= reply.budget.char_budget)
+    assert.ok(reply.log_tail.truncated)
+    assert.ok(reply.log_tail.entries[0].text.startsWith("x"))
+    assert.equal(reply.log_tail.decision_review, undefined)
+  }
+})
 
 test("dated log bullets keep conditions and later withdrawals together without splitting a headed entry", async () => {
   const deskRoot = await mkTempDeskRoot()

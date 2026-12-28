@@ -187,13 +187,20 @@ async function readLogTail(deskRoot, person, taskDir, maxChars) {
   let truncated = false
   for (let i = all.length - 1; i >= 0; i -= 1) {
     const entry = all[i]
-    const overhead = (entry.stamp?.length ?? 0) + 8
-    const entryChars = overhead + entry.text.length
+    const entryChars = JSON.stringify(entry).length + 1
     if (used + entryChars > maxChars) {
       if (selected.length === 0 && maxChars - used > 40 && !LOG_PASSAGE.test(entry.text)) {
-        const cut = truncateText(entry.text, maxChars - used - overhead)
-        selected.push({ stamp: entry.stamp, text: cut.text })
-        used += overhead + cut.text.length
+        const excerpt = { stamp: entry.stamp, text: "" }
+        // Allow for the comma and the marker's escaped newline. More escapes can still push it over.
+        const limit = maxChars - used - JSON.stringify(excerpt).length - 2
+        for (let room = limit; room > 0; room = Math.floor(room / 2)) {
+          excerpt.text = truncateText(entry.text, room).text
+          const size = JSON.stringify(excerpt).length + 1
+          if (size > maxChars - used) continue
+          selected.push(excerpt)
+          used += size
+          break
+        }
       }
       truncated = true
       break
