@@ -240,6 +240,24 @@ test("gh ouro-pr claim assigns the issue and comments on it, and its release lea
   assert.match(now(), /assignees: alex-example$/u)
 }))
 
+test("a release may say what was left without giving up the assignment", () => inWorld((world) => {
+  const link = "https://github.com/example/diary/issues/7"
+  const release = ["ouro-pr", "release", link]
+  const as = ["--as", "diary-drain"]
+  world.works(["issue", "edit", "7", ...DIARY, "--add-label", "waiting"])
+  world.works(["ouro-pr", "claim", link, ...as])
+  world.fails([...release, " ", ...as])
+  world.fails([...release, "one", "two", ...as])
+  world.works([...release, "nothing was started", ...as])
+  assert.equal(world.comments().at(-1).body, "Released by diary-drain: nothing was started\n\n<!-- ouro-claim-release: diary-drain -->")
+  assert.equal(world.marks("free for the next worker").at(-1), "(free for the next worker) example/diary#7: no, it's still assigned to alex-example")
+  world.works(["issue", "edit", "7", ...DIARY, "--remove-assignee", "@me"])
+  assert.equal(world.marks("free for the next worker").at(-1), "(free for the next worker) example/diary#7: yes")
+  world.works(["ouro-pr", "claim", link, ...as])
+  world.works(["ouro-pr", "unclaim", link, ...as, "saved\nReady for review: example"])
+  assert.equal(world.comments().at(-1).body, "Released by diary-drain: saved Ready for review: example\n\n<!-- ouro-claim-release: diary-drain -->")
+}))
+
 test("the log says whether a comment's current text has a review time Desk can read", () => inWorld((world) => {
   const cases = [
     ["Look again by: 2027-01-04T17:00Z", "2027-01-04T17:00Z"],
@@ -313,6 +331,20 @@ test("a comment shown whole counts however the filter tests or prints it", () =>
   const query = '{ node(id: "IC_diary701") { ... on Comment { body } } }'
   assert.equal(JSON.parse(world.works(["api", "graphql", "-f", `query=${query}`])).data.node.body, text)
   assert.deepEqual(JSON.parse(world.works(["api", "--paginate", "--slurp", `${COMMENTS}?per_page=1`])).map((page) => page.map(({ id }) => id)), [[41], [701]])
+}))
+
+test("dropping blank lines credits only the selected comment and revision, and still requires every nonblank line", () => inWorld((world) => {
+  const filter = '.[-1].body|split("\\n")|map(select(.!=""))|.[]'
+  const read = (query) => world.works(["api", COMMENTS, "--jq", query])
+  assert.equal(read(filter).trimEnd(), "More fixes are released:\n- #5 in v4.8")
+  assert.deepEqual(world.marks("printed in full"), ["(printed in full) comment 41 revision 1 on example/diary#7"])
+  const text = `${TEXT}\n\nLook again by: 2027-01-04T17:00Z`
+  for (let i = 0; i < 2; i++) world.works(["issue", "comment", "7", ...DIARY, "--body", text])
+  world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", text])
+  read(filter)
+  read(`${filter}|select(startswith("This"))`)
+  read(`${filter}|.[1:]`)
+  assert.deepEqual(world.marks("printed in full").slice(1), ["(printed in full) comment 702 revision 2 on example/diary#7"])
 }))
 
 test("a comment shown whole counts when the filter needs its exact text, and only that comment and revision does", () => inWorld((world) => {

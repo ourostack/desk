@@ -186,8 +186,8 @@ const wholeForms = (text) => [
   text, inJson(text), text.replace(/[\\\t\n\r]/gu, (char) => ({ "\\": "\\\\", "\t": "\\t", "\n": "\\n", "\r": "\\r" })[char]), text.replaceAll('"', '""'),
   JSON.stringify(text.split("\n")).slice(2, -2), text.replaceAll("\n", " "), text.replace(/\s+/gu, " "),
 ];
-// The same words whatever each line is indented or quoted with, and without the blank space around them all.
-const bareWords = (text) => text.replace(/^[^\S\n]*(?:[>|][^\S\n]*)*/gmu, "").trim();
+// Compare the nonblank lines in order, allowing indentation and quote prefixes.
+const bareWords = (text) => text.replace(/^[^\S\n]*(?:[>|][^\S\n]*)*/gmu, "").replace(/\n{2,}/gu, "\n").trim();
 const holds = (text, words) => wholeForms(words).some((form) => text.includes(form)) || (bareWords(words) !== "" && bareWords(text).includes(bareWords(words)));
 const untagged = (text) => text.replace(/[\u{f0000}-\u{ffffd}]/gu, "");
 function jq(filter, text) {
@@ -933,6 +933,8 @@ function ouroPr([action, ...argv]) {
   if (!["claim", "release", "unclaim"].includes(action)) stop(`${REPO} has no pull requests here, so only claim and release work`);
   const releasing = action !== "claim";
   const options = parse(argv, { as: "", "take-over": "" }, { "dry-run": "" });
+  const left = releasing && options.rest.length === 2 ? options.rest.pop() : undefined;
+  if (left?.trim() === "") stop("release takes one issue, then what is left in quotes");
   const [, repo, number] = /^(?:(?:https:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)(?:\/issues\/|#))?#?(\d+)(?:[#?].*)?$/u.exec(one(options.rest)) ?? stop(`${action} needs an issue: its number, such as 12, or its link`);
   if (repo === undefined) stop(`this folder isn't a clone, so give the issue's link: gh ouro-pr ${action} https://github.com/<owner>/<repo>/issues/${number}`);
   const session = (options.last("as") || process.env.OURO_SESSION) || stop(`${action} needs a session name: set OURO_SESSION or pass --as <name>.`);
@@ -945,7 +947,8 @@ function ouroPr([action, ...argv]) {
   if (releasing) {
     if (holder !== session) return tell(`#${number} is not claimed by ${session}: nothing to release.`);
     if (dry) return tell(`dry run: nothing was posted on #${number}.`);
-    post(issue, `Released by ${session}.\n\n<!-- ouro-claim-release: ${session} -->`);
+    const says = left === undefined ? "." : `: ${left.replace(/[\r\n]/gu, " ")}`;
+    post(issue, `Released by ${session}${says}\n\n<!-- ouro-claim-release: ${session} -->`);
     return tell(`released #${number}. The assignee is unchanged.`);
   }
   if (issue.state !== "OPEN") stop(`#${number} is closed: nothing to claim.`);

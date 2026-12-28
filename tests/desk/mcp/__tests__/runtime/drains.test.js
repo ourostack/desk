@@ -3520,6 +3520,25 @@ test("an untouched issue wakes for review on a 304 once per look-again time, wit
   t.diagnostic(`304 calls: early ${early.calls}, due ${due.calls}, after ack ${later.calls}; quiet delta ${later.calls - early.calls}.`)
 })
 
+test("keeping a correction reminder off a claimed issue lets its finished work wake the drain", async () => {
+  const reminder = { ...statusComment(72, T(0)), body: `Look again by: 2026-11-13T06:02Z\nFinch will verify the correction on #19.\n${DRAIN_STATUS_MARKER}` }
+  for (const target of [7, 19]) {
+    const notes = { 7: [claim(71, `Ready for review: ${work}`)], 19: [] }
+    notes[target].push(reminder)
+    const w = await world([7, 19].map(n => ({ ...issue(n, T(0)), comments: notes[n].length })), { drain: owner })
+    w.comments = async (_, n) => notes[n]
+    w.api.claimChecks = async () => new Map([[7, false]])
+    const first = await w.poll()
+    assert.deepEqual(first.errors, [])
+    assert.deepEqual(first.wakes.flatMap(wake => wake.events.map(event => event.number)), target === 7 ? [] : [7])
+    if (target === 19) assert.ok(first.wakes[0].message.includes(work))
+    const due = await w.poll(NOW + 2 * MINUTE)
+    assert.deepEqual(due.errors, [])
+    assert.deepEqual(due.wakes.flatMap(wake => wake.events.filter(event => event.lookAgain).map(event => event.number)), [target])
+    if (target === 7) assert.ok(!due.wakes[0].message.includes(work))
+  }
+})
+
 test("on a quiet queue only a posted correction review wakes the drain, not a pending report", async () => {
   const w = await deltaWorld([12, 19].map(number => ({ ...issue(number, T(0)), comments: 1 })))
   const review = "Look again by: 2026-11-13T06:02Z\nFinch will verify the correction."
