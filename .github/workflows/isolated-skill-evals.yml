@@ -42,7 +42,7 @@ on:
         default: gpt-6.1-sol
       judge_model:
         description: "Judge model."
-        default: claude-opus-5.5
+        default: claude-sonnet-5.6
       reasoning_effort:
         description: "Reasoning effort for both models."
         default: medium
