@@ -228,15 +228,21 @@ function pushNotesByTask(accounts) {
   return byTask
 }
 
+function checkoutEvidence({ checkout_evidence: counts }) {
+  return counts ? `; evidence files for missing checkouts here: ${counts.verified} verified, ${counts.missing} missing, ${counts.unknown} unknown` : ""
+}
+
+const taskName = (track, task) => `${track.desk ? `${track.desk}/` : ""}${track.track}/${task.slug}`
+
 function taskLines(track, task, pushNotes) {
-  const named = `${track.desk ? `${track.desk}/` : ""}${track.track}/${task.slug}`
+  const named = taskName(track, task)
   const title = typeof task.title === "string" && task.title !== task.slug ? ` "${task.title}"` : ""
   const hidden = /redacted/u.test(named) ? ` (handle ${task.handle})` : ""
   const updated = typeof task.updated === "string" ? ` (updated ${task.updated.slice(0, 10)})` : ""
   const push = [...(pushNotes.get(taskKey(track.desk, track.track, task.slug)) ?? [])].map((note) => `  push: ${note}`)
   // A next step or blocker that says the thing lives only on another machine gets ELSEWHERE_NOTE (elsewhere-note.js, shared with the clone guard).
   const elsewhere = saysElsewhere(task) ? [`  ${ELSEWHERE_NOTE}`] : []
-  const cleanup = task.cleanup_due_count > 0 ? [`  cleanup due: ${task.cleanup_due_count}`] : []
+  const cleanup = task.cleanup_due_count > 0 ? [`  cleanup due: ${task.cleanup_due_count}${checkoutEvidence(task)}`] : []
   const large = task.card_kb > 0 ? [`  card is ${task.card_kb} KB; move history into its iteration folder (task_update replace_section) so boot can read all of it`] : []
   const scratch = typeof task.scratch_fix === "string" ? [`  ${task.scratch_fix}`] : []
   return [`- ${named}${title}${updated}${hidden}`, ...stepLines(task), ...large, ...cleanup, ...scratch, ...elsewhere, ...push]
@@ -359,12 +365,29 @@ function taskSection(result, lines) {
   } else if (hidden > 0) lines.push("", `...and ${hidden} more active tasks (\`desk_status\` lists them)`)
 }
 
-// One line when any card has resource rows due for cleanup (over every card boot read and this machine's cleanup index, not only the tasks shown), then a line for each finished or archived card, which has no task line; nothing when none are due.
+// A card waiting only for cleanup can fall outside the short active-task listing above.
 function cleanupLines(result) {
   const cleanup = result.active_tasks?.cleanup
-  if (cleanup === undefined) return []
+  const tracks = result.active_tasks?.tracks ?? []
+  const review = tracks.flatMap(track => track.tasks
+    .filter(task => task.cleanup_review && task.steps?.delivered === task.steps?.total)
+    .map(task => taskName(track, task)))
+  const lines = []
+  if (review.length) {
+    lines.push("", `Review ${review.slice(0, TASKS_SHOWN_CAP).join(", ")} (${review.length} in desk_status with { detail: true }). If only cleanup remains, save the proof or its location. Use task_update to record retained-with-trigger with owner, reason and review_on, and close verified work with delivery evidence.`)
+  }
+  if (cleanup === undefined) return lines
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`
-  return ["", `Cleanup due: ${plural(cleanup.items, "item")} on ${plural(cleanup.cards, "card")} (see the task lines)`, ...cleanup.finished.map((entry) => `- ${entry.card} (finished): ${entry.due} due`), ...(cleanup.more > 0 ? [`- and ${cleanup.more} more finished ${cleanup.more === 1 ? "card" : "cards"}`] : [])]
+  lines.push("", `Cleanup due: ${plural(cleanup.items, "item")} on ${plural(cleanup.cards, "card")} (see the task lines)`)
+  for (const entry of cleanup.finished) {
+    const target = `archived_track: ${entry.archived_track}, archived_task: ${entry.archived_task}`
+    lines.push(`- ${entry.card} (task_update with ${target}): ${entry.due} due${checkoutEvidence(entry)}`)
+  }
+  if (cleanup.more > 0) lines.push(`- and ${cleanup.more} more finished ${cleanup.more === 1 ? "card" : "cards"}`)
+  if (cleanup.finished.some(item => item.checkout_evidence) || tracks.some(track => track.tasks.some(task => task.checkout_evidence))) {
+    lines.push("Check missing checkouts on the owning host, including Git registration. Record the readback and what happened to the evidence.")
+  }
+  return lines
 }
 
 // Every card that waits for a hold, over all the cards boot read: the task list shows only a few, and a parked card is seldom among them.
