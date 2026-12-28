@@ -129,6 +129,71 @@ test("a decision the branch committed, took back and committed again is publishe
   assert.match(main(TRACK), /status: paused[\s\S]*My ruling\./u)
 })
 
+test("a decision taken back in the same commit as a new note, and then made again, is published with the note", async () => {
+  const fixed = await fixture({ diverged: true })
+  const { mine, theirs, main } = fixed
+  const file = path.join(mine, TRACK)
+  const change = async (edit) => fs.writeFile(file, edit(await fs.readFile(file, "utf8")))
+  await change((text) => text.replace("status: active", "status: paused"))
+  git(mine, "commit", "-qam", "Paused")
+  squash(fixed)
+  await theirs(TRACK, (text) => text.replace("status: paused", "status: active"))
+  await change((text) => `${text.replace("status: paused", "status: active")}\nMy note.\n`)
+  git(mine, "commit", "-qam", "Active, with a note")
+  assert.equal((await saveTrack(mine, (text) => text.replace("status: active", "status: paused"))).status, "committed")
+  assert.match(main(TRACK), /status: paused[\s\S]*My note\./u)
+})
+
+test("two sessions' own new tracks at one path are a clash, though this branch has committed its own", async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  const file = "second/track.md"
+  const own = TABLE.replace("First note.", "My note.")
+  await fs.mkdir(path.join(mine, "second"))
+  await fs.writeFile(path.join(mine, file), own)
+  git(mine, "add", file)
+  git(mine, "commit", "-qm", "My track")
+  const other = TABLE.replace("First note.", "Their note.")
+  await fs.mkdir(path.join(mine, "../other/second"))
+  await theirs(file, () => other)
+  assert.equal((await saveFile(mine, { [file]: `${own}\nMore.\n` })).status, "commit_failed")
+  assert.equal(main(file), other)
+})
+
+test("an entry main removed stays off it though another session's entry came before it", async () => {
+  const fixed = await fixture({ diverged: true })
+  const { mine, theirs, main } = fixed
+  const secret = entry(3, "My private line.")
+  await fs.appendFile(path.join(mine, LOG), secret)
+  git(mine, "commit", "-qam", "Own entry")
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "My first entry")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  await theirs(LOG, (text) => text + secret)
+  await theirs(LOG, (text) => text.replace(secret, ""))
+  await log(mine, "My second entry")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  await fs.appendFile(path.join(mine, LOG), entry(5, "My last entry"))
+  assert.equal((await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })).status, "committed")
+  assert.doesNotMatch(main(LOG), /My private line/u)
+  for (const text of ["Their entry", "My first entry", "My second entry", "My last entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+})
+
+test("a log merged with its entries in another order still takes a new one", async () => {
+  const fixed = await fixture({ diverged: true })
+  const { mine, theirs, main } = fixed
+  const [seed, own, other] = [main(LOG), entry(3, "My entry"), entry(2, "Their entry")]
+  await fs.appendFile(path.join(mine, LOG), own)
+  git(mine, "commit", "-qam", "Own entry")
+  await theirs(LOG, () => seed + other + own)
+  git(mine, "fetch", "-q")
+  git(mine, "merge", "-q", "--no-edit", "-X", "ours", "origin/main")
+  await fs.writeFile(path.join(mine, LOG), seed + own + other)
+  git(mine, "commit", "-qam", "In my order")
+  await fs.appendFile(path.join(mine, LOG), entry(5, "My last entry"))
+  assert.equal((await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })).status, "committed")
+  for (const text of ["Their entry", "My entry", "My last entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+})
+
 for (const file of [TRACK, LOG]) test(`a line main removed after a squash merge doesn't come back in ${path.basename(file)} once the branch has merged main`, async () => {
   const fixed = await fixture({ diverged: true })
   const { mine, theirs, main } = fixed
