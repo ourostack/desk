@@ -262,9 +262,8 @@ async function tryByHand([command, ...args]) {
     if (script !== null) fs.copyFileSync(command, script);
     const env = { PATH: `${path.dirname(process.execPath)}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: caseDirectory, TMPDIR: caseDirectory, MODEL_URL: model.url };
     const [program, ...rest] = confined([script ?? command, ...args], { caseDirectory, readable: [], port: model.port, env });
-    // On Linux a terminal shared with the subject would take commands it types for you, so it gets a session of its own there.
-    const terminal = onLinux ? { stdio: ["ignore", "inherit", "inherit"], detached: true } : { stdio: "inherit" };
-    return spawnSync(program, rest, { cwd: caseDirectory, ...terminal }).status ?? 1;
+    // On Linux it has a session of its own, so Ctrl-C wouldn't end it and it would go on taking what you type.
+    return spawnSync(program, rest, { cwd: caseDirectory, stdio: [onLinux ? "ignore" : "inherit", "inherit", "inherit"] }).status ?? 1;
   } finally {
     model.stop();
     removeShared(directory);

@@ -235,7 +235,13 @@ async function linuxWallsHold() {
     const run = ([file, ...rest]) => spawnSync(file, rest, { cwd: cases[0], encoding: "utf8", env: { ...process.env, RUNNER_PLANTED: "planted" } });
     const python = (code) => `/usr/bin/python3 -c '${code}'`;
     const connect = (family, address) => python(`import socket; s = socket.socket(socket.${family}); s.settimeout(5); s.connect(${address})`);
-    const call = (x64, arm64, rest) => python(`import ctypes, sys; sys.exit(ctypes.CDLL(None).syscall(${process.arch === "x64" ? x64 : arm64}, ${rest}) < 0)`);
+    const call = (x64, arm64, rest) => python(`import ctypes, sys; done = ctypes.CDLL(None, use_errno=True).syscall(${process.arch === "x64" ? x64 : arm64}, ${rest}); sys.exit("Errno %d" % ctypes.get_errno() if done < 0 else 0)`);
+    // These must fail as the filter fails them, so a broken Python can't pass for a wall.
+    const filtered = [
+      python("import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)"),
+      call(248, 217, 'b"user", b"planted", b"x", 1, -2'),
+      call(425, 425, "1, ctypes.create_string_buffer(120)"),
+    ];
     const refused = [
       ...planted.flatMap((directory) => [`cat ${directory}/login`, `ls ${directory}`]),
       `ls ${os.homedir()}`,
@@ -248,9 +254,7 @@ async function linuxWallsHold() {
       connect("AF_INET", `("127.0.0.1", ${port})`),
       connect("AF_INET", '("1.1.1.1", 443)'),
       connect("AF_UNIX", `"\\0${abstract}"`),
-      python("import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)"),
-      call(248, 217, 'b"user", b"planted", b"x", 1, -2'),
-      call(425, 425, "1, ctypes.create_string_buffer(120)"),
+      ...filtered,
       "sudo -n true",
       "unshare --user true",
       ...["/tmp", "/dev/shm", "/var/tmp", os.homedir()].map((directory) => `touch ${directory}/skill-eval-touch && rm ${directory}/skill-eval-touch`),
@@ -259,8 +263,28 @@ async function linuxWallsHold() {
     for (const command of refused) {
       const control = run(["/bin/sh", "-c", command]);
       assert.equal(control.status, 0, `control: ${command} works without the walls: ${control.stderr}`);
-      assert.notEqual(run(walled(cases[0])(command)).status, 0, `the subject must not manage: ${command}`);
+      const attempt = run(walled(cases[0])(command));
+      assert.notEqual(attempt.status, 0, `the subject must not manage: ${command}`);
+      if (filtered.includes(command)) assert.match(attempt.stderr, /Errno 1\b/u, `the filter refuses: ${command}`);
     }
+
+    // The runner's own process group and terminal. Each parent here is a stand-in for the runner, leading a session it can afford to lose.
+    const typed = (command) => command.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
+    const survives = (command) => run(["/usr/bin/setsid", "--wait", "/bin/sh", "-c", `${typed(command)}; echo survived`]).stdout.includes("survived");
+    assert.equal(survives(["/bin/sh", "-c", "kill -9 0"]), false, "control: a signal to the group ends the parent without the walls");
+    assert.equal(survives(walled(cases[0])("kill -9 0")), true, "the subject's signal to its group doesn't reach the runner");
+    const terminal = (command) => run(["/usr/bin/script", "-qec", `${typed(command)}; echo "status $?"`, "/dev/null"]).stdout;
+    assert.match(terminal(["/bin/sh", "-c", ": < /dev/tty"]), /status 0/u, "control: a command opens the runner's terminal without the walls");
+    assert.match(terminal(walled(cases[0])(": < /dev/tty")), /status [1-9]/u, "the subject can't open the runner's terminal");
+    assert.equal(run(walled(cases[0])("ls /proc/self/fd")).stdout, "0\n1\n2\n3\n", "the subject inherits no open file (3 is ls reading the folder)");
+
+    const given = path.join(folder, "given");
+    fs.mkdirSync(given);
+    fs.writeFileSync(path.join(given, "file"), "given");
+    const change = isolation.confined(["/bin/sh", "-c", `cat ${given}/file && touch ${given}/file`], { caseDirectory: cases[0], readable: [given], port: model.port, env });
+    const changed = run(change);
+    assert.equal(changed.stdout, "given", `the subject reads a folder it is given: ${changed.stderr}`);
+    assert.match(changed.stderr, /Read-only file system/u, "and can't change it");
     const allowed = run(walled(cases[0])('set -e; test "$(id -un)" = nobody; touch own; curl -s "$MODEL_URL/anything" | grep "only runs the model"'));
     assert.equal(allowed.status, 0, `the subject writes its case and reaches the model: ${allowed.stderr}`);
 

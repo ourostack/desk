@@ -77,7 +77,12 @@ function walls(readable, writable, extra = []) {
 }
 
 // Nothing of the caller's environment may go in: the first process inside is bubblewrap itself, and /proc/1/environ would show it.
-const launch = (args) => ["/usr/bin/env", "-i", "/bin/sh", "-c", 'exec /usr/bin/bwrap --seccomp 9 "$@" 9<"$0"', filterFile(), ...args];
+// It leads a session of its own, because a signal to a process group (`kill 0`) crosses into the caller's when they share one, and so does
+// the caller's terminal. A caller that already started it as a leader can end it by its group.
+const start = `read -r _ _ _ _ _ session _ < "/proc/$$/stat"
+[ "$session" = "$$" ] || lead="/usr/bin/setsid --wait"
+exec $lead /usr/bin/bwrap --seccomp 9 "$@" 9<"$0"`;
+const launch = (args) => ["/usr/bin/env", "-i", "/bin/sh", "-c", start, filterFile(), ...args];
 
 /** Why this machine cannot isolate a subject, or null when it can. */
 function unavailable() {
@@ -94,7 +99,7 @@ const sharedFolder = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),
 const modelSocketPath = () => path.join(fs.mkdtempSync(path.join(stateDirectory(), "model-")), "socket");
 
 // $1 is the model's port and $2 the preview's. The relay is started from a subshell so it is never the command's own child.
-const start = `( ${inside}/node ${inside}/relay.cjs "$1" "$2" $$ </dev/null >/dev/null 2>&1 & )
+const begin = `( ${inside}/node ${inside}/relay.cjs "$1" "$2" $$ </dev/null >/dev/null 2>&1 & )
 tries=0
 until (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; do
   tries=$((tries + 1))
@@ -110,7 +115,7 @@ exec "$@"`;
 function confined(command, { caseDirectory, readable, port, previewPort, file }) {
   const sockets = [[modelSockets.get(port), "model"], [previewSockets.get(previewPort), "preview"]].filter(([socket]) => socket !== undefined);
   const extra = [[process.execPath, "node"], [__filename, "relay.cjs"], ...sockets].flatMap(([from, name]) => ["--ro-bind", from, `${inside}/${name}`]);
-  return launch([...walls(readable, [caseDirectory], extra), "/bin/bash", "-c", start, file, String(port), String(previewPort), ...command]);
+  return launch([...walls(readable, [caseDirectory], extra), "/bin/bash", "-c", begin, file, String(port), String(previewPort), ...command]);
 }
 
 function join(one, other) {
@@ -154,6 +159,7 @@ async function servePreview(port) {
     links.push(link);
     pair();
   });
+  dialled.maxConnections = 64; // the subject can dial too, and must not use up this process's files
   const visited = (family) => net.createServer((visitor) => {
     keep(visitor);
     waiting.push({ visitor, family, timer: setTimeout(() => visitor.destroy(), 1000) });
@@ -161,17 +167,23 @@ async function servePreview(port) {
   });
   const listen = (server, ...where) => new Promise((resolve, reject) => server.once("error", reject).listen(...where, resolve));
   const [four, six] = [visited("4"), visited("6")];
-  await listen(dialled, socket);
-  await listen(four, port, "127.0.0.1");
-  // A machine without IPv6 has no ::1 to answer on.
-  await listen(six, port, "::1").catch((error) => { if (!["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(error.code)) throw error; });
-  previewSockets.set(port, socket);
-  return () => {
+  const stop = () => {
     previewSockets.delete(port);
     for (const server of [dialled, four, six]) server.close();
     for (const { timer } of waiting) clearTimeout(timer);
     for (const connection of open) connection.destroy();
   };
+  try {
+    await listen(dialled, socket);
+    await listen(four, port, "127.0.0.1");
+    // A machine without IPv6 has no ::1 to answer on.
+    await listen(six, port, "::1").catch((error) => { if (!["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(error.code)) throw error; });
+  } catch (error) {
+    stop();
+    throw error;
+  }
+  previewSockets.set(port, socket);
+  return stop;
 }
 
 /**

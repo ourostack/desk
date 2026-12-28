@@ -155,8 +155,9 @@ jobs:
           set -eu -o pipefail
           root="$PWD"
           [ "$SUITES_FROM" = "candidate" ] && root="$PWD/wording-under-test"
-          read -ra suites <<< "$SUITES"
-          machines="$(node scripts/eval-machines.cjs "$MACHINE" "$root" "${suites[@]}")"
+          # Split and expanded the way the run does it below.
+          # shellcheck disable=SC2086
+          machines="$(node scripts/eval-machines.cjs "$MACHINE" "$root" $SUITES)"
           echo "$machines"
           printf 'machines=%s\n' "$machines" >> "$GITHUB_OUTPUT"
 

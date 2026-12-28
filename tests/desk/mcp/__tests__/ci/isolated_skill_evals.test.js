@@ -434,7 +434,7 @@ test("each suite runs once, on the machine chosen for the run or the one it says
     }
     assert.deepEqual(machines("suite", "evals/plain.json mac --changed"), [{ os: "ubuntu-latest", suites: "evals/plain.json --changed" }, { os: "macos-latest", suites: "mac" }])
     assert.deepEqual(machines("suite", "evals/plain.json", "candidate"), [{ os: "macos-latest", suites: "evals/plain.json" }], "the suite under test decides, not main's copy")
-    assert.deepEqual(machines("macos", "plain mac"), [{ os: "macos-latest", suites: "plain mac" }])
+    assert.deepEqual(machines("macos", "plain\nmac"), [{ os: "macos-latest", suites: "plain mac" }])
     assert.deepEqual(machines("linux", "plain mac"), [{ os: "ubuntu-latest", suites: "plain mac" }], "the runner itself then refuses the suite that needs a Mac")
     assert.match(machines("windows", "plain"), /choose macos, linux or suite, not windows/u)
     assert.equal(job.strategy.matrix.include, "${{ fromJSON(needs.preview.outputs.machines) }}")

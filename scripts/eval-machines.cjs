@@ -11,7 +11,8 @@ const systems = { macos: "macos-latest", linux: "ubuntu-latest" };
 
 function machineOf(suite, root) {
   const file = path.resolve(root, suite.endsWith(".json") ? suite : path.join("evals", `${suite}.json`));
-  // A suite that isn't there, or `--changed`, has no say; the preview has already reported a missing one.
+  // A suite that isn't there has no say, and the preview has already reported it. Nor has `--changed`: the run stops and names a suite in it
+  // that needs a Mac.
   return fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).machine === "macos" ? "macos" : "linux";
 }
 

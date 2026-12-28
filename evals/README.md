@@ -128,7 +128,7 @@ Isolated results aren't comparable with ordinary ones: Copilot runs offline ther
 
 To try the walls by hand, use a planted login that the command supplies itself:
 
-- `node scripts/skill-evals-isolation.cjs /bin/bash` opens a shell where a subject would be, and `node scripts/skill-evals-isolation.cjs ./probe.sh` runs your script there. `$MODEL_URL` is the address of the model process, which holds the planted login.
+- `node scripts/skill-evals-isolation.cjs /bin/bash` opens a shell where a subject would be (on a Mac; on Linux the walls take no typed input), and `node scripts/skill-evals-isolation.cjs ./probe.sh` runs your script there. `$MODEL_URL` is the address of the model process, which holds the planted login.
 - For a real model subject, put your prompt in a case of a suite file and run `node scripts/skill-evals.cjs run <suite-file> --case <id> --isolated --keep <directory>`. This one uses your real Copilot login for the model.
 
 `node scripts/test-skill-evals-isolation.cjs` tries each known way out of the walls of the system it runs on, with a control that works without them.
