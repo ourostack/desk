@@ -173,7 +173,7 @@ export function retryLinkState({ state, trackLeft, linkedFiles, effectiveRoot, t
     const trackRel = deskPath(effectiveRoot, trackFile)
     state.rewritten = []
     if (!state.not_rewritten.some(miss => miss.file === trackRel && !miss.destination))
-      noteMiss(state, { file: trackRel, reason: "the recovered move left the track card alone; update its links to the task by hand" })
+      noteMiss(state, { file: trackRel, reason: "the recovered move left the track card alone; check the task's row and links there by hand" })
   }
   state.rewritten.push(...linkedFiles.rewritten)
   state.not_rewritten_count += linkedFiles.not_rewritten_count

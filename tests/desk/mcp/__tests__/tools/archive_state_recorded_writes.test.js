@@ -270,3 +270,40 @@ test("#3956: a retry names a relinked file another writer put back",async () => 
   assert.equal(git(f.root,"show","HEAD:plans/plan.md"),linkers["plans/plan.md"][0].trimEnd())
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
+
+for (const [change,edit,named] of [
+  ["edited",file => appendFileSync(file,"Another writer\n"),true],
+  ["deleted",file => fs.unlink(file),true],
+  ["edited and committed",(file,f) => {
+    appendFileSync(file,"Another writer\n")
+    git(f.root,"commit","-qm","track edit","--","t/track.md")
+  },false],
+]) test(`#3956: a retry handles a track card with no link whose state the archive changed and another writer ${change}`,async () => {
+  const f = await unfinished(await taskWithLog()), track = path.join(f.root,"t/track.md")
+  await fs.writeFile(track,"| Slug | State |\n|---|---|\n| `mode-proof` | processing |\n")
+  git(f.root,"add","--","t/track.md")
+  git(f.root,"commit","-qm","track")
+  const pending = await archiveWhileLocked(f,cancelled)
+  assert.match(await fs.readFile(track,"utf8"),/`mode-proof` \| cancelled/u)
+  await edit(track,f)
+  const held = git(f.root,"show","HEAD:t/track.md"), status = git(f.root,"status","--porcelain","--","t/track.md")
+  const recovered = await retry(f,{input:pending.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links?.not_rewritten.map(miss => miss.file) ?? [],named ? ["t/track.md"] : [])
+  assert.equal(git(f.root,"show","HEAD:t/track.md"),held)
+  assert.equal(git(f.root,"status","--porcelain"),status)
+  assert.equal(pending.read().status,0,"the check confirms the move although the track card was left out")
+})
+
+test("#3956: a retry names another writer's uncommitted link to the task's old place",async () => {
+  const f = await taskWithLog(), file = path.join(f.root,"plan.md")
+  await fs.writeFile(file,"Plan\n")
+  git(f.root,"add","--","plan.md")
+  git(f.root,"commit","-qm","plan")
+  appendFileSync(file,"[Proof](t/mode-proof/task.md)\n")
+  const pending = await archiveWhileLocked(f)
+  const recovered = await retry(f,{input:pending.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["plan.md"])
+  assert.equal(git(f.root,"status","--porcelain")," M plan.md")
+})

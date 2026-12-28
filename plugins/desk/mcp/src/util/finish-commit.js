@@ -101,9 +101,9 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
       (track !== undefined && (trackOf(original).length !== 1 || trackOf(wanted).length !== 1)))
     return held("The captured move differs from the original files. Keep the files and inspect the archive.")
   if (same(now, wanted)) return committed(head)
-  // The retry leaves out a linked file that another writer changed, and its reply names it. The move itself is still finished.
-  if (same(folders(now), folders(wanted)) && same(trackOf(now), trackOf(wanted)))
-    return { ...committed(head), reason: "HEAD holds the whole archive move. Check links.not_rewritten in task_archive's reply for linked files it left out." }
+  // The retry leaves out a linked file or track card that another writer changed, and its reply names it. The move itself is still finished.
+  if (same(folders(now), folders(wanted)))
+    return { ...committed(head), reason: "HEAD holds the whole archive move. Check links.not_rewritten in task_archive's reply for files it left out." }
   // Only what these two folders hold now matters: other sessions' commits and merges land all the time (#3790), and task_archive rechecks both.
   const withLog = saved ? [...was, saved].sort() : was
   const nowFolders = folders(now)

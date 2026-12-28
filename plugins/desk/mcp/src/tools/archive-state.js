@@ -527,6 +527,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
             trackEntry = expected
             recoveredTrack = true
           }
+        } else if (own) {
+          // Only the row's state changed, and another writer has since edited the card. Name it unless they have committed it.
+          trackLeft = unchangedSince(git, own.before, key)
         }
       }
     }
@@ -559,9 +562,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     const [held] = headEntries(git, file)
     if (!held) return null
     const own = recorded?.get(key)
-    const unfinished = () => {
-      const text = readGit(git.root, ["show", `${git.head}:${key}`], spawnGit)
-      return archived(text) === text ? null : false
+    // Another writer's uncommitted link to the old place counts as well as a committed one.
+    const unfinished = async () => {
+      const texts = [readGit(git.root, ["show", `${git.head}:${key}`], spawnGit), await fs.readFile(file, "utf8")]
+      return texts.every(text => archived(text) === text) ? null : false
     }
     if (!own) return unfinished()
     const stat = await present(file)
