@@ -4,7 +4,7 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -50,8 +50,8 @@ function scratch(extra = {}, bootFixture = fixture) {
 const runNode = (args, env) => spawnSync(process.execPath, [hook, ...args], { env, encoding: "utf8", cwd: ROOT })
 const context = (stdout) => JSON.parse(stdout).hookSpecificOutput.additionalContext
 
-function sessionStart(env, source, session_id = "workshop") {
-  const result = spawnSync(process.execPath, [hook, foundationPath], {
+function sessionStart(env, source, session_id = "workshop", script = hook) {
+  const result = spawnSync(process.execPath, [script, foundationPath], {
     env, cwd: ROOT, encoding: "utf8", timeout: 10_000,
     input: JSON.stringify({ hook_event_name: "SessionStart", source, session_id }),
   })
@@ -128,6 +128,68 @@ function currentList(env, text) {
   assert.deepEqual(tools.task_update.inputSchema.properties.correct.items.required, ["wrong", "right", "checked"])
   return file
 }
+
+// Agency starts a session from its own copy and hands the hook to the newest release on disk, while Claude keeps showing the copy's tools.
+function agencySession(run, tools) {
+  const copy = path.join(run.dir, "agency", "plugins", "sessions", "agency-plugin-1", "root-0", "desk")
+  const newest = path.join(run.env.XDG_CACHE_HOME, "ouroboros-skills", "desk", "release-copies", "2.0.0")
+  for (const [root, version] of [[copy, "1.0.0"], [newest, "2.0.0"]]) {
+    mkdirSync(path.join(root, "mcp"), { recursive: true })
+    cpSync(path.join(plugin, "hooks"), path.join(root, "hooks"), { recursive: true })
+    cpSync(path.join(plugin, "mcp", "src"), path.join(root, "mcp", "src"), { recursive: true })
+    cpSync(path.join(plugin, "mcp", "package.json"), path.join(root, "mcp", "package.json"))
+    writeFileSync(path.join(root, "plugin.json"), JSON.stringify({ name: "desk", version }))
+  }
+  writeFileSync(path.join(copy, "mcp", "src", "runtime", "front-door.js"), `export const FRONT_DOOR_TOOLS = ${JSON.stringify(tools)}\n`)
+  writeFileSync(path.join(newest, "mcp", "src", "runtime", "front-door.js"), `export const FRONT_DOOR_TOOLS = ${JSON.stringify(FRONT_DOOR_TOOLS)}\n`)
+  writeFileSync(path.join(newest, ".complete.json"), "{}")
+  return { copy, env: { ...run.env, CLAUDE_PLUGIN_ROOT: copy } }
+}
+
+function withoutCorrect() {
+  const tools = structuredClone(FRONT_DOOR_TOOLS)
+  delete tools.find(tool => tool.name === "task_update").inputSchema.properties.correct
+  return tools
+}
+
+test("a session Agency hands to a newer release is compared with the tools its own copy showed", () => {
+  const run = scratch()
+  const { copy, env } = agencySession(run, withoutCorrect())
+  const start = (source) => sessionStart(env, source, "workshop", path.join(copy, "hooks", "claude-session-start.cjs"))
+  assert.doesNotMatch(start("startup"), /task_update\.correct/u)
+  assert.match(start("resume").slice(0, 2000), /task_update\.correct/u)
+  start("compact")
+  assert.match(start("resume").slice(0, 2000), /task_update\.correct/u)
+})
+
+test("a hand-over from a release that doesn't name its copy points to the current inputs", () => {
+  const run = scratch()
+  const env = { ...run.env, DESK_HOOK_DELEGATED: "1" }
+  sessionStart(env, "startup")
+  currentList(run.env, sessionStart(env, "resume"))
+})
+
+test("input that has already arrived is read even when the process is held up past the wait", () => {
+  const lib = path.join(plugin, "hooks", "lib", "claude-tool-updates.cjs")
+  const script = `require(${JSON.stringify(lib)}).sessionInput().then(input => process.stdout.write(String(input.source))); const until = Date.now() + 900; while (Date.now() < until);`
+  const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", input: JSON.stringify({ source: "resume" }), timeout: 10_000 })
+  assert.equal(result.stdout, "resume", result.stderr)
+})
+
+test("a change too long for the preview names the new inputs, and month-old lists are removed", () => {
+  const run = scratch()
+  const earlier = withoutCorrect().map(tool => tool.name === "task_update" ? { ...tool, description: "Update a card." } : { ...tool, description: `Earlier: ${tool.name}` })
+  sessionStart(withTools(run, earlier), "startup")
+  const text = sessionStart(run.env, "resume").slice(0, 2000)
+  const file = currentList(run.env, text)
+  assert.match(text, /new inputs: correct/u)
+  const stale = path.join(path.dirname(file), `${"a".repeat(64)}.json`)
+  writeFileSync(stale, "{}")
+  utimesSync(stale, new Date(0), new Date(0))
+  sessionStart(withTools(run, FRONT_DOOR_TOOLS.slice(1)), "resume")
+  assert.equal(existsSync(stale), false)
+  assert.equal(existsSync(file), true)
+})
 
 test("a rollback warns about an input first loaded after the update, until the context resets", () => {
   const run = scratch()

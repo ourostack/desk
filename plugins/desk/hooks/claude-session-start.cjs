@@ -46,8 +46,12 @@ function plainLanguagePointer() {
   try { return `${require("./lib/child-agent.cjs").PLAIN_LANGUAGE_POINTER}\n\n`; } catch { return ""; }
 }
 
-async function toolUpdateSection() {
-  try { return await require("./lib/claude-tool-updates.cjs").toolUpdates(pluginRoot); } catch { return ""; }
+async function sessionInput() {
+  try { return await require("./lib/claude-tool-updates.cjs").sessionInput(); } catch { return {}; }
+}
+
+async function toolUpdateSection(input) {
+  try { return await require("./lib/claude-tool-updates.cjs").toolUpdates(pluginRoot, input); } catch { return ""; }
 }
 
 function emit(additionalContext) {
@@ -107,8 +111,10 @@ async function bootSection() {
       emit(`desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}`);
       return;
     }
+    // Read the input first: the work below can hold up this process for longer than the read waits.
+    const input = await sessionInput();
     const bootResult = bootSection();
-    const updates = toolUpdateSection();
+    const updates = toolUpdateSection(input);
     let direction = await startupDirection();
     if (!direction) {
       direction = `Desk startup: Desk could not resolve its root in this hook, so the hook did not start the boot. Desk starts it with your first Desk tool reply; desk_status reports the root Desk actually bound. ${BOOT_STAND_DOWN}`;

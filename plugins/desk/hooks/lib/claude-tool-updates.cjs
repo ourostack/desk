@@ -7,6 +7,7 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { isDeepStrictEqual: same } = require("node:util");
 const { pathToFileURL } = require("node:url");
+const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const digest = text => createHash("sha256").update(text).digest("hex");
 
 // Some callers run the hook without closing stdin. Don't hold up the boot for them.
@@ -20,7 +21,8 @@ function sessionInput() {
       stdin.destroy();
       try { resolve(JSON.parse(text)); } catch { resolve({}); }
     };
-    const timer = setTimeout(finish, 500);
+    // On a busy machine the timer can come due before input that already arrived is read. Let one read go first.
+    const timer = setTimeout(() => setImmediate(finish), 500);
     stdin.setEncoding("utf8");
     stdin.on("data", chunk => {
       text += chunk;
@@ -63,19 +65,23 @@ function earlierList(dir, key) {
 
 // A tool can first load on either side of an update. Remember one other list so going back
 // compares the two in reverse. A third list makes both comparisons unreliable until a reset.
-function comparisonKey(first, current, alternate, replace) {
-  if (!first) return null;
-  if (current === first) return read(alternate, 64);
-  try {
-    // Overlapping resumes must not overwrite each other's first observation.
-    fs.writeFileSync(alternate, current, { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if (error.code !== "EEXIST") return null;
+// `loaded` is the list the host shows, `current` the one Desk runs; Agency can run a newer release than it shows.
+function comparisonKey(first, loaded, current, alternate, replace) {
+  if (!first || !loaded) return null;
+  if (loaded !== first) {
+    try {
+      // Overlapping resumes must not overwrite each other's first observation.
+      fs.writeFileSync(alternate, loaded, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if (error.code !== "EEXIST") return null;
+    }
+    if (read(alternate, 64) !== loaded) {
+      replace(alternate, "mixed");
+      return null;
+    }
   }
-  const seen = read(alternate, 64);
-  if (seen === current) return first;
-  if (seen !== "mixed") replace(alternate, "mixed");
-  return null;
+  const others = [first, read(alternate, 64)].filter(key => key && key !== current);
+  return others.length === 1 ? others[0] : null;
 }
 
 function summary(label, names) {
@@ -86,14 +92,15 @@ function summary(label, names) {
 }
 
 function changes(before, current, file) {
-  const lookup = `Read the current Desk tool descriptions and inputs in \`${file}\` before using a previously loaded tool. Expand the path locally.`;
+  const lookup = `Before using a Desk tool you loaded earlier, read its current description and inputs in \`${file}\`. Expand the path locally and read only that tool's entry, for example with \`jq .task_update\`.`;
   if (!before) return `${lookup} Desk has no reliable earlier list for this session.\n\n`;
   const names = [];
   const lines = [];
   for (const [name, tool] of Object.entries(current)) {
     const old = before[name];
     if (same(tool, old)) continue;
-    names.push(name);
+    const added = old ? Object.keys(tool.inputSchema.properties).filter(field => !Object.hasOwn(old.inputSchema.properties, field)) : [];
+    names.push(added.length ? `${name} (new inputs: ${added.slice(0, 4).join(", ")}${added.length > 4 ? ` and ${added.length - 4} more` : ""})` : name);
     if (!old) {
       lines.push(`New tool ${name}: ${JSON.stringify(tool)}`);
       continue;
@@ -117,25 +124,45 @@ function changes(before, current, file) {
   return Buffer.byteLength(short) <= 1800 ? short : `${lookup} Desk updated ${names.length} tools and removed ${gone.length}.\n\n`;
 }
 
-async function toolUpdates(pluginRoot) {
+async function advertised(root, dir) {
+  const { FRONT_DOOR_TOOLS } = await import(pathToFileURL(path.join(root, "mcp", "src", "runtime", "front-door.js")).href);
+  const text = JSON.stringify(Object.fromEntries(FRONT_DOOR_TOOLS.map(({ name, description, inputSchema }) => [name, { description, inputSchema }])), null, 2);
+  const key = digest(text);
+  const file = path.join(dir, `${key}.json`);
+  return { text, key, file, intact: read(file, 1024 * 1024) === text };
+}
+
+// The list the host shows, or null when it can't be known: an older release handed over without naming its folder.
+async function loadedList(pluginRoot, current, dir) {
+  if (process.env.DESK_HOOK_DELEGATED !== "1") return current;
+  const root = process.env.DESK_HOOK_LOADED_ROOT;
+  if (!root) return null;
+  try { return path.resolve(root) === path.resolve(pluginRoot) ? current : await advertised(root, dir); } catch { return null; }
+}
+
+// Each release adds a list of about 75 KB. A session that outlives its own is pointed to the current one.
+function dropOldLists(dir, keep) {
+  for (const name of fs.readdirSync(dir)) {
+    const file = path.join(dir, name);
+    if (keep.includes(file)) continue;
+    try { if (Date.now() - fs.statSync(file).mtimeMs > KEEP_MS) fs.rmSync(file, { force: true }); } catch { /* Another session may have removed it. */ }
+  }
+}
+
+async function toolUpdates(pluginRoot, { source, session_id: id }) {
   if (require("../../mcp/src/factory/headless-flag.cjs").startupChangesNothing(process.env)) return "";
-  const { source, session_id: id } = await sessionInput();
   if (!["startup", "resume", "clear", "compact"].includes(source) || typeof id !== "string" || !id.trim()) return "";
   const { resolveDeskStateDir } = await import("../../mcp/src/runtime/last-start.js");
   const { assertNotRealStateUnderTest } = await import("../../mcp/src/runtime/test-state-guard.js");
   const { renameWithRetry } = await import("../../mcp/src/util/rename-retry.js");
-  const { FRONT_DOOR_TOOLS } = await import(pathToFileURL(path.join(pluginRoot, "mcp", "src", "runtime", "front-door.js")).href);
   const dir = path.join(resolveDeskStateDir(), "claude-tools");
   assertNotRealStateUnderTest(dir);
   const record = path.join(dir, `${digest(id)}.session`);
   const alternate = `${record}.alternate`;
-  const current = Object.fromEntries(FRONT_DOOR_TOOLS.map(({ name, description, inputSchema }) => [name, { description, inputSchema }]));
-  const text = JSON.stringify(current, null, 2);
-  const key = digest(text);
-  const file = path.join(dir, `${key}.json`);
+  const current = await advertised(pluginRoot, dir);
+  const loaded = await loadedList(pluginRoot, current, dir);
   const previous = read(record, 64);
-  const intact = read(file, 1024 * 1024) === text;
-  if (previous === key && intact && !fs.existsSync(alternate)) return "";
+  if (previous === current.key && loaded?.key === current.key && current.intact && !fs.existsSync(alternate)) return "";
   // Share one readable copy across sessions. Publish it before pointing any session at it.
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   function replace(target, data) {
@@ -150,18 +177,22 @@ async function toolUpdates(pluginRoot) {
   }
   // A resume neither clears Claude's cached tools nor acknowledges that the hook reached the agent.
   // Only startup, clear and compact start a fresh tool context.
-  const compare = source === "resume" ? comparisonKey(previous, key, alternate, replace) : null;
-  if (!intact) replace(file, text);
+  const compare = source === "resume" ? comparisonKey(previous, loaded?.key, current.key, alternate, replace) : null;
+  const lists = [...new Set([current, loaded])].filter(Boolean);
+  const missing = lists.filter(list => !list.intact);
+  for (const list of missing) replace(list.file, list.text);
+  if (missing.length) dropOldLists(dir, lists.map(list => list.file));
   if (source !== "resume") {
-    if (previous !== key) replace(record, key);
+    if (!loaded) fs.rmSync(record, { force: true });
+    else if (previous !== loaded.key) replace(record, loaded.key);
     fs.rmSync(alternate, { force: true });
     return "";
   }
   // Use a location the agent can expand without printing a private or redacted folder name.
   const env = { HOME: "~", XDG_STATE_HOME: process.env.XDG_STATE_HOME?.trim() ? "$XDG_STATE_HOME" : undefined };
-  const location = path.join(resolveDeskStateDir({ env }), "claude-tools", path.basename(file)).split(path.sep).join("/");
+  const location = path.join(resolveDeskStateDir({ env }), "claude-tools", path.basename(current.file)).split(path.sep).join("/");
   // Compare what the wire carries: JSON omits undefined properties from a descriptor.
-  return changes(earlierList(dir, compare), JSON.parse(text), location);
+  return changes(earlierList(dir, compare), JSON.parse(current.text), location);
 }
 
-module.exports = { toolUpdates };
+module.exports = { sessionInput, toolUpdates };
