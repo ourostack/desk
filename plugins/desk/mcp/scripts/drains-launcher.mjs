@@ -197,7 +197,7 @@ function publishRelease({ dir, url, git }) {
   }
 }
 
-function callbackCopy(dir, script) {
+export function callbackCopy(dir, script) {
   const release = path.relative(path.join(dir, "releases"), script).split(path.sep)[0]
   const copy = COMMIT.test(release) && snapshot(dir, release)
   return copy && copy.script === script ? copy : null
@@ -512,7 +512,7 @@ export function launch({ argv, env = process.env, home = homedir(), spawn = spaw
 // Check the selected package, including cache and saved-path fallbacks, before giving it any state. An old
 // schedule poll can discard a UUID offer even when it never gets as far as refreshing run.mjs.
 function compatibleGuest(script, group, action, complain, pickup) {
-  const writesSchedule = group === "schedule" && ["poll", "ack", "retire"].includes(action)
+  const writesSchedule = group === "schedule" && ["poll", "ack", "confirm", "retire"].includes(action)
   const installs = ["poll", "status", "progress"].includes(group) ||
     (["schedule", "stalled", "hooks", "relays"].includes(group) && ["poll", "status"].includes(action)) ||
     (group === "keepers" && ["check", "identity", "poll"].includes(action)) || (group === "lanes" && action === "plan")
