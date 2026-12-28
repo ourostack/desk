@@ -593,7 +593,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
         part,
         take(emptyBase, pending = []) {
           if (emptyBase !== undefined || !there) {
-            if (emptyBase === null) clear(`${gitdir}/${MAIN}`);
+            if (emptyBase === null) sql.exec("DELETE FROM files WHERE path = ?", `${gitdir}/${MAIN}`);
             else if (emptyBase) at.fs.writeText(`${gitdir}/${MAIN}`, `${emptyBase}\n`);
             return;
           }
