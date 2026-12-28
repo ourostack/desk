@@ -211,9 +211,10 @@ test("logAlreadyDirty: a failed status read, or any porcelain output, is dirty; 
   assert.equal(logAlreadyDirty("/r", "x", status("")), false, "no output means clean")
 })
 
-test("a clean log under a bracketed name is not read as dirty because a sibling the name matches is (#3460)", async () => {
+for (const staged of [false, true]) test(`a clean log under a bracketed name is not read as dirty because a sibling's ${staged ? "staged" : "unstaged"} draft is (#3460)`, async () => {
   const shared = await fixture(["[ab]", "a"])
   writeFileSync(path.join(shared.root, "track/a/log.md"), "another task's waiting log\n")
+  if (staged) git(shared.root, ["add", "track/a/log.md"])
   assert.equal(logAlreadyDirty(shared.root, "track/[ab]/log.md", spawnSync), false)
   assert.doesNotThrow(() => assertCleanContentTarget(shared.root, "track/[ab]/log.md", {}, "task_update"))
   const logged = await update(shared.root, { slug: "[ab]", log: "Bracket note." })

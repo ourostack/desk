@@ -1099,7 +1099,7 @@ for (const [operation, value, expected] of [
   })
 }
 
-// R4.1 for a full archive: when the archive returns no commit id of its own (a worktree/checkout publish, or a pending route), a HEAD
+// R4.1 for a full archive: when the archive returns no commit id of its own, a HEAD
 // that moved cannot be told apart from an unrelated writer's commit, so the commit effect is unknown, never a HEAD-derived observe (#3460).
 test("a full archive with no commit id is not observed just because HEAD moved", async () => {
   const root = fixture()
@@ -1135,6 +1135,54 @@ test("a full archive with no commit id is not observed just because HEAD moved",
   assert.notEqual(result.report.git.headBefore, result.report.git.headAfter, "the unrelated commit must have moved HEAD")
   assert.notEqual(result.report.effects.commit, "observed", "an unrelated HEAD move must not credit the archive")
   assert.equal(result.report.effects.commit, "unknown", JSON.stringify(result.report))
+})
+
+// #3460, the Desk drain's read of ecc56b841: whatever another session put at, or took from, the archive's destination must not be read as this archive.
+for (const file of [undefined, "notes.md"]) for (const [other, change, expected] of [
+  ["leaves it alone", () => {}, "observed"],
+  ["replaces the archived text", (root, to) => writeFileSync(path.join(root, to), "an unrelated card\n"), "unknown"],
+  ["moves it away", (root, to) => renameSync(path.join(root, to), path.join(root, "elsewhere.md")), "unknown"],
+  ["moves it away, over an older archive", (root, to) => renameSync(path.join(root, to), path.join(root, "elsewhere.md")), "unknown"],
+  ["puts the source back", (root, to, from) => { mkdirSync(path.dirname(path.join(root, from)), { recursive: true }); writeFileSync(path.join(root, from), "back\n") }, "unknown"],
+]) for (const quoted of [true, false]) test(`an archived ${file ? "file" : "task"} reads ${quoted ? expected : "unknown"} when the reply ${quoted ? "names" : "leaves out"} its commit and another session ${other}`, async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/notes.md"), "notes\n")
+  git(root, "add", ".")
+  git(root, "commit", "-m", "notes")
+  const from = file ? "work/one/notes.md" : "work/one/task.md"
+  const to = file ? "work/one/_archive/notes.md" : "work/_archive/one/task.md"
+  if (other.endsWith("older archive")) {
+    mkdirSync(path.dirname(path.join(root, to)), { recursive: true })
+    writeFileSync(path.join(root, to), "older\n")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "older archive")
+    git(root, "rm", "-q", to)
+  }
+  const launcher = async (options) => {
+    const session = await launch(options)
+    const seen = new PassThrough()
+    session.output.on("data", (chunk) => {
+      for (const line of chunk.toString().split("\n").filter(Boolean)) {
+        const message = JSON.parse(line)
+        const text = message.result?.content?.[0]?.text
+        if (text?.includes('"archived"') && text.includes(to)) {
+          const answer = JSON.parse(text)
+          if (!quoted) delete answer.desk_commit
+          message.result.content[0].text = JSON.stringify(answer)
+          delete message.result.structuredContent
+          change(root, to, from)
+          git(root, "add", "-A", "work", ...(other.startsWith("moves it away") ? ["elsewhere.md"] : []))
+          git(root, "commit", "--allow-empty", "-m", "Another session's work")
+        }
+        seen.write(`${JSON.stringify(message)}\n`)
+      }
+    })
+    return { ...session, output: seen }
+  }
+  const value = { track: "work", slug: "one", ...(file ? { file } : { outcome: "cancelled" }) }
+  const { report } = await recover(root, value, [], launcher, "task_archive")
+  assert.equal(report.result?.status, "archived", JSON.stringify(report))
+  assert.equal(report.effects.commit, quoted ? expected : "unknown", JSON.stringify(report))
 })
 
 test("person authority denial preserves card and HEAD", async () => {
