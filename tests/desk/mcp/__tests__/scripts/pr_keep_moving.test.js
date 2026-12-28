@@ -39,22 +39,27 @@ test("the message names the files or checks, says to merge main when behind, and
   assert.ok(!alreadySent([{ body: conflict }], "red", "abc1234567"))
 })
 
-test("the sweep runs only trusted main code and serializes notices", () => {
+test("the sweep runs only trusted main code", () => {
   const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
   assert.match(workflow, /^  push:\n    branches: \[main\]/mu)
   assert.match(workflow, /github\.event\.workflow_run\.event == 'pull_request' && github\.event\.workflow_run\.conclusion == 'failure'/u)
   assert.match(workflow, /ref: refs\/heads\/main\n\s+fetch-depth: 0\n\s+persist-credentials: false/u)
   assert.doesNotMatch(workflow, /pull_request\.head\.(?:sha|ref)|github\.head_ref|^  pull_request:/mu)
   assert.deepEqual(workflow.match(/run: .+/gu), ["run: node .github/scripts/pr-keep-moving.mjs"])
-  assert.match(workflow, /queue: max/u, "one pending PR must not replace another")
 })
 
 test("a scheduled sweep can find a conflicting push without a pull request event", () => {
   const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
   assert.match(workflow, /^  schedule:\n    - cron: "2-59\/5 \* \* \* \*"\n    - cron: "34 \* \* \* \*"$/mu)
   assert.match(workflow, /github\.event_name == 'schedule' \|\|/u)
-  assert.match(workflow, /CONFLICTS_ONLY: \$\{\{ github\.event\.schedule == '2-59\/5 \* \* \* \*' \}\}/u)
   assert.doesNotMatch(workflow, /^  pull_request_target:/mu)
+})
+
+test("a newer waiting sweep replaces an older one of its kind, never one of the other kind", () => {
+  const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
+  const kind = "${{ (github.event_name == 'push' || github.event.schedule == '2-59/5 * * * *') && 'conflicts' || 'checks' }}"
+  assert.ok(workflow.includes(`concurrency:\n      group: pr-keep-moving-${kind}\n      cancel-in-progress: false\n    runs-on:`), "no queue: max, which made conflicts wait 50 minutes")
+  assert.ok(workflow.includes(`SWEEP: ${kind}\n`), "the queue and the script agree on the kind")
 })
 
 // Two heads change the same files as main. A bare object store gives merge-tree real commits but nothing to check out.
@@ -75,10 +80,12 @@ function history(t) {
   return { cwd, base, mainSha, first: commit("first", base), next: commit("next", base), commit, git }
 }
 
+// `mainTip` is where main is now. GitHub leaves a PR's own baseRefOid at an older commit.
 function github(pr) {
   const comments = []
   const gh = (...args) => {
     if (args[1] === "repos/test/project/rules/branches/main") return JSON.stringify(required)
+    if (args[1] === "repos/test/project/git/ref/heads/main") return `${pr.mainTip}\n`
     if (args[1] === "list" || args[1] === "view") {
       const fields = args[args.indexOf("--json") + 1].split(",")
       const row = Object.fromEntries(fields.map((key) => [key, pr[key]]))
@@ -101,7 +108,7 @@ test("the sweep waits until a red draft is ready to name the failing check and a
   const pr = { number: 16, state: "OPEN", baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: "abc1234567",
     mergeable: "MERGEABLE", mergeStateStatus: "BEHIND", statusCheckRollup: [{ name: "Windows suite", conclusion: "FAILURE" }] }
   const { gh, comments } = github(pr)
-  const run = () => main([], { gh, env: { GITHUB_REPOSITORY: "test/project" } })
+  const run = () => main([], { gh, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "checks" } })
   run()
   assert.equal(comments.length, 0)
   pr.isDraft = false
@@ -112,9 +119,9 @@ test("the sweep waits until a red draft is ready to name the failing check and a
 
 test("the main sweep names both files once per conflicting draft head, even while GitHub is undecided", (t) => {
   const { cwd, first, next, base, mainSha } = history(t)
-  const pr = { number: 17, state: "OPEN", baseRefName: "main", baseRefOid: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }
+  const pr = { number: 17, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }
   const { gh, comments } = github(pr)
-  const run = () => main([], { gh, cwd, env: { GITHUB_REPOSITORY: "test/project" } })
+  const run = () => main([], { gh, cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "conflicts" } })
   run()
   assert.equal(comments.length, 1)
   assert.match(comments[0].body, /`a\.js`, `b file\.js`/u)
@@ -132,21 +139,21 @@ test("the main sweep names both files once per conflicting draft head, even whil
 
 test("a missing head cannot suppress other notices or claim a false conflict", (t) => {
   const { cwd, mainSha } = history(t)
-  const missing = { number: 19, state: "OPEN", baseRefName: "main", baseRefOid: mainSha, isDraft: true, isCrossRepository: false, headRefOid: "0".repeat(40), mergeable: "UNKNOWN" }
+  const missing = { number: 19, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: true, isCrossRepository: false, headRefOid: "0".repeat(40), mergeable: "UNKNOWN" }
   const red = { ...missing, number: 20, isDraft: false, mergeable: "MERGEABLE", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
   const { gh, comments } = github(red)
   const sweep = (...args) => args[1] === "list" ? JSON.stringify([missing, red]) : gh(...args)
-  assert.throws(() => main([], { gh: sweep, cwd, env: { GITHUB_REPOSITORY: "test/project" } }), /#19/u)
+  assert.throws(() => main([], { gh: sweep, cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "checks" } }), /#19/u)
   assert.equal(comments.length, 1)
   assert.match(comments[0].body, /`CI gate`/u)
 })
 
 test("the five-minute sweep reads no checks, finds a conflict past the hundredth open PR, and ignores forks", (t) => {
   const { cwd, first, mainSha } = history(t)
-  const pr = { number: 18, state: "OPEN", baseRefName: "main", baseRefOid: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "UNKNOWN" }
+  const pr = { number: 18, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "UNKNOWN" }
   const clean = Array.from({ length: 150 }, (_, i) => ({ ...pr, number: 100 + i, isDraft: false, mergeable: "MERGEABLE" }))
   const { gh, comments } = github(pr)
-  const run = () => main([], { cwd, env: { GITHUB_REPOSITORY: "test/project", CONFLICTS_ONLY: "true" }, gh: (...args) => {
+  const run = () => main([], { cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "conflicts" }, gh: (...args) => {
     assert.ok(!args.some((arg) => /rules\/branches|statusCheckRollup/u.test(arg)))
     return args[1] === "list" ? JSON.stringify([...clean, ...JSON.parse(gh(...args))].slice(0, Number(args[args.indexOf("-L") + 1]))) : gh(...args)
   } })
@@ -163,25 +170,25 @@ test("the five-minute sweep reads no checks, finds a conflict past the hundredth
 test("a correction or change of eligibility while reading comments cancels the pending notice", (t) => {
   const { cwd, first, base, mainSha } = history(t)
   for (const change of [{ headRefOid: base }, { state: "CLOSED" }, { baseRefName: "other" }, { isCrossRepository: true }, { mergeable: "MERGEABLE" }]) {
-    const pr = { number: 21, state: "OPEN", baseRefName: "main", baseRefOid: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "UNKNOWN" }
+    const pr = { number: 21, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "UNKNOWN" }
     const { gh, comments } = github(pr)
     const race = (...args) => {
       const response = gh(...args)
       if (args[1].endsWith("/comments")) Object.assign(pr, change)
       return response
     }
-    main([], { gh: race, cwd, env: { GITHUB_REPOSITORY: "test/project", CONFLICTS_ONLY: "true" } })
+    main([], { gh: race, cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "conflicts" } })
     assert.equal(comments.length, 0, JSON.stringify(change))
   }
 })
 
 test("a clean Git merge while GitHub says UNKNOWN still reports required failures on a non-draft sweep", (t) => {
   const { cwd, base, mainSha } = history(t)
-  const pr = { number: 22, state: "OPEN", baseRefName: "main", baseRefOid: mainSha, isDraft: false, isCrossRepository: false, headRefOid: base,
+  const pr = { number: 22, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: false, isCrossRepository: false, headRefOid: base,
     mergeable: "UNKNOWN", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
   const { gh, comments } = github(pr)
-  const env = { GITHUB_REPOSITORY: "test/project" }
-  main([], { gh, cwd, env: { ...env, CONFLICTS_ONLY: "true" } })
+  const env = { GITHUB_REPOSITORY: "test/project", SWEEP: "checks" }
+  main([], { gh, cwd, env: { ...env, SWEEP: "conflicts" } })
   assert.equal(comments.length, 0, "the five-minute sweep only checks for conflicts")
   main([], { gh, cwd, env })
   assert.equal(comments.length, 1)
@@ -191,15 +198,15 @@ test("a clean Git merge while GitHub says UNKNOWN still reports required failure
 test("when main advances during pagination, only the sweep using the new main consumes the head marker", (t) => {
   const { cwd, first, mainSha, commit, git } = history(t)
   const newer = commit("updated main", mainSha, "first")
-  const pr = { number: 23, state: "OPEN", baseRefName: "main", baseRefOid: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }
+  const pr = { number: 23, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }
   const { gh, comments } = github(pr)
-  const env = { GITHUB_REPOSITORY: "test/project" }
+  const env = { GITHUB_REPOSITORY: "test/project", SWEEP: "conflicts" }
   const race = (...args) => {
     const response = gh(...args)
-    if (args[1].endsWith("/comments")) pr.baseRefOid = newer
+    if (args[1].endsWith("/comments")) pr.mainTip = newer
     return response
   }
-  main([], { gh: race, cwd, env: { ...env, CONFLICTS_ONLY: "true" } })
+  main([], { gh: race, cwd, env: env })
   assert.equal(comments.length, 0, "same base name, different commit during pagination")
   main([], { gh, cwd, env })
   assert.equal(comments.length, 0, "GitHub already knew about the new base before the scan, but the checkout did not")
@@ -209,4 +216,26 @@ test("when main advances during pagination, only the sweep using the new main co
   assert.ok(alreadySent(comments, "conflict", first))
   assert.match(comments[0].body, /`a\.js`/u)
   assert.doesNotMatch(comments[0].body, /b file\.js/u)
+})
+
+test("the two sweeps can run at once: a red PR that conflicts gets only the conflict notice, from the conflict sweep", (t) => {
+  const { cwd, first, mainSha } = history(t)
+  const pr = { number: 24, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: false, isCrossRepository: false, headRefOid: first,
+    mergeable: "CONFLICTING", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
+  const { gh, comments } = github(pr)
+  const sweep = (SWEEP) => main([], { gh, cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP } })
+  sweep("checks")
+  assert.equal(comments.length, 0)
+  sweep("conflicts")
+  assert.equal(comments.length, 1)
+  assert.match(comments[0].body, /conflicts with main/u)
+  assert.throws(() => sweep(undefined), /SWEEP/u)
+})
+
+test("a PR into another branch is never told it conflicts with main", (t) => {
+  const { cwd, first, mainSha } = history(t)
+  const pr = { number: 25, state: "OPEN", baseRefName: "other", mainTip: mainSha, isDraft: false, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }
+  const { gh, comments } = github(pr)
+  main([], { gh, cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "conflicts" } })
+  assert.equal(comments.length, 0)
 })

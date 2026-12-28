@@ -22,6 +22,7 @@ const stopped = /^(?:(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]
 const accepted = /^review accepted\b/imu
 const claimed = /^\s*<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
+export const statusNames = body => [...withoutFences(body).matchAll(/^[ \t]*<!-- ouro-(?:drain-status|claim): ([\w.-]+) -->[ \t]*\r?$/gmu)].map(match => match[1])
 
 const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
@@ -79,7 +80,8 @@ export function readClaim(drain, issue, comments, waits) {
   let latest = comment
   if (!text.endsWith(DRAIN_STATUS_MARKER)) {
     for (const reply of comments) {
-      if (owned(reply) && !peers.has(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
+      if (owned(reply) && !peers.has(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) &&
+          statusNames(reply.body).every(name => name === drain.claimAs) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
     }
   }
   const body = withoutFences(latest.body)

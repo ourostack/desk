@@ -97,13 +97,22 @@ for (const host of ["copilot", "claude"]) {
   })
 }
 
+// The real hook writes its early answers, then stalls: its whole answer is never written in time.
+const STALLED = `echo 'process.stdout.write = () => true; setTimeout(() => {}, 15000)' > "$HOME/stall.cjs"; exec "$REAL_NODE" --require "$HOME/stall.cjs" "$@"`
+
 test("a session start gives the foundation when only that is ready", { skip }, (t) => {
-  // The real hook writes its first answer, then stalls: its settings step waits on a module that never loads in time.
-  const { home, run } = machine(t, `echo 'process.on("exit", () => {}); const w = process.stdout.write; process.stdout.write = () => true; setTimeout(() => {}, 15000)' > "$HOME/stall.cjs"; exec "$REAL_NODE" --require "$HOME/stall.cjs" "$@"`)
+  const { home, run } = machine(t, STALLED)
   const context = JSON.parse(run("copilot", "sessionStart", { sessionId: SESSION, cwd: home }).stdout).additionalContext
   assert.match(context, /^Desk's startup was still running/u)
   assert.match(context, /worker\.agent\.md/u)
   assert.ok(context.length > 3000, "carries the foundation itself")
+})
+
+test("a resumed Claude session learns which Desk tools changed when the rest of its start is late", { skip }, (t) => {
+  const { home, run } = machine(t, STALLED)
+  const context = JSON.parse(run("claude", "SessionStart", { session_id: SESSION, source: "resume", cwd: home }).stdout).hookSpecificOutput.additionalContext
+  assert.match(context, /^Before using a Desk tool you loaded earlier.*\n\nDesk's startup was still running/u)
+  assert.ok(context.length > 3000, "carries the foundation too")
 })
 
 test("a session start waits for a Node that has already claimed the boot's result", { skip }, (t) => {

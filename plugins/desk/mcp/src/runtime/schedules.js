@@ -21,7 +21,13 @@ const GATE_OUTPUT_CAP = 2048
 const GATE_STDERR_CAP = 200
 const GATE_DEFAULT_TIMEOUT_S = 30
 const GATE_SKIPPED = "skipped (when: nothing to do)"
+// 75 is sysexits' EX_TEMPFAIL. A gate that couldn't read what it checks used to have to say "nothing to do" to stay quiet.
+const GATE_CANT_LOOK = 75
+const GATE_BLIND = "couldn't look, so nothing was sent"
+const LOOK_AGAIN_MS = 5 * MINUTE_MS
+const gateQuiet = gate => gate?.result === GATE_SKIPPED || gate?.result === GATE_BLIND
 const checkInterval = schedule => (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS
+const lookAgain = schedule => Math.min(checkInterval(schedule), LOOK_AGAIN_MS)
 const DEFAULT_SOURCE = "schedules.json"
 const OWNER_DIR = "schedules.d"
 const isOwnerFile = file => samePath(path.basename(path.dirname(file)), OWNER_DIR)
@@ -217,6 +223,7 @@ function judgeGate(run, now) {
   }
   const stderr = run.stderr.trim()
   if (run.exit === 1 && !stderr) return { send: false, record: { at, result: GATE_SKIPPED } }
+  if (run.exit === GATE_CANT_LOOK && stderr) return { send: false, record: { at, result: GATE_BLIND, why: clip(stderr.split("\n")[0], GATE_STDERR_CAP) } }
   const how = run.timedOut ? `timed out after ${run.timedOut}s` : run.startError ? `could not start (${run.startError})` : run.signal ? `ended by signal ${run.signal}` : `exited ${run.exit}`
   const detail = clip(stderr.split("\n")[0], GATE_STDERR_CAP)
   const reason = `${how}${detail ? `: ${detail}` : ""}`
@@ -644,7 +651,7 @@ function alertDeliveryUnknown(error) {
 
 function gateStatus(schedule, state, now) {
   const gate = state.lastGate
-  const pending = schedule.alertOnly && state.owedKey && (schedule.when || gate) && gate?.result !== GATE_SKIPPED
+  const pending = schedule.alertOnly && state.owedKey && (schedule.when || gate) && !gateQuiet(gate)
   if (state.targetGone && !pending) return ""
   const label = state.targetGone ? "Pending alert" : "pending alert"
   if (!gate) return pending ? `${label}: check time unknown` : ""
@@ -664,7 +671,7 @@ const HOLD_DAMAGED = "Desk cannot verify the follow-up record. Check the deliver
 
 function holdStatus(schedule, hold) {
   if (!hold) return ""
-  const check = hold.checkedAt ? ` Last check: ${hold.checkedAt}.` : ""
+  const check = `${hold.checkedAt ? ` Last check: ${hold.checkedAt}.` : ""}${hold.blind ? ` At ${hold.blind.at} it ${GATE_BLIND} (${hold.blind.why}).` : ""}`
   const count = Object.keys(hold.pending).length
   const pending = count ? ` Follow-up deliveries unconfirmed: ${count}.` : ""
   const owner = hold.notice.unverified ? "Check the earlier owner alert before retrying." : alertStatus(hold.notice, hold.notice.offered, schedule.source)
@@ -754,11 +761,18 @@ async function pollHeld({ schedule, stored, paths, now, nowIso, gate, observatio
   }
   hold.authority = authority(schedule)
   if (!schedule.when) return { hold }
-  const due = Date.parse(hold.checkedAt ?? firstCheckFrom(schedule, old, hold.since)) + checkInterval(schedule)
+  const due = hold.blind ? Date.parse(hold.blind.at) + lookAgain(schedule)
+    : Date.parse(hold.checkedAt ?? firstCheckFrom(schedule, old, hold.since)) + checkInterval(schedule)
   const cooldown = syncCooldown(schedule, hold, readHold(stored, name, true))
   if (now < Math.max(due, cooldown) || nowIso === old.nextAt) return { hold }
   const run = await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S)
   const judged = judgeGate(run, observationTime())
+  // A check that couldn't look saw nothing, so the first one that can is still the baseline.
+  if (judged.record.result === GATE_BLIND) {
+    hold.blind = { at: nowIso, why: judged.record.why }
+    return { hold }
+  }
+  delete hold.blind
   hold.checkedAt = nowIso
   return { hold, run, judged, original: old.offeredMessage, baseline: !isText(old.offeredMessage) && !saved?.checkedAt }
 }
@@ -989,7 +1003,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
         judged.addition = fresh.addition
       }
       if (!judged.send) {
-        const recheck = new Date(now + checkInterval(schedule)).toISOString()
+        const recheck = new Date(now + (judged.record.result === GATE_BLIND ? lookAgain(schedule) : checkInterval(schedule))).toISOString()
         if (unanswered) {
           // The gate didn't settle the withdrawn offer. Keep its due slot and uncertainty.
           state.lastError ??= MISSING_RECEIPT

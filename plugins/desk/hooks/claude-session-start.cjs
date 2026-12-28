@@ -50,6 +50,14 @@ function contextJson(additionalContext) {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
 }
 
+async function sessionInput() {
+  try { return await require("./lib/claude-tool-updates.cjs").sessionInput(); } catch { return {}; }
+}
+
+async function toolUpdateSection(input) {
+  try { return await require("./lib/claude-tool-updates.cjs").toolUpdates(pluginRoot, input); } catch { return ""; }
+}
+
 function emit(additionalContext) {
   // A host that closes its end of the pipe early would raise an uncaught EPIPE and fail the hook; the hook has nothing left to do then.
   process.stdout.on("error", () => {});
@@ -112,15 +120,22 @@ async function bootSection() {
     const sep = pluginRoot.includes("\\") ? "\\" : "/";
     const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
     // When the rest is late, the agent gets this much (session-start.sh).
-    require("./lib/staged-answer.cjs").answerSoFar(contextJson(`Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${rfc}\n`));
+    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${rfc}\n`));
+    soFar("");
+    // Read the input first: the work below can hold up this process for longer than the read waits.
+    const input = await sessionInput();
     const bootResult = bootSection();
+    const updates = toolUpdateSection(input).then((text) => {
+      if (text) soFar(text);
+      return text;
+    });
     let direction = await startupDirection();
     if (!direction) {
       direction = `Desk startup: Desk could not resolve its root in this hook, so the hook did not start the boot. Desk starts it with your first Desk tool reply; desk_status reports the root Desk actually bound. ${BOOT_STAND_DOWN}`;
     }
     const bootText = await bootResult;
-    // The startup line goes first, then the head of the boot: they have to sit inside the 2 KB preview, so the foundation and the RFC line come after them.
-    emit(`${direction}\n\n${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
+    // Keep any changed inputs in the preview, ahead of the boot and the foundation.
+    emit(`${await updates}${direction}\n\n${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
   } catch {
     // Nothing may fail a session start.
   } finally {
