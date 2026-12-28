@@ -313,7 +313,7 @@ function gitStepFailed(step, what, stderr) {
  * track tools stage everything they write, so a staged change is the
  * current tidy's own work in progress (fix round 4), except in a `log.md`,
  * where Desk can tell its own entries from somebody's draft (#4039). The
- * message never quotes the path's names.
+ * message names only that log, without a secret's value.
  */
 function assertClean({ tool, root, paths, what, allowDirty, spawnGit }) {
   if (allowDirty || !isGitRepository(root, spawnGit)) return
@@ -322,19 +322,26 @@ function assertClean({ tool, root, paths, what, allowDirty, spawnGit }) {
       `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files, so another session may be working there; ` +
         "commit or finish that work first, or pass allow_dirty: true to move it anyway"), { code: "move_commit_or_finish_that_work" })
   }
-  if (stagesOtherLogText(root, paths, spawnGit)) {
-    throw Object.assign(new Error(
-      `${tool}: Commit or finish that work first, or pass allow_dirty: true: a log in ${what} has staged text that Desk did not write, or could not check; ` +
-        "save it with desk_save `paths` if it is yours, or pass allow_dirty: true to commit it with the move"), { code: "move_commit_or_finish_that_work" })
-  }
+  const log = otherStagedLog(root, paths, spawnGit)
+  if (log === null) return
+  const why = log.other
+    ? [`${log.name} has staged text that Desk did not write`, "save it with desk_save `paths` if it is yours, or pass allow_dirty: true to commit it with the move"]
+    : [`Git could not say whose text is staged in ${log.name}`, "run the move again, or pass allow_dirty: true to commit what is staged there with the move"]
+  throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
 }
 
-// Whether a log under `paths` has staged text that is not Desk's own, or Git can't say.
-function stagesOtherLogText(root, paths, spawnGit) {
-  const staged = spawnGit("git", ["-C", root, "--literal-pathspecs", "diff", "--cached", "--no-renames", "--name-only", "--relative", "-z", "--", ...paths.map((p) => relPath(root, p))],
+// The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,
+// as an earlier move leaves at its old place, holds no text to commit.
+function otherStagedLog(root, paths, spawnGit) {
+  const staged = spawnGit("git", ["-C", root, "--literal-pathspecs", "diff", "--cached", "--no-renames", "--diff-filter=d", "--name-only", "--relative", "-z", "--", ...paths.map((p) => relPath(root, p))],
     { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
-  if (staged.status !== 0) return true
-  return staged.stdout.split("\0").some((rel) => path.posix.basename(rel) === "log.md" && otherTextState(root, rel, spawnGit) !== false)
+  if (staged.status !== 0) return { name: "the logs there", other: false }
+  for (const rel of staged.stdout.split("\0")) {
+    if (path.posix.basename(rel) !== "log.md") continue
+    const other = otherTextState(root, rel, spawnGit)
+    if (other !== false) return { name: shownRelPath(root, path.join(root, rel)), other: other === true }
+  }
+  return null
 }
 
 /**

@@ -326,3 +326,27 @@ test("a move commits Desk's own waiting entries first", async () => {
   await rename(root, deferredEnv)
   assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /First entry[\s\S]*Second entry/u)
 })
+
+const TRACK_CARD = "---\nschema_version: 1\ntitle: Track\nstatus: active\n---\n\n# Track\n\n## Tasks\n"
+for (const [step, args] of [["moved a task", ["mv", "track/existing", "track/halfway"]], ["removed a task", ["rm", "-rq", "track/existing"]]]) test(`renaming a track goes ahead when an earlier step ${step} in it and left that staged`, async () => {
+  const { root } = await fixture(["keep"])
+  writeFileSync(path.join(root, "track/track.md"), TRACK_CARD)
+  await draftLog(root)
+  git(root, args)
+  await renameTrack({ deskRoot: root, input: { track: "track", to: "other" }, schedulePush() {} })
+  assert.equal(await exists(path.join(root, "other/halfway/log.md")), step === "moved a task")
+  assert.equal(await exists(path.join(root, "track")), false)
+})
+
+test("renaming a track is refused for a draft in a log an earlier step moved, and the refusal names that log", async () => {
+  const { root } = await fixture()
+  writeFileSync(path.join(root, "track/track.md"), TRACK_CARD)
+  const { draft } = await draftLog(root)
+  draft()
+  git(root, ["add", "."])
+  git(root, ["mv", "track/existing", "track/halfway"])
+  const refused = (message, spawnGit = spawnSync) => assert.rejects(renameTrack({ deskRoot: root, input: { track: "track", to: "other" }, schedulePush() {}, spawnGit }), { code: "move_commit_or_finish_that_work", message })
+  await refused(/track\/halfway\/log\.md has staged text that Desk did not write/u)
+  const cannotSay = (command, args, options) => args.includes("ls-files") && args.includes("-z") && args.includes("--literal-pathspecs") || args.includes("ls-files") && !args.includes("--others") && args.at(-1) === "-z" ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
+  await refused(/Git could not say whose text is staged in track\/halfway\/log\.md/u, cannotSay)
+})
