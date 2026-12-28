@@ -19,7 +19,7 @@ import { removeTree, removeTreeSync } from "../_remove_tree.js"
 
 // A path as a regular expression that matches it literally, whatever separator or characters it holds.
 const literal = (value) => value.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&")
-const THIS_MACHINE = os.hostname().toLowerCase().replace(/\.(?:local|lan|home)$/u, "")
+const THIS_MACHINE = os.hostname().toLowerCase().replace(/(?:\.(?:local|lan|home))+$/u, "")
 const REPOS = [{ name: "widgets" }]
 const PR = "https://github.com/o/widgets/pull/7"
 // A GitHub where pull request 7 is merged and released: Desk derives a step with that PR in Evidence as delivered.
@@ -375,6 +375,20 @@ test("machines that share a first name keep their own rows, and the agent is tol
   assert.deepEqual(add(add("", "vm:build").body, east).notes, [])
   assert.deepEqual(add(add("", "folder:192.0.2.10:/old").body, "folder:192.0.2.11:/old").notes, [], "two addresses are two machines")
   assert.equal(add(add("", "folder:mac-a:/old").body, "folder:mac-a.example.com:/old").notes.length, 1)
+})
+
+test("a machine named with two home-network endings is recorded, found stale and cleared under the name it prints (#4118)", () => {
+  for (const name of ["nas.home.lan", "mac.home.local", "mac.local.lan"]) {
+    const identity = `folder:${name}:/old`
+    assert.equal(canonicalIdentity(canonicalIdentity(identity)), canonicalIdentity(identity), name)
+    const { body } = applyResource("", { identity }, "task_update", "t/c")
+    const due = (text) => dueResources(text, { status: "done", exists: () => false, machine: name })
+    assert.deepEqual(due(body).map((row) => row.stale), [true], name)
+    const cleared = applyResource(body, { identity, disposition: "removed-and-absent", details: "ls says no such file" }, "task_update", "t/c")
+    assert.equal(cleared.created, false, name)
+    assert.deepEqual(due(cleared.body), [], name)
+  }
+  assert.equal(canonicalIdentity("folder:nas.home.arpa:/old"), "folder:nas.home.arpa:/old")
 })
 
 test("a hand-written row for a one-letter machine is not reminded about, and never as a worktree", () => {

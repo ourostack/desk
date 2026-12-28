@@ -38,8 +38,8 @@ const BRANCH = /^branch:([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){1,2})#(\S+)$/u
 // One letter is a Windows drive whose machine was left out, so it is no machine.
 const FOLDER = /^folder:([^\s:/\\]{2,}):(.+)$/u
 const KINDS = "`worktree:<absolute path>`, `branch:<owner/repo>#<name>` and `folder:<machine>:<absolute path>`"
-// A home network adds one of these to a machine's own name. Any other domain stays, because it can be all that tells two machines apart.
-const machineName = (name) => name.toLowerCase().replace(/\.(?:local|lan|home)$/u, "")
+// Home networks add these to a machine's own name, sometimes two (`nas.home.lan`). All come off at once, so a name read back from a row stays the same. Any other domain stays, because it can be all that tells two machines apart.
+const machineName = (name) => name.toLowerCase().replace(/(?:\.(?:local|lan|home))+$/u, "")
 const firstLabel = (name) => /^[\d.]+$/u.test(name) ? name : name.split(".")[0]
 const EMPTY = /^(?:—|-)?$/u
 const STEP_OWNER = /^step ([a-z0-9]+(?:-[a-z0-9]+)*)$/u
