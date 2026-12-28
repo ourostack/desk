@@ -772,6 +772,9 @@ function runIdleProxy(o) {
       childEnv.DESK_MCP_LAUNCH_BINDING = binding;
       // The child's parent is this proxy, not the host: the host's own pid is what "other sessions" must leave out.
       if (!childEnv.DESK_SESSION_HOST_PID) childEnv.DESK_SESSION_HOST_PID = String(process.ppid);
+      // On Linux, glibc keeps a separate heap for every thread and rarely gives freed memory back, so a server that has started holds tens of MB it no longer uses. One heap that returns what is freed; other systems ignore these. The push worker inherits them.
+      if (!childEnv.MALLOC_ARENA_MAX) childEnv.MALLOC_ARENA_MAX = "1";
+      if (!childEnv.MALLOC_TRIM_THRESHOLD_) childEnv.MALLOC_TRIM_THRESHOLD_ = "131072";
       var indexFile = o.indexFile;
       lastNewestRoot = null;
       // Each new server runs the newest compatible installed Desk, so an idle session moves to the current Desk on its next message; no choice, or a failing one, keeps the copy this proxy came from.

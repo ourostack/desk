@@ -26,6 +26,7 @@ import { deskVersion } from "../package-metadata.js"
 import { markInUse } from "./old-runtimes.js"
 
 const cacheMarkerFile = ".desk-runtime-cache.json"
+const verifiedPackFile = ".desk-verified-pack.json"
 const sourceMirrorDir = "source-mirror"
 const sourceMirrorAdmissionFile = ".desk-source-mirror.json"
 const embeddedArchiveShaMarker = "<archive-sha256-recorded-in-sidecar>"
@@ -259,6 +260,7 @@ export function inspectRuntimeDependencyPack({
   arch = process.arch,
   nodeAbi = process.versions.modules,
   supportMatrix,
+  verifiedCache = null,
   verifyPack = verifyBootstrapRuntimeDependencyPack,
 }) {
   const currentTarget = target ?? `${platform}-${arch}-node-${nodeAbi}`
@@ -377,6 +379,13 @@ export function inspectRuntimeDependencyPack({
       platform: pack.platform,
       arch: pack.arch,
       nodeAbi: pack.nodeAbi,
+      knownEntries: (manifest) => (verifiedCache === null ? undefined : readVerifiedEntries(resolveRuntimeCacheDir({
+        configuredRuntimeCacheDir: verifiedCache.runtimeCacheDir,
+        env: verifiedCache.env,
+        packageJson,
+        target: pack.target,
+        prodDependencyLockHash: path.basename(resolvedPackPaths.packDir),
+      }), manifest)),
     })
   } catch (error) {
     return corruptPackInspection({
@@ -525,6 +534,7 @@ export function restoreRuntimeDependencies({
     arch,
     nodeAbi,
     supportMatrix: supportMatrix ?? { targets: [{ id: target }] },
+    verifiedCache: { runtimeCacheDir },
   })
   if (!inspection.ok) {
     throw runtimeDependencyPackError({
@@ -543,6 +553,7 @@ export function restoreRuntimeDependencies({
     expectedPlugin: inspection.manifest.plugin,
     requiredCacheEntries: inspection.archiveEntries,
   })) {
+    rememberVerifiedEntries(runtimeCacheDir, inspection)
     return { restored: false, runtimeCacheDir }
   }
   if (existsSync(runtimeCacheDir) && !statSync(runtimeCacheDir).isDirectory()) {
@@ -595,6 +606,7 @@ export function restoreRuntimeDependencies({
         requiredCacheEntries: inspection.archiveEntries,
       }),
     })
+    rememberVerifiedEntries(runtimeCacheDir, inspection)
     return {
       restored: publication?.reused !== true,
       runtimeCacheDir,
@@ -604,6 +616,34 @@ export function restoreRuntimeDependencies({
   }
 }
 
+// Unpacking the archive to check it costs a start tens of MB, so a cache remembers the entries of the pack it was checked against. The manifest names the archive's checksum, its lock file and this Desk's version, so any change to one of them means a full check again.
+function readVerifiedEntries(runtimeCacheDir, manifest) {
+  try {
+    const verified = readJson(path.join(runtimeCacheDir, verifiedPackFile))
+    return verified.sha256 === verifiedPackHash(manifest, verified.entries) ? verified.entries : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function verifiedPackHash(manifest, entries) {
+  return sha256(JSON.stringify([manifest, entries]))
+}
+
+function rememberVerifiedEntries(runtimeCacheDir, { manifest, archiveEntries }) {
+  if (readVerifiedEntries(runtimeCacheDir, manifest) !== undefined) return
+  const file = path.join(runtimeCacheDir, verifiedPackFile)
+  const staged = siblingWorkPath(file, "stage")
+  try {
+    writeFileSync(staged, JSON.stringify({ sha256: verifiedPackHash(manifest, archiveEntries), entries: archiveEntries }), "utf8")
+    renameSync(staged, file)
+  } catch {
+    // A cache that cannot be written still works; the next start checks the archive in full.
+    rmSync(staged, { force: true })
+  }
+}
+
+/** Checks the shipped pack. `knownEntries(manifest)` may return the archive's entries from an earlier full check of the same pack; the archive is then checked by its checksum and not unpacked. */
 export function verifyBootstrapRuntimeDependencyPack({
   packageJson,
   packageLockPath,
@@ -612,6 +652,7 @@ export function verifyBootstrapRuntimeDependencyPack({
   platform,
   arch,
   nodeAbi,
+  knownEntries = () => undefined,
 }) {
   const errors = []
   const manifest = readOptionalJson(packPaths.manifestPath, errors, "runtime-deps.manifest.json")
@@ -653,6 +694,8 @@ export function verifyBootstrapRuntimeDependencyPack({
       }
     }
   }
+  const known = errors.length === 0 ? knownEntries(manifest) : undefined
+  if (known !== undefined) return { ok: true, errors, manifest, archiveEntries: known }
   const archiveEntries = archiveBytes === undefined ? undefined : readRuntimeArchiveEntries(archiveBytes, errors)
   if (manifest !== undefined && archiveEntries !== undefined) {
     const archivePackageJson = parseArchiveJson(archiveEntries.get("package.json"), "package.json", errors)
