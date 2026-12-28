@@ -87,36 +87,6 @@ export function deadLockClearsAt(index) {
   return held && !holderIsAlive(held) ? writingUntil(held) : null
 }
 
-function age(ms) {
-  const minutes = Math.floor(ms / 60_000)
-  const [count, unit] = minutes < 1 ? [Math.max(0, Math.floor(ms / 1000)), "second"] : minutes < 120 ? [minutes, "minute"] : minutes < 2880 ? [Math.floor(minutes / 60), "hour"] : [Math.floor(minutes / 1440), "day"]
-  return `${count} ${unit}${count === 1 ? "" : "s"}`
-}
-
-const LEFT_ALONE = "It names no process, so Desk left it alone."
-
-/** Whether a failure's text carries `unownedLockAdvice`. */
-export const namesUnownedLock = (text) => String(text).includes(LEFT_ALONE)
-
-/**
- * What to tell the caller about an `index.lock` that names no Desk, or null for one that does, or none. Git writes no owner in its lock. That no process
- * here holds it can't show it is left over either: another computer or container on the same disk can, and so can anyone who made the file to hold the
- * checkout. So Desk never clears it (#4101). The check lists every running Git by its folder, because `git commit` closes the lock while its hook or
- * editor runs, and nothing then has the file open.
- */
-export function unownedLockAdvice(index, platform = process.platform) {
-  const lock = `${index}.lock`
-  let found
-  try { found = lstatSync(lock, { throwIfNoEntry: false }) } catch { return null }
-  if (found === undefined || deskLock(index) !== null) return null
-  const what = found.size === 0 ? "an empty file" : `a file of ${found.size} bytes`
-  const waiting = found.size === 0 ? "" : " It isn't empty, so it may belong to a commit that is waiting for a hook or an editor."
-  const look = platform === "win32"
-    ? "run powershell -NoProfile -Command \"Get-Process git -ErrorAction SilentlyContinue\", which lists the running Gits. If it lists none"
-    : "run lsof -a -c git -d cwd, which lists your running Gits and the folder each works in. If it ran and none is in this checkout"
-  return `The index is locked by '${lock}', ${what} last changed ${age(Date.now() - found.mtimeMs)} ago, at ${found.mtime.toISOString()}. ${LEFT_ALONE}${waiting} A Git that is still working removes it by itself, so look again in a minute. If it is still there, ${look}, and no other app, user, container or computer is using this checkout, a stopped Git left it: move that file out of the .git folder.`
-}
-
 // Only the one process that claims a dead lock may take it away, so a lock taken right after it is never mistaken for it.
 function claimClearing(claim) {
   try {

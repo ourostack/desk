@@ -18,7 +18,6 @@ import { readKeeperInputs } from "./keeper-inputs.js"
 import { isOrgMissionSpec, runOrgLaunch } from "./org-launch.js"
 import { progressOf } from "./outcomes.js"
 import { startSeat, validateWork } from "./seats.js"
-import { readOnlyEnv } from "../util/read-only-git.js"
 
 const CARD_ID = /^([A-Za-z0-9][A-Za-z0-9._-]{0,63})\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/u
 const SAFE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u
@@ -200,7 +199,7 @@ function cleanGitEnv(env) {
 function runGit(cwd, args, { env, spawn, allowFailure = false, bare = false }) {
   const run = spawn("git", [bare ? "--git-dir" : "-C", cwd, "-c", "core.quotePath=false", ...args], {
     encoding: "utf8",
-    env: args[0] === "status" ? readOnlyEnv(cleanGitEnv(env)) : cleanGitEnv(env),
+    env: cleanGitEnv(env),
     timeout: 30_000,
     windowsHide: true,
   })
