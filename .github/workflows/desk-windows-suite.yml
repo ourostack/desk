@@ -91,11 +91,22 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
     steps:
       - name: Check out repository
+        id: checkout
+        # One stalled fetch took 878 of the job's 1,500 seconds, where the other shards took 10 to 18 (#3966).
+        timeout-minutes: 2
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           # The coverage tests resolve a merge base against origin/main, as the Linux suite does, so they need history.
           fetch-depth: 0
           # The standard user can read the checkout's .git/config, so it must not hold the job token.
+          persist-credentials: false
+      - name: Check out repository (retry)
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        timeout-minutes: 2
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node

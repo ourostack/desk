@@ -76,6 +76,21 @@ test("coverage shards bound checkout and retry it once on failure, never on canc
   assert.equal(runs[0]["continue-on-error"], undefined)
 })
 
+test("Windows shards bound checkout and retry it once on failure, leaving time for the shard (#3966)", () => {
+  const job = read("desk-windows-suite.yml").jobs["windows-suite"]
+  const checkouts = job.steps.filter(step => step.uses?.startsWith("actions/checkout@"))
+  assert.equal(checkouts.length, 2)
+  assert.deepEqual(checkouts, job.steps.slice(0, 2), "finish checkout before setup or tests")
+  const [first, retry] = checkouts
+  const spent = first["timeout-minutes"] + retry["timeout-minutes"]
+  assert.ok(job["timeout-minutes"] - spent >= 20, "two stalled checkouts must still leave 20 minutes for setup and tests")
+  assert.equal(first["continue-on-error"], true)
+  assert.equal(retry.uses, first.uses)
+  assert.deepEqual(retry.with, first.with, "the retry keeps the full history and leaves no job token behind")
+  assert.equal(retry.if, `\${{ !cancelled() && steps.${first.id}.outcome == 'failure' }}`)
+  assert.equal(retry["continue-on-error"], undefined, "a failed retry must stop the shard")
+})
+
 test("coverage shards need Node and a locked install, but never the Actions cache", () => {
   const { steps } = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
   const [setup, install, shard] = steps.slice(2) // after checkout and its retry
