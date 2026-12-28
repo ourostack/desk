@@ -1,0 +1,1 @@
+Issue drains now [recheck who has the work](./skills/draining-issues/SKILL.md#work-the-queue) even when they won't claim it. After correcting a mistaken stop, they confirm the correction before starting a review and keep the claim visible through follow-up.
