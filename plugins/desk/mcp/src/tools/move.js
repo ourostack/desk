@@ -17,6 +17,7 @@ import { lstatSync, readFileSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
+import { moveCleanupCards } from "../desk/cleanup-index.js"
 import {
   nowIso,
   parseMarkdownText,
@@ -885,6 +886,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   else if (gitMerge && !allowDirty) {
     await withCreatedDirs(path.dirname(destDir), () => gitMove(effectiveRoot, relPath(effectiveRoot, srcDir), relPath(effectiveRoot, destDir), spawnGit))
   } else await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
+  const cleanup = intoTask === undefined ? moveCleanupCards(deskRoot, relPath(deskRoot, srcDir), relPath(deskRoot, destDir), env) : {}
   let mergedCard
   if (intoTask !== undefined) {
     if (gitMerge) mergedCard = renameMergedCard({ root: effectiveRoot, deskRoot, srcDir, destDir, destFile, spawnGit })
@@ -997,6 +999,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const result = {
     status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated",
     ...receipt,
+    ...cleanup,
     from: shownRelPath(deskRoot, srcDir),
     to: shownRelPath(deskRoot, destDir),
     updated_files: updatedFiles.map(shownPath),
@@ -1041,7 +1044,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
  *
  * Returns: { from, to, updated_files, mentions, name_note?, commit? }
  */
-export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   if (!Object.hasOwn(values, "to")) {
     throw Object.assign(new Error("track_update: Pass `rename_to`, with `slug` or `handle`: `rename_to` is required, with `slug` or `handle`"), { code: "track_update_rename_to_is_required_with_track" })
@@ -1078,6 +1081,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
   assertClean({ tool: "track_update", root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
+  const cleanup = moveCleanupCards(deskRoot, relPath(deskRoot, srcDir), relPath(deskRoot, destDir), env)
 
   const taskFiles = await findTaskCards(destDir)
   const updatedFiles = []
@@ -1108,6 +1112,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   for (const changed of updatedFiles) search?.noteChange(changed)
 
   const result = {
+    ...cleanup,
     from: shownRelPath(deskRoot, srcDir),
     to: shownRelPath(deskRoot, destDir),
     updated_files: updatedFiles.map(shownPath),

@@ -9,7 +9,7 @@ import * as path from "node:path"
 import { mkdtempSync, mkdirSync, existsSync, realpathSync } from "node:fs"
 import { promises as fs } from "node:fs"
 import { task_archive, task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { moveTask, moveTaskWith } from "../../../../../plugins/desk/mcp/src/tools/move.js"
+import { moveTask, moveTaskWith, renameTrack } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { applyResource, canonicalIdentity, dueResources, openResources, readResources, shellQuote } from "../../../../../plugins/desk/mcp/src/desk/resources.js"
 import { cleanupIndexPath, readCleanupIndex, recordCleanupCard } from "../../../../../plugins/desk/mcp/src/desk/cleanup-index.js"
 import { activeTasks } from "../../../../../plugins/desk/mcp/src/desk/active-tasks.js"
@@ -199,7 +199,7 @@ test("any resource and any disposition is recorded in the caller's words, and th
   assert.equal(gone.resource.disposition, "handed back to the lab")
   assert.match(gone.resource_notes[0], /^Add `details` for vm:build-box \(ssh\).*only says "handed back to the lab"\.$/u)
   const branch = await update(root, { resources: [{ identity: "branch:o/r#x", details: "deleted, git ls-remote shows nothing" }, { identity: "worktree:relative/path" }] })
-  assert.deepEqual(branch.resources.map((row) => row.disposition), ["deleted, git ls-remote shows nothing", ""])
+  assert.deepEqual(branch.resources.map((row) => row.disposition), ["[pending] deleted, git ls-remote shows nothing", ""])
   assert.equal(branch.resource_notes.length, 1)
   assert.equal(readResources((await text(file)).replace(/^---[\s\S]*?\n---\n/u, "")).rows.length, 4)
   const wrong = await update(root, { resource: { identity: "branch:o/r#x", disposition: "" } })
@@ -313,6 +313,48 @@ test("details-only writes preserve a retained schedule, and renewing it keeps th
   }
   assert.equal(dueResources(later.body, { status: "done", today: "2030-02-01" }).length, 1)
   assert.equal(write(later.body, { disposition: "" }).row.disposition, "")
+  const pending = write(later.body, { disposition: "", details: "Named transfer still unconfirmed" })
+  const [review] = dueResources(pending.body, { status: "done" })
+  assert.equal(review.identity, identity)
+  assert.doesNotMatch(review.action, /git branch -d/u)
+})
+
+test("a pending evidence readback keeps an open checkout due through archive until a disposition is recorded", async () => {
+  const { root } = await newCard(undefined, [])
+  const identity = `worktree:${path.join(scratch, "missing-proof")}`
+  const details = "Evidence missing; owning-host check pending"
+  await update(root, { resource: { identity } })
+  const done = await update(root, { ...DONE, resource: { identity, details } })
+  assert.equal(done.cleanup_due?.[0].identity, identity)
+  const archive = await task_archive({ deskRoot: root, input: { track: "t", slug: "chain" } })
+  assert.equal(archive.cleanup_due[0].identity, identity)
+  await update(root, { resource: { identity, details: "Waiting for registration readback" } })
+  assert.equal((await activeTasks(root)).cleanup.items, 1)
+  const settled = await update(root, { resource: { identity, disposition: "removed-and-absent", details: "Owner confirmed path and registration absent; evidence missing." } })
+  assert.match(settled.resource.disposition, /^removed-and-absent: Owner confirmed/u)
+  assert.equal((await activeTasks(root)).cleanup, undefined)
+})
+
+test("renaming a task then its track carries archived reminders without dropping same-named cards", async () => {
+  const root = await mkTempDeskRoot()
+  const resource = { identity: "branch:o/r#hold", disposition: "retained-with-trigger", details: "QA owns the review", review_on: "2000-01-01" }
+  const raw = `---\nstatus: done\n---\n${applyResource("", resource, "task_update", "t/chain").body}`
+  for (const folder of ["t/_archive/chain", "_archive/t/chain", "t/second", "_archive/t/second"]) {
+    await fs.mkdir(path.join(root, folder), { recursive: true })
+    await fs.writeFile(path.join(root, folder, "task.md"), raw)
+    recordCleanupCard(root, folder, true)
+  }
+  await fs.writeFile(path.join(root, "t/track.md"), "---\ntitle: Test\n---\n")
+  const listing = async () => (await activeTasks(root)).cleanup.finished.map(row => `${row.card} ${row.archived_track} ${row.archived_task}`).sort()
+  await moveTask({ deskRoot: root, input: { track: "t", slug: "chain", to_slug: "renamed" } })
+  assert.deepEqual(await listing(), ["t/chain true false", "t/renamed false true", "t/second false false", "t/second true false"])
+  await renameTrack({ deskRoot: root, input: { track: "t", to: "release" } })
+  recordCleanupCard(root, "other/prune", false)
+  assert.deepEqual(await listing(), ["release/renamed false true", "release/second false false", "t/chain true false", "t/second true false"])
+  const settled = await task_update({ deskRoot: root, input: { track: "release", slug: "renamed", archived_track: false, archived_task: true, resource: { identity: resource.identity, disposition: "named transfer", details: "QA acknowledged" } } })
+  assert.equal(settled.path, "release/_archive/renamed/task.md")
+  assert.equal(await text(path.join(root, "_archive/t/chain/task.md")), raw)
+  assert.equal((await activeTasks(root)).cleanup.items, 3)
 })
 
 test("a shipped card closes with evidence and a future review, then boot finds the archived row when due", async (t) => {
@@ -588,6 +630,34 @@ test("a rename beside an archived task cannot redirect a disposition or create a
   assert.equal(answer.path, "t/_archive/chain/task.md")
   assert.equal(await text(live), before)
   assert.equal((await activeTasks(root)).cleanup, undefined)
+})
+
+test("a live namesake appearing during log preparation cannot receive an archived resource readback", async (t) => {
+  const root = await mkTempDeskRoot()
+  const folder = path.join(root, "t", "_archive", "chain")
+  const old = path.join(folder, "task.md")
+  const live = path.join(root, "t", "chain")
+  const identity = "branch:o/widgets#handoff"
+  const raw = `---\nstatus: done\n---\n${applyResource("", { identity }, "task_update", "t/chain").body}`
+  await fs.mkdir(folder, { recursive: true })
+  await fs.writeFile(old, raw)
+  const access = fs.access
+  let created = false
+  t.mock.method(fs, "access", async (file, ...args) => {
+    const result = await access(file, ...args)
+    if (!created && file === old) {
+      created = true
+      await fs.mkdir(live, { recursive: true })
+      await fs.writeFile(path.join(live, "task.md"), "---\nstatus: processing\n---\nNew task.\n")
+    }
+    return result
+  })
+  const input = { archived_track: false, archived_task: true, resource: { identity, disposition: "named transfer", details: "QA acknowledged" }, log: "Old task readback" }
+  const answer = await update(root, input)
+  assert.equal(created, true)
+  assert.equal(answer.log.path, "t/_archive/chain/log.md")
+  assert.equal(existsSync(path.join(live, "log.md")), false)
+  assert.match(await text(path.join(folder, "log.md")), /Old task readback/u)
 })
 
 test("identical resources at all four archive locations are independently addressable without fallback", async () => {
@@ -948,11 +1018,11 @@ test("a disposition and its details join, whichever comes first", async () => {
   await write({ disposition: "" })
   await write({ details: "handed over" })
   await write({ details: "handed over" })
-  assert.equal(await last(), "handed over")
+  assert.equal(await last(), "[pending] handed over")
   await write({ details: "to Ada" })
-  assert.equal(await last(), "handed over: to Ada")
+  assert.equal(await last(), "[pending] to Ada")
   await write({ details: "to Grace" })
-  assert.equal(await last(), "to Grace")
+  assert.equal(await last(), "[pending] to Grace")
 })
 
 test("table notes are said once, leave another table alone, and the two headings are written as Desk reads them", async () => {

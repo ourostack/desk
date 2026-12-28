@@ -42,22 +42,37 @@ export async function readCleanupIndex(deskRoot, env = process.env) {
 }
 
 const stillOpen = (deskRoot, rel) => cardFiles(deskRoot, rel).some(({ file }) => existsSync(file) && openResources(readFileSync(file, "utf8")).length > 0)
+// relPath spells the index key with "/" even on Windows. A task and track archive share the live name.
+const liveName = folder => folder.split("/").filter(segment => segment !== "_archive").join("/")
+
+export function recordCleanupCard(deskRoot, folder, hasOpen, env) {
+  const rel = liveName(folder)
+  return updateCleanupIndex(deskRoot, env, () => (hasOpen || stillOpen(deskRoot, rel)) ? [rel] : [])
+}
+
+/** Retain the old key too if an unmoved namesake still needs it. A track move updates all its keys together. */
+export function moveCleanupCards(deskRoot, from, to, env) {
+  const source = liveName(from)
+  const destination = liveName(to)
+  if (source === destination) return {}
+  return updateCleanupIndex(deskRoot, env, before => {
+    const moving = before.filter(key => key === source || key.startsWith(`${source}/`))
+    if (!moving.length) return null
+    return moving.map(key => destination + key.slice(source.length)).filter(key => stillOpen(deskRoot, key))
+  })
+}
 
 /** A failed reminder write should be visible, but the card itself has already been saved. */
-export function recordCleanupCard(deskRoot, folder, hasOpen, env) {
+function updateCleanupIndex(deskRoot, env, newest) {
   try {
-    writeCleanupIndex(deskRoot, folder, hasOpen, env)
+    writeCleanupIndex(deskRoot, env, newest)
     return {}
   } catch (error) {
     return { cleanup_warning: `The card was saved but Desk could not update this machine's cleanup reminders (${error.code}). Check the state folder and repeat the resource update.` }
   }
 }
 
-/** Record that the card at `rel` was just written: it goes first when it has an open row, and only a card with no open row left, or gone, is dropped: a card with an open row is never dropped. */
-function writeCleanupIndex(deskRoot, folder, hasOpen, env) {
-  // An archived card is listed by its live folder name, as the lookup in `cardFiles` expects.
-  // `folder` is spelled with `/` on every platform (relPath), so `rel` keeps that spelling: a `\` spelling of the same card would be listed twice on Windows.
-  const rel = folder.split("/").filter(segment => segment !== "_archive").join("/")
+function writeCleanupIndex(deskRoot, env, newest) {
   const file = cleanupIndexPath(deskRoot, env)
   assertNotRealStateUnderTest(path.dirname(path.dirname(file)))
   let before = []
@@ -66,9 +81,11 @@ function writeCleanupIndex(deskRoot, folder, hasOpen, env) {
   } catch {
     // No index yet, or one that cannot be read: start again from this card.
   }
-  // Closing this card cannot settle a different generation of the same name.
-  const keep = hasOpen || stillOpen(deskRoot, rel)
-  const cards = [...(keep ? [rel] : []), ...before.filter((card) => card !== rel && stillOpen(deskRoot, card))]
+  const first = newest(before)
+  if (first === null) return
+  const keep = new Set(first)
+  for (const card of before) if (!keep.has(card) && stillOpen(deskRoot, card)) keep.add(card)
+  const cards = [...keep]
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const temporary = `${file}.${process.pid}.tmp`
   writeFileSync(temporary, `${JSON.stringify({ schema_version: 1, cards })}\n`, { mode: 0o600 })

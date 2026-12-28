@@ -76,7 +76,11 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const exists = existsSync(file)
   const header = logHeader(track, slug)
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
-  return () => {
+  return (expectedCard) => {
+    // A new live namesake can shadow an archive between selecting the card and preparing its log.
+    if (expectedCard !== undefined && card !== expectedCard) {
+      throw Object.assign(new Error("task_update: Remove `log` and put the readback in the card's `note` or resource `details`. The log would go to another card with the same name. Nothing was changed."), { code: "task_update_resource_log_target" })
+    }
     const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
     const otherText = onGit && exists && holdsOtherText(deskRoot, rel, spawnGit)

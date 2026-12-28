@@ -23,6 +23,7 @@ import { readSteps, SETTLED, SEPARATOR, splitCells, underProse } from "./steps.j
 const RESOURCE_FIELDS = ["identity", "step", "intended", "evidence", "disposition", "details", "review_on", "trigger_step", "checkout_host", "migrate"]
 const MIGRATION_FIELDS = ["identity", "owner", "writers", "intended", "evidence", "terminal"]
 const RETAINED = /^retained-with-trigger(?:\s*:|$)/iu
+const PENDING = "[pending] "
 // Only the structured prefix is a schedule. Dates and step names in the owner's prose are not triggers.
 const SCHEDULE = /^retained-with-trigger: \[(?:review_on=(\d{4}-\d{2}-\d{2}))?(?: ?trigger_step=([a-z0-9-]+))?(?: ?checkout_host=([A-Za-z0-9._-]+))?\](?: |$)/u
 const HEADING = "## Resources"
@@ -187,6 +188,9 @@ function migrateResources(body, mapping, refuse) {
 const ENDED = /^(removed-and-absent|named transfer|retained-with-trigger)(?:: |$)/u
 function terminalOf(cell, disposition, details) {
   if (disposition === undefined && !details) return cell
+  // A readback without a disposition is still open, even if its prose looks like a disposition.
+  if (details && !disposition && (disposition === "" || EMPTY.test(cell) || cell.startsWith(PENDING))) return PENDING + details
+  if (cell.startsWith(PENDING) && disposition && !details) return `${disposition}: ${cell.slice(PENDING.length)}`
   const old = EMPTY.test(cell) ? "" : cell
   const oldDisposition = ENDED.exec(old)?.[1]
   // A details-only edit changes the owner's words, not the review schedule.
@@ -283,7 +287,7 @@ const ACTIONS = {
 const REVIEW = "Check the recorded trigger, owner, evidence and active users. If it must stay, renew retained-with-trigger with a review_on date. A reminder does not authorize removal."
 const STALE = (where, evidence) => `stale row: ${where} is not on this machine. Check the path and Git registration on the owning host. Local evidence file: ${evidence}. Check other copies and record what survived or is missing in details. Use removed-and-absent only after confirming absence there. If confirmed elsewhere, renew retained-with-trigger with checkout_host and review_on.`
 
-const needsFollowUp = (row) => EMPTY.test(row.terminal) || RETAINED.test(row.terminal)
+const needsFollowUp = (row) => EMPTY.test(row.terminal) || row.terminal.startsWith(PENDING) || RETAINED.test(row.terminal)
 
 /** Keep future reviews indexed even when there is nothing due today. */
 export function openResources(body, { truncated = false } = {}) {
@@ -371,7 +375,7 @@ export function dueResources(body, { status, archived = false, truncated = false
     let action
     if (stale) action = STALE(where, evidence)
     else if (present === null) action = "Desk cannot verify this checkout here. Check the path, registration and evidence on the owning host before recording a disposition."
-    else if (retained) action = REVIEW
+    else if (retained || row.terminal.startsWith(PENDING)) action = REVIEW
     else action = branch === null ? ACTIONS.worktree(where) : ACTIONS.branch(where, branch[1])
     due.push({ identity, why: why.join(" and "), action, stale, ...(stale && { evidence_status: evidence }), ...(retained && { retained: true }) })
   }

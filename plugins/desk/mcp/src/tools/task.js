@@ -1536,13 +1536,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     assertCleanContentTarget(deskRoot, relPath(deskRoot, trackFile), contentAdmission, "task_update")
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
-  // The log follows the default card for this name, which can differ from an explicitly selected reminder.
-  if (logText !== undefined && archived && resourceRows !== undefined && (await findCard({ deskRoot, person, track, slug }))?.file !== filePath) {
-    throw Object.assign(new Error("task_update: Remove `log` and pass the resource readback in `details`. The log would go to another card with the same name. Nothing was changed."), { code: "task_update_resource_log_target" })
-  }
   const appendLog = logText === undefined ? null : await prepareLog()
   lane?.capture(filePath, serializeMarkdown(merged, newBody))
-  if (appendLog) logged = appendLog()
+  if (appendLog) logged = appendLog(filePath)
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
