@@ -8,18 +8,29 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commit, git, mkShared } from "./_sync_delivery.js"
 import { uncommittedPaths } from "../../../../../plugins/desk/mcp/src/desk/tidy.js"
+import { hostLanes } from "../../../../../plugins/desk/mcp/src/runtime/lanes.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { logAlreadyDirty } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
+import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { hasUnstagedWork } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { unownedLockAdvice } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 import { changedNames, readOnlyEnv } from "../../../../../plugins/desk/mcp/src/util/read-only-git.js"
 
 // An index lock that names nobody (#4101): Desk's reads never leave one, and a save that meets one says what to do and leaves it alone.
 
+// Set in some shells, this would hide a read that forgot to ask for it.
+delete process.env.GIT_OPTIONAL_LOCKS
+
 const lockOf = desk => path.join(desk, ".git", "index.lock")
 const saveTo = (desk, name) => desk_save({ deskRoot: desk, input: { message: `save ${name}`, files: [{ path: name, content: `${name}\n` }] }, schedulePush: () => {} })
+const finishSteps = (desk, route) => {
+  const { tool, arguments: input } = route.steps[1]
+  assert.equal(tool, "desk_save")
+  return desk_save({ deskRoot: desk, input, schedulePush: () => {} })
+}
 const windows = process.platform === "win32"
 
 async function fresh() {
@@ -72,7 +83,7 @@ async function gitHoldingLock(desk, command) {
   }
 }
 
-for (const command of ["status", "diff"]) test(`#4101: a save after a killed \`git ${command}\` says what holds the index and what to do, and goes in when it is made again`, { skip: windows && "a killed git.exe leaves its real Git running" }, async (t) => {
+for (const command of ["status", "diff"]) test(`#4101: a save after a killed \`git ${command}\` says what holds the index and what to do, and its steps commit it`, { skip: windows && "a killed git.exe leaves its real Git running" }, async (t) => {
   const desk = await fresh()
   const running = await gitHoldingLock(desk, command)
   await running.kill()
@@ -82,16 +93,15 @@ for (const command of ["status", "diff"]) test(`#4101: a save after a killed \`g
 
   const refused = await saveTo(desk, "saved.md")
   assert.notEqual(refused.status, "committed")
-  assert.match(refused.next, /Follow what commit\.reason says about the lock, then make the same call again/u)
   const { reason } = refused.commit
   assert.match(reason, /index\.lock', an empty file last changed \d+ seconds? ago, at /u)
   assert.ok(reason.includes(mtime.toISOString()), reason)
-  assert.match(reason, /wait a minute and save again\. If it is still there, run lsof '?.*index\.lock'?\. If that prints nothing .*move that file out of the \.git folder and save again/u)
+  assert.match(reason, /look again in a minute\. If it is still there, run lsof -a -c git -d cwd, .*move that file out of the \.git folder\.$/u)
   assert.equal(lstatSync(lockOf(desk)).ino, ino)
   assert.equal(readFileSync(path.join(desk, "saved.md"), "utf8"), "saved.md\n")
 
   unlinkSync(lockOf(desk))
-  assert.equal((await saveTo(desk, "saved.md")).status, "committed")
+  assert.equal((await finishSteps(desk, refused.commit.route_around)).status, "committed")
   assert.equal((await runPushWorker({ root: desk, clock: { sleep: async () => {} } })).result, "ok")
   assert.equal(git(desk, ["show", "origin/main:saved.md"]), "saved.md\n")
 })
@@ -109,6 +119,29 @@ test("#4101: a running Git's index lock is left alone, and the save goes in once
   assert.equal(saved.status, "committed", JSON.stringify(saved))
 })
 
+test("#4101: after the lock, the steps commit what each tool wrote, once, and keep an edit made since", async () => {
+  const desk = await fresh()
+  const quiet = { deskRoot: desk, schedulePush: () => {} }
+  const lock = () => writeFileSync(lockOf(desk), "")
+  const routeOf = answer => (answer.route_around ?? answer.commit.route_around)
+  lock()
+  const saved = await saveTo(desk, "saved.md")
+  const track = await track_create({ ...quiet, input: { slug: "locked", title: "Locked", scope: "A made-up track." } })
+  unlinkSync(lockOf(desk))
+  for (const answer of [saved, track]) assert.match(answer.next ?? answer.commit.next, /run (?:commit\.)?route_around\.steps now, in order/u)
+  writeFileSync(path.join(desk, "saved.md"), "saved.md\nadded by another session\n")
+  for (const answer of [saved, track]) assert.equal((await finishSteps(desk, routeOf(answer))).status, "committed")
+  assert.match(git(desk, ["show", "HEAD:saved.md"]), /added by another session/u)
+
+  await task_create({ ...quiet, input: { track: "locked", slug: "job", title: "Job", body: "Made up." } })
+  lock()
+  const updated = await task_update({ ...quiet, input: { track: "locked", slug: "job", body_append: "Only once." } })
+  unlinkSync(lockOf(desk))
+  assert.equal((await finishSteps(desk, routeOf(updated))).status, "committed")
+  assert.equal(git(desk, ["show", "HEAD:locked/job/task.md"]).split("Only once.").length, 2)
+  assert.equal(git(desk, ["status", "--porcelain", "--", "locked", "saved.md"]).trim(), "")
+})
+
 test("#4101: the advice fits the lock and the system, and a lock that names a Desk gets none", async () => {
   const index = path.join(await mkTempRoot("desk-index-lock-"), "index")
   const lock = `${index}.lock`
@@ -118,8 +151,9 @@ test("#4101: the advice fits the lock and the system, and a lock that names a De
     utimesSync(lock, new Date(), new Date(Date.now() - ago - (ago > 0 ? 200 : 0)))
     assert.ok(unownedLockAdvice(index).includes(`a file of 4 bytes last changed ${words} ago`), unownedLockAdvice(index))
   }
-  assert.match(unownedLockAdvice(index, "win32"), /run tasklist \/FI "IMAGENAME eq git\.exe"\. If that lists no git\.exe and /u)
-  assert.match(unownedLockAdvice(index, "linux"), /run lsof '?/u)
+  assert.match(unownedLockAdvice(index), /isn't empty, so it may belong to a commit that is waiting for a hook or an editor/u)
+  assert.match(unownedLockAdvice(index, "win32"), /run powershell .*Get-Process git/u)
+  assert.match(unownedLockAdvice(index, "linux"), /run lsof -a -c git -d cwd/u)
   writeFileSync(lock, `Desk process 123 is moving this checkout to ${"a".repeat(40)}. Its prepared index is index.desk-123.\n`)
   assert.equal(unownedLockAdvice(index), null)
 })
@@ -129,6 +163,7 @@ for (const [name, read] of [
   ["the log check", desk => logAlreadyDirty(desk, "held.md", spawnSync)],
   ["the tidy check", desk => uncommittedPaths(desk, ".")],
   ["the check for unstaged work", desk => hasUnstagedWork(desk, ["held.md"], (...args) => spawnSync(...args))],
+  ["the lane check", async desk => (await hostLanes(process.env).git(desk, ["status", "--porcelain"])).stdout],
   ["sync's status", desk => runner(spawnSync, desk)(["status", "--porcelain"])],
   ["sync's comparison", desk => runner(spawnSync, desk)(["--no-optional-locks", "diff", "--quiet"])],
 ]) test(`#4101: ${name} doesn't take the index lock, and a new time alone is no change`, async () => {
@@ -136,7 +171,7 @@ for (const [name, read] of [
   newTime(desk)
   const index = () => readFileSync(path.join(desk, ".git", "index"))
   const before = index()
-  const answer = read(desk)
+  const answer = await read(desk)
   assert.deepEqual(index(), before)
   assert.ok(answer === false || answer.length === 0 || (answer.status === 0 && answer.stdout === ""), JSON.stringify(answer))
 })

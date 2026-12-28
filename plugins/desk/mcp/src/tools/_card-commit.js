@@ -42,7 +42,7 @@ export function stageAndCommitFiles(dir, names, message, spawnGit, deskRoot = di
   const committed = staged.ok ? commitPaths(dir, names, message, spawnGit) : staged
   if (committed.ok || committed.inHead || ((staged.ok || !hasUnstagedWork(dir, names, spawnGit)) && headHoldsStaged(dir, names, spawnGit))) return undefined
   if (staged.ok) return commitFailure({ root: dir, paths: names, message, committed, deskRoot })
-  return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot }) }
+  return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot, reason: staged.stderr }) }
 }
 
 /** The fixed commit message for a card: `improvement: <verb> <card file name>`; never any title text. `verb` is a short lowercase word. */

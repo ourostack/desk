@@ -96,7 +96,7 @@ export async function steadyProcesses(list, settle) {
 
 /** The real process table, desk cards, Git and gh for `lanes plan`, with `env` for every command. */
 export function hostLanes(env, platform = process.platform) {
-  const git = (cwd, args, options) => runCommand("git", args, { cwd, env, ...options })
+  const git = (cwd, args, options) => runCommand("git", args, { cwd, env: args[0] === "status" ? readOnlyEnv(env) : env, ...options })
   return {
     listProcesses: () => steadyProcesses(() => listLaneProcesses({ platform, uid: process.getuid?.(), readLink: readlink, readDir: readdir }), () => new Promise((resolve) => setTimeout(resolve, 3000))),
     readCards: (desks) => readDeskCards(desks.map((desk) => desk.replace(/^~(?=$|[\\/])/u, os.homedir())), { git }),
@@ -225,7 +225,7 @@ async function judgeLane(lane, { git, gh, cards, memo, exists, readText }) {
   }
   const fetch = await once(memo, `fetch ${lane.common}`, () => git(lane.worktree, ["fetch", "--quiet", "--prune"]))
   if (!fetch.ok) return hold(`git fetch failed, so its remote state is unknown (${fetch.stderr})`, "Fix the fetch (network, credentials or remote) and plan again.")
-  const status = await git(lane.worktree, ["status", "--porcelain=v2", "--branch", "--untracked-files=all"], { env: readOnlyEnv(env) })
+  const status = await git(lane.worktree, ["status", "--porcelain=v2", "--branch", "--untracked-files=all"])
   if (!status.ok) return hold(`git status failed (${status.stderr})`, "Check the worktree with git status yourself.")
   const header = (key) => status.stdout.split("\n").find((line) => line.startsWith(`# branch.${key} `))?.slice(`# branch.${key} `.length)
   const changes = status.stdout.split("\n").filter((line) => line && !line.startsWith("#"))
