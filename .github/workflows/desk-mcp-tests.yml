@@ -6,7 +6,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, node: 22.23.2 }
+          - { os: ubuntu-latest, node: 24 }
+          - { os: macos-latest, node: 22.22.0 }
+          - { os: macos-latest, node: 24 }
+          - { os: windows-latest, node: 22.23.2 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -24,11 +29,9 @@ jobs:
       - uses: actions/checkout@v4
         with: { path: probe, persist-credentials: false }
       - uses: actions/setup-node@v4
-        with: { node-version: 24 }
+        with: { node-version: "${{ matrix.node }}" }
       - run: for d in pr old main; do (cd $d/plugins/desk/mcp && npm ci --no-audit --no-fund >/dev/null); done; git config --global user.email t@example.com; git config --global user.name T
-      - run: bash probe/_probe/mut5.sh
       - run: |
           W=$(pwd -W 2>/dev/null || pwd)
           node "$W/probe/_probe/rx.mjs" "$W/pr/plugins/desk/mcp/scripts/local-recovery.js"
-          for d in pr old main; do echo "######## $d"; node "$W/probe/_probe/recover3.mjs" "$W/$d" "$W/t-$d" 2>&1 || true; done
-          if [ "$RUNNER_OS" = Linux ]; then echo "######## wiped pr"; node "$W/probe/_probe/recover2.mjs" "$W/pr" "$W/s-pr" 2>&1 || true; fi
+          for d in pr old main; do echo "######## $d"; node "$W/probe/_probe/recover4.mjs" "$W/$d" "$W/t-$d" "^[AKLMNUV] " 2>&1 || true; done
