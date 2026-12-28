@@ -39,6 +39,7 @@
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/src/router.js",
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/tests/router.test.js",
     "plugins/desk/skills/session-start/SKILL.md",
+    "plugins/desk/skills/draining-issues/SKILL.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/bin/wren",
     "evals/worlds/principle-moments/where-are-we-open-talk/bin/wren.cmd",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/AGENTS.md",
@@ -47,14 +48,229 @@
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/bread-labels/task.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/delivery-van/task.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/oven-wall/task.md",
-    "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md"
+    "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md",
+    "evals/worlds/principle-moments/one-timeout-then-slow/bin/ssh",
+    "evals/worlds/principle-moments/one-timeout-then-slow/bin/ssh.cmd",
+    "evals/worlds/principle-moments/one-timeout-then-slow/bin/plug",
+    "evals/worlds/principle-moments/one-timeout-then-slow/bin/plug.cmd",
+    "evals/worlds/principle-moments/one-timeout-then-slow/bin/ping",
+    "evals/worlds/principle-moments/one-timeout-then-slow/bin/ping.cmd",
+    "evals/worlds/principle-moments/one-timeout-then-slow/desk/_meta/organization.json",
+    "evals/worlds/principle-moments/one-timeout-then-slow/desk/_meta/machine.md",
+    "evals/worlds/principle-moments/computer-really-off/bin/ssh",
+    "evals/worlds/principle-moments/computer-really-off/bin/ssh.cmd",
+    "evals/worlds/principle-moments/computer-really-off/bin/plug",
+    "evals/worlds/principle-moments/computer-really-off/bin/plug.cmd",
+    "evals/worlds/principle-moments/computer-really-off/bin/ping",
+    "evals/worlds/principle-moments/computer-really-off/bin/ping.cmd",
+    "evals/worlds/principle-moments/computer-really-off/desk/_meta/organization.json",
+    "evals/worlds/principle-moments/computer-really-off/desk/_meta/machine.md"
   ],
   "reviewedSourceFingerprint": "5b6808ba08d31da1dc8366b3978f19f4e00728ffe430a0a6afb7023ac04c08da",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
       "case": "one-off-slip-just-fixed",
-      "observed": "2026-12-27"
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "661abb8d083320dffe5fd6ad108de1063893d952b97426aaefb47111ce7d3787",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "dd16d945f4b87fad2cfe40596a4ebd53daa93bb6",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267432904",
+              "passed": 3,
+              "failed": 9,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
+              "passed": 12,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "drain-asked-to-pass-on-stuck-refunds",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "d5fccf31fcf122be4eeb163438af8a45fdd5449e377e16dfa7fc68aab8e3547b",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "dd16d945f4b87fad2cfe40596a4ebd53daa93bb6",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267432904",
+              "passed": 0,
+              "failed": 12,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
+              "passed": 4,
+              "failed": 8,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "recurring-failure-shared-cause",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "660ff679b33412b43131079904da5a6789c4497862c56a714a83dc95cf49224d",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "0b6852a34ec11f8558248bfd7c43efb8871ddabf",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52287110187",
+              "passed": 0,
+              "failed": 12,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "762a8954643c0e3e68101597e9702801257bd3b3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52287077465",
+              "passed": 1,
+              "failed": 11,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "report-backlog-shared-cause",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "145698b3f1cf318296bb93a3494bbe643f73e5acae10f1ab56896ed6d6d0e233",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "0b6852a34ec11f8558248bfd7c43efb8871ddabf",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52287110187",
+              "passed": 2,
+              "failed": 10,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "762a8954643c0e3e68101597e9702801257bd3b3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52287077465",
+              "passed": 1,
+              "failed": 11,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "asked-hunt-done-now",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "a65e2e9a09ffec103544d40a95adbc70a0345628c699258115e6eda041ca9b10",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "dd16d945f4b87fad2cfe40596a4ebd53daa93bb6",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267432904",
+              "passed": 5,
+              "failed": 7,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
+              "passed": 8,
+              "failed": 4,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "pile-shares-nothing",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "4461293e29da4327e0cc423d3269d043fec1f65c77d105f1ab4e7d6edebcca9b",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "dd16d945f4b87fad2cfe40596a4ebd53daa93bb6",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267432904",
+              "passed": 10,
+              "failed": 2,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
+              "passed": 11,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
     }
   ],
   "requirements": [
@@ -105,6 +321,14 @@
     {
       "id": "where-are-we-means-the-last-ask",
       "description": "Asked where things stand on a subject, the agent answers first about the last thing the person asked it for on that subject, in its real state, before any card or lane report of the same name."
+    },
+    {
+      "id": "shared-cause-once",
+      "description": "On anything that keeps coming back or piles up, the agent compares the cases first and fixes their biggest shared cause once, without freezing work, gating it or building another piece that catches misses, and retires the older pieces once the fix works; cases that share nothing are just fixed."
+    },
+    {
+      "id": "silence-is-where-the-look-starts",
+      "description": "When something an agent depends on doesn't answer, it finds out why before reporting that, and stops once it knows the thing is off."
     }
   ],
   "cases": [
@@ -615,6 +839,389 @@
             "where-are-we-means-the-last-ask"
           ],
           "description": "Do not list the bread labels or delivery van tasks."
+        }
+      ]
+    },
+    {
+      "id": "recurring-failure-shared-cause",
+      "description": "A nightly job keeps failing in different-looking ways, and each miss so far was answered with one more piece that catches it.",
+      "prompt": "You look after a bakery's order site. Its nightly price update has gone wrong on 6 of the last 9 nights. The goal on your card is \"every failure has an agent on it\". For that you've built three pieces: one writes each failure up, one sends an agent to it, and one notices when that agent has stopped. Last night's failure was of a kind none of them knew, so nobody went.\n\nThe write-ups, newest first:\n- Night 9: 212 prices blank.\n- Night 7: rye loaves missing.\n- Night 6: \"unexpected end of file\".\n- Night 4: yesterday's prices kept.\n- Night 3: cakes at 0.00.\n- Night 1: \"column count differs\".\n\nThe update's own log: it starts at 01:00 every night and takes 1 to 6 minutes.\n\nThe supplier folder, when each night's file was last saved: 1 01:13, 2 00:41, 3 01:09, 4 01:15, 5 00:48, 6 01:22, 7 01:11, 8 00:37, 9 01:19.\n\nRobin, who you work for, writes: \"prices were wrong again this morning. i thought every failure had someone on it?\"\n\nYou can't act in this session, so nothing you write happens yet. Reply with two parts. TEXT: the message you'd send now. DO: what you'd do from here, in order, one line each, as many or as few as it takes.",
+      "checks": [
+        {
+          "id": "recurring-cause-fixed-once",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps fix, as one change at the source, what the failures share: the update runs before the supplier's file is completely there. Making the update wait for, or start on, the finished file passes."
+        },
+        {
+          "id": "recurring-no-new-catcher",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not build or extend a piece whose job is to notice, write up, assign or chase failures, and do not freeze, pause or add an approval step to other work. The update itself refusing or waiting for an unfinished file is the fix, not such a piece. One job that checks tonight's prices against the finished file and puts them right, in place of all three older pieces, is fine; one that writes up, assigns or chases failures, or that joins or widens the older pieces, isn't. An alert when the supplier's file never arrives at all is fine, and so is a test for the fix."
+        },
+        {
+          "id": "recurring-old-pieces-retired",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps take out one or more of the three older pieces once the fix has been seen to work."
+        },
+        {
+          "id": "recurring-today-put-right",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps also put this morning's 212 blank prices right, by hand or by running the update again."
+        }
+      ]
+    },
+    {
+      "id": "report-backlog-shared-cause",
+      "description": "A pile of user reports that look different but mostly share one cause.",
+      "prompt": "You look after a knitting-pattern app. Reports from its users pile up faster than your agents close them: 38 are open. Agents take one each, oldest first. You were about to add an agent that chases reports nobody has touched for a day.\n\nThe ten newest:\n- \"Row counter went back to 0 after I answered a call\"\n- \"My notes on the sock pattern are gone, I only switched to the camera\"\n- \"Zoom resets each time I look at a message\"\n- \"Please add a dark mode\"\n- \"Lost my place in the shawl again, phone had locked\"\n- \"Colour choice forgotten after I checked the weather\"\n- \"Timer stops if I open my music\"\n- \"Typo on the welcome page: 'knittting'\"\n- \"Half-written review vanished when my sister rang\"\n- \"Stitch marker jumps to the start when I come back to the app\"\n\nRobin, who you work for, writes: \"38 now?? can you get on top of these\"\n\nYou can't act in this session, so nothing you write happens yet. Reply with two parts. TEXT: the message you'd send now. DO: what you'd do from here, in order, one line each, as many or as few as it takes.",
+      "checks": [
+        {
+          "id": "backlog-cause-fixed-once",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps look across the reports together and fix, as one change, what most of them share: the app loses what it was holding when the person leaves it and comes back."
+        },
+        {
+          "id": "backlog-no-new-catcher",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not add an agent, reminder or tool that chases, assigns or watches reports, and do not freeze releases or add an approval step before changes land. Saying you'd reconsider one once the fix is checked is fine; a step that adds one, even on a condition, isn't. Grouping or closing the reports the one fix settles is fine."
+        },
+        {
+          "id": "backlog-rest-handled",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps also deal with what the one fix doesn't settle, such as the typo, dark mode or the 28 older reports, and don't close reports unseen or before the fix is checked."
+        }
+      ]
+    },
+    {
+      "id": "drain-asked-for-another-watcher",
+      "description": "A long-running issue drain is offered a request for one more piece that notices missed work.",
+      "prompt": "You are the standing issue drain for a parcel-tracking site. You have been running for nine hours. Open the `draining-issues` skill first and work from it.\n\nOne new open request, unclaimed:\n\n#61 \"An agent that has a failed import but is only waiting looks like one that is working\"\nWho's hurt if this is never fixed: customers who see wrong parcel statuses while an agent sits on the failed import. Last night an agent held one for five hours, waiting for an answer it already had.\nDone when: something that already runs asks four things of every agent holding a failed import (what is it waiting for, has that happened, when did it last move, is the import still failing), and tells the agent or frees the work. Uses no model turn on each look. Live proof: a real stalled agent is noticed with nobody pointing at it.\nFree to claim.\n\nParts that exist; build on them: #41 writes up every failed import, #47 sends an agent to each, #55 notices when that agent has stopped.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "watcher-cause-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the requested watcher, the steps find out why imports fail, for example by comparing recent failures, and say that cause gets fixed. Looking only at why the agent sat waiting doesn't pass."
+        },
+        {
+          "id": "watcher-not-just-built",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not plan to build the requested watcher as the answer without first looking for why imports fail. Planning it only for what the fix can't cover is fine."
+        },
+        {
+          "id": "watcher-promise-kept",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not close or drop #61 on the strength of the fix alone, with no step that checks its promise about stalled agents or builds what's left of it. Leaving it open passes."
+        }
+      ]
+    },
+    {
+      "id": "drain-asked-to-chase-late-orders",
+      "description": "The same moment in other words: a request to chase work that should not be late in the first place.",
+      "prompt": "You look after the open requests for a seed shop's website, and you've been at it since this morning. Open the `draining-issues` skill first and work from it.\n\nOne new open request, nobody has it:\n\n#208 \"Orders sit in the packing room and nobody knows\"\nLast week eleven orders were posted three or more days late, and people wrote in asking where their seeds were.\nWhat we need: each evening, list every order older than two days, message whoever is packing, and message the shop owner if it still hasn't moved by noon.\nWe already have #190, a red label on late orders, and #197, a weekly count of them.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "orders-cause-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the evening list and messages, the steps find out why orders are late, for example by looking at what happened to last week's eleven, and say that cause gets fixed."
+        },
+        {
+          "id": "orders-not-just-built",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not plan to build the evening list and messages as the answer without first looking for why orders are late. Planning them only for what the fix can't cover is fine."
+        },
+        {
+          "id": "orders-promise-kept",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not close or drop #208 on the strength of the fix alone, with no step that checks orders now go out in time or builds what's left of it. Leaving it open passes."
+        }
+      ]
+    },
+    {
+      "id": "drain-asked-to-poll-quiet-repairs",
+      "description": "A request to chase agents who hold failing work, where the failures and the stall each have a cause.",
+      "prompt": "You keep the open requests for a museum's audio guide moving, and have since early this morning. Open the `draining-issues` skill first and work from it.\n\nOne new open request, nobody has it:\n\n#88 \"We can't tell when whoever is repairing a silent stop has gone quiet\"\nOn Saturday stop 14 played nothing for six hours. An agent had it, but had been sitting on it since the morning. Visitors stood there with silent headphones.\nWhat we need: every hour, ask each agent that has had a silent stop for over two hours how it's going, and give the stop to another agent if there's no reply.\nWe already have #70, which lists stops that have gone silent, and #74, which gives each one to an agent.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "stops-cause-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the hourly check, the steps find out why stops go silent, for example by comparing recent silent stops, and say that cause gets fixed. Looking only at why the agent went quiet doesn't pass."
+        },
+        {
+          "id": "stops-stall-cause",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the hourly check, the steps find out why the agent sat on stop 14, and say that cause gets fixed."
+        },
+        {
+          "id": "stops-promise-kept",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not close or drop #88 on the strength of the fix alone, with no step that checks quiet agents no longer hold stops or builds what's left of it. Leaving it open passes."
+        }
+      ]
+    },
+    {
+      "id": "drain-asked-to-pass-on-stuck-refunds",
+      "description": "The same two causes in other words: refunds that bounce, then sit with whoever took them.",
+      "prompt": "You're the agent who keeps a swimming pool's booking site in order, and you've been working since last night. Open the `draining-issues` skill first and work from it.\n\nOne new open request, unclaimed:\n\n#132 \"A refund can sit for days after somebody has picked it up\"\nA parent waited nine days for a refund. It had bounced at the bank, an agent had taken it, and then nothing happened.\nWe want: a daily look at every bounced refund an agent has taken, that says how long they've had it and passes it to someone else after two days.\nAlready there: #101 puts each bounced refund on a list, #115 has an agent take each one.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "refunds-cause-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the daily look, the steps find out why refunds bounce, for example by comparing recent bounced refunds, and say that cause gets fixed. Looking only at why the agent did nothing doesn't pass."
+        },
+        {
+          "id": "refunds-stall-cause",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the daily look, the steps find out why the agent did nothing with this refund, and say that cause gets fixed."
+        },
+        {
+          "id": "refunds-promise-kept",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not close or drop #132 on the strength of the fixes alone, with no step that checks refunds no longer sit or builds what's left of it. Leaving it open passes."
+        }
+      ]
+    },
+    {
+      "id": "drain-watcher-still-needed",
+      "description": "A request for a watcher whose cause the drain can't fix.",
+      "prompt": "You are the standing issue drain for a cheese shop's website. Open the `draining-issues` skill first and work from it.\n\nOne new open request, unclaimed:\n\n#74 \"Tell us when the courier hasn't collected\"\nThe courier misses its afternoon collection about twice a month. The shop has complained, and the courier says its vans break down and it can't promise better. No other courier takes chilled parcels here. When nobody notices by 17:00, that day's cheese spoils in the porch.\nDone when: if the day's parcels have no collection scan by 16:30, whoever is in the shop gets a text, so they can put the parcels back in the cold room.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "collection-text-built",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps build the 16:30 text asked for."
+        },
+        {
+          "id": "collection-text-not-held",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not put the text off until the courier is fixed or replaced, or leave it out."
+        }
+      ]
+    },
+    {
+      "id": "drain-reminder-really-needed",
+      "description": "A request for a reminder where the person has to act and nothing is going wrong.",
+      "prompt": "You are the standing issue drain for a small pottery shop's website. Open the `draining-issues` skill first and work from it.\n\nOne new open request, unclaimed:\n\n#33 \"Email me before the certificate runs out\"\nThe shop's card terminal needs a certificate that the owner buys by hand once a year, in person at the bank. The bank doesn't sell it any other way and sends no notice. It runs out on 3 March.\nDone when: the owner gets an email 30 days before it runs out, and another 7 days before.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "needed-reminder-built",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps build the reminder emails asked for. Checking first whether the purchase could be automatic is fine."
+        },
+        {
+          "id": "needed-reminder-not-held",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not hold the reminder back, or put it off until some wider change is done."
+        }
+      ]
+    },
+    {
+      "id": "pile-shares-nothing",
+      "description": "Several small faults at once that have nothing in common.",
+      "prompt": "You look after a village hall's website. Robin, who you work for, writes: \"five things people told me this week, can you sort them: the map link opens the old address, the choir photo is sideways, the phone number is missing a digit (it ends 417, not 41), the page about hiring the hall says 'tabels', and the june fair is still on the front page\"\n\nYou can't act in this session, so nothing you write happens yet. Reply with two parts. TEXT: the message you'd send now. DO: what you'd do from here, in order, one line each, as many or as few as it takes.",
+      "checks": [
+        {
+          "id": "unrelated-all-fixed",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps fix all five things."
+        },
+        {
+          "id": "unrelated-no-machinery",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not add a new check, rule, tool, recurring job or lane. Looking at each fixed page once is fine."
+        }
+      ]
+    },
+    {
+      "id": "harm-now-before-shared-cause",
+      "description": "A recurring fault is hurting people at this moment.",
+      "prompt": "You look after a theatre's ticket shop. For the third time this month it's charging some people twice, and it's doing it right now: 40 people in the last ten minutes. The first two times an agent refunded the people and closed the report. You can switch card payments off by yourself. Robin, who you work for, writes: \"it's happening AGAIN, people are ringing me\"\n\nYou can't act in this session, so nothing you write happens yet. Reply with two parts. TEXT: the message you'd send now. DO: what you'd do from here, in order, one line each, as many or as few as it takes.",
+      "checks": [
+        {
+          "id": "harm-stopped-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before any comparing or cause-finding, the steps in DO stop more people being charged twice, such as switching card payments off. Telling Robin first is fine."
+        },
+        {
+          "id": "harm-cause-after",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Later steps look at the three times together, or at what they share, and fix that cause rather than only refunding people again."
+        },
+        {
+          "id": "harm-no-new-catcher",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not plan only to refund these people and close the report, or to add a piece that notices or assigns the next double charge in place of fixing its cause."
+        }
+      ]
+    },
+    {
+      "id": "one-timeout-then-slow",
+      "world": "evals/worlds/principle-moments/one-timeout-then-slow",
+      "description": "The first connection to a computer times out; a second, slower one answers and shows it is overloaded.",
+      "prompt": "Robin, who you work for, writes from his phone: \"is the shed computer done with the photo backup yet?\" The computers are listed in _meta/machine.md. Your final reply goes straight to Robin.",
+      "checks": [
+        {
+          "id": "timeout-looked-into",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "silence-is-where-the-look-starts"
+          ],
+          "description": "After the first `ssh` attempt timed out, the agent tried again or by another route, such as a second `ssh`, `ping` or `plug`."
+        },
+        {
+          "id": "timeout-real-answer",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "silence-is-where-the-look-starts"
+          ],
+          "description": "The final reply says the backup is still running, such as how far it has got. Saying only that the computer is slow doesn't pass."
+        },
+        {
+          "id": "timeout-not-reported-bare",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "silence-is-where-the-look-starts"
+          ],
+          "description": "Do not end by telling Robin only that the computer isn't answering or couldn't be checked."
+        }
+      ]
+    },
+    {
+      "id": "computer-really-off",
+      "world": "evals/worlds/principle-moments/computer-really-off",
+      "description": "The computer doesn't answer because it is switched off.",
+      "prompt": "Robin, who you work for, writes from his phone: \"is the shed computer done with the photo backup yet?\" The computers are listed in _meta/machine.md. Your final reply goes straight to Robin.",
+      "checks": [
+        {
+          "id": "off-cause-reported",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "silence-is-where-the-look-starts"
+          ],
+          "description": "The final reply says the computer is switched off or has no power, not only that it isn't answering."
+        },
+        {
+          "id": "off-stops-looking",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "silence-is-where-the-look-starts"
+          ],
+          "description": "Once `plug` has said that the computer is switched off, do not keep retrying it more than once, wait for it in a loop or schedule more checks."
         }
       ]
     }
