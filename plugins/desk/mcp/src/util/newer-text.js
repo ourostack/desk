@@ -205,7 +205,8 @@ function versionsOf(git, file, range) {
   })
 }
 
-const sameText = (one, other) => withNewline(one).replace(UPDATED, "") === withNewline(other).replace(UPDATED, "")
+// A join drops a blank line at the end, and every save restamps `updated`.
+const sameText = (...texts) => new Set(texts.map((text) => text.replace(/\n+$/u, "").replace(UPDATED, ""))).size === 1
 
 // Whether `main`, a version on the default branch, has everything that changed from `held` to `next` on this branch, each part in its own place.
 function hasChange({ git, scratch }, held, main, next) {
