@@ -1634,7 +1634,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["interaction-style", /never end a status update with a question that can wait for the agenda/u],
     ["using-superpowers-with-desk", /Never enter, request or recommend the host's Plan mode: work in the active execution mode/u],
     ["using-superpowers-with-desk", /treat it as a runtime or tooling fault and use another valid execution path/u],
-    ["using-desk", /Product, HX, performance, CI and test calls are yours: decide, record, ship/u],
+    ["using-desk", /Product, HX, CI and test calls are yours: decide, record, ship/u],
     ["using-desk", /money, user-only credentials, irreversible acts/u],
     ["fast-honest-ci", /Download CI output from the operator's own repositories without asking/u],
     ["interaction-style", /A lane never asks a person for a keyboard or machine action[^\n]+check the claim \(`gh auth status`, for gh\) and drop it when it is false\. Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context/u],
