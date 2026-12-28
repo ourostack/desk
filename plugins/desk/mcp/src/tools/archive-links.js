@@ -181,27 +181,41 @@ export function retryLinkState({ state, trackLeft, linkedFiles, effectiveRoot, t
   return state
 }
 
+/** One link report for a retry that also wrote the links an interrupted archive never reached. */
+export function mergeLinkStates(recovered, planned) {
+  const rewritten = [...new Set([...recovered.rewritten, ...planned.rewritten])]
+  // The recovery reads the files before the plan rewrites them, so its misses can be out of date or named again.
+  const known = new Set([...rewritten, ...planned.not_rewritten.map(miss => miss.file)])
+  const left = recovered.not_rewritten.filter(miss => !known.has(miss.file))
+  return {
+    rewritten,
+    not_rewritten: [...left, ...planned.not_rewritten].slice(0, MAX_EXAMPLES),
+    not_rewritten_count: recovered.not_rewritten_count - (recovered.not_rewritten.length - left.length) + planned.not_rewritten_count,
+  }
+}
+
 /**
  * Lists what moving `srcDir` to `archiveDir` affects, before anything moves: the task's own Markdown files (outbound) and every other
  * Markdown file in the desk that links into the task (inbound). `track.md` is folded into the track update the archive already makes,
  * so the returned `trackPlan` carries its rewritten links into the same commit. When the desk cannot be listed, `plan` is null and the
- * reason is in `state`. Returns `{ plan, state, trackPlan }`.
+ * reason is in `state`. Returns `{ plan, state, trackPlan }`. With `relocated` the folder has already moved, by an archive that stopped
+ * before it wrote these links, and the track update is left to `planRetryTrackLinks`.
  */
-export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit }) {
+export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated = false }) {
   const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
   try {
     const sourcePrefix = deskPath(effectiveRoot, srcDir)
     const destinationPrefix = deskPath(effectiveRoot, archiveDir)
     const plan = {
       sourcePrefix, destinationPrefix, state,
-      outbound: (await markdownFiles(srcDir)).map((file) => posixPath(path.relative(srcDir, file))),
+      outbound: (await markdownFiles(relocated ? archiveDir : srcDir)).map((file) => posixPath(path.relative(relocated ? archiveDir : srcDir, file))),
       inbound: [],
     }
     const trackRel = `${track}/track.md`
     let trackText = null
     for (const file of await markdownFiles(effectiveRoot)) {
       const rel = deskPath(effectiveRoot, file)
-      if (under(rel, sourcePrefix)) continue
+      if (under(rel, relocated ? destinationPrefix : sourcePrefix) || (relocated && rel === trackRel)) continue
       try {
         const buffer = await fs.readFile(file)
         if (!buffer.toString("utf8").includes(slug)) continue
@@ -239,7 +253,7 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
 export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChange }) {
   const { state, sourcePrefix, destinationPrefix } = plan
   for (const name of plan.outbound) {
-    if (name === "task.md") continue
+    if (name === "task.md" || prepared.rewrote(name)) continue
     const file = path.join(archiveDir, name)
     const rel = `${destinationPrefix}/${name}`
     try {
@@ -256,6 +270,7 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
       const linked = rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix })
       noteUnresolved(state, rel, linked.unresolved)
       if (linked.rewritten === 0) continue
+      await prepared.cardWriting(linked.text, name)
       await fs.writeFile(file, linked.text)
       await prepared.cardWritten(linked.text, name)
       state.rewritten.push(rel)
@@ -286,12 +301,13 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
  * Rewrites the task card's own links for the move. `text` is the card's text as the archive will commit it. The card on disk must
  * still hold exactly `text`; otherwise nothing is written and the card's own write check reports the change. Returns the text to commit.
  */
-export async function relinkCardLinks({ plan, text, cardFile, cardRel }) {
+export async function relinkCardLinks({ plan, prepared, text, cardFile, cardRel }) {
   const linked = rewriteForMove({ text, filePath: cardRel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
   noteUnresolved(plan.state, cardRel, linked.unresolved)
   if (linked.rewritten === 0) return text
   /* istanbul ignore next -- the card was written a moment ago; a mismatch is an outside edit, which the card's own write check reports. */
   if (!(await fs.readFile(cardFile)).equals(Buffer.from(text))) return text
+  await prepared.cardWriting(linked.text)
   await fs.writeFile(cardFile, linked.text)
   plan.state.rewritten.push(cardRel)
   return linked.text

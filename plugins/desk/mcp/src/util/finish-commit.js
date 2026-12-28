@@ -91,7 +91,8 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   // Any other path is a file whose links the archive rewrote. task_archive checks each one and leaves it alone if another writer changed it.
   const folders = lines => lines.filter(line => [source, destination].some(folder => line.includes(`\t${folder}/`)))
   const trackOf = lines => lines.filter(onTrack)
-  const was = folders(original)
+  // The archive may have started after another commit saved the matching log.
+  const was = folders(original).filter(line => line !== saved)
   const moved = was.map(line => line.replace(`\t${source}/`, () => `\t${destination}/`)).sort()
   // The archive can rewrite the card and other Markdown it moves. Only Desk's record of doing so excuses different content.
   const pathOf = line => line.slice(line.indexOf("\t") + 1)
@@ -116,8 +117,11 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   const index = indexEntries(root, paths, spawnGit)
   if (index === null) return { state: "unknown", reason: "Keep the files and repeat the check. Git could not read the index at these paths." }
   const staged = index.map(entry => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
-  if (index.some(entry => entry.stage !== "0") || !same(trackOf(staged), trackOf(now)) ||
-      (!same(folders(staged), nowFolders) && !same(folders(staged), withLog))) return held("The archive paths have staged changes. Keep them and inspect the index.")
+  // An earlier run can have staged the whole move before a retry rewrote a file in it. task_archive replaces only entries Desk recorded writing.
+  const stagedMove = same(folders(staged).map(pathOf), folders(wanted).map(pathOf)) && folders(staged).every(line => wanted.includes(line) || wrote.includes(line))
+  if (index.some(entry => entry.stage !== "0") || (!same(trackOf(staged), trackOf(now)) && !(stagedMove && same(trackOf(staged), trackOf(wanted)))) ||
+      (!stagedMove && !same(folders(staged), nowFolders) && !same(folders(staged), withLog))) return held("The archive paths have staged changes. Keep them and inspect the index.")
+  if (stagedMove) return { state: "ready", reason: "Only this archive's own move is staged. Run task_archive to check the move and finish it.", head }
   return { state: "ready", reason: "Nothing beyond a matching archived log is staged or committed. Run task_archive to check the move and finish it.", head }
 }
 

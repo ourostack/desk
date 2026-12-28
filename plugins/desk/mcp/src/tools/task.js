@@ -49,7 +49,7 @@ import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-
 import { readCommittedCard, committedReaders, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
-import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
+import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport, mergeLinkStates } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
@@ -530,12 +530,14 @@ function inOrder(steps) {
 }
 
 // The derived cells written into a card file in place, leaving its frontmatter bytes alone; true when a cell changed.
-async function writeDerivedCells(filePath, derived) {
+async function writeDerivedCells(filePath, derived, writing) {
   const raw = await fs.readFile(filePath, "utf8")
   const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(raw)
   const { body, written } = setDerived(raw.slice(head.length), derived.changes)
-  if (written.length > 0) await writeFileAtomic(filePath, head + body)
-  return written.length > 0
+  if (written.length === 0) return false
+  await writing(head + body)
+  await writeFileAtomic(filePath, head + body)
+  return true
 }
 
 // What the done check sees of a card body: null (no steps to close on), `{ unreadable }` (a heading over a table Desk cannot read), or `{ rows, derived }`.
@@ -1840,6 +1842,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   const srcExists = await pathExists(srcDir)
   const dstExists = await pathExists(archiveDir)
   let relocated = false
+  let unfinished = false
   let retainedStatus = null
   let sourceCardBytes = null
   let readers = []
@@ -1847,13 +1850,18 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   if (!srcExists && dstExists) {
     retainedStatus = await archivedTaskStatus(archivedFile)
     const publication = await archivePublicationState({ effectiveRoot, srcDir, archiveDir, spawnGit })
-    if (publication.status === "pending" && (retainedStatus === null || TERMINAL_STATUSES.has(retainedStatus))) {
+    const finished = retainedStatus === null || TERMINAL_STATUSES.has(retainedStatus)
+    // An archive that stopped before it finished the card is finished by the same call again.
+    const told = outcome !== undefined || evidence !== undefined
+    if (publication.status === "pending" && (finished || told || ownEvidence((await readMarkdown(archivedFile)).data) !== undefined)) {
       relocated = true
+      unfinished = !finished
       if (await pathExists(archivedFile)) {
         sourceCardBytes = await fs.readFile(archivedFile)
         readers = archiveReaders(parseMarkdownText(sourceCardBytes.toString("utf8"), archivedFile).data)
       }
     } else if (publication.status === "pending" || publication.status === "unknown") {
+      if (publication.status === "pending") publication.reason = `the folder has moved, but its card still says ${retainedStatus}; run task_archive again with this task's \`evidence\`, or \`outcome: "cancelled"\`, to finish the archive`
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
       return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), publication,
         archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication }))))
@@ -1900,8 +1908,15 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   // terminal, or no card at all, makes no completion claim and needs
   // neither.
   let archiveBump = null
-  const source = relocated ? null : await archiveSource(srcFile, spawnGit)
-  if (source) readers = source.readers
+  let source = null
+  if (!relocated) {
+    source = await archiveSource(srcFile, spawnGit)
+    readers = source.readers
+  } else if (unfinished) {
+    // The move is only finished when this card still matches the committed one, so its own fields stand for both.
+    const card = parseMarkdownText(sourceCardBytes.toString("utf8"), archivedFile)
+    source = { bytes: sourceCardBytes, card, committed: { onGit: true, state: "present", status: card.data.status, data: card.data } }
+  }
   if (source?.card) {
     sourceCardBytes = source.bytes
     const { card: sourceCard, committed } = source
@@ -1913,7 +1928,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       } else {
         // The steps are refreshed from GitHub first; the check then runs against the card as it is after that wait, so a row added meanwhile counts.
         const refresh = await refreshSteps(sourceCard.content, { deskRoot, person, env, fetchFn, ghApi, mode: "close" })
-        const live = await readMarkdown(srcFile)
+        const live = await readMarkdown(relocated ? archivedFile : srcFile)
         const steps = stepsView(applyRefresh(live.content, refresh.derived).body, refresh)
         const checked = await doneEvidence(evidence ?? ownEvidence(live.data), deskRoot, {
           reposUnexplained: reposUnexplained(live.data),
@@ -1940,9 +1955,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     throw Object.assign(new Error("task_archive: Call task_archive again: the card changed during completion preflight; nothing was moved"), { code: "task_archive_the_card_changed_during_completion" })
   if (!relocated) await assertArchiveSourceIsRelocationSafe({ srcDir, srcFile, archiveDir })
   const trackFile = await target([track, "track.md"])
-  let trackPlan = await archiveTrackPlan(trackFile, slug, archiveBump?.status ?? null)
+  let trackPlan = await archiveTrackPlan(trackFile, slug, archiveBump?.status ?? retainedStatus)
   // Links into and out of the task are planned before anything moves; a failed plan is reported in `links`, never blocks the archive.
-  const linkWork = relocated ? null : await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit })
+  const linkWork = relocated && !unfinished ? null : await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated })
   const linkPlan = linkWork ? linkWork.plan : null
   if (linkWork) trackPlan = linkWork.trackPlan
   let prepared, moveSession, sessionClosed = false
@@ -2040,6 +2055,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       let expected = raw
       if (Object.keys(patchFields).length > 0) {
         expected = patchedCardText(expected, existing, patchFields)
+        await prepared.cardWriting(expected)
         await patchMarkdownFrontmatter(filePath, patchFields)
         search?.noteChange(relPath(deskRoot, filePath))
       }
@@ -2047,7 +2063,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(expected)
         const derived = setDerived(expected.slice(head.length), archiveBump.derived.changes)
         if (derived.written.length > 0) expected = head + derived.body
-        if (await writeDerivedCells(filePath, archiveBump.derived))
+        if (await writeDerivedCells(filePath, archiveBump.derived, prepared.cardWriting))
           search?.noteChange(relPath(deskRoot, filePath))
       }
       // Only a card this archive finishes: one that was already done is archived byte for byte, so a half-published archive can be retried.
@@ -2060,19 +2076,20 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
             throw Object.assign(new Error("task_archive: Call task_archive again: card changed while its next step was being written; outside edits were retained"), { code: "task_archive_card_changed_during_next_step" })
           replacedNextStep = finished.replaced
           expected = head + finished.body
+          await prepared.cardWriting(expected)
           await writeFileAtomic(filePath, expected)
           search?.noteChange(relPath(deskRoot, filePath))
         }
       }
       if (linkPlan) {
-        const linked = await relinkCardLinks({ plan: linkPlan, text: expected, cardFile: filePath, cardRel: `${track}/_archive/${slug}/task.md` })
+        const linked = await relinkCardLinks({ plan: linkPlan, prepared, text: expected, cardFile: filePath, cardRel: `${track}/_archive/${slug}/task.md` })
         if (linked !== expected) search?.noteChange(relPath(deskRoot, filePath))
         expected = linked
       }
       await prepared.cardWritten(expected)
     }
     if (trackPlan) {
-      await prepared.assertTrack()
+      await prepared.trackWriting()
       await writeFileAtomic(trackPlan.file, trackPlan.after)
       search?.noteChange(relPath(deskRoot, trackPlan.file))
     }
@@ -2100,7 +2117,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     }
     Object.assign(result, replacedStepAnswer(replacedNextStep))
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
-    const linkState = linkWork ? linkWork.state : prepared.stagedLinks
+    const linkState = linkWork && prepared.stagedLinks ? mergeLinkStates(prepared.stagedLinks, linkWork.state) : linkWork ? linkWork.state : prepared.stagedLinks
     const links = linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
     if (links) result.links = links
     Object.assign(result, archivedReadersAnswer([...readers, ...prepared.git?.published?.readers ?? []], { track, slug, from: relPath(deskRoot, srcDir), pending: commit !== undefined }))
