@@ -188,10 +188,7 @@ async function writeCard({ deskRoot, track, slug, person, search, env, spawnGit,
   }
   const trackRow = reopen ? await updateTrackRow({ trackFile: trackCardOf(file), slug, status: "processing", spawnGit }) : null
   const { commit, published, ref } = stage ? commitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : {}
-  // desk_commit is the committed id (`ref`), never HEAD, which a branch switch could move; a commit whose id is unknown reports none (#3460).
-  const committedNoId = stage && !commit && !ref
-  // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag (#3460).
-  const deskCommit = stage && !commit && ref ? headSha(path.dirname(file), spawnGit, ref) : null
+  const deskCommit = stage && !commit ? headSha(path.dirname(file), spawnGit, ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, file))
   await finalize({ deskRoot, env, identity: await taskJobOrNull({ deskRoot, person, track, slug }) })
@@ -205,10 +202,8 @@ async function writeCard({ deskRoot, track, slug, person, search, env, spawnGit,
       const answered = commit ? { ...result, commit } : result
       if (receipt === null) return answered
       const hash = deskCommit === null ? {} : commitHashAnswer({ env, hash: deskCommit, receipt })
-      // A commit made but of an unknown id quotes no hash and reads unknown for recovery, rather than from HEAD (#3460).
-      const unknownId = deskCommit === null && committedNoId ? { desk_commit_unknown: true } : {}
       // Said outright, and first, so no agent runs git for a card Desk has committed.
-      return { status: result.status, desk_note: receipt.desk_note, ...answered, ...hash, ...unknownId, ...receipt }
+      return { status: result.status, desk_note: receipt.desk_note, ...answered, ...hash, ...receipt }
     },
   }
 }

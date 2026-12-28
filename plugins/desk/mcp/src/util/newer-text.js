@@ -30,7 +30,7 @@ function gitIn(spawnGit, top) {
 }
 
 /** The files at `paths` in `commit`, as a map of path to `{ mode, sha }`; null when Git can't say. */
-export function filesAt(spawnGit, top, commit, paths) {
+function filesAt(spawnGit, top, commit, paths) {
   const lines = treeLines(spawnGit, top, commit, paths)
   return lines && new Map(lines.map((line) => {
     const [meta, file] = detailsAndPath(line)

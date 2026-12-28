@@ -199,9 +199,7 @@ async function syncCheckout(options) {
   // Desk that committed them in-process) are committed first, so the pull carries them and the delivery below pushes them.
   // Only when a log was written here since, or this is the process's first pull: a whole-tree Git call is not paid on every pull.
   let logs = "empty"
-  // Not under deferral (#3460 R5.3): a deferred startup must not adopt another writer's waiting draft, so it leaves the pending
-  // marker and logsChecked alone and a later ordinary (non-deferred) session start commits the waiting log.
-  if (!publicationDeferred(options.env) && (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env }))) {
+  if (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env })) {
     logsChecked.add(options.root)
     adoptMarkedEntries({ root: options.root, env: options.env })
     logs = commitWaitingLogs(options.root)
@@ -211,7 +209,7 @@ async function syncCheckout(options) {
   // Desk's own waiting entries can be all that is in the way: nothing marked them, or their commit was cut off a moment ago.
   // Once they are committed the pull goes on, and the delivery below joins them with the remote's. A checkout that publishes each
   // entry through a pull request is left alone: an attempt cut off there may already have opened one.
-  if (synced.cause === "local_changes" && !publicationDeferred(options.env) && !deliveryIsPublication(options.root)) {
+  if (synced.cause === "local_changes" && !deliveryIsPublication(options.root)) {
     logs = commitWaitingLogs(options.root)
     if (logs === "committed") synced = await runSync(options)
   }

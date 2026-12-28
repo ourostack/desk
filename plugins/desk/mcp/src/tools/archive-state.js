@@ -325,7 +325,6 @@ async function publishExpected(git, files, expected, message, move, before) {
     const retry = await matchingLogRetry(git, move)
     if (retry) committed.archiveRetry = retry
   }
-  if (committed.ok) git.committed = committed.commit
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
 }
 

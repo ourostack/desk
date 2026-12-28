@@ -2,12 +2,10 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { task_archive, task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { mkTempDeskRoot, readFront } from "./_helpers.js"
 import { git } from "./_archive_state_helpers.js"
@@ -107,16 +105,6 @@ test("the call that brings a task back works straight after a log entry, but not
   await update({ log: "Ruling: reopen it now." })
   assert.equal((await call({ unarchive: true })).to, "t/old")
   assert.match(await fs.readFile(path.join(root, "t", "old", "log.md"), "utf8"), /reopen it now/u)
-})
-
-test("a move is refused, with the log kept, when Desk cannot stage the entry it just wrote", async () => {
-  const { root, file, update } = await archived({ onGit: true })
-  await update({ log: "Ruling: reopen." })
-  const head = git(root, "rev-parse", "HEAD")
-  const spawnGit = (command, args, options) => args.includes("add") ? { status: 1, stdout: "", stderr: "disk full" } : spawnSync(command, args, options)
-  await assert.rejects(moveTask({ deskRoot: root, input: { ...target, unarchive: true }, spawnGit, schedulePush: () => {} }), { code: "move_commit_or_finish_that_work" })
-  assert.equal(git(root, "rev-parse", "HEAD"), head)
-  assert.match(await fs.readFile(path.join(path.dirname(file), "log.md"), "utf8"), /Ruling: reopen/u)
 })
 
 test("a move after a log entry that is already committed makes no commit of its own for the log", async () => {

@@ -699,9 +699,7 @@ function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null,
   const staged = stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) }) }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { keepNewer: paths.filter((file) => file === "task.md") })
-  // `ref` is the id of the commit Desk made, or null when the commit succeeded but its id is unknown (a folder or deletion keeps the
-  // plain route, which returns none). A caller resolves `ref` to the saved commit and never reads HEAD, which a branch switch could move (#3460).
-  return committed.ok ? { published: committed.published === true, ref: committed.commit ?? null }
+  return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
     : { commit: commitFailure({ root: dir, paths, message, committed, card, deskRoot }) }
 }
 
@@ -721,10 +719,10 @@ function reportStep(step) {
   return `${(space > 0 ? cut.slice(0, space) : cut).trimEnd()} ... (see card)`
 }
 
-// The short id of the commit `ref`, or `ref` in full when Git cannot shorten it, so a reply never drops the commit it made (#3460).
-function headSha(dir, spawnGit, ref) {
+// The short sha of the desk's HEAD after a card commit, or null when git cannot say.
+function headSha(dir, spawnGit, ref = "HEAD") {
   const answer = spawnGit("git", ["-C", dir, "rev-parse", "--short", ref], { windowsHide: true, encoding: "utf8", timeout: 5000 })
-  return answer?.status === 0 && typeof answer.stdout === "string" && answer.stdout.trim() !== "" ? answer.stdout.trim() : ref
+  return answer?.status === 0 && typeof answer.stdout === "string" && answer.stdout.trim() !== "" ? answer.stdout.trim() : null
 }
 
 async function assertArchiveSourceIsRelocationSafe({
@@ -1011,12 +1009,9 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
     if (commit) result.commit = commit
     else {
-      // desk_commit is the committed id (`ref`), never HEAD, which a branch switch could move; a commit whose id is unknown quotes no hash (#3460).
-      // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag.
-      const hash = ref ? headSha(path.dirname(filePath), spawnGit, ref) : null
+      const hash = headSha(path.dirname(filePath), spawnGit, ref)
       Object.assign(result, cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }))
       if (hash !== null) Object.assign(result, commitHashAnswer({ env, hash, receipt: result }))
-      else result.desk_commit_unknown = true
     }
   }
   search?.noteChange(relPath(deskRoot, filePath))
@@ -1546,11 +1541,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (lane && logged) companions.push("log.md")
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
-  // desk_commit is the id of the commit Desk made (`ref`), resolved to a short sha; never HEAD, which a concurrent branch switch could
-  // move (#3460). A commit whose id is unknown (a plain-route folder/deletion) reports it unknown rather than reading HEAD.
+  // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   // For a synchronous publication, read the verified receipt even if the checkout has not caught up.
-  // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag (#3460).
-  const deskCommit = stage && !commit && ref ? headSha(path.dirname(filePath), spawnGit, ref) : null
+  const deskCommit = stage && !commit ? headSha(path.dirname(filePath), spawnGit, ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, filePath))
   if (trackRow !== null) search?.noteChange(relPath(deskRoot, trackRow))
@@ -1567,14 +1560,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (returnNote !== undefined) result.return_note = returnNote
   if (contentAdmission !== null) result.content_admission = contentAdmission
   if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit, committer: logged.committer, desk_push: logged.desk_push }
-  // R4.1 (#3460): a deferred local commit ("committed"/"unknown") carries the id of the commit Desk made, so recovery can prove the entry
-  // landed from the id; a deferred queued log carries the appended file's byte length and hash so recovery can prove the entry is still on
-  // disk. A log with neither is left as it was.
-  if (logged?.commit_id !== undefined) result.log.commit_id = logged.commit_id
-  if (logged?.deferred_sha256 !== undefined) { result.log.deferred_bytes = logged.deferred_bytes; result.log.deferred_sha256 = logged.deferred_sha256 }
-  // R6.1 (#3460): a linked worktree's synchronous card+log publish carries what Desk meant the log to hold, so recovery proves the entry
-  // reached HEAD from HEAD's own blob rather than from disk (which a clean filter plus a stale resave could forge).
-  if (logged?.published_log_sha256 !== undefined) { result.log.published_log_bytes = logged.published_log_bytes; result.log.published_log_sha256 = logged.published_log_sha256 }
   if (logged?.commit === "queued" && (logged.desk_push !== "pending" || "desk_push_blocked" in logged)) {
     result.log.desk_note = logged.desk_note
     if ("desk_push_blocked" in logged) result.log.desk_push_blocked = logged.desk_push_blocked
@@ -1608,11 +1593,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // What the delivery check found, in the answer: a pull request GitHub could not vouch for is not refused (a desk offline must still close its tasks), and the answer says so.
   if (deliveryCheck?.status === "delivered") result.delivery_check = `delivered: ${deliveryCheck.basis}`
   if (deliveryCheck?.status === "not_verified") result.delivery_check = `not verified: ${deliveryCheck.reason}. The pull request's delivery was not checked; confirm it is delivered (see the repo's .desk/delivery.json) before telling the operator it shipped.`
-  if (receipt !== null) {
-    // A commit whose id is unknown quotes no hash and says so, so recovery reads it unknown rather than from HEAD (#3460).
-    Object.assign(result, deskCommit === null ? { desk_commit_unknown: true } : commitHashAnswer({ env, hash: deskCommit, receipt }), receipt)
+  if (deskCommit !== null) {
+    Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }), receipt)
     if (heldChanges) result.included_uncommitted_changes = INCLUDED_CHANGES_NOTE
-  }
+  } else if (receipt) result.desk_push = receipt.desk_push
   // A note or a status change that leaves the next step alone is the common way a card ends up describing work that
   // is already done (a run finished the step, logged it, and reported "Done" over a card still pointing at it): show
   // the step the card still carries and say it was not touched. A terminal status leaves no next step to keep current.
@@ -2084,8 +2068,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     const commit = await prepared.publish(archiveMessage(`task_archive: ${track}/${slug}`, readers))
     published = prepared.git !== null && commit === undefined
     const publishedToDefault = published && prepared.git.published !== undefined
-    // A commit made on this checkout's own branch is quoted in full, which saves a Git call (#2657).
-    const deskCommit = publishedToDefault ? headSha(effectiveRoot, spawnGit, prepared.git.published.commit) : prepared.git?.committed
+    const deskCommit = publishedToDefault ? headSha(effectiveRoot, spawnGit, prepared.git.published.commit) : null
     const receipt = published ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: publishedToDefault }) : null
     await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: finalStatus })
     const result = commit
@@ -2093,7 +2076,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         commit.route_around, commit))
       : { status: "archived", path: relPath(deskRoot, filePath) }
     if (published) {
-      Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }), receipt)
+      if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }))
+      Object.assign(result, receipt)
       if (prepared.git.published?.checkout !== undefined) {
         result.checkout = prepared.git.published.checkout
         result.checkout_note = prepared.git.published.checkout_note
@@ -2106,7 +2090,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     Object.assign(result, replacedStepAnswer(replacedNextStep))
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
     const linkState = linkWork ? linkWork.state : prepared.stagedLinks
-    const links = linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
+    const links = linkState ? linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel))) : null
     if (links) result.links = links
     Object.assign(result, archivedReadersAnswer([...readers, ...prepared.git?.published?.readers ?? []], { track, slug, from: relPath(deskRoot, srcDir), pending: commit !== undefined }))
     if (evidence !== undefined && outcome !== undefined) {

@@ -374,18 +374,6 @@ test("desk_save: two new records whose commit landed but timed out are committed
   assert.deepEqual(pushes, [{ root }], "the push is scheduled")
 })
 
-test("task_update: a card commit whose id is known but cannot be shortened names the full commit, never dropping both the id and the unknown flag", async () => {
-  const root = await repo()
-  await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "T" }, schedulePush: () => {} })
-  // The commit lands but times out, so the read-back knows its id; `rev-parse --short` then cannot shorten it.
-  const spawnGit = (cmd, args, opts) =>
-    (args.includes("rev-parse") && args.includes("--short") ? { status: 1, stdout: "", stderr: "" } : landedThenTimedOut(cmd, args, opts))
-  const result = await task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "a" }, schedulePush: () => {}, spawnGit })
-  assert.equal(result.status, "updated")
-  assert.equal(result.desk_commit_unknown, undefined, "a known id is not marked unknown")
-  assert.equal(git(root, ["rev-parse", "HEAD"]).trim(), result.desk_commit, "desk_commit names the full landed commit")
-})
-
 test("desk_save: written bytes whose commit landed but timed out are committed and pushed, once, leaving another staged entry alone", async () => {
   const { root, base, result, commits, pushes } = await savedNotes(landedThenTimedOut)
   assert.equal(result.status, "committed")

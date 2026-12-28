@@ -28,7 +28,7 @@ import { commandArgument, publicationPolicy, publicationRecovery, publishPullReq
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
-import { detailsAndPath, literalSpec, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
+import { detailsAndPath, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { NEWER_TEXT_FILE, rememberVersion, saveEnded, takeNewerText } from "./newer-text.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
 import { isLinkedCheckout } from "./paths.js"
@@ -47,11 +47,10 @@ function runner(spawnGit, cwd, env) {
   return (args, timeout = GIT_TIMEOUT_MS, input = undefined) => {
     const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
     return {
-      // Output cut short at maxBuffer can still carry status 0; it is no answer (#3460).
-      status: result.error ? null : result.status,
+      status: result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",
       stderr: typeof result.stderr === "string" ? result.stderr : "",
-      timedOut: Boolean(result.error) || result.status === null,
+      timedOut: result.status === null,
     }
   }
 }
@@ -190,12 +189,12 @@ function publishedAnswer(git, target, { root, relPaths, entries, message, spawnG
     return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
   const checkout = catchUp(git, target)
   if (checkout.state === "behind" && !keepLocal) {
-    const current = git(["ls-files", "-s", "-z", "--full-name", "--", ...literalSpec(relPaths)])
+    const current = git(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
     const held = current.stdout.split("\0").filter(Boolean).map((record) => {
       const [meta, file] = detailsAndPath(record)
       return `${meta.split(" ").slice(0, 2).join(" ")}\t${file}`
     }).sort()
-    if (current.status === 0 && JSON.stringify(held) === JSON.stringify(wanted)) git(["reset", "--quiet", "--", ...literalSpec(relPaths)])
+    if (current.status === 0 && JSON.stringify(held) === JSON.stringify(wanted)) git(["reset", "--quiet", "--", ...relPaths])
     return { ok: true, stderr: "", published: true, commit: receipt }
   }
   if (checkout.state === "behind") {
@@ -262,7 +261,6 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * Commits `relPaths` (staged in the checkout at `root`) with `message` on top of `defaultBranch` on the remote, and publishes
  * it there. Success returns `{ ok, stderr, published, commit, checkout?, checkout_note? }`, with the actual published target.
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
- * `captured` pins only the staged changes it names (`capturedChanges` in `git-stage.js`): a path whose index entry has moved since is refused.
  * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
  * `merge_note` names it.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
@@ -273,21 +271,18 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, captured = [], keepNewer = [], movedFolders = null, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [], movedFolders = null, logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
-  // These are paths, not refs: a checkout folder (or a card under it) whose name has a leading or trailing space is real, so strip
-  // only Git's trailing newline, never `.trim()`, which would eat the space and point the build at the wrong prefix or top (#3460).
-  const noEol = (result) => String(result.stdout).replace(/\r?\n$/u, "")
-  const top = noEol(probe(["rev-parse", "--show-toplevel"]))
-  const prefix = noEol(probe(["rev-parse", "--show-prefix"]))
-  const gitDir = noEol(probe(["rev-parse", "--absolute-git-dir"]))
+  const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
+  const prefix = probe(["rev-parse", "--show-prefix"]).stdout.trim()
+  const gitDir = probe(["rev-parse", "--absolute-git-dir"]).stdout.trim()
   const full = relPaths.map((rel) => path.posix.join(prefix, rel.split(path.sep).join("/"), "."))
   // A requested path that is the repository root would let the build remove every file on the remote.
   const wide = relPaths.find((rel, i) => full[i] === "." || full[i] === "" || full[i].startsWith("../"))
   if (wide !== undefined) return fail(relPaths, `${JSON.stringify(wide)} is the repository root or outside it, not a card`, "a caller passed an empty, root or escaping path", `git -C ${root} status`, "nothing was published; name the card files to publish")
   // A failed read must stop here: an empty entry list would publish the removal of every path.
-  const listed = logs ? { status: 0, stdout: "" } : probe(["ls-files", "-s", "-z", "--full-name", "--", ...literalSpec(relPaths)])
+  const listed = logs ? { status: 0, stdout: "" } : probe(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
   if (listed.status !== 0) return fail(relPaths, "Git could not read the staged entries", "git ls-files failed", `git -C ${root} ls-files -s -- ${relPaths.join(" ")}`, "the card is unchanged on disk; retry the write")
   let entries = new Map()
   for (const record of listed.stdout.split("\0").filter(Boolean)) {
@@ -302,11 +297,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const git = runner(spawnGit, top, env)
   const linesOf = (files) => [...files].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   let wanted = linesOf(entries)
-  const moved = captured.some((change) => {
-    const now = entries.get(path.posix.join(prefix, change.path))
-    return change.entry !== (now ? `${now.mode} ${now.sha}` : "")
-  })
-  if (moved || (expectedEntries && !same(wanted, expectedEntries)))
+  if (expectedEntries && !same(wanted, expectedEntries))
     return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null

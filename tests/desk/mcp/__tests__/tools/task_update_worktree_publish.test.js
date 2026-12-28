@@ -688,19 +688,3 @@ test("a branch with its own commits publishes one update after another, and name
   }
   assert.match(remoteCard(origin), /One[\s\S]*Two/u)
 })
-
-// #3460: a full archive published to the default branch names the commit it made even when Git cannot shorten its id. `headSha`
-// answers the full id when `rev-parse --short <id>` fails, so the reply never drops both the id and the unknown flag. The mock fails `--short` only for a
-// full 40-hex sha (the published commit), leaving ref lookups untouched.
-test("#3460: a published full archive keeps the full commit id when rev-parse --short fails", async () => {
-  const { origin, worktree } = await fixture()
-  const spawnGit = (cmd, args, opts) =>
-    (args.includes("--short") && args.some((a) => /^[0-9a-f]{40}$/u.test(a)) ? { status: 1, stdout: "", stderr: "" } : spawnSync(cmd, args, opts))
-  const result = await task_archive({ deskRoot: worktree, input: { track: "track", slug: "existing", outcome: "cancelled" }, schedulePush() {}, spawnGit })
-  assert.equal(result.status, "archived", JSON.stringify(result))
-  assert.equal(result.desk_pushed, true, "the archive reached the remote")
-  const full = git(worktree, ["rev-parse", "origin/main"])
-  assert.equal(result.desk_commit, full, `a known published id must keep its full form, not be dropped: ${JSON.stringify(result.desk_commit)}`)
-  assert.equal(result.desk_commit_unknown, undefined, "a known id is not marked unknown")
-  assert.match(spawnSync("git", ["--git-dir", origin, "show", "main:track/_archive/existing/task.md"], { encoding: "utf8" }).stdout, /Existing work/u)
-})

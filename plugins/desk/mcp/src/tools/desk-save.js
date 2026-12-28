@@ -27,7 +27,7 @@ import { isLiveCardPath } from "../desk/card-commit-guard.js"
 import { commitHashAnswer, headSha } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
-import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, capturedChanges, unstagedFiles, indexEntries, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, indexEntries, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { operationAnswer } from "../util/cas-commit.js"
@@ -415,57 +415,51 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // Hosted Desk's clone leaves evidence files out, and Git there passes over one that comes back (hosted/src/clone.js) until told. Git refuses a file it does not hold yet, which needs no telling.
   if (isHosted(env)) for (const file of checked.filter((each) => each.created)) spawnGit("git", ["-C", deskRoot, "update-index", "--no-skip-worktree", "--", file.relativePath], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
 
-  // Only the listed paths that hold unstaged work are staged: the old side of a `git rm` or `git mv` is neither on disk nor in
-  // the index, and `git add` refuses the whole call for one such path.
-  const unstaged = paths.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit, { pattern: true }))
-  const waiting = unstaged.length === 0 ? [] : unstagedFiles(deskRoot, unstaged, spawnGit)
-  if (unstaged.length > 0) {
-    // `pattern: true`: a path someone typed into desk_save stays a Git pattern (`t/s/*`), unlike a card route's own literal path (#2680/#3460).
-    const staged = stagePaths(deskRoot, unstaged, spawnGit, undefined, { all: true, pattern: true })
-    if (!staged.ok) {
-      return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, staged.stderr) }
-    }
-  }
-  // Read once, after staging: the same capture picks the paths, checks moves and is what publication sends, so none of them can disagree (#3460).
-  const captured = new Map(paths.map((p) => [p, capturedChanges(deskRoot, p, spawnGit)]))
-  const unread = () => ({ status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, "git could not list the staged changes") })
-  if ([...captured.values()].includes(null)) return unread()
-  const saved = new Set([...captured.values()].flat().map((change) => change.path))
-  // A file staged above that is waiting again was taken back out by another Git process: saving the rest would read as saving it too.
-  if (unstaged.length > 0) {
-    const left = unstagedFiles(deskRoot, unstaged, spawnGit)
-    if (waiting === null || left === null) return unread()
-    const lost = left.filter((file) => waiting.includes(file) && !saved.has(file))
-    if (lost.length > 0) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, `another Git process unstaged ${lost.join(", ")} while Desk was saving, so nothing was committed`) }
-  }
-  // A listed path with no change (an ignored generated file, say) is not known to Git, and `git commit -- <it>` would refuse the whole
-  // commit with a pathspec error; it is left out and named in the answer: `unchanged_paths` for a tracked file already holding these
-  // bytes, `unsaved_paths` for one Git never holds (ignored, or not in Git), whose bytes are not protected.
-  const changed = paths.filter((p) => captured.get(p).length > 0)
-  const { unchanged, unsaved } = classifyPaths(deskRoot, paths, new Set(changed), spawnGit)
-  const unknown = unclassified(deskRoot, paths, message, unsaved)
-  if (unknown !== null) return unknown
-  // Nothing at any of these paths to commit: most often a path that was never actually written.
-  if (changed.length === 0) {
+  // No unstaged change, no untracked file and no staged change at any of these paths means there is nothing here to commit:
+  // most often a path that was never actually written. Checking this before staging means a caller's typo never becomes an
+  // empty commit. A deletion or rename already staged with `git rm` or `git mv` is a change to commit (issue #414).
+  const unstaged = paths.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit))
+  if (unstaged.length === 0 && (stagedChanges(deskRoot, paths, spawnGit)?.length ?? 0) === 0) {
+    const { unchanged, unsaved } = classifyPaths(deskRoot, paths, new Set(), spawnGit)
+    const unknown = unclassified(deskRoot, paths, message, unsaved)
+    if (unknown !== null) return unknown
     if (unsaved.length === 0) return { status: "nothing_to_commit" }
     const answer = { status: "nothing_to_commit", unsaved_paths: unsaved, desk_note: UNSAVED_NOTE }
     if (unchanged.length > 0) answer.unchanged_paths = unchanged
     return answer
   }
+
+  // Only the listed paths that hold unstaged work are staged: the old side of a `git rm` or `git mv` is neither on disk nor in
+  // the index, and `git add` refuses the whole call for one such path.
+  if (unstaged.length > 0) {
+    const staged = stagePaths(deskRoot, unstaged, spawnGit, undefined, { all: true })
+    if (!staged.ok) {
+      return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, staged.stderr) }
+    }
+  }
   // A staged move committed by one side only keeps both files (the new path listed) or deletes the file on the remote while its
   // content stays staged here (the old path listed), so both paths must be listed, as a tidy requires.
   const everything = stagedChanges(deskRoot, [], spawnGit)
-  const changes = stagedChanges(deskRoot, changed, spawnGit, { pattern: true })
-  if (everything === null || changes === null) return unread()
+  if (everything === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, "git could not list the staged changes") }
+  const listed = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"))
+  const covered = (p, rel) => rel === "" || p === rel || p.startsWith(`${rel}/`)
   for (const change of everything) {
-    const missing = change.paths.filter((p) => !saved.has(p))
+    const missing = change.paths.filter((p) => !listed.some((rel) => covered(p, rel)))
     if (change.paths.length === 2 && missing.length === 1) {
       throw Object.assign(new Error(`desk_save: add ${missing[0]} to \`paths\`: a move is committed with both its old and its new path`), { code: "desk_save_a_move_is_committed_with_2" })
     }
   }
-  const listed = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"))
+  // A listed path with no change and no staged change (an ignored generated file, say) is not known to Git, and `git commit -- <it>`
+  // would refuse the whole commit with a pathspec error; it is left out and named in the answer: `unchanged_paths` for a tracked file
+  // already holding these bytes, `unsaved_paths` for one Git never holds (ignored, or not in Git), whose bytes are not protected.
+  const changed = paths.filter((p, i) => unstaged.includes(p) || everything.some((change) => change.paths.some((q) => covered(q, listed[i]))))
+  const { unchanged, unsaved } = classifyPaths(deskRoot, paths, new Set(changed), spawnGit)
+  const unknown = unclassified(deskRoot, paths, message, unsaved)
+  if (unknown !== null) return unknown
+  const changes = stagedChanges(deskRoot, changed, spawnGit)
+  if (changes === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, "git could not list the staged changes") }
   const cards = savedCards(deskRoot, changes, spawnGit)
-  const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, captured, keepNewer: [...saved].filter(isLiveCardPath) })
+  const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, keepNewer: changes.flatMap((change) => change.paths).filter(isLiveCardPath) })
   if (!committed.ok) {
     // Only what this save commits: Git holds an unchanged file already. The whole desk is named by its changed files.
     const names = listed.filter((_, i) => changed.includes(paths[i]))
@@ -473,11 +467,9 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     if (names.includes("") && committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => files.includes(line.slice(line.indexOf("\t") + 1)))
     return commitNotMade(commitFailure({ root: deskRoot, paths: files, message, committed }))
   }
-  // desk_commit is the committed id, never HEAD, which a concurrent branch switch could move; a commit whose id is unknown (a folder or
-  // deletion keeps the plain route, which returns none) quotes no hash and reports the commit unknown rather than reading HEAD (#3460).
+  // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   const published = committed.published === true
-  // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag (#3460).
-  const deskCommit = committed.commit ? headSha(deskRoot, spawnGit, committed.commit) : null
+  const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? "HEAD")
   const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE, published,
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
   Object.assign(answer, cards)
@@ -495,8 +487,6 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   }
   if (committed.merge_note !== undefined) answer.merge_note = committed.merge_note
   if (contentAdmission !== null) answer.content_admission = contentAdmission
-  // A commit Desk made whose id it could not learn (a folder or deletion plain route) reports it unknown, so recovery reads it unknown rather than from HEAD (#3460).
-  if (deskCommit === null && committed.commit === undefined) answer.desk_commit_unknown = true
   return deskCommit === null ? answer : {
     ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }),
     ...(published ? { desk_commit_note: "desk_commit identifies the published commit containing these saved paths, not this checkout's HEAD." } : {}),
@@ -626,8 +616,7 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
   // Only the paths that hold unstaged work are staged. The old side of a move `git mv` already staged is neither on disk nor in the index, and `git add` refuses the whole call for one such path.
   const unstaged = rels.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit))
   if (unstaged.length > 0) {
-    // `pattern: true`: desk_save paths stay Git patterns, as on the normal save path (#2680/#3460).
-    const staged = stagePaths(deskRoot, unstaged, spawnGit, undefined, { pattern: true })
+    const staged = stagePaths(deskRoot, unstaged, spawnGit)
     if (!staged.ok) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), staged.stderr) }
   }
   const listed = new Set(rels)

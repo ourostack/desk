@@ -489,7 +489,7 @@ function planUnarchive({ root, deskRoot, from, to, exists, spawnGit }) {
   const files = result.stdout.split("\0").filter(Boolean)
   const held = files.find((file) => !file.startsWith(`${source}/`) || file.startsWith(`${target}/`))
   if (held) blockedRestore(deskRoot, path.join(root, held))
-  if (!files.includes(`${source}/task.md`) || stagedChanges(root, [source], spawnGit)?.length !== 0) {
+  if (!files.includes(`${source}/task.md`) || stagedChanges(root, [`:(literal)${source}`], spawnGit)?.length !== 0) {
     throw Object.assign(new Error("task_update: Finish saving the archive before reopening it: the archived card must be tracked with no pending staged changes"), { code: "task_update_move_archive_not_saved" })
   }
   if (!exists) return null

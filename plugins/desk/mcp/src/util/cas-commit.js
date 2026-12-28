@@ -25,12 +25,6 @@ const NO_HOOK_RUN = /'hook' is not a git command/u
 // Without `--missing-ok`, a partial clone downloads every file it lacks, which is the whole desk, before it writes the tree.
 const WRITE_TREE = ["write-tree", "--missing-ok"]
 
-// A path a card route commits is its own, so Git must take it as written, never as a glob: a card literally named `[ab]/task.md`
-// must not also match `a/task.md`. Only a path that holds pathspec magic needs marking; a plain one is left untouched so the fast
-// reader still answers it. `fastGitAnswer` bails on a `:`-prefixed or magic path, so the `:(literal)` mark always reaches real Git.
-const PATHSPEC_MAGIC = /[*?[\]\\]/u
-export const literalSpec = (paths) => paths.map((p) => (PATHSPEC_MAGIC.test(p) || p.startsWith(":") ? `:(literal)${p}` : p))
-
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
 
 function git(spawnGit, root, args, { env, input, timeout } = {}) {
@@ -58,7 +52,7 @@ function treeLines(spawnGit, root, commit, paths, failure = {}) {
   const memo = isRealGit(spawnGit)
   const key = memoKey(root, commit, paths)
   if (memo && lastTree.key === key) return [...lastTree.lines]
-  const tree = git(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...literalSpec(paths)])
+  const tree = git(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...paths])
   if (!tree.ok) {
     failure.stderr = tree.stderr
     return null
@@ -183,7 +177,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
   const bound = deadline === null ? `the ${COMMIT_TIMEOUT_MS / 1000} s bound` : "the end of the commit's time budget"
   const prefixRead = git(spawnGit, root, ["rev-parse", "--show-prefix"])
   if (!prefixRead.ok) return { state: "unknown", reason: "Git could not place these paths in the repository" }
-  const prefix = prefixRead.stdout.replace(/\r?\n$/u, "")
+  const prefix = prefixRead.stdout.trim()
   const full = (p) => path.posix.join(prefix, p)
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-finish-"))
   try {

@@ -79,19 +79,15 @@ test("deskPushReceipt with upstream config but no fetched refs does not report n
   assert.notEqual(result.desk_push_blocked, "no_upstream", "a configured upstream is not reported as absent")
 })
 
-test("headSha shortens the commit it is given, not HEAD, and answers the full id when Git cannot shorten it", async () => {
+test("headSha defaults its ref to HEAD when none is given", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
   await fs.writeFile(path.join(root, "f.txt"), "x")
   git(root, "add", "f.txt")
   git(root, "commit", "-q", "-m", "c")
-  const made = git(root, "rev-parse", "HEAD").trim()
-  git(root, "commit", "-q", "--allow-empty", "-m", "another writer's commit")
-  const short = headSha(root, spawnSync, made)
-  assert.ok(short.length < made.length && made.startsWith(short), `${short} is the short id of ${made}`)
-  for (const answer of [{ status: 128, stdout: "" }, { status: 0, stdout: "\n" }, { status: 0, stdout: 42 }, null]) {
-    assert.equal(headSha(root, () => answer, made), made, JSON.stringify(answer))
-  }
+  // Two arguments, so the default `ref = "HEAD"` parameter is exercised.
+  const sha = headSha(root, spawnSync)
+  assert.match(sha, /^[0-9a-f]{7,40}$/u)
 })
 
 test("deskPushReceipt falls back to process.env when no env is passed", async () => {
