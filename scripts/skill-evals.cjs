@@ -622,9 +622,8 @@ function validateWorld(suite, testCase, repoRoot, label) {
 
 // Windows reports no execute permission on any file, so there it comes from Git, which keeps the bit in every checkout.
 function gitExecutables(root) {
-  const listed = require("node:child_process").spawnSync("git", ["ls-files", "--stage", "-z", "--", "evals"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true });
-  const entries = listed.status === 0 ? listed.stdout.split("\0") : [];
-  return new Set(entries.filter((entry) => entry.startsWith("100755 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1)));
+  const listed = require("node:child_process").execFileSync("git", ["ls-files", "--stage", "-z", "--", "evals"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  return new Set(listed.split("\0").filter((entry) => entry.startsWith("100755 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1)));
 }
 
 // Include the inputs the runner copies, even when the suite lists only part of the fixture.
