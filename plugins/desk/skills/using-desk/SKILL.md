@@ -33,7 +33,7 @@ Record the answer later with task_signoff, never in this turn.
 
 The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
 
-Before asking, giving steps or saying "unverified", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. Unless told not to, send a test message even as them if only their accounts and agents see it and replies. Need them? End with one ask, attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask. Autofill is use.
+Before asking, giving steps or saying "unverified", try every route (README commands, page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. Unless told not to, send a test message even as them if only their accounts and agents see it and replies. Need them? End with one ask, attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask. Autofill is use.
 
 ## Claims
 
@@ -53,7 +53,7 @@ Ship through a branch in a worktree and a pull request; never pin a commit (`git
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Mac caches go in `~/Library/Caches`. Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); scripts fetch secrets into the vault, never asking. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
