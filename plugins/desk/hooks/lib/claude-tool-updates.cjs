@@ -17,12 +17,13 @@ function sessionInput() {
     if (stdin.isTTY) return resolve({});
     let text = "";
     const finish = () => {
-      clearTimeout(timer);
+      clearInterval(timer);
       stdin.destroy();
       try { resolve(JSON.parse(text)); } catch { resolve({}); }
     };
-    // On a busy machine the timer can come due before input that already arrived is read. Let one read go first.
-    const timer = setTimeout(() => setImmediate(finish), 500);
+    // Wait 500 ms in short ticks: a hold-up on a busy machine then uses up one tick, not the time to read input that already arrived.
+    let ticks = 0;
+    const timer = setInterval(() => { if (++ticks === 10) finish(); }, 50);
     stdin.setEncoding("utf8");
     stdin.on("data", chunk => {
       text += chunk;
