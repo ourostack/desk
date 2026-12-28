@@ -1,0 +1,1 @@
+An agent that reads someone else's fix in an issue drain [now sends everything it found in one message and leaves the repair to the builder](./skills/draining-issues/SKILL.md#work-the-queue), so it isn't later checking its own design.
