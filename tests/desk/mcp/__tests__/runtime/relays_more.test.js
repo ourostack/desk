@@ -821,6 +821,76 @@ test("merge-when-green: a closed or unlabelled pull request is dropped, merged r
   assert.deepEqual(Object.keys(w.state("pages merge").prs).sort(), Array.from({ length: 20 }, (_, index) => String(102 + index)))
 })
 
+// GitHub forgets whether the other pull requests can merge when the base moves, and works it out again when one is read.
+async function laterPullWorld({ later = [{ mergeable: null, mergeable_state: "unknown" }, { mergeable_state: "blocked" }], ready = {} } = {}) {
+  const w = await setup([MERGE])
+  mergeWorld(w.world, { pr: ready })
+  w.world.on("GET", /\/issues\?state=open&labels=merge-when-green/u, () => [3, 7, 18].map((number) => ({ number, pull_request: {} })))
+  w.world.pull(3, { mergeable_state: "blocked" })
+  let looks = 0
+  const answers = later.map((extra) => {
+    w.world.pull(18, extra)
+    return w.world.answer("GET", "/repos/o/pages/pulls/18")
+  })
+  w.world.on("GET", /\/pulls\/18$/u, () => answers[Math.min(looks++, answers.length - 1)])
+  const status = (at) => relayStatusLines([MERGE], readRelayStates(w.paths.state), at)[0]
+  return { ...w, status, merges: () => w.world.writes.filter((write) => write.route.endsWith("/merge")).map((write) => write.route) }
+}
+const BLOCKED = "GitHub reports it as blocked, so the branch rules do not let it merge"
+
+test("merge-when-green: the status after a merging poll names the blocked pull requests before and after the merged one", async () => {
+  const w = await laterPullWorld()
+  assert.deepEqual((await w.poll(NOW)).errors, [])
+  assert.deepEqual(w.merges(), ["/repos/o/pages/pulls/7/merge"])
+  assert.ok(w.status(NOW).includes(`last merged #7 0s ago, #3 waiting on ${BLOCKED} | #18 waiting on ${BLOCKED}, spent`), w.status(NOW))
+  assert.match(w.status(NOW + MIN), /#3 waiting on .* \| #18 waiting on /u)
+  assert.equal(w.merges().length, 1)
+  await w.poll(NOW + 30 * SECOND)
+  assert.ok(comments(w.world).some((write) => write.route.includes("/issues/18/")), "the next poll reads it again and posts its status comment")
+})
+
+test("merge-when-green: a pull request that changes while it is checked stays in the status, and one closed or unlabelled then does not", async () => {
+  const after = async (change) => {
+    const w = await laterPullWorld({ later: [{}, change] })
+    await w.poll(NOW)
+    assert.deepEqual(w.merges(), ["/repos/o/pages/pulls/7/merge"])
+    return w.status(NOW)
+  }
+  assert.match(await after({ head: { sha: HEAD_B, ref: "feature/x", repo: { full_name: "o/pages" } } }), /#18 waiting on another look on the next poll, because it changed during this one/u)
+  assert.doesNotMatch(await after({ state: "closed" }), /#18/u)
+  assert.doesNotMatch(await after({ labels: [] }), /#18/u)
+})
+
+test("merge-when-green: a poll that merges and then stops names the ones it never reached, and dates what it knew before", async () => {
+  const w = await laterPullWorld({ later: [{ mergeable_state: "blocked" }], ready: { draft: true } })
+  await w.poll(NOW)
+  w.world.pull(7)
+  w.world.on("GET", /\/issues\?state=open&labels=merge-when-green/u, () => [3, 7, 18, 20].map((number) => ({ number, pull_request: {} })))
+  w.world.on("PATCH", /\/comments\/55$/u, () => ({ ok: false, status: 429, rateLimited: true, body: { message: "API rate limit exceeded" } }))
+  w.world.on("GET", /\/pulls\/(18|20)$/u, () => { throw Object.assign(new Error("rate limited"), { status: 429, rateLimited: true }) })
+  await w.poll(NOW + 2 * MIN)
+  assert.deepEqual(w.merges(), ["/repos/o/pages/pulls/7/merge"])
+  const status = w.status(NOW + 2 * MIN)
+  assert.ok(status.includes(`#18 waiting on ${BLOCKED} (as of 2m ago) | #20 waiting on its first look`), status)
+  assert.ok(status.includes(`#3 waiting on ${BLOCKED} | `), status)
+})
+
+test("merge observers name a pull request with an unconfirmed attempt, and never one another observer already merged", async () => {
+  const receipt = (extra) => ({ pending: false, attempt: "a", head: "h", ...extra })
+  const w = await mergeQueueFixture({ initial: { schema: "desk.merge-queue/1", pulls: { 18: receipt({ pending: true }), 20: receipt({ merged: true }) } } })
+  w.world.on("GET", /\/issues\?state=open&labels=merge-when-green/u, () => [7, 18, 20, 22].map((number) => ({ number, pull_request: {} })))
+  w.world.pull(20)
+  w.world.pull(22)
+  // Another observer merges #22 after this poll listed it.
+  w.world.on("PUT", /\/pulls\/7\/merge$/u, () => {
+    w.read().then((value) => w.replace({ ...value, pulls: { ...value.pulls, 22: receipt({ merged: true }) } }))
+    return { ok: true, status: 200, body: { merged: true, sha: MERGED_SHA } }
+  })
+  const [status] = (await w.poll()).status
+  assert.match(status, /last merged #7 0s ago, #18 waiting on confirmation of an earlier attempt, /u)
+  assert.doesNotMatch(status, /#2[02]/u)
+})
+
 test("merge-when-green: a refusal with no message is reported by its status, and a long wait names the first three checks and counts the rest", async () => {
   const w = await setup([MERGE])
   mergeWorld(w.world)
