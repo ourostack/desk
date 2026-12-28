@@ -7,15 +7,31 @@ const { readProcessStartSync } = require("../plugins/desk/mcp/src/readiness/proc
 
 const marker = ".skill-eval-runner.json";
 
+function validStart(start) {
+  if (typeof start !== "string") return false;
+  if (process.platform === "linux") return /^linux:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+$/u.test(start);
+  if (process.platform === "darwin") return /^darwin:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$/u.test(start);
+  return false;
+}
+
 function processStart(pid) {
   const start = readProcessStartSync(pid);
-  return typeof start === "string" && !start.startsWith("linux:unknown-boot:") ? start : null;
+  return validStart(start) ? start : null;
 }
 
 function markScratch(directory, isolated) {
   const start = processStart(process.pid);
   if (start === null) return;
-  fs.writeFileSync(path.join(directory, marker), JSON.stringify({ pid: process.pid, start, isolated }), { flag: "wx", mode: 0o600 });
+  const pending = path.join(directory, `${marker}.tmp`);
+  let published = false;
+  try {
+    fs.writeFileSync(pending, JSON.stringify({ pid: process.pid, start, isolated }), { flag: "wx", mode: 0o600 });
+    if (isolated && process.platform === "darwin" && require("node:child_process").spawnSync("/bin/chmod", ["-N", pending]).status !== 0) return;
+    fs.renameSync(pending, path.join(directory, marker));
+    published = true;
+  } finally {
+    if (!published) try { fs.unlinkSync(pending); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
 }
 
 function contains(directory, target) {
@@ -36,13 +52,12 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
       if (!folder.isDirectory() || !file.isFile() || folder.uid !== process.getuid() || file.uid !== process.getuid()) continue;
       if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) continue;
       const record = JSON.parse(fs.readFileSync(path.join(directory, marker), "utf8"));
-      if (!Number.isSafeInteger(record.pid) || record.pid <= 0 || typeof record.start !== "string" || !record.start || typeof record.isolated !== "boolean") continue;
-      if (record.start.startsWith("linux:unknown-boot:")) continue;
+      if (!Number.isSafeInteger(record.pid) || record.pid <= 0 || !validStart(record.start) || typeof record.isolated !== "boolean") continue;
       let dead = false;
       try {
         kill(record.pid, 0);
         const start = startOf(record.pid);
-        dead = typeof start === "string" && start !== "" && start !== record.start;
+        dead = validStart(start) && start !== record.start;
       } catch (error) {
         dead = error.code === "ESRCH";
       }

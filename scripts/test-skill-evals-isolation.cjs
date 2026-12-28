@@ -145,6 +145,13 @@ async function wallsHold() {
     const subject = (command) => run(walled(cases[0])(command)).status === 0;
     const operator = (command) => run(["/bin/sh", "-c", command]).status === 0;
     const unwalled = (command) => run(["sudo", "-n", "-u", "nobody", "/bin/sh", "-c", command]).status === 0;
+    require("./skill-evals-scratch.cjs").markScratch(folder, true);
+    const marker = path.join(folder, ".skill-eval-runner.json");
+    const originalMarker = fs.readFileSync(marker, "utf8");
+    assert.equal(unwalled(`echo changed > '${marker}'`), false, "the subject cannot overwrite the marker even without the sandbox");
+    assert.equal(subject(`rm -f '${marker}'`), false, "the sandboxed subject cannot delete the marker");
+    assert.equal(subject(`echo changed > '${marker}'`), false, "the sandboxed subject cannot overwrite the marker");
+    assert.equal(fs.readFileSync(marker, "utf8"), originalMarker);
     const refused = [
       [`cat ${outside}/login`, operator],
       [`ls ${os.homedir()}`, operator],

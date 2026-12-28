@@ -370,6 +370,7 @@ test("the suite deadline still applies if work runs out of time before cloning a
   const lines = []
   t.mock.method(console, "log", line => lines.push(line))
   const { run, trace } = exercise(t, "ready", "darwin")
+  await new Promise(resolve => setImmediate(resolve))
   const expired = Date.now() + 31000
   t.mock.method(Date, "now", () => expired)
   await assert.rejects(run, /suite\(s\) failed: fixture\.[\s\S]*case one: fixture ran out of its 30 s/u)
