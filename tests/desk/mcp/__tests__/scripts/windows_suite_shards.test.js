@@ -211,11 +211,10 @@ test("the workflow's shard list, shard arguments and verdict all say the same nu
   assert.equal(Number(/windows-suite-verdict\.mjs shard-results (\d+)/u.exec(text)[1]), shards.length)
   // Every pull request, and the newest merges on main through main-tests.yml. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
   // through its scope job (the required "Windows suite" check must still report), on main through paths-ignore.
-  assert.ok("pull_request" in workflow.on)
-  assert.equal(workflow.on.pull_request, null, "no path filter on a pull request, or the required check would never report")
   const main = load(readFileSync(path.join(scripts, "..", "workflows", "main-tests.yml"), "utf8"))
   assert.equal(main.on.push.paths, undefined)
   const tests = load(readFileSync(path.join(scripts, "..", "workflows", "desk-mcp-tests.yml"), "utf8"))
+  assert.equal(tests.on.pull_request.paths ?? tests.on.pull_request["paths-ignore"], undefined, "no path filter on a pull request, or the required check would never report")
   const quick = tests.jobs["quick-checks"]
   const outside = /changed-scope\.mjs --outside "\$BASE" ([^)\n]+)\)/u.exec(quick.steps.find((step) => step.id === "scope").run)[1].split(" ")
   const ignored = outside.map((entry) => (entry.endsWith("/") ? `${entry}**` : entry))

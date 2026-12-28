@@ -13,7 +13,7 @@ on:
     - cron: "2-59/5 * * * *"
     - cron: "34 * * * *"
   workflow_run:
-    workflows: ["desk MCP tests", "desk MCP tests on Windows"]
+    workflows: ["desk MCP tests"]
     types: [completed]
 
 permissions:
