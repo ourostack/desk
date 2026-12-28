@@ -23,6 +23,7 @@ export const HERE = "http://127.0.0.1:51999/answer";
 export const KEY = "made-up-key";
 const TENANT = "00000000-0000-4000-8000-000000000001";
 const CLIENT = "00000000-0000-4000-8000-000000000002";
+const NEWCOMERS = "00000000-0000-4000-8000-000000000003";
 const NEWS_SECRET = "made-up-news-secret";
 // Nothing takes this long, and a test that waited for ever would leave no time for the ones after it.
 const patience = () => AbortSignal.timeout(60_000);
@@ -119,7 +120,12 @@ async function outside(store) {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
-  const state = { person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
+  const signedUp = new Set();
+  const sign = (claims, audience, forged) => new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(audience).setIssuedAt().setExpirationTime("5m").sign(forged ? stranger : privateKey);
+  /** Asks the Worker about someone new, as Microsoft does before it makes their sign-in. */
+  const askAbout = async ({ email, ip = `10.${[...randomBytes(3)].join(".")}` }, claims = {}, audience = NEWCOMERS, forged = false) =>
+    fetch(`${state.desk}/newcomer`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await sign({ tid: TENANT, azp: "99045fe1-7639-4a75-9d4a-577b6ca3810f", ...claims }, audience, forged)}` }, body: JSON.stringify({ type: "microsoft.graph.authenticationEvent.attributeCollectionStart", data: { authenticationContext: { client: { ip } }, userSignUpInfo: { identities: email ? [{ signInType: "federated", issuer: "mail", issuerAssignedId: email }] : [] } } }) });
+  const state = { askAbout, signedUp, person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
     const parts = [];
@@ -133,6 +139,12 @@ async function outside(store) {
     if (url.pathname.endsWith("/authorize")) {
       if (state.stuck) return response.end("Microsoft's own page, with an error");
       state.asked = Object.fromEntries(url.searchParams);
+      if (!signedUp.has(state.person.oid)) {
+        const answer = await state.askAbout(state.person);
+        const { title, message } = answer.ok ? (await answer.json()).data.actions[0] : { title: "Something went wrong" };
+        if (title) return response.end(`${title}: ${message}`);
+        signedUp.add(state.person.oid);
+      }
       const code = randomUUID();
       codes.set(code, { ...state.asked, person: state.person });
       return response.writeHead(302, { location: `${state.asked.redirect_uri}?${new URLSearchParams({ code, state: state.asked.state })}` }).end();
@@ -143,7 +155,7 @@ async function outside(store) {
       codes.delete(sent.get("code"));
       if (!asked || createHash("sha256").update(sent.get("code_verifier")).digest("base64url") !== asked.code_challenge) return json({ error: "invalid_grant" }, 400);
       const claims = { tid: TENANT, nonce: asked.nonce, oid: asked.person.oid, email: asked.person.email, auth_time: Math.floor(Date.now() / 1000) - (state.remembers && asked.prompt !== "login" ? 60 : 0), ...state.wrong };
-      const token = await new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(CLIENT).setIssuedAt().setExpirationTime("5m").sign(state.forged ? stranger : privateKey);
+      const token = await sign(claims, CLIENT, state.forged);
       return json({ id_token: token });
     }
     const signed = request.headers["x-hub-signature-256"] === `sha256=${createHmac("sha256", NEWS_SECRET).update(body).digest("hex")}`;
@@ -194,7 +206,7 @@ export async function startService({ signUps = "open", entry } = {}) {
   const start = async () => {
     if (child) throw new Error("The Worker is already running.");
     const since = log.length;
-    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY, OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
+    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, ENTRA_NEWCOMERS: NEWCOMERS, NEWS_URL: `${ouro.url}/news`, KEY, OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
     // In a file, because every program on the computer can read what a command is given.
     const settings = join(store, "settings.env");
     writeFileSync(settings, Object.entries(vars).map(([name, value]) => `${name}="${value}"\n`).join(""), { mode: 0o600 });
@@ -251,7 +263,7 @@ export async function startService({ signUps = "open", entry } = {}) {
     relay.listen(0, "127.0.0.1");
     await once(relay, "listening");
     const { address, port } = relay.address();
-    url = `http://${address}:${port}`;
+    url = ouro.state.desk = `http://${address}:${port}`;
     execFileSync(...run("d1", "migrations", "apply", "ouro-desk-open", "--local"));
     await start();
   } catch (error) {

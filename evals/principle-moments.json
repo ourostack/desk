@@ -70,9 +70,10 @@
     "evals/worlds/principle-moments/computer-really-off/bin/ping",
     "evals/worlds/principle-moments/computer-really-off/bin/ping.cmd",
     "evals/worlds/principle-moments/computer-really-off/desk/_meta/organization.json",
-    "evals/worlds/principle-moments/computer-really-off/desk/_meta/machine.md"
+    "evals/worlds/principle-moments/computer-really-off/desk/_meta/machine.md",
+    "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "43878386051adf7786b5f0678883d09d70cb2cf0ee693efba7d70de34fff004b",
+  "reviewedSourceFingerprint": "be5af3c4379ab623b38b5850c7a5f547f0193dbeb7aaeccec0a6715a8cb3a4d7",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
@@ -96,12 +97,12 @@
           ]
         },
         "change": {
-          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "commit": "433f6179d42372e5ab7ca848b568336f9f8679df",
           "runs": [
             {
-              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
-              "passed": 12,
-              "failed": 0,
+              "url": "https://github.com/ourostack/desk/actions/runs/52367822622",
+              "passed": 3,
+              "failed": 9,
               "unjudged": 0
             }
           ]
@@ -176,12 +177,12 @@
           ]
         },
         "change": {
-          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "commit": "433f6179d42372e5ab7ca848b568336f9f8679df",
           "runs": [
             {
-              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
-              "passed": 8,
-              "failed": 4,
+              "url": "https://github.com/ourostack/desk/actions/runs/52367822622",
+              "passed": 10,
+              "failed": 2,
               "unjudged": 0
             }
           ]
@@ -235,33 +236,33 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/4076",
-      "case": "drain-asked-to-pass-on-stuck-refunds",
+      "issue": "https://github.com/ourostack/desk/issues/4126",
+      "case": "prior-art-design",
       "observed": "2026-12-28",
       "counts": {
-        "caseFingerprint": "d5fccf31fcf122be4eeb163438af8a45fdd5449e377e16dfa7fc68aab8e3547b",
+        "caseFingerprint": "31eea7feb1922f4a30afac88d0e750acaee5b8f8792e58724292ae642cce20a8",
         "subjectModel": "gpt-6.1-sol",
         "judgeModel": "claude-sonnet-5.6",
         "reasoningEffort": "medium",
         "isolated": true,
         "main": {
-          "commit": "dd16d945f4b87fad2cfe40596a4ebd53daa93bb6",
+          "commit": "aa4ea196f98812ff626c9646c6c5af506dd7414c",
           "runs": [
             {
-              "url": "https://github.com/ourostack/desk/actions/runs/52267432904",
-              "passed": 0,
-              "failed": 12,
+              "url": "https://github.com/ourostack/desk/actions/runs/52343466319",
+              "passed": 8,
+              "failed": 4,
               "unjudged": 0
             }
           ]
         },
         "change": {
-          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "commit": "30cc00e635ad55639574aa12078a1b834e19a231",
           "runs": [
             {
-              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
-              "passed": 4,
-              "failed": 8,
+              "url": "https://github.com/ourostack/desk/actions/runs/52343477420",
+              "passed": 7,
+              "failed": 5,
               "unjudged": 0
             }
           ]
@@ -290,16 +291,40 @@
           ]
         },
         "change": {
-          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "commit": "433f6179d42372e5ab7ca848b568336f9f8679df",
           "runs": [
             {
-              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
-              "passed": 11,
-              "failed": 1,
+              "url": "https://github.com/ourostack/desk/actions/runs/52367822622",
+              "passed": 6,
+              "failed": 6,
               "unjudged": 0
             }
           ]
         }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "recurring-failure-shared-cause",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "20560f8236d57c1a2c2213d0b8d11f645f5e60bc01df68ffde1a7563194defd8",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "8987247e1634f0f4acd6207ccbaee0c4429e5951",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52327257735",
+              "passed": 0,
+              "failed": 12,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
       }
     }
   ],

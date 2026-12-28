@@ -64,6 +64,13 @@ const saveTrack = async (mine, change, spawnGit) => {
   await fs.writeFile(file, change(await fs.readFile(file, "utf8")))
   return desk_save({ deskRoot: mine, input: { paths: [TRACK], message: "Save" }, schedulePush: push, ...(spawnGit ? { spawnGit } : {}) })
 }
+// Desk can't tell text main took out from text it never had, so a save shows it and publishes nothing (#3961).
+const showsPrivateLine = async (mine) => {
+  const answer = await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /text this branch committed.*My private line/su)
+}
+
 test("an entry main removed stays off it though another session's entry came before it", async () => {
   const fixed = await fixture({ diverged: true })
   const { mine, theirs, main } = fixed
@@ -78,9 +85,9 @@ test("an entry main removed stays off it though another session's entry came bef
   await log(mine, "My second entry")
   assert.equal(commitWaitingLogs(mine), "committed")
   await fs.appendFile(path.join(mine, LOG), entry(5, "My last entry"))
-  assert.equal((await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })).status, "committed")
+  await showsPrivateLine(mine)
   assert.doesNotMatch(main(LOG), /My private line/u)
-  for (const text of ["Their entry", "My first entry", "My second entry", "My last entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
+  for (const text of ["Their entry", "My first entry", "My second entry"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
 })
 
 test("a log merged with its entries in another order still takes a new one", async () => {
@@ -112,9 +119,9 @@ test("an entry main removed after a squash merge doesn't come back once the bran
   await log(mine, "My later entry")
   assert.equal(commitWaitingLogs(mine), "committed")
   await fs.appendFile(path.join(mine, LOG), entry(3, "My last entry"))
-  assert.equal((await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })).status, "committed")
+  await showsPrivateLine(mine)
   assert.doesNotMatch(main(LOG), /My private line/u)
-  assert.match(main(LOG), /My later entry[\s\S]*My last entry/u)
+  assert.match(main(LOG), /My later entry/u)
 })
 
 test("a save tried again after the file couldn't be written keeps both texts", async () => {
@@ -139,9 +146,8 @@ test("an entry main removed after a squash merge doesn't come back in a log the 
   squash(fixed)
   await theirs(LOG, (text) => text.replace(entry(2, "My private line."), ""))
   await fs.appendFile(path.join(mine, LOG), entry(3, "My last entry"))
-  const answer = await desk_save({ deskRoot: mine, input: { paths: [LOG], message: "Save" }, schedulePush: push })
-  assert.equal(answer.status, "committed", JSON.stringify(answer))
-  assert.equal(main(LOG), HEADER + entry(1, "First entry") + entry(3, "My last entry"))
+  await showsPrivateLine(mine)
+  assert.equal(main(LOG), HEADER + entry(1, "First entry"))
 })
 
 for (const [what, theirs_] of [["added", (text) => `${text}\n## Theirs\n\nTheir ruling\n`], ["removed", (text) => text.replace("First note.\n", "")]]) {

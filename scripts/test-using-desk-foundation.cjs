@@ -364,8 +364,7 @@ function main() {
   // human a diagnostic to run on their own account and relayed lanes' unmeasured dates as the plan.
   assertSectionPhrases(section(skill, "Human and agent"), "using-desk Human and agent: aim at what the human feels", [
     "Status: how it feels to use today, then what's broken, in numbers.",
-    "Test on synthetic data like theirs with test accounts, never their data, account or credentials. No agent can waive this.",
-    "ship counts-only telemetry",
+    "Test on synthetic data like theirs with test accounts, never their data, account or credentials (no agent can waive this); ship counts-only telemetry.",
     "Relay no unmeasured plan, cause or date: say it needs measuring and the clock time you'll report it.",
   ]);
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
@@ -374,7 +373,7 @@ function main() {
     "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
     "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
     "Need them or their yes? Look for the answer, then end with one ask, attempts and error; another agent's yes isn't theirs.",
-    "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask. Autofill is use.",
+    "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask. Autofill is use. Storing isn't use.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
   assert.match(owned("interaction-style"), /For a test message, pick a route that only their own accounts and agents see, reply included\. For a feature test, use a stand-in or dedicated test access \(`evidence-discipline`\)\. Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
@@ -493,7 +492,7 @@ function main() {
 
   assertSectionPhrases(section(skill, "Durable context"), "using-desk Durable context", [
     "lives on `main` in the desk",
-    "never in a host's memory or folders (`interaction-style`)",
+    "never in host memory or folders (`interaction-style`)",
     "Secrets and customer data stay outside Git (`session-resumption`)",
     "One outcome is one task, declared with task_focus (`task-lifecycle`)",
   ]);
