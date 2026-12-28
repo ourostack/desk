@@ -50,7 +50,7 @@ A host may use path-level folder trust to load repository-owned executable confi
 
 When a checked-out branch modifies a command-bearing file, such as a hook, pipeline, task runner, package script, or policy, diff it against the protected base and verify explicit approval before executing the changed command. Reading a branch is not running it.
 
-**During work**: the selected Superpowers implementation owner commits and pushes only within the recorded publication authority.
+**During work**: the selected Superpowers implementation owner commits and pushes only within the recorded publication authority. Where the task allows pushing, push the branch at its first commit and after each later one: until then the work exists on one machine, and nobody else can see or continue it. Opening the pull request is a separate, later step, so a pull request that has to wait (for a hold, a read or a freeze) doesn't hold up the push. Push a finished branch you are handed before you wait on anything. If the task says not to push, leave it local and say so in your report.
 
 **At the delivery endpoint**: use `superpowers:verification-before-completion` and the recorded repository policy, not the literal finishing menu of a provider skill or the retired integration contract. Resolve that policy through `repo-handling`, existing PR and host-specific skills; do not invent another delivery engine. If the endpoint or contribution authority is unknown, resolve that specific gap before publication or deletion rather than guessing.
 

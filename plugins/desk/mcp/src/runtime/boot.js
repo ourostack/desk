@@ -101,6 +101,7 @@ import { ownerWarningNote, stuckSaves } from "./unmerged-saves.js"
 import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { readDesks } from "../desk/read-desks.js"
+import { unpushedWork } from "../desk/unpushed-work.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -363,6 +364,7 @@ export async function checkPrereqs({ gh = ghRunner(), jq = commandRunner("jq"), 
 // ── Task-card frontmatter validation ────────────────────────────────────
 
 const MAX_CARD_BYTES = 64 * 1024
+const UNPUSHED_BUDGET_MS = 10_000
 const VALID_STATUSES = new Set(LIFECYCLE_STATES)
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
 const REQUIRED_TEXT_FIELDS = ["title", "status", "created", "updated", "track"]
@@ -611,6 +613,14 @@ function scanTracks(scanRoot, deskRaw) {
     }
   }
   return cards
+}
+
+// The open cards' text, for the worktrees their `## Resources` rows name.
+function openCardBodies(cards) {
+  return cards.filter((card) => !TERMINAL_STATUSES.has(card.data.status)).flatMap((card) => {
+    const body = readCardText(card.file)
+    return body === null ? [] : [{ name: `${redactName(card.track)}/${redactName(card.slug)}`, slug: card.slug, body, truncated: Buffer.byteLength(body) >= MAX_CARD_BYTES }]
+  })
 }
 
 /**
@@ -1490,6 +1500,7 @@ export async function bootOnce({
   healCopiesFn = healReleaseCopies,
   pluginUpdateFn = checkPluginUpdate,
   otherSessionsFn = otherSessions,
+  unpushedFn = unpushedWork,
   releaseAlertFn = checkReleaseAlert,
   nestedCards = NESTED_CARD_FIELDS,
   unsignedFn = recordUnsigned,
@@ -1748,6 +1759,8 @@ export async function bootOnce({
     return !rel.startsWith("..") && !path.isAbsolute(rel)
   }
   const own = member?.crew === false ? cards : ownDesk === null ? [] : cards.filter(isOwn)
+  // Runs alongside the rest of boot, with its own limit; it never rejects.
+  const unpushed = headless ? Promise.resolve([]) : Promise.resolve().then(() => unpushedFn(openCardBodies(own), { env, budgetMs: UNPUSHED_BUDGET_MS })).catch(() => [])
   try {
     if (!root.worktree) await localOnlyFn({ cards: own, deskRoot: root.path, spawnGit, homeDir, stateBranch: stateBranchFn({ args: launch?.args, env, cwd, homeDir }) })
   } catch {
@@ -1796,6 +1809,7 @@ export async function bootOnce({
   const pluginUpdate = headless ? null : (() => { try { return pluginUpdateFn({ env, pluginRoot, agentHost: host.agent, homeDir, skip: staleFinding === null ? [] : ["desk"] }) ?? null } catch { return null } })()
   const otherWork = await others
   const releaseFinding = await releaseAlert
+  const unpushedFound = await unpushed
   const status = healthWord(degraded)
   const instructionContext = { root, prereqResults: prereqs, pushAccounts, cardValidationResult, sync, task, host, migrationEntries, pluginRoot, platform, env, taskQuery, agentHost: host.agent, noninteractive: isNoninteractive(env), repoStateList, syncSummaryText, unsigned, signoffSeen, notes }
   const instructions = buildInstructions(instructionContext)
@@ -1828,6 +1842,7 @@ export async function bootOnce({
     stale_desk: staleFinding,
     plugin_update: pluginUpdate,
     other_sessions: otherWork,
+    unpushed_commits: unpushedFound,
     machine_desks: readMachineDesks({ homeDir, root: root.path, env }),
     recall_desks: readDesks({ deskRoot: root.path, homeDir, env, person: member?.person, primary: root.primary }).targets.map(desk => desk.name),
     release_alert: releaseFinding?.release_alert ?? null,
