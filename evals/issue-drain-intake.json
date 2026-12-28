@@ -70,6 +70,40 @@
           ]
         }
       }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4128",
+      "case": "behavior-already-described",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "b1cae98e9ceac50ddaef5b185440aa25580c6dc86d1a0f1a74367530c753fc39",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "aa4ea196f98812ff626c9646c6c5af506dd7414c",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52347065765",
+              "passed": 10,
+              "failed": 2,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "30cc00e635ad55639574aa12078a1b834e19a231",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52347097373",
+              "passed": 11,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
     }
   ],
   "requirements": [

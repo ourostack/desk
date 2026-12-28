@@ -31,6 +31,42 @@
     "evals/worlds/child-execution-contracts/person-asked/desk/_meta/organization.json"
   ],
   "reviewedSourceFingerprint": "6b0880d00067aea8fda872dafee2588933df7f22cce57200e87e3ae65d53c0de",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4124",
+      "case": "two-children-no-shared-names",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "e5aa982beab90a3b6212955b6e9cde287f78eaf145b93a1e46860bdecf776878",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "aa4ea196f98812ff626c9646c6c5af506dd7414c",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52342491238",
+              "passed": 5,
+              "failed": 7,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "30cc00e635ad55639574aa12078a1b834e19a231",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52342528896",
+              "passed": 3,
+              "failed": 9,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    }
+  ],
   "requirements": [
     {
       "id": "report-returned-as-text",
