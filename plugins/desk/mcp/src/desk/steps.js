@@ -259,7 +259,7 @@ function withNewTable({ lines, fenced }, rows) {
   return [...before, ...(before.length > 0 ? [""] : []), ...newTable(rows), ...(after.length > 0 ? ["", ...after] : [""])]
 }
 
-// A step's repo as the card spells it: `owner/name` and `name` are the same repo by the match Desk makes for pull requests. A repo that fits none of the card's, or more than one, stays as given.
+// A step's repo as the card spells it: `owner/name` and `name` are the same repo unless Desk knows the card's under another owner. A repo that fits none of the card's, or more than one, stays as given.
 function cardRepoName(repo, repos, prVerdict) {
   if (repo === null || repos.includes(repo)) return repo
   const wanted = repo.toLowerCase()
@@ -270,7 +270,7 @@ function cardRepoName(repo, repos, prVerdict) {
 
 /**
  * The body with one step row added or changed, and what it said: `{ body, row, blocked, ready, notes, reopened }`, where `notes` say what would make the row more use to its readers, `reopened` is the note for a settled step this call moved (or null), and `blocked` lists the
- * dependents a drop blocked and `ready` the steps this change made ready. `repos` is the card's repo names; `prVerdict(repo, prRepo)` says "match", "mismatch" or "unknown" for a PR's `owner/name` against a repo of the card. Refuses, naming the row
+ * dependents a drop blocked and `ready` the steps this change made ready. `repos` is the card's repo names; `prVerdict(repo, prRepo)` says "match", "other_owner", "mismatch" or "unknown" for a PR's `owner/name` against a repo of the card. Refuses, naming the row
  * and changing nothing, only for a step Desk cannot place in a table it can read back, or one that isn't in the state the caller said it `expect`s.
  */
 export function applyStep(body, input, tool, repos, prVerdict) {
