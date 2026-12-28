@@ -500,3 +500,56 @@ test("text published after the version here was made from, then removed, is show
   assert.doesNotMatch(main(LOG), /Private line/u)
   for (const text of ["Entry A", "Entry B"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
 })
+
+test("text a branch committed and this session took out again doesn't stop a save", async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, TRACK, (text) => `${text}\nBranch paragraph\n`)
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  const here = await fs.readFile(path.join(mine, TRACK), "utf8")
+  await fs.writeFile(path.join(mine, TRACK), here.replace("Branch paragraph", "Saved later"))
+  const saved = await again(mine, TRACK)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.match(main(TRACK), /Their ruling\.[\s\S]*Saved later/u)
+  assert.doesNotMatch(main(TRACK), /Branch paragraph/u)
+})
+
+test("text a branch committed to a log is shown when its task is renamed", async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(3, "Own entry"))
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  const before = main(LOG)
+  const answer = await moveTaskWith(task_update, { deskRoot: mine, input: { track: "track", slug: "outcome", to_slug: "result" }, schedulePush: push })
+  assert.match(answer.commit.reason, /text this branch committed.*Own entry.*on a checkout that has it, putting back only the text/su)
+  assert.equal(main(LOG), before)
+})
+
+test("a log both sides started keeps the branch's own entry here beside main's", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await fs.writeFile(path.join(mine, LOG), HEADER + entry(3, "Own entry"))
+  git(mine, "add", LOG)
+  git(mine, "commit", "-qm", "Own log")
+  await theirs(LOG, () => HEADER + entry(2, "Their entry"))
+  await log(mine, "Entry A")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /Own entry/u)
+  assert.match(main(LOG), /Their entry[\s\S]*Entry A/u)
+  assert.doesNotMatch(main(LOG), /Own entry/u)
+})
+
+test("the log here is left as it is when Git can't read the version the branch left from", async () => {
+  const { mine, theirs, main } = await fixture()
+  const seed = git(mine, "rev-parse", `HEAD:${LOG}`).trim()
+  await commitOwn(mine, LOG, (text) => text + entry(3, "Own entry"))
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "Entry A")
+  const here = await fs.readFile(path.join(mine, LOG), "utf8")
+  let unread = 0
+  commitWaitingLogs(mine, (command, args, options) => {
+    if (!args.includes("--filters") || !args.includes(seed)) return spawnSync(command, args, options)
+    unread += 1
+    return { status: 1, stdout: "", stderr: "no" }
+  })
+  assert.equal(unread, 1)
+  assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), here)
+  assert.match(main(LOG), /Their entry[\s\S]*Entry A/u)
+})

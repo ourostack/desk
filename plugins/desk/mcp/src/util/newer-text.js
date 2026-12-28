@@ -180,7 +180,7 @@ function lineCounts(text) {
  */
 function onlyOnBranch({ git, spawnGit, top, file, onto, commit, head, main, mine }) {
   const fork = git(["merge-base", "HEAD", onto]).out.trim()
-  const left = fork === "" ? null : filesAt(spawnGit, top, fork, [file])?.get(file)
+  const left = filesAt(spawnGit, top, fork, [file])?.get(file)
   const [before, published, here] = [left ? git(["cat-file", "blob", left.sha]).out : "", main, mine].map(lineCounts)
   const lines = [...lineCounts(head)].filter(([line, times]) => times > (before.get(line) ?? 0) && (published.get(line) ?? 0) < Math.min(times, here.get(line) ?? 0)).map(([line]) => line)
   const shown = commit === "" || holdsOwnText(git, file) || (lines.length > 0 && publishedSince({ git, file, commit, onto }, lines))
