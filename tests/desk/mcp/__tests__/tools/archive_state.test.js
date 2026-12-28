@@ -431,6 +431,12 @@ const editTask = async (f,change) => {
   git(f.root,"commit","-qm","task edit")
   return f
 }
+const withRow = async f => {
+  await fs.writeFile(path.join(f.root,"t/track.md"),"| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | processing | [card](mode-proof/task.md) |\n")
+  git(f.root,"add","--","t/track.md")
+  git(f.root,"commit","-qm","track")
+  return unfinished(f)
+}
 const withOwnLinks = f => {
   appendFileSync(path.join(f.source,"log.md"),"\n[Plan](../../plans/plan.md)\n")
   return editTask(f,text => `${text}\n[Plan](../../plans/plan.md)\n`)
@@ -443,6 +449,7 @@ for (const [kind,prepare,extra] of [
   ["links in other files",putLinkers],
   ["the card's and log's own links",withOwnLinks],
   ["the card's status",unfinished,cancelled],
+  ["the card's status and its track row",withRow,cancelled],
   ["all of them",async f => unfinished(await withOwnLinks(await putLinkers(f))),cancelled],
 ]) test(`#3956: the returned steps finish an archive that changed ${kind} after ${saved}`,async () => {
   const f = await archiveWhileLocked(await prepare(await taskWithLog()),extra)
@@ -483,6 +490,7 @@ test(`#3956: the returned steps leave and name another writer's edit ${saved} in
   assert.equal(git(f.root,"show",":plans/plan.md"),staged)
   assert.equal(await fs.readFile(file,"utf8"),mixed)
   assert.deepEqual(git(f.root,"diff","HEAD","--name-only").split("\n").filter(Boolean),saved === "committed" ? [] : ["plans/plan.md"])
+  assert.equal(f.read().status,0,"the check confirms the move although one linked file was left out")
 })
 
 test("#3956: a retry says nothing of another writer's edit that names the task without linking to it",async () => {
@@ -498,16 +506,91 @@ test("#3956: a retry says nothing of another writer's edit that names the task w
   assert.equal(git(f.root,"status","--porcelain")," M plan.md")
 })
 
-test("#3956: a retry leaves a relinked file whose staged bytes are another writer's",async () => {
+for (const committed of [false,true])
+test(`#3956: a retry leaves a relinked file whose ${committed ? "committed" : "staged"} bytes are another writer's`,async () => {
   const f = await archiveWhileLocked(await putLinkers(await taskWithLog()))
   const sha = spawnSync("git",["-C",f.root,"hash-object","-w","--stdin"],{input:"Another writer\n",encoding:"utf8"}).stdout.trim()
   git(f.root,"update-index","--cacheinfo",`100644,${sha},plans/plan.md`)
+  if (committed) git(f.root,"commit","-qm","plan edit")
   const recovered = await retry(f)
   assert.equal(recovered.status,"archived",recovered.publication?.reason)
   assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["plans/plan.md"])
   assert.equal(git(f.root,"show",":plans/plan.md"),"Another writer")
-  assert.equal(git(f.root,"show","HEAD:plans/plan.md"),linkers["plans/plan.md"][0].trimEnd())
+  assert.equal(git(f.root,"show","HEAD:plans/plan.md"),committed ? "Another writer" : linkers["plans/plan.md"][0].trimEnd())
   assert.equal(await fs.readFile(path.join(f.root,"plans/plan.md"),"utf8"),linkers["plans/plan.md"][1])
+})
+
+for (const committed of [false,true])
+test(`#3956: a retry never restores a relinked file another writer deleted${committed ? " and committed" : ""}`,async () => {
+  const f = await archiveWhileLocked(await putLinkers(await taskWithLog()))
+  await fs.unlink(path.join(f.root,"plans/plan.md"))
+  if (committed) git(f.root,"commit","-qm","drop plan","--","plans/plan.md")
+  const recovered = await retry(f,{input:f.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),committed ? [] : ["plans/plan.md"])
+  assert.equal(git(f.root,"status","--porcelain"),committed ? "" : "D plans/plan.md")
+})
+
+test("#3956: a retry finds a relinked file whose link was percent-encoded",async () => {
+  const f = await taskWithLog(), file = path.join(f.root,"plan.md")
+  await fs.writeFile(file,"[mode-proof](t/%6Dode-proof/task.md)\n")
+  git(f.root,"add","--","plan.md")
+  git(f.root,"commit","-qm","plan")
+  const pending = await archiveWhileLocked(f)
+  assert.notEqual(git(f.root,"diff","--name-only","--","plan.md"),"","the archive moved the encoded link")
+  const recovered = await retry(f,{input:pending.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links.rewritten,["plan.md"])
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+test("#3956: a retry leaves and names a link another writer fixed before the archive",async () => {
+  const f = await putLinkers(await taskWithLog()), [,after] = linkers["plans/plan.md"]
+  await fs.writeFile(path.join(f.root,"plans/plan.md"),after)
+  const pending = await archiveWhileLocked(f)
+  const recovered = await retry(f,{input:pending.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["plans/plan.md"])
+  assert.equal(git(f.root,"diff","HEAD","--name-only"),"plans/plan.md")
+})
+
+test("#3956: a retry trusts the newest record after an earlier archive was undone",async () => {
+  const f = await putLinkers(await unfinished(await taskWithLog()))
+  await archiveWhileLocked(f,cancelled)
+  git(f.root,"checkout","-q","--",".")
+  git(f.root,"clean","-fdq")
+  const pending = await archiveWhileLocked(f,cancelled)
+  assert.equal(pending.read().status,3)
+  const recovered = await retry(f,{input:pending.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+test("#3956: an edit already in the card when the archive began stops the recovery",async () => {
+  const f = await putLinkers(await unfinished(await taskWithLog()))
+  appendFileSync(path.join(f.source,"task.md"),"Another writer\n")
+  const pending = await archiveWhileLocked(f,cancelled)
+  const head = git(f.root,"rev-parse","HEAD"), index = git(f.root,"ls-files","-s")
+  assert.equal(pending.read().status,4)
+  assert.equal((await retry(f,{input:pending.recover.arguments})).status,"archive_pending")
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+})
+
+test("#3956: an archive leaves a log entry added while it was updating links",async () => {
+  const f = await withOwnLinks(await taskWithLog()), head = git(f.root,"rev-parse","HEAD")
+  const log = path.join(f.destination,"log.md")
+  let added = false
+  const search = {noteChange() {
+    if (added) return
+    added = true
+    appendFileSync(log,"Another writer\n")
+  }}
+  const result = await retry(f,{search}).catch(error => error)
+  assert.ok(added)
+  assert.notEqual(result.status,"archived")
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  assert.match(await fs.readFile(log,"utf8"),/\(\.\.\/\.\.\/plans\/plan\.md\)\nAnother writer\n$/u)
 })
 
 for (const [kind,prepare,extra] of [["its links",withOwnLinks],["its status",unfinished,cancelled]])

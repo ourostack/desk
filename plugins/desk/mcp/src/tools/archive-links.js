@@ -79,24 +79,21 @@ function changedLinks({ physicalRoot, head, scope, spawnGit }, slug, skip, cache
     ...skip.map(file => `:(exclude,literal)${file}`),
     ...[...SKIP_DIRS].map(dir => `:(exclude,glob)**/${dir}/**`),
   ])
-  return changed.ok ? { files: changed.stdout.split("\0").filter(Boolean) } : { error: changed.stderr }
+  return changed.ok ? { files: changed.stdout.split("\0").filter(Boolean) } : { files: [], error: changed.stderr }
 }
 
 /**
- * The link report for the files outside the archive, once the interruption has lost the plan that rewrote them. `adopt(file, archived)` takes a file
- * that holds exactly the archive's own rewrite into the commit (true), leaves one with another edit alone (false), or finds no link to move (null).
+ * The link report for the files outside the archive, once the interruption has lost the plan that rewrote them. `wrote` names the files Desk recorded writing.
+ * `adopt(file, archived)` takes a file that holds exactly what was recorded into the commit (true), leaves any other alone (false), or finds nothing unfinished in it (null).
  */
-export async function recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDir, staged }, adopt) {
+export async function recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDir, staged, wrote }, adopt) {
   const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
   const slug = path.basename(srcDir)
-  const unchecked = error => noteMiss(state, { file: ".", reason: `Git could not check links to ${slug}: ${error}. Run git diff and git diff --cached to check for unfinished link updates.` })
+  const unchecked = error => noteMiss(state, { file: ".", reason: `Asked for the changed files that link to ${slug}, Git answered: ${error}. Run git diff and git diff --cached to check for unfinished link updates.` })
   const changed = changedLinks(git, slug, [deskPath(effectiveRoot, path.join(path.dirname(srcDir), "track.md"))])
-  if (changed.error !== undefined) {
-    unchecked(changed.error)
-    return state
-  }
+  if (changed.error !== undefined) unchecked(changed.error)
   const left = []
-  for (const file of changed.files) {
+  for (const file of new Set([...wrote, ...changed.files])) {
     const adopted = await adopt(file, text => archivedText({ text, rel: file, effectiveRoot, srcDir, archiveDir }))
     if (adopted) state.rewritten.push(file)
     else if (adopted === false) {
@@ -104,7 +101,7 @@ export async function recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDi
       noteMiss(state, { file, reason: `The recovered move left this file alone because it holds another edit. Run git diff and git diff --cached to check its links to ${slug} before publishing them.` })
     }
   }
-  if (!staged) return state
+  if (!staged || changed.error !== undefined) return state
   const index = changedLinks(git, slug, left, ["--cached"])
   /* istanbul ignore next -- defensive: Git answered the same read a moment ago. */
   if (index.error !== undefined) unchecked(index.error)
@@ -246,7 +243,12 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
     const file = path.join(archiveDir, name)
     const rel = `${destinationPrefix}/${name}`
     try {
-      const text = utf8Text(await fs.readFile(file))
+      const buffer = await fs.readFile(file)
+      if (!prepared.holds(name, buffer)) {
+        noteMiss(state, { file: rel, reason: "it changed after the archive read it" })
+        continue
+      }
+      const text = utf8Text(buffer)
       if (text === null) {
         noteMiss(state, { file: rel, reason: NOT_UTF8 })
         continue

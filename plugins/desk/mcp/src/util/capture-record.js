@@ -29,13 +29,13 @@ function pruneOld(dir, now) {
   }
 }
 
-/** Writes the record of a captured change and returns its id. Throws when the state folder cannot be written. */
+/** Writes the record of a captured change and returns its id. `capture.wrote` lists the entries an archive itself changed. Throws when the state folder cannot be written. */
 export function writeCaptureRecord({ stateDir, root, paths, message, capture, now = Date.now() }) {
   assertNotRealStateUnderTest(stateDir)
   mkdirSync(dirOf(stateDir), { recursive: true, mode: 0o700 })
   pruneOld(dirOf(stateDir), now)
   const id = randomUUID()
-  const record = { schema_version: 1, id, root, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, created: new Date(now).toISOString() }
+  const record = { schema_version: 1, id, root, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, created: new Date(now).toISOString() }
   const file = fileOf(stateDir, id)
   const temporary = `${file}.${process.pid}.tmp`
   writeFileSync(temporary, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: "wx" })
@@ -47,7 +47,8 @@ const isText = (value) => typeof value === "string" && value.length > 0
 const isRecord = (record) => record !== null && typeof record === "object" && record.schema_version === 1 && ID.test(record.id ?? "") &&
   isText(record.root) && Array.isArray(record.paths) && record.paths.length > 0 && record.paths.every(isText) &&
   typeof record.message === "string" && isText(record.before) && isText(record.branch) &&
-  Array.isArray(record.expected) && record.expected.every(isText)
+  Array.isArray(record.expected) && record.expected.every(isText) &&
+  (record.wrote === undefined || (Array.isArray(record.wrote) && record.wrote.every(isText) && isText(record.created)))
 
 /** The record for `id`: `{ record }`, or `{ error }` saying why Desk cannot use it. */
 export function readCaptureRecord({ stateDir, id }) {
@@ -67,16 +68,17 @@ export function readCaptureRecord({ stateDir, id }) {
   return isRecord(record) && record.id === id ? { record } : { code: "capture_record_malformed", error: "Remove the malformed record of this change, then run it again: Desk's record of this change is malformed" }
 }
 
-/** Every record Desk still holds of archiving `source` to `destination` in the checkout `root`. */
-export function archiveCaptureRecords({ stateDir, root, source, destination }) {
+/** The newest record, accepted by `usable`, of what archiving `source` to `destination` in the checkout `root` wrote; else null. */
+export function archiveCaptureRecord({ stateDir, root, source, destination, usable }) {
   let names
   try {
     names = readdirSync(dirOf(stateDir))
   } catch {
-    return []
+    return null
   }
   return names.filter((name) => name.endsWith(".json")).map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -5) }).record)
-    .filter((record) => record?.root === root && record.paths[0] === source && record.paths[1] === destination)
+    .filter((record) => record?.wrote && record.root === root && record.paths[0] === source && record.paths[1] === destination && usable(record))
+    .sort((a, b) => b.created.localeCompare(a.created))[0] ?? null
 }
 
 /** Removes the record for `id`, a valid id Desk issued; a missing record is already removed. */
