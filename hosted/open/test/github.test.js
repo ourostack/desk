@@ -277,7 +277,7 @@ for (const copy of ["exact", "wrong", "newer", "absent", "forgotten", "racing", 
   };
   // On a desk held in part, the missing save alone must start recovery, even if GitHub hasn't moved on.
   if (copy !== "absent" && copy !== "empty") edit(t, repository, (dir) => {
-    add("b.md", "# B\n\nwombat\n")(dir);
+    add("b.md", "# B\n\njerboa\n")(dir);
     if (copy === "newer") theirs(dir);
   });
   if (copy === "racing") {
@@ -287,7 +287,7 @@ for (const copy of ["exact", "wrong", "newer", "absent", "forgotten", "racing", 
   await service.start();
   await alarms(4);
   assert.equal(show(path.replace(/\/w\.md$/, "/next.md")), "# Next\n\nibex");
-  const { text } = await desk.search({ words: copy === "empty" ? "ibex" : copy === "absent" ? "anteater" : "wombat" });
+  const { text } = await desk.search({ words: copy === "empty" ? "ibex" : copy === "absent" ? "anteater" : "jerboa" });
   assert.match(text, copy === "empty" ? /# Next/ : copy === "absent" ? /# A/ : /# B/);
   const later = await desk.save({ title: "Later", text: "alpaca" });
   assert.equal(later.isError, false, later.text);
@@ -473,7 +473,7 @@ for (const racing of [false, true]) test(`a deletion on GitHub ${racing ? "durin
   await service.start();
   await alarms(1);
   assert.match((await desk.search({ note })).text, /anteater/);
-  const remove = () => edit(t, repository, (dir) => { git(dir, "rm", "a.md"); add("b.md", "# B\n\nwombat\n")(dir); });
+  const remove = () => edit(t, repository, (dir) => { git(dir, "rm", "a.md"); add("b.md", "# B\n\njerboa\n")(dir); });
   if (racing) {
     service.github.state.meanwhile = [remove];
     t.after(() => (service.github.state.meanwhile = []));
@@ -483,7 +483,7 @@ for (const racing of [false, true]) test(`a deletion on GitHub ${racing ? "durin
   await service.start();
   await alarms(2);
   assert.equal(git(repository.at, "ls-tree", "-r", "--name-only", "main"), "b.md");
-  assert.match((await desk.search({ words: "wombat" })).text, /# B/);
+  assert.match((await desk.search({ words: "jerboa" })).text, /# B/);
   assert.equal((await desk.save({ title: "After", text: "ibex" })).isError, false);
   assert.throws(() => git(repository.at, "show", "main:a.md"));
 });
