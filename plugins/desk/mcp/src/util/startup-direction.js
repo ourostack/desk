@@ -182,7 +182,7 @@ function formatDeskList(desks, homeDir) {
 
 function homeRepoDirection(bound, sessionFolder, env, homeDir) {
   if (typeof sessionFolder !== "string" || sessionFolder.trim() === "") return null
-  if (bound.error || bound.unavailable || bound.source === "host-project") return null
+  if (bound.error || bound.unavailable || bound.unopenable || bound.source === "host-project") return null
   const gitRoot = gitTopLevel(sessionFolder)
   if (gitRoot === null) return null
   if (isInsideDesk(sessionFolder)) return null
