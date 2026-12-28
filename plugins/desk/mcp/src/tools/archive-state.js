@@ -125,8 +125,9 @@ function sameTree(actual, expected) {
       found.mode === entry.mode && found.hash === entry.hash
   })
 }
-function cleanHash(git, file, bytes) {
-  const oid = readGit(git.root, ["hash-object", "-w", "--path", gitPath(git, file), "--stdin"], git.spawnGit, bytes).trim()
+// `tracked` false keeps the bytes of a file Git ignores out of its object store.
+function cleanHash(git, file, bytes, tracked = true) {
+  const oid = readGit(git.root, ["hash-object", ...(tracked ? ["-w"] : []), "--path", gitPath(git, file), "--stdin"], git.spawnGit, bytes).trim()
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(oid)) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: Git did not return a qualified clean blob"), { code: "task_archive_git_did_not_return_a" })
   return oid
 }
@@ -456,7 +457,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         if (!versions) continue
         const file = path.join(archiveDir, name)
         const bytes = await admittedBytes(file, entry)
-        const sha = cleanHash(git, file, bytes)
+        const sha = cleanHash(git, file, bytes, moved.has(key))
         const own = versions.find(version => version.sha === sha)
         if (!own) continue
         entry.bytes = bytes
@@ -697,7 +698,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const file = path.join(archiveDir, name), entry = snapshot.get(name)
       // A linked card's text is in another file, which the move does not carry.
       if (entry?.kind !== "file") return
-      const original = originals.get(`${gitPath(git, srcDir)}/${name}`), sha = cleanHash(git, file, Buffer.from(text))
+      const original = originals.get(`${gitPath(git, srcDir)}/${name}`), sha = cleanHash(git, file, Buffer.from(text), original !== undefined)
       if (sha !== original?.sha) writing(`${gitPath(git, archiveDir)}/${name}`, { sha, mode: gitMode(entry, original, git) })
     },
     async cardWritten(expectedBytes, name = "task.md") {

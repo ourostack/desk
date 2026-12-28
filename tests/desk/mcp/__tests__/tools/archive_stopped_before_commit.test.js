@@ -498,6 +498,8 @@ test("#4056: a retry finishes an archive whose commit was refused after it updat
   assertMoved(f)
   assert.equal(await fs.readFile(path.join(f.destination,ignoredFile),"utf8"),newLink)
   assert.equal(git(f.root,"ls-files","--",destination).includes(ignoredFile),false)
+  const stored = git(f.root,"cat-file","--batch-check=%(objectname)","--batch-all-objects").split("\n")
+  assert.equal(stored.includes(git(f.root,"hash-object",path.join(f.destination,ignoredFile))),false,"Git keeps no copy of it")
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
 
