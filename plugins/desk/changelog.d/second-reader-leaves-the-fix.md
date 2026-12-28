@@ -1,0 +1,1 @@
+In an issue drain, the agent that writes a fix now [passes its reader a short rule](./skills/draining-issues/SKILL.md#work-the-queue): report every fault in one message, say what has to be true in every case, and leave the repair to the builder. A reader who designs part of the fix doesn't check that part.
