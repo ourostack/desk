@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { activeTasks } from "../../../../../plugins/desk/mcp/src/desk/active-tasks.js"
-import { HOLD_FIX, holdWait, holdWaits } from "../../../../../plugins/desk/mcp/src/desk/hold-waits.js"
+import { HOLD_FIX, bodyWaitsForHold, holdWait, holdWaits } from "../../../../../plugins/desk/mcp/src/desk/hold-waits.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 
@@ -69,6 +69,46 @@ test("a heading that waits for a hold lists its card, whatever the next step is 
   const boot = formatBootText({ status: "ready", active_tasks: tasks, push_accounts: [] })
   assert.match(boot, /\n- site\/undo-list: "Section "When the records hold lifts""/u)
   assert.doesNotMatch(boot, /more, listed as these are dealt with/u)
+})
+
+test("a rule or an open resource row that waits for a hold lists its card, and what is past or finished doesn't", async () => {
+  const root = await mkTempRoot("desk-hold-rule-")
+  const card = (slug, body) => {
+    mkdirSync(path.join(root, "site", slug), { recursive: true })
+    writeFileSync(path.join(root, "site", slug, "task.md"), `---\ntitle: T\nstatus: processing\nupdated: "2026-11-10T00:00:00Z"\n---\n**Next step:** Ship it.\n\n${body}\n`)
+  }
+  const row = (intended, terminal) => `## Resources\n\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n|---|---|---|---|---|---|\n| branch:marlow/site#old | task site/a | — | ${intended} | — | ${terminal} |`
+  card("rule-applies", "- The records hold applies: delete nothing.")
+  card("rule-means", "Limits: one worktree; the records hold means nothing is deleted here.")
+  card("row-open", row("kept while the records hold is on", ""))
+  card("row-retained", row("remove once merged", "retained-with-trigger: Stays for the records hold; Marlow removes it when the hold is lifted."))
+  card("row-gone", row("remove once the records hold is lifted", "removed-and-absent: gone on 12 November"))
+  card("dated", "- 2026-11-08: Records hold since this morning, delete nothing.")
+  card("logged", "## Progress log\n\n- Delete nothing while the records hold is on.")
+  card("logged-by-day", "## Progress log\n\n### 12 November\n\nDelete nothing while the records hold is on.")
+  card("dated-and-continued", "- 2026-11-08: Paused the clean-up.\n\n  Delete nothing while the records hold is on.")
+  card("rule-after-log", "## Progress log\n\n- 2026-11-08: Started.\n\n## Limits\n\n- Evidence hold: delete nothing.")
+  card("in-general", "Continue other work when a real hold is named.\n\nAlex put the trip on hold on Monday.")
+  const { cards } = (await activeTasks(root)).waiting_for_hold
+  assert.deepEqual(cards.map(({ card: name }) => name).sort(), ["site/row-open", "site/row-retained", "site/rule-after-log", "site/rule-applies", "site/rule-means"])
+  assert.equal(cards.find(({ card: name }) => name === "site/rule-applies").waits, "The records hold applies: delete nothing.")
+})
+
+test("a rule is found in its common forms, and one that says the hold is over, is ticked or is struck out isn't", () => {
+  for (const line of [
+    "Evidence hold: delete nothing on the build machine.",
+    "The evidence hold in `~/.config/rules.md` applies: delete nothing.",
+    "The **hold** applies: delete nothing.",
+    "[ ] Clear the old builds once the hold is lifted.",
+  ]) assert.ok(bodyWaitsForHold(line), line)
+  for (const line of [
+    "The records hold no longer applies: clean up as usual.",
+    "The records hold ended, which means old worktrees can go.",
+    "The evidence hold never applies to branches.",
+    "Nothing is held. Alex ended it on 14 November. Any older line that waits for the hold is void.",
+    "[x] Clear the old builds once the hold is lifted.",
+    "~~The hold applies: delete nothing.~~",
+  ]) assert.ok(!bodyWaitsForHold(line), line)
 })
 
 test("no waiting card adds nothing", () => assert.deepEqual(holdWaits([{ track: "site", tasks: [{ slug: "a", next_step: "Ship it.", blocker: null }] }]), {}))

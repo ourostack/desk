@@ -321,10 +321,9 @@ test("a worktree move whose publication fails says so and leaves the move on dis
 })
 
 // The supported route: task_update's `log` leaves the entry queued, the push worker's commit (a real separate process, as the
-// detached worker is, yielding the lock) takes the worktree's index lock for as long as a real `git add` runs, and a following
-// task_update in the same worktree commits meanwhile. A clean filter on log.md, named only in the common git dir's info/attributes,
-// is what makes the worker's own `git add` hold the lock for about a second.
-test("task_update right after a queued log entry, while the worker's commit holds the index lock, loses nothing and publishes both", { skip: process.platform === "win32" && "the lock-holding clean filter is a POSIX sh script" }, async () => {
+// detached worker is, yielding the lock) is under way, and a following task_update in the same worktree commits meanwhile. A clean
+// filter on log.md, named only in the common git dir's info/attributes, holds the worker's commit open for about a second.
+test("task_update right after a queued log entry, while the worker's commit is under way, loses nothing and publishes both", { skip: process.platform === "win32" && "the slow clean filter is a POSIX sh script" }, async () => {
   const { root, origin, worktree } = await deskWithWorktree()
   const marker = `${root}-filter-ran`
   const filter = `${root}-filter.sh`
@@ -348,17 +347,9 @@ test("task_update right after a queued log entry, while the worker's commit hold
   const exited = new Promise((resolve) => worker.once("exit", (code, signal) => resolve({ code, signal })))
   const guard = setTimeout(() => worker.kill("SIGKILL"), 60_000)
   try {
-    const lock = path.resolve(worktree, git(worktree, ["rev-parse", "--git-path", "index.lock"]))
-    for (let waited = 0; !(existsSync(marker) && existsSync(lock)) && waited < 600; waited += 1) await new Promise((r) => setTimeout(r, 50))
-    assert.equal(existsSync(lock), true, "the worker's real git add holds the index lock")
-
-    let metLock = false
-    const watching = (cmd, args, options) => {
-      if (existsSync(lock)) metLock = true
-      return spawnSync(cmd, args, options)
-    }
-    const updated = await task_update({ deskRoot: worktree, input: { track: "main-track", slug: "keep-task", note: "second update" }, schedulePush: () => {}, spawnGit: watching })
-    assert.equal(metLock, true, "the second task_update ran its git while the worker held the lock")
+    for (let waited = 0; !existsSync(marker) && waited < 600; waited += 1) await new Promise((r) => setTimeout(r, 50))
+    assert.equal(existsSync(marker), true, "the worker's commit is under way")
+    const updated = await task_update({ deskRoot: worktree, input: { track: "main-track", slug: "keep-task", note: "second update" }, schedulePush: () => {} })
     assert.equal(updated.status, "updated", JSON.stringify(updated))
     assert.deepEqual(await exited, { code: 0, signal: null })
   } finally {

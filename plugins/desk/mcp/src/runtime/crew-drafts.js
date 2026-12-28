@@ -110,9 +110,10 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
       if (file.edit && !file.edit.bytes.equals(read(["cat-file", "blob", `${ref}:${file.name}`], undefined, true))) throw unverifiable()
     }
     if (!stable() || !verified()) throw unverifiable()
+    const deleted = files.filter(file => file.removed).map(file => file.name)
     return {
       drafts: { ref, files: files.map(file => file.name) },
-      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${files.map(file => file.description).join(", ")}`,
+      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${files.map(file => file.description).join(", ")}${deleted.length ? `. Any untracked replacement for ${JSON.stringify(deleted)} is not included in the backup and remains in the checkout` : ""}`,
       fix: "preserve this checkout and use a separate checkout for current work. Have the owner reconcile the drafts before retrying recovery on a clean checkout",
     }
   } catch {
