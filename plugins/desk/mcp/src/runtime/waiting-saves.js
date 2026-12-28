@@ -57,21 +57,31 @@ function stillWaiting(record, spawnGit) {
 
 /**
  * `left` without its deletions, unless every file the same save wrote is about to be committed or was: HEAD and the index then hold the save's
- * version of it, or any version of a file the save created. The two may be one move, and publishing only the deletion would take the text off the
- * branch altogether. A new version of a file that was there before proves nothing, because another machine may have written it without the moved text.
+ * version of it, or one that came after the save. The two may be one move, and publishing only the deletion would take the text off the branch
+ * altogether. So where the save put a deleted file's text over another file, a later version proves nothing: another machine may have written it without that text.
  */
 function withoutHalfMoves(record, left, spawnGit) {
-  const written = record.expected.map((line) => line.slice(line.indexOf("\t") + 1))
-  const elsewhere = written.filter((file) => !left.paths.includes(file))
-  const kept = left.paths.filter((file) => written.includes(file))
-  if (elsewhere.length === 0 || kept.length === left.paths.length) return left
-  const asked = (...args) => {
-    const answer = spawnGit("git", ["--no-optional-locks", "--literal-pathspecs", "-C", record.root, ...args, "--", ...elsewhere], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS, maxBuffer: 64 * 1024 * 1024 })
+  const nameIn = (line) => line.slice(line.indexOf("\t") + 1)
+  const shaIn = (line) => line.slice(0, line.indexOf("\t")).split(" ").at(-1)
+  const saved = new Map(record.expected.map((line) => [nameIn(line), line]))
+  const elsewhere = [...saved.keys()].filter((file) => !left.paths.includes(file))
+  const kept = left.paths.filter((file) => saved.has(file))
+  const deleted = left.paths.filter((file) => !saved.has(file))
+  if (elsewhere.length === 0 || deleted.length === 0) return left
+  const asked = (files, ...args) => {
+    const answer = spawnGit("git", ["--no-optional-locks", "--literal-pathspecs", "-C", record.root, ...args, "--", ...files], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS, maxBuffer: 64 * 1024 * 1024 })
     return answer.error || answer.status !== 0 ? null : answer.stdout.split("\0").filter(Boolean)
   }
-  const [now, before, staged] = [asked("ls-tree", "-r", "-z", "HEAD"), asked("ls-tree", "-r", "-z", "--name-only", record.before), asked("diff-index", "--cached", "--name-only", "-z", "HEAD")]
-  const landed = now?.length === elsewhere.length && before !== null && staged?.length === 0 &&
-    now.every((line) => record.expected.includes(line.replace(" blob ", " ")) || !before.includes(line.slice(line.indexOf("\t") + 1)))
+  const now = asked(elsewhere, "ls-tree", "-r", "-z", "HEAD")
+  const before = asked([...elsewhere, ...deleted], "ls-tree", "-r", "-z", record.before)
+  const staged = asked(elsewhere, "diff-index", "--cached", "--name-only", "-z", "HEAD")
+  const hasLanded = (line) => {
+    const mine = saved.get(nameIn(line))
+    if (mine === line.replace(" blob ", " ")) return true
+    const movedOver = before.some((old) => nameIn(old) === nameIn(line)) && before.some((old) => deleted.includes(nameIn(old)) && shaIn(old) === shaIn(mine))
+    return !movedOver && !before.includes(line)
+  }
+  const landed = now?.length === elsewhere.length && before !== null && staged?.length === 0 && now.every(hasLanded)
   return landed ? left : { ...left, paths: kept }
 }
 
