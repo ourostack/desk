@@ -14,6 +14,7 @@ export function folderProblem(folder) {
   } catch (error) {
     // A folder that can be entered but not listed still works as a working folder.
     if (error.syscall === "opendir" && error.code === "EACCES") return null
-    return error.code === "ENOENT" ? "is missing" : CANNOT_BE_OPENED
+    // ENOTDIR: a file stands where a folder on the way should be, so nothing is there to open.
+    return error.code === "ENOENT" || error.code === "ENOTDIR" ? "is missing" : CANNOT_BE_OPENED
   }
 }
