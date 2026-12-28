@@ -12,10 +12,10 @@
 // for tests only; real callers never pass it.
 
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
-import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
+import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
 import { clearDeadLock, deadLockClearsAt } from "./index-lock.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
@@ -108,6 +108,19 @@ export function indexLockHeld(root, spawnGit) {
   if (lock === null || !existsSync(lock)) return false
   clearDeadLock((args, _timeout, env) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env: { ...process.env, ...env } }), indexOf(lock))
   return existsSync(lock)
+}
+
+/**
+ * `stderr` from a save a lock refused, with the branch's own lock named when it is there too. A busy `index.lock` goes by itself; a branch lock
+ * that Desk can't trace to a dead Desk may stay until a person moves it, and nothing is committed until then (#4088).
+ */
+function withBranchLockNamed(root, stderr) {
+  if (!LOCK_HELD.test(String(stderr))) return stderr
+  const lock = branchLock(root)
+  const found = lock === null ? undefined : lstatSync(lock, { throwIfNoEntry: false })
+  if (found === undefined) return stderr
+  return `${String(stderr).trim()}\nThe branch is locked by '${lock}', last changed at ${found.mtime.toISOString()}, so nothing can be committed until it goes. ` +
+    "Desk can't tell that whoever made it has finished, so it left it alone. If no Git is running in this checkout, move that file aside and save again."
 }
 
 /** True when `result` (a `spawnSync`-shaped return value) is `spawnGit` reporting its own timeout kill. */
@@ -348,7 +361,8 @@ export function readBackCommit(root, relPaths, message, before, expected, spawnG
 // A read-back that could not answer is asked once more with three times the room each read had: on a slow machine the commit often did land, and "unknown" is only for a Git that still cannot say.
 const patiently = (spawnGit) => (command, args, options) => spawnGit(command, args, { windowsHide: true, ...options, timeout: options.timeout * 3 })
 
-function afterFailedCommit(stderr, root, relPaths, message, before, expected, spawnGit, branch, made = false) {
+function afterFailedCommit(why, root, relPaths, message, before, expected, spawnGit, branch, made = false) {
+  const stderr = withBranchLockNamed(root, why)
   let answer = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
   if (answer.readback === "unknown" && answer.landed === undefined) answer = findLandedCommit(root, relPaths, message, before, expected, patiently(spawnGit))
   const { readback, landed, commit } = answer
@@ -452,7 +466,7 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   if (timedOut(result)) return { ok: false, stderr: "timeout" }
   const lock = lockHeld(result) ? indexLockPath(root, spawnGit) : null
   const clearsAt = lock === null ? null : deadLockClearsAt(indexOf(lock))
-  return { ok: result.status === 0, stderr: result.stderr, ...(clearsAt === null ? {} : { clearsAt }) }
+  return { ok: result.status === 0, stderr: result.status === 0 ? result.stderr : withBranchLockNamed(root, result.stderr), ...(clearsAt === null ? {} : { clearsAt }) }
 }
 
 // A sparse-checkout pattern that matches every file under one folder, with Git's pattern characters escaped. `/dir/` alone would not: an exclusion
@@ -557,6 +571,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
   const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
+  branchLock(root) // Asked for what it clears: the lock of a Desk that died.
   let result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
   // Git takes the index lock before any hook runs, so a commit refused for it did nothing and is made again.
   const lockDeadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
