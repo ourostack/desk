@@ -24,7 +24,6 @@
 import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
-import { uptime } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
@@ -37,6 +36,7 @@ import { isLinkedCheckout } from "../util/paths.js"
 import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
+import { clearDeadLock, deskLock, readMove, recordUnfinished, unfinishedFile, writeMove } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
@@ -260,19 +260,25 @@ function repeatedPatches(git, omitted, cache) {
  */
 export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null, localOnly = false, patchIds }) {
   const git = runner(spawnGit, root)
-  const list = (ref, canRecheck = !OBJECT_ID.test(ref) || !OBJECT_ID.test(head)) => {
-    // A named tip can move between any two reads. Recheck the whole comparison once,
-    // never combining a new list with old counts or retrying a failed Git command.
+  const list = (ref, tip = head) => {
+    // A named tip can move between any two reads. Recheck the whole comparison once against fixed commits,
+    // never combining a new list with old counts or retrying a failed Git command. A later save waits for the next check.
     const inconsistent = (read, detail) => {
-      if (!canRecheck) return pendingFailure(read, detail)
-      const fresh = list(ref, false)
+      if (OBJECT_ID.test(ref) && OBJECT_ID.test(tip)) return pendingFailure(read, detail)
+      // One command, so a checkout that detaches between two lookups can't pair this branch's upstream with another HEAD.
+      const fixed = git(["rev-parse", `${ref}^{commit}`, `${tip}^{commit}`])
+      const ids = fixed.stdout.trim().split(/\r?\n/u)
+      if (fixed.status !== 0 || fixed.error || fixed.signal || ids.length !== 2 || ids.some(id => !OBJECT_ID.test(id))) {
+        return pendingFailure(fixed, "missing or invalid commit ID", "git rev-parse")
+      }
+      const fresh = list(...ids)
       if (!fresh.ok) fresh.failure.rechecked = true
       return fresh
     }
-    const result = pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${head}`], { localOnly })
+    const result = pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${tip}`], { localOnly })
     if (!result.ok) return result
     const local = (args, input, original) => git(args, undefined, { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", ...(original ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, input)
-    const range = `${ref}..${head}`
+    const range = `${ref}..${tip}`
     const done = new Set(delivered)
     const count = local(["rev-list", "--no-merges", "--count", range])
     if (count.status !== 0 || count.error || count.signal || !/^\d+\r?\n$/u.test(count.stdout)) return pendingFailure(count, "missing or invalid local commit count")
@@ -281,7 +287,7 @@ export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered =
     // A successful but truncated list can be missing a whole row. Require a separate count of
     // equivalent changes before treating even one omitted save as published.
     if (total > result.commits.length) {
-      const marked = local(["rev-list", "--right-only", "--cherry-mark", "--count", "--no-merges", `${ref}...${head}`])
+      const marked = local(["rev-list", "--right-only", "--cherry-mark", "--count", "--no-merges", `${ref}...${tip}`])
       const totals = /^(\d+)\t(\d+)\r?\n$/u.exec(marked.stdout)
       if (marked.status !== 0 || marked.error || marked.signal || !totals) return pendingFailure(marked, "missing or invalid pending and equivalent commit counts")
       if (Number(totals[1]) + Number(totals[2]) !== total) {
@@ -2955,24 +2961,6 @@ function unverifiedIndex(detail) {
   return { state: "behind", reason: "index_unverified", detail, fix: INDEX_RECOVERY }
 }
 
-// Git removes its own lock when it is stopped. Desk holds this one across several
-// Git calls, so a Desk that dies would leave it to refuse every later save here.
-// The lock therefore says which process holds it and what it is doing, and the
-// prepared index is a separate file.
-const DESK_LOCK = /^Desk process ([1-9]\d*) is (moving|repairing) this checkout to ([0-9a-f]{40}(?:[0-9a-f]{24})?)\. Its prepared index is index\.desk-\1\.\n(?:Branch: (\S+)\n)?$/u
-
-function deskLock(index) {
-  try {
-    const [text, pid, kind, target, branch] = DESK_LOCK.exec(readFileSync(`${index}.lock`, "utf8")) ?? []
-    return text ? { text, pid: Number(pid), kind, target, branch, prepared: `${index}.desk-${pid}`, at: lstatSync(`${index}.lock`).mtimeMs } : null
-  } catch {
-    return null
-  }
-}
-
-// Keep the original target and branch on the first two lines. A resumed move
-// that stops partway can leave some paths at each later target, one per line.
-const unfinishedFile = index => `${index}.desk-unfinished`
 const UNVERIFIED_MOVE = Symbol("unverified move")
 
 // The index we inspect for an interrupted move must be the one we later lock.
@@ -2982,40 +2970,6 @@ function checkoutMove(git, upstream, head, target) {
   clearDeadLock(git, index)
   const unfinished = unfinishedMove(git, index, upstream, head, target)
   return unfinished === UNVERIFIED_MOVE ? { state: "behind", reason: "moved" } : { index, unfinished }
-}
-
-function readMove(index) {
-  const file = unfinishedFile(index)
-  let text
-  try { text = readFileSync(file, "utf8") } catch (error) {
-    if (error.code === "ENOENT") return null
-    throw error
-  }
-  const [first, branch, ...later] = text.trim().split("\n")
-  return { file, text, branch, targets: [first, ...later].filter(id => OBJECT_ID.test(id)) }
-}
-
-function writeMove(file, text) {
-  const written = `${file}-${process.pid}`
-  try {
-    writeFileSync(written, text)
-    renameWithRetry(written, file)
-  } catch (error) {
-    removeWithRetry(written, { force: true })
-    throw error
-  }
-}
-
-function recordUnfinished(index, { target, branch }) {
-  const file = unfinishedFile(index)
-  // A legacy note has only the first target, without a branch.
-  const previous = readMove(index)
-  const targets = new Set(previous && (!previous.branch || previous.branch === branch) ? previous.targets : [])
-  targets.add(target)
-  const [first, ...later] = targets
-  const text = branch ? [first, branch, ...later, ""].join("\n") : `${target}\n`
-  writeMove(file, text)
-  return { file, text, previous }
 }
 
 function forgetMove({ file, text }, restore) {
@@ -3057,10 +3011,6 @@ function unfinishedMove(git, index, upstream, head, fetched) {
   return null
 }
 
-function bootedAt() {
-  try { return Date.now() - uptime() * 1000 } catch { return 0 }
-}
-
 function lockIndex(index, target, kind, branch) {
   const claim = `${index}.desk-${process.pid}-claim`
   try {
@@ -3080,36 +3030,6 @@ function lockIndex(index, target, kind, branch) {
   } finally {
     try { removeWithRetry(claim, { force: true }) } catch { /* A folder nobody can write holds no claim. */ }
   }
-}
-
-// Before a repair moves the branch, and at any point of an ordinary move, the index
-// in place is the right one and files already written match what is coming in. Once a
-// repair's branch did move, its prepared index is the right one, and nobody could
-// change the old one under the lock, so finish installing it.
-function clearDeadLock(git, index) {
-  const lock = `${index}.lock`
-  if (!existsSync(lock)) return
-  const held = deskLock(index)
-  if (!held) return
-  const started = bootedAt()
-  // After a restart another process can have the same ID.
-  if (held.at > started && processIsAlive(held.pid)) return
-  // Its Git call can outlive it and still be writing files.
-  const writing = lstatSync(`${held.prepared}.lock`, { throwIfNoEntry: false })
-  if (writing && writing.mtimeMs > started && Date.now() - writing.mtimeMs < 5 * CHECKOUT_TIMEOUT_MS) return
-  const reached = held.kind === "repairing" ? git(["merge-base", "--is-ancestor", held.target, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status : 1
-  if (reached !== 0 && reached !== 1) return
-  // Take the lock away in one step. If another session had already replaced it, give that one back.
-  const taken = `${index}.desk-${process.pid}-dead`
-  try {
-    if (deskLock(index)?.text !== held.text) return
-    if (reached === 1) recordUnfinished(index, held)
-    else if (existsSync(held.prepared)) renameWithRetry(held.prepared, index)
-    renameWithRetry(lock, taken)
-    if (readFileSync(taken, "utf8") !== held.text) linkSync(taken, lock)
-    else for (const file of [`${held.prepared}.lock`, `${held.prepared}-before`, held.prepared]) removeWithRetry(file, { force: true })
-    removeWithRetry(taken, { force: true })
-  } catch { /* Another session cleared it first. */ }
 }
 
 // The tree to put back when the branch refused to move: what the branch holds now,
