@@ -4,7 +4,7 @@ import fs, { readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
 import { test } from "node:test"
-import { mine, shared, other, pushCli, git, write, save, crew } from "./_crew_sync_fixtures.js"
+import { mine, shared, other, pushCli, git, write, save, crew, mixedSquash } from "./_crew_sync_fixtures.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { runSessionSyncCli, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
@@ -187,20 +187,6 @@ test("a receipt for a rebased candidate covers the original tip only for explici
   assert.equal(git(root, "rev-parse", "HEAD"), target)
 })
 
-async function mixedSquash() {
-  const fixture = await crew({ drafts: ["Reviewed"], record: false })
-  const { root, env, peer } = fixture
-  const head = save(root, shared, "Cobalt: old decision")
-  recordToolCommit(root, env, head)
-  const merge = save(peer, shared, "Cobalt: decision from another machine")
-  const target = save(peer, mine, "Newer decision")
-  git(peer, "push", "-q")
-  git(root, "fetch", "-q")
-  const publication = { head, source_head: head, merge, base: "main" }
-  updateSyncStatus(root, env, { publication })
-  return { ...fixture, head, target, publication, recover: `${head}:${target}`, ref: `refs/desk/crew-recovery/${head}` }
-}
-
 for (const mode of ["automatic", "explicit"]) test(`${mode} catch-up resolves its merged publication block for the next worker (#3274 review)`, async () => {
   const { root, env, recover, merge, publication: mixed } = mode === "automatic" ? await crew() : await mixedSquash()
   const head = git(root, "rev-parse", "HEAD")
@@ -294,9 +280,11 @@ test("a failed backup or interrupted update leaves the old Crew checkout usable 
   assert.match(blocked.output, /backup at refs\/desk.*old Crew tip.*Fix:.*git for-each-ref/u)
   assert.equal(git(root, "for-each-ref", ref), "")
   check()
-  const interrupted = await pushCli(root, env, { recover, spawnGit: refuse("--stdin") })
+  write(root, ".git/HEAD.lock", "Busy")
+  const interrupted = await pushCli(root, env, { recover })
   assert.equal(interrupted.code, 1)
   assert.ok(interrupted.output.includes(ref))
+  fs.renameSync(join(root, ".git/HEAD.lock"), join(env.HOME, "released"))
   check()
   assert.equal(git(root, "rev-parse", ref), head)
   assert.equal((await pushCli(root, env, { recover })).code, 0)
@@ -372,7 +360,7 @@ test("a newer block after recovery survives, and this flag cannot fast-forward a
   const { root, env, peer, target, recover } = await mixedSquash()
   const spawnGit = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
-    if (args.includes("update-ref") && args.includes("--stdin")) updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: 3 })
+    if (args.includes("symbolic-ref") && git(root, "rev-parse", "HEAD") === target) updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: 3 })
     return result
   }
   assert.equal((await pushCli(root, env, { recover, spawnGit })).code, 0)

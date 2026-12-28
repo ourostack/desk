@@ -1566,7 +1566,7 @@ export function crewSyncAdvice(detail, token) {
   }
 }
 
-function recoverCrew({ root, env, spawnGit, input }) {
+async function recoverCrew({ root, env, spawnGit, input }) {
   const held = (problem, backup, fix) => new Error(deskFailure({
     code: "sync_push_crew_recovery_held", thing: "sync-push.js: Crew recovery stopped",
     probably: problem, look: "run git status --short --ignored in the Crew checkout",
@@ -1574,19 +1574,25 @@ function recoverCrew({ root, env, spawnGit, input }) {
     fix: fix ?? "resolve the cause and run session-sync.js on this Crew to check the latest tips before retrying",
   }))
   if (input["recover-publication"] !== undefined || input["publish-saved"] !== undefined) throw held("Choose only one checkout to recover")
-  assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
-  const before = readSyncStatus({ root, env })
-  const current = () => isDeepStrictEqual(before, readSyncStatus({ root, env }))
+  const file = syncStatusPath({ root, env })
+  assertNotRealStateUnderTest(path.dirname(file), { env })
+  const record = readCheckedObject(file)
+  if (record.state === "unreadable") throw held("Desk could not read the Crew sync record")
+  const key = deliveryKey(root)
+  const before = workerStatus(record.value, key)
+  // An absent record qualifies for :unverified; a malformed replacement never does.
+  const current = () => key === deliveryKey(root) && isDeepStrictEqual(record, readCheckedObject(file))
   const recovery = { token: input["recover-crew"], current }
-  const checkout = catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
-  const { backup, commits, files, unpublished } = checkout
+  const checkout = await catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
+  const { backup, commits, files, unpublished, drafts } = checkout
+  const review = drafts ? ` Saved tracked edits to ${JSON.stringify(drafts.files)} at ${drafts.ref}. Review staged edits with \`git diff ${drafts.ref}~2 ${drafts.ref}~1\` and working edits with \`git diff ${drafts.ref}~1 ${drafts.ref}\`.` : ""
   if (!backup || checkout.state !== "caught_up") {
     const problem = checkout.reason === "local_changes" ? "Local changes or a checkout error prevented the update"
       : checkout.reason === "moved" ? "The Crew checkout, fetched tip or publication record changed"
       : "The recorded merge does not qualify for local recovery"
-    throw held(checkout.detail ?? problem, backup, checkout.fix)
+    throw held((checkout.detail ?? problem) + review, backup, checkout.fix)
   }
-  updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
+  if (record.state === "present" && current()) updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
     ? { ...caughtUpStatus(status, { state: "caught_up", backup, followed: checkout.followed, unpublished }, before), last_pull: null } : {})
   return {
     result: "caught_up", backup, commits, files,
@@ -1614,7 +1620,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
       output: "the sync result; Crew recovery includes the backup ref, unpublished or unverified commits and files",
       flags: {
         root: { type: "string", required: true, description: "The desk to sync." },
-        "recover-crew": { type: "string", description: "Copy the exact value from sync, including :unverified when shown. Save the old tip under a local ref, follow the fetched Crew files without pushing and list unpublished or unverified commits and files." },
+        "recover-crew": { type: "string", description: "Copy the exact value from sync, including :unverified when shown. Save the old tip and follow the fetched Crew files without pushing. With tracked edits, copy the staged and working versions under a local ref and stop without switching." },
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "publish-saved": { type: "string", description: "Publish the exact linked worktree commit that stopped before push. Use the commit ID from the failed write." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },
