@@ -243,10 +243,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
   const inTop = argument(top)
   const named = argument(file)
   const what = lost ? `${file} here no longer has any of what ${branch} changed in it since this branch left. Desk can't tell whether you took that out or the file was put back to an older version`
-    : own ? [
-      mine && `${file} here has text this branch committed that ${branch} doesn't have. Desk can't tell whether it was never published or was taken out there. It says ${JSON.stringify(shown(mine))}`,
-      main && `This branch took text out of ${file} that ${branch} has. Desk can't tell whether that was never published or the text was put back there. ${branch} says ${JSON.stringify(shown(main))}`,
-    ].filter(Boolean).join(". ")
+    : own ? `${file} here has changes this branch committed that ${branch} doesn't all have. Desk can't tell whether they were never published or were undone there. This branch ${[mine && `added ${JSON.stringify(shown(mine))}`, main && `took out ${JSON.stringify(shown(main))}`].filter(Boolean).join(" and ")}`
     : main === "" && mine === ""
     ? `${branch} has a newer ${file} that Desk can't join with this save, which would have undone it`
     : `${branch} has a change to ${file} in the same place as yours, and this save would have undone it. There it says ${JSON.stringify(shown(main))}; here it says ${JSON.stringify(shown(mine))}`

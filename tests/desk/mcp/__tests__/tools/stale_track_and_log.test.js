@@ -361,7 +361,7 @@ for (const [name, file, add] of [["log.md", LOG, entry(2, "Branch paragraph")], 
     await fs.appendFile(path.join(mine, file), "\nSaved later\n")
     const answer = await again(mine, file)
     assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-    assert.match(answer.commit.reason, /text this branch committed.*Branch paragraph.*nothing was published/su)
+    assert.match(answer.commit.reason, /changes this branch committed.*Branch paragraph.*nothing was published/su)
     assert.equal(main(file), before)
     const kept = await fs.readFile(path.join(mine, file), "utf8")
     assert.match(kept, /Branch paragraph[\s\S]*Saved later/u)
@@ -407,7 +407,7 @@ test("Desk's own log entries still publish beside text main removed, which stays
   await fs.appendFile(path.join(mine, LOG), "\nSaved later\n")
   const answer = await again(mine, LOG)
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-  assert.match(answer.commit.reason, /text this branch committed.*Password is sample/su)
+  assert.match(answer.commit.reason, /changes this branch committed.*Password is sample/su)
   assert.doesNotMatch(main(LOG), /Password|Saved later/u)
 })
 
@@ -473,7 +473,7 @@ test("a save refused after Desk published its own entry goes through as the answ
   await log(mine, "Entry A")
   assert.equal(commitWaitingLogs(mine), "committed")
   const answer = await again(mine, LOG)
-  assert.match(answer.commit.reason, /text this branch committed.*Own entry/su)
+  assert.match(answer.commit.reason, /changes this branch committed.*Own entry/su)
   const [, checkout] = /run git (.+?), and save/u.exec(answer.commit.route_around.steps[1].step)
   assert.equal(spawnSync("git", checkout.split(" "), { encoding: "utf8" }).status, 0, checkout)
   const taken = await fs.readFile(path.join(mine, LOG), "utf8")
@@ -496,7 +496,7 @@ test("text published after the version here was made from, then removed, is show
   assert.equal(commitWaitingLogs(mine), "committed")
   const answer = await again(mine, LOG)
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-  assert.match(answer.commit.reason, /text this branch committed.*Private line/su)
+  assert.match(answer.commit.reason, /changes this branch committed.*Private line/su)
   assert.doesNotMatch(main(LOG), /Private line/u)
   for (const text of ["Entry A", "Entry B"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, text)
 })
@@ -515,7 +515,7 @@ test("a line the branch committed is shown when main has the same words under an
   await fs.appendFile(path.join(mine, TRACK), "\nSaved later\n")
   const answer = await again(mine, TRACK)
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-  assert.match(answer.commit.reason, /text this branch committed.*## Risks\\nNone yet\..*nothing was published/su)
+  assert.match(answer.commit.reason, /changes this branch committed.*## Risks\\nNone yet\..*nothing was published/su)
   assert.equal(main(TRACK), before)
   assert.match(await fs.readFile(path.join(mine, TRACK), "utf8"), /## Risks\n\nNone yet\./u)
   wayOut(answer)
@@ -533,7 +533,7 @@ for (const [name, change] of [["removed", (text) => text.replace("First note.\n"
     const before = main(TRACK)
     const answer = await again(mine, TRACK)
     assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-    assert.match(answer.commit.reason, /took text out of track\/track\.md.*First note\..*nothing was published/su)
+    assert.match(answer.commit.reason, /took out .*First note\..*nothing was published/su)
     assert.equal(main(TRACK), before)
     assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), here)
     wayOut(answer)
@@ -557,7 +557,7 @@ test("a log entry the branch took out stays out of the file while Desk's own ent
   }
   const answer = await again(mine, LOG)
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-  assert.match(answer.commit.reason, /took text out of.*Seed entry/su)
+  assert.match(answer.commit.reason, /took out .*Seed entry/su)
   assert.match(main(LOG), /Seed entry/u)
 })
 
@@ -572,4 +572,94 @@ test("edits main has after a squash merge don't stop a save when main then moves
   assert.equal(saved.status, "committed", JSON.stringify(saved))
   assert.match(main(TRACK), /Their note\.[\s\S]*## Findings[\s\S]*Branch paragraph[\s\S]*Saved later/u)
   assert.doesNotMatch(main(TRACK), /Why it exists|## Notes/u)
+
+test("text a branch committed and this session took out again doesn't stop a save", async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, TRACK, (text) => `${text}\nBranch paragraph\n`)
+  await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
+  const here = await fs.readFile(path.join(mine, TRACK), "utf8")
+  await fs.writeFile(path.join(mine, TRACK), here.replace("\nBranch paragraph\n", "").replace("garden work", "Saved later"))
+  const saved = await again(mine, TRACK)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.match(main(TRACK), /Saved later[\s\S]*Their ruling\./u)
+  assert.doesNotMatch(main(TRACK), /Branch paragraph/u)
+})
+
+test("text a branch committed to a log is shown when its task is renamed", async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(3, "Own entry"))
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  const before = main(LOG)
+  const answer = await moveTaskWith(task_update, { deskRoot: mine, input: { track: "track", slug: "outcome", to_slug: "result" }, schedulePush: push })
+  assert.match(answer.commit.reason, /changes this branch committed.*Own entry.*on a checkout that has it, putting back only the text/su)
+  assert.equal(main(LOG), before)
+})
+
+test("a log both sides started keeps the branch's own entry here beside main's", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await fs.writeFile(path.join(mine, LOG), HEADER + entry(3, "Own entry"))
+  git(mine, "add", LOG)
+  git(mine, "commit", "-qm", "Own log")
+  await theirs(LOG, () => HEADER + entry(2, "Their entry"))
+  await log(mine, "Entry A")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  assert.match(await fs.readFile(path.join(mine, LOG), "utf8"), /Own entry/u)
+  assert.match(main(LOG), /Their entry[\s\S]*Entry A/u)
+  assert.doesNotMatch(main(LOG), /Own entry/u)
+})
+
+test("the log here is left as it is when Git can't read the version the branch left from", async () => {
+  const { mine, theirs, main } = await fixture()
+  const seed = git(mine, "rev-parse", `HEAD:${LOG}`).trim()
+  await commitOwn(mine, LOG, (text) => text + entry(3, "Own entry"))
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "Entry A")
+  const here = await fs.readFile(path.join(mine, LOG), "utf8")
+  let unread = 0
+  commitWaitingLogs(mine, (command, args, options) => {
+    if (!args.includes("--filters") || !args.includes(seed)) return spawnSync(command, args, options)
+    unread += 1
+    return { status: 1, stdout: "", stderr: "no" }
+  })
+  assert.equal(unread, 1)
+  assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), here)
+  assert.match(main(LOG), /Their entry[\s\S]*Entry A/u)
+})
+
+const RISKS = `${TABLE}\n## Risks\n\nIntro.\n\n## Asks\n\nAsk intro.\n`
+const LABELS = TABLE.replace("First note.", "**Risks**\n\nIntro.\n\n**Asks**\n\nAsk intro.")
+const inOrder = (...words) => TABLE.replace("First note.", words.join("\n\n"))
+for (const [what, track, ours, main_, here, says] of [
+  ["a line main has under another heading, when this save also renames the title", RISKS, ["Intro.", "Intro.\n\nNone yet."], ["Ask intro.", "Ask intro.\n\nNone yet."], ["# Track\n", "# Garden\n"], /added "## Risks\\nNone yet\."/u],
+  ["a line main has under another label", LABELS, ["Intro.", "Intro.\n\nNone yet."], ["Ask intro.", "Ask intro.\n\nNone yet."], ["Why it exists.", "Saved later."], /added "## Notes\\nNone yet\."/u],
+  ["a line taken out under one label while main took it out under another", inOrder("**Risks**", "None yet.", "Middle.", "**Asks**", "None yet.", "End."), ["**Risks**\n\nNone yet.\n\n", "**Risks**\n\n"], ["**Asks**\n\nNone yet.\n\n", "**Asks**\n\n"], ["Why it exists.", "Saved later."], /took out .*None yet\./u],
+  ["a new order", inOrder("Alpha", "Beta", "Gamma", "Delta"), ["Alpha\n\nBeta\n\nGamma", "Gamma\n\nAlpha\n\nBeta"], ["", ""], ["Why it exists.", "Saved later."], /Gamma/u],
+]) test(`a branch's own commit is shown, not undone: ${what}`, async () => {
+  const { mine, theirs, main } = await fixture({ track })
+  await commitOwn(mine, TRACK, (text) => text.replace(...ours))
+  if (main_[0] !== "") await theirs(TRACK, (text) => text.replace(...main_))
+  const before = main(TRACK)
+  const mineNow = (await fs.readFile(path.join(mine, TRACK), "utf8")).replace(...here)
+  await fs.writeFile(path.join(mine, TRACK), mineNow)
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, says)
+  assert.equal(main(TRACK), before)
+  assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), mineNow)
+})
+
+for (const [what, later] of [
+  ["renames its heading and adds a line above it", (text) => text.replace("## Notes", "## Findings").replace("Branch paragraph", "Their note.\n\n$&")],
+  ["moves it under a new heading", (text) => `${text.replace("\n\nBranch paragraph", "")}\n## Settled\n\nBranch paragraph\n`],
+]) test(`an edit main has after a squash merge doesn't stop a save when main then ${what}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  const change = (text) => text.replace("First note.", "$&\n\nBranch paragraph")
+  await commitOwn(mine, TRACK, change)
+  await theirs(TRACK, change)
+  await theirs(TRACK, later)
+  const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const saved = await again(mine, TRACK)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.equal(main(TRACK), wanted)
 })
