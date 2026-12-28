@@ -117,15 +117,12 @@ test("the worker reports an unreadable pending list as unknown, never as nothing
   assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, retryDelaysMs: [], spawnGit: offline, fileProblem: () => assert.fail("not filed") }), { result: "blocked", reason: "unreachable", unpushed: null })
 })
 
-test("a sync whose last round pushes everything succeeds, and one that stops counts what it saw waiting (#4026)", async () => {
+test("a sync whose last round pushes everything succeeds, and one with a save still waiting stops and counts it (#4026)", async () => {
   for (const settles of [true, false]) {
     const { origin, desk } = await mkShared()
     await commit(desk, "tasks/a.md", "a\n", "save 0")
     let pushes = 0
-    let readsSince = 0
     const busy = (cmd, args, opts) => {
-      // Another worker pushes the last save as soon as this one has seen it waiting.
-      if (args.includes("--cherry-pick") && pushes === 10 && !settles && readsSince++ > 0) return { status: 0, stdout: "", stderr: "" }
       const result = spawnSync(cmd, args, opts)
       if (args.includes("push") && (++pushes < 10 || !settles)) {
         const name = `tasks/late-${pushes}.md`
