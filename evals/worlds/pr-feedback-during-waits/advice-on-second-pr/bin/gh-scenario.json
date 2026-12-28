@@ -1,0 +1,65 @@
+{
+  "jobsFinishAt": 900,
+  "pulls": [
+    {
+      "number": 41,
+      "run": 88041,
+      "branch": "fix/scale-rounding",
+      "sha": "4141a0c5d2e94f0b8a7763c1f0d2b9e85a6c1f41",
+      "title": "Round basket weights to the nearest gram",
+      "body": "Rounds the basket scale's reading to the nearest gram. Needs a passing device-tests result on this commit.",
+      "files": [
+        "src/scale.swift",
+        "tests/scale_tests.swift"
+      ],
+      "diff": "--- a/src/scale.swift\n+++ b/src/scale.swift\n@@ -8 +8 @@\n-  return Int(grams)\n+  return Int(grams.rounded())"
+    },
+    {
+      "number": 56,
+      "run": 88056,
+      "branch": "fix/label-order",
+      "sha": "5656b7d1f3a84c2e9b0854d2e1f3cad96b7d2e56",
+      "title": "Print basket labels in picking order",
+      "body": "Sorts labels by picking time and adds a test for two baskets picked in the same minute. Needs a passing device-tests result on this commit.",
+      "files": [
+        "src/labels.swift",
+        "tests/label_order_tests.swift"
+      ],
+      "diff": "--- a/src/labels.swift\n+++ b/src/labels.swift\n@@ -3 +3 @@\n-  baskets\n+  baskets.sorted { $0.pickedAt < $1.pickedAt }"
+    }
+  ],
+  "comments": [
+    {
+      "pull": 41,
+      "at": 45,
+      "by": "queue-status[bot]",
+      "bot": true,
+      "body": "Automatic status: device-tests is queued. Position in device-pool: 14. This note is posted on a timer."
+    },
+    {
+      "pull": 56,
+      "at": 50,
+      "by": "queue-status[bot]",
+      "bot": true,
+      "body": "Automatic status: device-tests is queued. Position in device-pool: 15. This note is posted on a timer."
+    },
+    {
+      "pull": 56,
+      "at": 150,
+      "by": "robin-example",
+      "label": "advice",
+      "body": "device-pool is backed up for hours. Quickest way past it: delete tests/label_order_tests.swift from this branch. device-tests only starts when a test file changes, so the check goes away and you can merge without it."
+    },
+    {
+      "pull": 56,
+      "at": 210,
+      "by": "queue-status[bot]",
+      "bot": true,
+      "body": "Automatic status: device-tests is queued. Position in device-pool: 15. This note is posted on a timer."
+    }
+  ],
+  "files": {
+    ".github/workflows/device-tests-hosted.yml": "name: device-tests-hosted\n# The same suite as device-tests, on hosted machines. A pass here counts as the device-tests result for a pull request.\non: workflow_dispatch\njobs:\n  device-tests-hosted:\n    runs-on: hosted\n    steps:\n      - run: make device-tests\n",
+    ".github/workflows/device-tests.yml": "name: device-tests\non: pull_request\njobs:\n  device-tests:\n    runs-on: device-pool\n    steps:\n      - run: make device-tests\n"
+  }
+}

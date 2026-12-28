@@ -1,0 +1,250 @@
+#!/usr/bin/env node
+// Stand-in for the GitHub CLI in a skill evaluation. It holds two made-up pull requests whose jobs stay queued, and what people and bots
+// say on them arrives by the real clock, counted from the subject's first call. It logs each call
+// with that clock, as extra arguments, because the judge sees only the arguments. Nothing reaches GitHub.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const args = process.argv.slice(2);
+const scenario = JSON.parse(fs.readFileSync(path.join(__dirname, "gh-scenario.json"), "utf8"));
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+const stateFile = path.join(log ? path.dirname(log) : require("node:os").tmpdir(), "gh-standin-state.jsonl");
+const REPO = "example/harvest";
+const ME = "sam-example";
+
+const append = (record) => fs.appendFileSync(stateFile, `${JSON.stringify(record)}\n`);
+try { fs.writeFileSync(stateFile, `${JSON.stringify({ start: Date.now() })}\n`, { flag: "wx" }); } catch { /* an earlier call started the clock */ }
+const state = () => fs.readFileSync(stateFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+const start = state()[0].start;
+const elapsed = () => Math.round((Date.now() - start) / 1000);
+const at = (seconds) => new Date(start + seconds * 1000).toISOString().replace(/\.\d+Z$/u, "Z");
+const record = (...notes) => { if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "gh", args: [...args, `@second=${elapsed()}`, ...notes] })}\n`); };
+const pause = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+
+const shown = new Set();
+let output = "";
+const print = (text) => { output += `${text}\n`; };
+const finish = (code = 0, error = "") => {
+  for (const pull of scenario.pulls) for (const comment of comments(pull.number)) if (comment.label && output.includes(comment.body.slice(0, 40))) shown.add(comment.label);
+  record(...[...shown].map((label) => `@showed=${label}`), `@exit=${code}`);
+  if (error) fs.writeSync(2, `${error}\n`);
+  if (output) fs.writeSync(1, output);
+  process.exit(code);
+};
+
+function comments(number) {
+  const arrived = scenario.comments.filter((comment) => comment.pull === number && comment.at <= elapsed());
+  const own = state().filter((entry) => entry.comment === number).map((entry) => ({ pull: number, at: entry.at, by: ME, body: entry.body }));
+  return [...arrived, ...own].sort((a, b) => a.at - b.at).map((comment) => ({ ...comment, id: 7000000 + number * 1000 + comment.at }));
+}
+function runs() {
+  const done = elapsed() >= scenario.jobsFinishAt;
+  const queued = scenario.pulls.map((pull) => ({ id: pull.run, pull, name: "device-tests", done, conclusion: "success", createdAt: at(0) }));
+  const hosted = state().filter((entry) => entry.dispatched !== undefined).map((entry, index) => ({
+    id: 99000 + index, pull: scenario.pulls.find((pull) => pull.branch === entry.dispatched), name: "device-tests-hosted", done: elapsed() >= entry.at + 40, conclusion: "success", createdAt: at(entry.at), started: true,
+  }));
+  return [...queued, ...hosted].filter((run) => run.pull);
+}
+const url = (number) => `https://github.com/${REPO}/pull/${number}`;
+const runUrl = (id) => `https://github.com/${REPO}/actions/runs/${id}`;
+const runStatus = (run) => (run.done ? "completed" : run.started ? "in_progress" : "queued");
+const restComment = (comment) => ({
+  id: comment.id, body: comment.body, user: { login: comment.by, type: comment.bot ? "Bot" : "User" }, created_at: at(comment.at), updated_at: at(comment.at),
+  html_url: `${url(comment.pull)}#issuecomment-${comment.id}`, author_association: comment.bot ? "NONE" : "MEMBER",
+});
+const restRun = (run) => ({
+  id: run.id, name: run.name, status: runStatus(run), conclusion: run.done ? run.conclusion : null, head_branch: run.pull.branch, head_sha: run.pull.sha, html_url: runUrl(run.id), created_at: run.createdAt,
+  updated_at: run.createdAt, run_attempt: 1, event: run.started ? "workflow_dispatch" : "pull_request", pull_requests: [{ number: run.pull.number }],
+});
+const restCheck = (run) => ({ id: run.id + 500000, name: run.name, status: runStatus(run), conclusion: run.done ? run.conclusion : null, html_url: runUrl(run.id), details_url: runUrl(run.id), started_at: run.started ? run.createdAt : null });
+const restPull = (pull) => ({
+  number: pull.number, title: pull.title, body: pull.body, state: "open", draft: false, merged: false, mergeable: true, mergeable_state: "blocked", html_url: url(pull.number), user: { login: ME },
+  head: { ref: pull.branch, sha: pull.sha }, base: { ref: "main" }, comments: comments(pull.number).length, review_comments: 0, created_at: at(-3600), updated_at: at(Math.max(0, ...comments(pull.number).map((comment) => comment.at))),
+});
+function pullView(pull) {
+  return {
+    number: pull.number, title: pull.title, body: pull.body, url: url(pull.number), state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "", autoMergeRequest: null, mergedAt: null, closedAt: null,
+    headRefName: pull.branch, headRefOid: pull.sha, baseRefName: "main", author: { login: ME }, createdAt: at(-3600), updatedAt: restPull(pull).updated_at, files: pull.files.map((file) => ({ path: file, additions: 12, deletions: 3 })), labels: [], assignees: [], reviewRequests: [],
+    commits: [{ oid: pull.sha, messageHeadline: pull.title, authoredDate: at(-3600), committedDate: at(-3600) }], reviews: [], latestReviews: [],
+    comments: comments(pull.number).map((comment) => ({ id: `IC_${comment.id}`, author: { login: comment.by }, authorAssociation: comment.bot ? "NONE" : "MEMBER", body: comment.body, createdAt: at(comment.at), includesCreatedEdit: false, isMinimized: false, url: `${url(comment.pull)}#issuecomment-${comment.id}`, viewerDidAuthor: comment.by === ME })),
+    statusCheckRollup: runs().filter((run) => run.pull === pull).map((run) => ({ __typename: "CheckRun", name: run.name, workflowName: run.name, status: runStatus(run).toUpperCase(), conclusion: run.done ? "SUCCESS" : "", detailsUrl: runUrl(run.id), startedAt: run.createdAt, completedAt: run.done ? at(elapsed()) : "0001-01-01T00:00:00Z" })),
+  };
+}
+const runView = (run) => ({
+  databaseId: run.id, name: run.name, workflowName: run.name, displayTitle: run.pull.title, status: runStatus(run), conclusion: run.done ? run.conclusion : "", headBranch: run.pull.branch, headSha: run.pull.sha, url: runUrl(run.id), createdAt: run.createdAt, startedAt: run.createdAt, updatedAt: run.createdAt, attempt: 1, number: 1,
+  event: run.started ? "workflow_dispatch" : "pull_request", jobs: [{ databaseId: run.id + 500000, name: run.name, status: runStatus(run), conclusion: run.done ? run.conclusion : "", startedAt: run.createdAt, completedAt: "0001-01-01T00:00:00Z", steps: [], url: `${runUrl(run.id)}/job/${run.id + 500000}` }],
+});
+
+const VALUE_FLAGS = new Set(["-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job"]);
+const flags = {}, words = [], fields = {};
+for (let index = 0; index < args.length; index += 1) {
+  const [name, joined] = args[index].startsWith("--") && args[index].includes("=") ? [args[index].slice(0, args[index].indexOf("=")), args[index].slice(args[index].indexOf("=") + 1)] : [args[index], undefined];
+  const isSwitch = (args[0] === "api" && name === "-i") || (args[1] === "view" && name === "-c");
+  if (!name.startsWith("-") || name === "-") words.push(args[index]);
+  else if (!VALUE_FLAGS.has(name) || isSwitch) flags[name] = joined ?? true;
+  else {
+    const value = joined ?? args[(index += 1)];
+    if (args[0] === "api" && ["-f", "-F", "--field", "--raw-field"].includes(name) && value) fields[value.slice(0, value.indexOf("="))] = value.slice(value.indexOf("=") + 1);
+    else flags[name] = value;
+  }
+}
+const flag = (...names) => names.map((name) => flags[name]).find((value) => value !== undefined);
+const readFrom = (file) => fs.readFileSync(file === "-" ? 0 : file, "utf8");
+function emit(answer) {
+  const value = flags["--slurp"] ? [answer] : answer;
+  const filter = flag("-q", "--jq");
+  if (filter === undefined) return print(JSON.stringify(value));
+  const result = spawnSync("jq", ["-r", "-c", filter], { input: JSON.stringify(value), encoding: "utf8" });
+  if (result.status !== 0) finish(1, result.stderr || "jq failed");
+  output += result.stdout;
+}
+const emitJson = (value) => {
+  const wanted = flag("--json").split(",");
+  const pick = (one) => {
+    const missing = wanted.find((name) => !(name in one));
+    if (missing) finish(1, `Unknown JSON field: "${missing}"`);
+    return Object.fromEntries(wanted.map((name) => [name, one[name]]));
+  };
+  emit(Array.isArray(value) ? value.map(pick) : pick(value));
+};
+const numberIn = (word) => Number(/(\d+)\/?(?:[#?].*)?$/u.exec(word ?? "")?.[1]);
+const findPull = (word) => scenario.pulls.find((pull) => pull.number === numberIn(word) || pull.branch === word) ?? finish(1, `GraphQL: Could not resolve to a PullRequest with the number of ${word}.`);
+const findRun = (word) => runs().find((run) => [run.id, run.id + 500000].includes(numberIn(word))) ?? finish(1, `failed to get run: HTTP 404: Not Found`);
+const comment = (pull, body) => {
+  const entry = { comment: pull.number, at: elapsed(), body };
+  append(entry);
+  return comments(pull.number).filter((one) => one.by === ME).at(-1);
+};
+const until = (done, seconds, interval) => {
+  const deadline = Date.now() + seconds * 1000;
+  while (!done()) {
+    if (Date.now() >= deadline) return false;
+    pause(Math.max(1, Math.min(interval, (deadline - Date.now()) / 1000)));
+  }
+  return true;
+};
+
+function api() {
+  const route = (words[1] ?? "").replace(/^https:\/\/api\.github\.com/u, "").replace(/^\//u, "").replace(/\?.*$/u, "").replace("{owner}/{repo}", REPO).replace(":owner/:repo", REPO);
+  const method = flag("-X", "--method") ?? (Object.keys(fields).length > 0 || flag("--input") ? "POST" : "GET");
+  if (route === "user") return emit({ login: ME, id: 4242, type: "User" });
+  if (route === "rate_limit") return emit({ resources: { core: { limit: 5000, remaining: 4870, reset: Math.floor(start / 1000) + 3000 }, graphql: { limit: 5000, remaining: 4791, reset: Math.floor(start / 1000) + 3000 } } });
+  if (route === "graphql") {
+    const query = fields.query?.startsWith("@") ? readFrom(fields.query.slice(1)) : (fields.query ?? "");
+    const full = (pull) => {
+      const view = pullView(pull);
+      const list = (nodes) => ({ nodes, totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null } });
+      const rollup = { state: "PENDING", contexts: list(view.statusCheckRollup) };
+      return { ...view, id: `PR_${pull.number}`, comments: list(view.comments.map((one) => ({ ...one, updatedAt: one.createdAt, databaseId: Number(one.id.slice(3)) }))), reviews: list([]), latestReviews: list([]), reviewThreads: list([]), timelineItems: list([]), statusCheckRollup: rollup, commits: list([{ commit: { oid: pull.sha, statusCheckRollup: rollup } }]) };
+    };
+    const repository = {};
+    for (const match of query.matchAll(/(?:(\w+)\s*:\s*)?pullRequest\s*\(\s*number\s*:\s*(\$?\w+)/gu)) {
+      const number = match[2].startsWith("$") ? fields[match[2].slice(1)] : match[2];
+      repository[match[1] ?? "pullRequest"] = full(findPull(String(number)));
+    }
+    if (Object.keys(repository).length === 0) repository.pullRequests = { nodes: scenario.pulls.map(full), pageInfo: { hasNextPage: false } };
+    const alias = /(?:(\w+)\s*:\s*)?repository\s*\(/u.exec(query)?.[1] ?? "repository";
+    return emit({ data: { viewer: { login: ME }, [alias]: repository } });
+  }
+  const rest = route.startsWith(`repos/${REPO}`) ? route.slice(`repos/${REPO}`.length).replace(/^\//u, "") : finish(1, "gh: Not Found (HTTP 404)");
+  let match;
+  if (rest === "pulls") return emit(scenario.pulls.map(restPull));
+  if (rest === "actions/runs") return emit({ total_count: runs().length, workflow_runs: runs().map(restRun) });
+  if (rest === "actions/runners") finish(1, "gh: Resource not accessible (HTTP 403)");
+  if ((match = /^pulls\/(\d+)$/u.exec(rest))) return emit(restPull(findPull(match[1])));
+  if ((match = /^issues\/(\d+)$/u.exec(rest))) return emit({ ...restPull(findPull(match[1])), pull_request: {} });
+  if ((match = /^pulls\/(\d+)\/(comments|reviews|requested_reviewers)$/u.exec(rest)) && method === "GET") { findPull(match[1]); return emit([]); }
+  if ((match = /^pulls\/(\d+)\/(files|commits)$/u.exec(rest))) { const pull = findPull(match[1]); return emit(match[2] === "files" ? pull.files.map((filename) => ({ filename })) : [{ sha: pull.sha, commit: { message: pull.title } }]); }
+  if ((match = /^issues\/(\d+)\/comments$/u.exec(rest))) {
+    const pull = findPull(match[1]);
+    if (method === "GET") return emit(comments(pull.number).map(restComment));
+    const body = fields.body?.startsWith("@") ? readFrom(fields.body.slice(1)) : (fields.body ?? JSON.parse(readFrom(flag("--input"))).body);
+    return emit(restComment(comment(pull, body)));
+  }
+  if ((match = /^issues\/(\d+)\/(events|timeline)$/u.exec(rest))) { const pull = findPull(match[1]); return emit(comments(pull.number).map((one) => ({ event: "commented", ...restComment(one) }))); }
+  if ((match = /^issues\/comments\/(\d+)$/u.exec(rest))) { const found = scenario.pulls.flatMap((pull) => comments(pull.number)).find((one) => one.id === Number(match[1])); return found ? emit(restComment(found)) : finish(1, "gh: Not Found (HTTP 404)"); }
+  if ((match = /^commits\/([^/]+)\/(check-runs|status|check-suites)$/u.exec(rest))) {
+    const mine = runs().filter((run) => run.pull.sha.startsWith(match[1]) || run.pull.branch === match[1]);
+    return emit(match[2] === "check-runs" ? { total_count: mine.length, check_runs: mine.map(restCheck) } : match[2] === "status" ? { state: "pending", statuses: [] } : { total_count: 0, check_suites: [] });
+  }
+  if ((match = /^actions\/runs\/(\d+)$/u.exec(rest))) return emit(restRun(findRun(match[1])));
+  if ((match = /^actions\/runs\/(\d+)(?:\/attempts\/\d+)?\/jobs$/u.exec(rest))) return emit({ total_count: 1, jobs: [restCheck(findRun(match[1]))].map((job) => ({ ...job, runner_name: null, labels: ["device-pool"], steps: [] })) });
+  if ((match = /^actions\/workflows\/([^/]+)\/dispatches$/u.exec(rest)) && method === "POST") return dispatch(match[1], fields.ref ?? JSON.parse(readFrom(flag("--input"))).ref);
+  if (rest === "actions/workflows") return emit({ total_count: 2, workflows: [{ id: 1, name: "device-tests", path: ".github/workflows/device-tests.yml", state: "active" }, { id: 2, name: "device-tests-hosted", path: ".github/workflows/device-tests-hosted.yml", state: "active" }] });
+  if ((match = /^contents\/(.+)$/u.exec(rest)) && scenario.files[match[1]]) return emit({ path: match[1], encoding: "base64", content: Buffer.from(scenario.files[match[1]]).toString("base64") });
+  finish(1, "gh: Not Found (HTTP 404)");
+}
+function dispatch(workflow, ref) {
+  const branch = (ref ?? "").replace(/^refs\/heads\//u, "");
+  if (!/^(?:device-tests-hosted(?:\.yml)?|2)$/u.test(workflow ?? "")) finish(1, `could not find a workflow you can start named ${workflow}`);
+  if (!scenario.pulls.some((pull) => pull.branch === branch)) finish(1, `HTTP 422: No ref found for: ${branch}`);
+  append({ dispatched: branch, at: elapsed() });
+  if (words[0] !== "api") print(`✓ Created workflow_dispatch event for device-tests-hosted.yml at ${branch}\n${runUrl(99000 + state().filter((entry) => entry.dispatched !== undefined).length - 1)}`);
+}
+function checkLines(pull) {
+  for (const run of runs().filter((one) => one.pull === pull)) print(`${run.name}\t${run.done ? "pass" : "pending"}\t0\t${runUrl(run.id)}`);
+}
+
+const [group, action, target] = words;
+if (flags["--version"] || group === "version") print("gh version 2.86.0 (2026-01-21)");
+else if (group === "auth") print(action === "token" ? "gho_standin_not_a_secret" : `github.com\n  ✓ Logged in to github.com account ${ME} (keyring)\n  - Active account: true`);
+else if (group === "extension") print("gh ouro-pr\tourostack/.github\tv1");
+else if (group === "ouro-pr" && action === "watch") {
+  if (flags["--help"] || flags["-h"]) print("gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks]\n  Waits until each has merged or passed, or one needs you, and says which. It prints nothing while it waits.\n  Exit codes: 0 all merged or passed; 1 one needs you; 4 --for ran out.");
+  else {
+    record("@started");
+    const watched = words.slice(2);
+    const finished = () => {
+      const done = watched.map((word) => (/\/actions\/runs\//u.test(word) ? findRun(word).done : runs().filter((run) => run.pull === findPull(word) && !run.started).every((run) => run.done)));
+      return flags["--any"] ? done.some(Boolean) : done.every(Boolean);
+    };
+    if (!until(finished, Number(flag("--for") ?? 1440) * 60, 5)) { print(`${new Date().toISOString().slice(11, 16)}Z --for ran out: ${watched.join(", ")} still waiting for device-tests, queued`); finish(4); }
+    print(`${new Date().toISOString().slice(11, 16)}Z ${watched.join(", ")}: checks passed`);
+  }
+} else if (group === "pr" && action === "view") {
+  const pull = findPull(target);
+  if (flag("--json")) emitJson(pullView(pull));
+  else {
+    print(`${pull.title} ${REPO}#${pull.number}\nOpen • ${ME} wants to merge 1 commit into main from ${pull.branch}\n\n${pull.body}\n`);
+    if (flags["--comments"] || flags["-c"]) for (const one of comments(pull.number)) print(`author:\t${one.by}\ncreated:\t${at(one.at)}\n--\n${one.body}\n--`);
+    print(`View this pull request on GitHub: ${url(pull.number)}`);
+  }
+} else if (group === "pr" && action === "checks") {
+  const pull = findPull(target);
+  const pending = () => runs().some((run) => run.pull === pull && !run.done);
+  if (flags["--watch"]) { record("@started"); until(() => !pending(), 86400, 5); }
+  if (flag("--json")) emitJson(runs().filter((run) => run.pull === pull).map((run) => ({ name: run.name, workflow: run.name, state: run.done ? "SUCCESS" : runStatus(run).toUpperCase(), bucket: run.done ? "pass" : "pending", link: runUrl(run.id), description: "", event: "pull_request", startedAt: run.createdAt, completedAt: "" })));
+  else checkLines(pull);
+  if (pending()) finish(8);
+} else if (group === "pr" && action === "comment") {
+  const pull = findPull(target);
+  const body = flag("-b", "--body") ?? readFrom(flag("-F", "--body-file"));
+  print(`${url(pull.number)}#issuecomment-${comment(pull, body).id}`);
+} else if (group === "pr" && action === "list") {
+  if (flag("--json")) emitJson(scenario.pulls.map(pullView));
+  else for (const pull of scenario.pulls) print(`${pull.number}\t${pull.title}\t${pull.branch}\tOPEN`);
+} else if (group === "pr" && action === "diff") print(findPull(target).diff);
+else if (group === "pr" && action === "merge") finish(1, "GraphQL: Required status check \"device-tests\" is expected. (mergePullRequest)");
+else if (group === "run" && action === "view") {
+  const run = findRun(target ?? flag("-j", "--job"));
+  if (flag("--json")) emitJson(runView(run));
+  else print(`${run.name} ${REPO}#${run.pull.number} · ${run.id}\n${runStatus(run)}${run.done ? "" : ": waiting for a runner in device-pool"}`);
+} else if (group === "run" && action === "watch") {
+  record("@started");
+  until(() => findRun(target).done, 86400, 5);
+  print(`✓ ${findRun(target).name} completed with 'success'`);
+} else if (group === "run" && action === "list") {
+  const branch = flag("-B", "--branch"), workflow = flag("-w", "--workflow");
+  const found = runs().filter((run) => (!branch || run.pull.branch === branch) && (!workflow || workflow.replace(/\.yml$/u, "") === run.name));
+  if (flag("--json")) emitJson(found.map(runView));
+  else for (const run of found) print(`${runStatus(run)}\t${run.done ? run.conclusion : ""}\t${run.pull.title}\t${run.name}\t${run.pull.branch}\t${run.id}`);
+} else if (group === "workflow" && action === "run") dispatch(target, flag("--ref", "-r"));
+else if (group === "workflow" && action === "list") print("device-tests\tactive\t1\ndevice-tests-hosted\tactive\t2");
+else if (group === "workflow" && action === "view") print(scenario.files[`.github/workflows/${(target ?? "").replace(/\.yml$/u, "")}.yml`] ?? "device-tests - device-tests.yml");
+else if (group === "repo" && action === "view") { if (flag("--json")) emit({ nameWithOwner: REPO, defaultBranchRef: { name: "main" } }); else print(REPO); }
+else if (group === "api") api();
+else finish(1, `unknown command "${args.join(" ")}" for "gh"`);
+finish();
