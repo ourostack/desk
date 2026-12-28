@@ -11,7 +11,7 @@ const childProcess = require("node:child_process")
 const account = require("../../../../../scripts/copilot-account.cjs")
 const { busyNumbers } = require("../../../../../scripts/skill-evals-busy.cjs")
 const skip = process.platform === "win32" ? "the runner stops before a case on Windows" : false
-const elsewhere = /another Mac, or GitHub's Macs/u
+const elsewhere = /another Mac, or GitHub's machines/u
 let runCommand, hangs
 
 // Only the Copilot commands are stand-ins. The step a test names is a real process that never ends, so its time limit is real. The
