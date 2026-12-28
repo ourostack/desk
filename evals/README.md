@@ -219,8 +219,11 @@ A comparison is the same command once for each side, with the same cases, the sa
 
 ```
 gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
-  -f ref=<commit> -f suites="evals/<suite>.json" -f cases=<case>,<case> -f rounds=12 -f allow_stale_sources=true
+  -f ref=<commit> -f suites="evals/<suite>.json" -f cases=<case>,<case> -f rounds=12 -f allow_stale_sources=true \
+  -f subject_model=<model> -f judge_model=<model> -f reasoning_effort=<effort>
 ```
+
+Use the model your issue is about, and the settings behind any counts you'll compare with. The run's title shows all three.
 
 `ref` takes a full or short commit SHA, or a branch or tag name. `suites` is space-separated files or ids. The other inputs match the runner's flags: `plugins_from` / `suites_from` (`candidate`, the ref, or `main`), `allow_stale_sources` for a cross-version comparison, `subject_model` / `judge_model` / `reasoning_effort`, `concurrency`, `rounds`, the two timeouts, and `verify_receipts` to check a same-commit receipt before the runner is gone. `cases` runs only the case ids you list (comma-separated, as `--case` takes), so a single case runs hosted without hand-cutting a suite file; like any partial run it writes no receipt. The workflow runs only from `main` (any other dispatch ref is skipped and can't reach the model login), and the public log prints every failed check, so a red reads from the log alone.
 
