@@ -436,6 +436,22 @@ test("Desk's own entry, taken out of HEAD, isn't brought back by a save that hel
   assert.deepEqual(named(root), [LOG])
 })
 
+test("an entry that only a merge held, and HEAD has lost since, isn't brought back when Git's log settings hide merges", async () => {
+  const { root } = await desk()
+  git(root, ["config", "log.diffMerges", "off"])
+  const start = git(root, ["show", `HEAD:${LOG}`])
+  await logSaveCutOff(root, { entry: "before" })
+  assert.equal(commitWaitingLogs(root), "committed")
+  const side = git(root, ["commit-tree", "HEAD^^{tree}", "-p", "HEAD^", "-m", "side"]).trim()
+  const merge = git(root, ["commit-tree", "HEAD^{tree}", "-p", "HEAD^", "-p", side, "-m", "merge"]).trim()
+  git(root, ["update-ref", "refs/heads/main", merge])
+  logCommittedElsewhere(root, start, "Take it out")
+  const head = git(root, ["rev-parse", "HEAD"])
+  await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.deepEqual(named(root), [LOG])
+})
+
 for (const [when, deskCutToo] of [["", false], [" and Desk's own commit is cut off as well", true]]) {
   test(`a new log's cut-off save stays named and lands once with its card when Desk adds an entry${when}`, async () => {
     const shared = await mkShared()

@@ -85,7 +85,9 @@ export function grownLogs({ root, expected, before }, spawnGit) {
       if (there === null) return null
       // Checked first, because each earlier version is one more Git call and a held log is looked at again and again.
       const fits = entry.mode === mode && headMode === (first === undefined ? mode : details(first)[0]) && keepsLines(both, there) && addsOnlyEntries(both, mine, there)
-      const since = fits ? git(["log", "-m", "--full-history", "--format=", "--raw", "--no-abbrev", "--no-renames", `${before}..${commit}`, "--", `:(literal)${file}`]) : ""
+      // A person's log settings can hide versions from `git log`, but not from these two.
+      const commits = fits ? git(["rev-list", "--full-history", `${before}..${commit}`, "--", `:(literal)${file}`]) : ""
+      const since = commits && git(["diff-tree", "--stdin", "-r", "-m", "--root", "--raw", "--no-abbrev", "--no-renames", "--no-commit-id", "--", `:(literal)${file}`], commits)
       if (since === null) return null
       const shas = new Set([...since.matchAll(/^:\d+ (?!000000)\d+ [0-9a-f]+ ([0-9a-f]+) /gmu)].map(([, each]) => each))
       if (first !== undefined) shas.add(details(first)[1])
