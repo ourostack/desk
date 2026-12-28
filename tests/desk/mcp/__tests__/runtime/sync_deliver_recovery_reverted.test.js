@@ -233,7 +233,7 @@ test("#3802: an interrupted checkout cannot overwrite a later draft of the same 
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
-test("#3802: a failed check keeps the record of a move that upstream has force-pushed away, and a good one uses it", async () => {
+test("#3802: sync drops a move abandoned upstream without adopting the file it left behind", async () => {
   const desk = await passedByUpstream()
   const previous = git(desk, ["rev-parse", "origin/main"])
   const rewritten = git(desk, ["commit-tree", "origin/main^{tree}", "-p", "HEAD", "-m", "rewritten upstream"]).trim()
@@ -246,130 +246,6 @@ test("#3802: a failed check keeps the record of a move that upstream has force-p
     () => ({ status: 0, stdout: previous }))
   catchUpBehind({ root: desk, spawnGit: refetched })
   assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
-  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
-  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "three\n")
-  assert.equal(git(desk, ["status", "--porcelain"]), "")
-  assert.deepEqual(await indexFiles(desk), ["index"])
-})
-
-// A sync dies part way to a commit that upstream then force-pushes away. `keep` is what the new history holds.
-async function forcePushed(keep, died = [["read-tree"], "after"]) {
-  const { desk, elsewhere } = await behindBy(reshape)
-  const original = git(desk, ["rev-parse", "HEAD"]).trim()
-  const recorded = git(desk, ["rev-parse", "origin/main"]).trim()
-  dieAt(desk, ...died)
-  git(elsewhere, ["reset", "-q", "--hard", original])
-  if (keep) await commit(elsewhere, "z.txt", keep, "a rewritten change")
-  git(elsewhere, ["push", "-q", "--force"])
-  git(desk, ["fetch", "-q"])
-  return { desk, recorded }
-}
-
-// The next sync clears the dead one's lock and keeps its record, but fails before it can use it.
-function clearLock(desk) {
-  catchUpBehind({ root: desk, spawnGit: intercept(args => args.includes("--is-ancestor"), () => ({ status: 128 })) })
-  assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
-}
-
-async function assertLevel(desk, z) {
-  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), z)
-  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
-  assert.equal(git(desk, ["status", "--porcelain"]), "")
-  assert.ok(existsSync(path.join(desk, "old.txt")))
-  assert.ok(!existsSync(path.join(desk, "new file.md")))
-  assert.deepEqual(await indexFiles(desk), ["index"])
-}
-
-for (const [upstream, keep] of [["changes the file differently", "three\n"], ["goes back to this commit", null]])
-  for (const [stopped, died] of [["writing its files", [["read-tree"], "after"]], ["installing its index", [["update-ref", "-m"], "before"]]])
-    for (const saved of [false, true]) test(`#3802: a sync that died after ${stopped} catches up when a force-push ${upstream}${saved ? ", with a later save" : ""}`, async () => {
-      const { desk } = await forcePushed(keep, died)
-      if (saved) {
-        clearLock(desk)
-        await commit(desk, "saved.md", "saved\n", "a later save")
-        assert.equal(deliver({ root: desk }).state, "delivered")
-        assert.equal(git(desk, ["show", "origin/main:saved.md"]), "saved\n")
-      }
-      const { state } = catchUpBehind({ root: desk })
-      assert.ok(["caught_up", "current"].includes(state), state)
-      await assertLevel(desk, keep ?? "one\n")
-      assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
-    })
-
-for (const draft of ["a real draft\n", "two\nand a line of mine\n"]) test(`#3802: a force-push after a sync that died keeps ${JSON.stringify(draft)} and names it`, async () => {
-  const { desk } = await forcePushed("three\n")
-  await write(desk, "z.txt", draft)
-  const blocked = { state: "behind", reason: "local_changes", paths: ["z.txt"] }
-  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
-  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
-  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), draft)
-  await write(desk, "z.txt", "one\n")
-  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
-  await assertLevel(desk, "three\n")
-})
-
-test("#3802: a force-push back to this commit keeps a draft and undoes the other files a dead sync wrote", async () => {
-  const { desk } = await forcePushed(null)
-  await write(desk, "z.txt", "a real draft\n")
-  assert.notEqual(catchUpBehind({ root: desk }).state, "behind")
-  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "a real draft\n")
-  assert.equal(git(desk, ["status", "--porcelain"]), " M z.txt\n")
-  assert.deepEqual(await indexFiles(desk), ["index"])
-})
-
-test("#3802: a force-push back to this commit moves nothing when a dead sync's files are already undone and another file has a draft", async () => {
-  const { desk } = await forcePushed(null)
-  clearLock(desk)
-  git(desk, ["reset", "-q", "--hard"])
-  git(desk, ["clean", "-fdq"])
-  await write(desk, "old.txt", "a real draft\n")
-  assert.deepEqual((await indexFiles(desk)).sort(), ["index", "index.desk-unfinished"])
-  assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
-  assert.equal(await fs.readFile(path.join(desk, "old.txt"), "utf8"), "a real draft\n")
-  assert.equal(git(desk, ["status", "--porcelain"]), " M old.txt\n")
-  assert.deepEqual(await indexFiles(desk), ["index"])
-})
-
-test("#3802: a force-push back to this commit names a draft of a file a dead sync staged, and keeps the record until its files are undone", async () => {
-  const { desk } = await forcePushed(null, [["update-ref", "-m"], "before"])
-  await write(desk, "z.txt", "a real draft\n")
-  const blocked = { state: "behind", reason: "local_changes", paths: ["z.txt"] }
-  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
-  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
-  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "a real draft\n")
-  assert.deepEqual((await indexFiles(desk)).sort(), ["index", "index.desk-unfinished"])
-  await write(desk, "z.txt", "one\n")
-  assert.notEqual(catchUpBehind({ root: desk }).state, "behind")
-  await assertLevel(desk, "one\n")
-})
-
-test("#3802: an index that a dead repair was still copying is never installed after a force-push back to this commit", async () => {
-  const { desk } = await forcePushed(null, [["update-ref", "-m"], "before"])
-  dieAt(desk, ["read-tree", "-u"], "before")
-  const prepared = (await indexFiles(desk)).find(name => /^index\.desk-\d+$/u.test(name))
-  await fs.truncate(path.join(desk, ".git", prepared), 40)
-  assert.notEqual(catchUpBehind({ root: desk }).state, "behind")
-  await assertLevel(desk, "one\n")
-})
-
-test("#3802: a checkout reset to an unrelated history that upstream force-pushed drops the record", async () => {
-  const { desk } = await forcePushed("three\n", [["update-ref", "-m"], "before"])
-  clearLock(desk)
-  const unrelated = git(desk, ["commit-tree", "origin/main^{tree}", "-m", "a new root"]).trim()
-  git(desk, ["push", "-q", "--force", "origin", `${unrelated}:refs/heads/main`])
-  git(desk, ["fetch", "-q"])
-  git(desk, ["reset", "-q", "--hard", "origin/main"])
-  assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
-  assert.deepEqual(await indexFiles(desk), ["index"])
-})
-
-test("#3802: a file is kept and named once Git has pruned the commit that a force-push removed", async () => {
-  const { desk, recorded } = await forcePushed("three\n")
-  await write(desk, "new file.md", "a draft\n")
-  clearLock(desk)
-  git(desk, ["reflog", "expire", "--expire=now", "--all"])
-  git(desk, ["prune", "--expire=now"])
-  assert.notEqual(spawnSync("git", ["-C", desk, "cat-file", "-e", recorded]).status, 0)
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["z.txt"] })
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
   assert.deepEqual(await indexFiles(desk), ["index"])

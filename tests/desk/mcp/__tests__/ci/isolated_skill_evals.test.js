@@ -22,11 +22,11 @@ const skill = "plugins/p/skills/read/SKILL.md"
 const choices = ["main", "candidate"]
 const api = { fail: assert.fail, validateReasoningEffort() {} }
 
-test("hosted comparisons and chosen-case runs are marked Partial: and run from main, and the title names the ref, models, effort and suites", () => {
+test("hosted comparisons and chosen-case runs are marked Partial: and run from main, and the title names the ref and suites", () => {
   // The Partial: prefix (that the main-health gate reads) stays at the front, and a run of chosen cases writes no receipt, so it is
-  // marked too: a dispatch naming a case main doesn't have yet must not turn main red; the ref, subject, judge, effort and suites follow the workflow
-  // name, so the runs list shows whose run it is and a run on the wrong model is noticed without opening it (ourostack/desk#4050).
-  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})")
+  // marked too: a dispatch naming a case main doesn't have yet must not turn main red; the ref and suites follow the workflow name, so a glance at
+  // the runs list says whose run it is without opening it.
+  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }} (${{ inputs.suites }})")
   assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate' \|\| inputs\.cases != ''\) && 'Partial: ' \|\| '' \}\}/u)
   assert.ok(workflow["run-name"].includes("${{ inputs.ref }}") && workflow["run-name"].includes("${{ inputs.suites }}"))
   assert.equal(job.if, "github.ref == 'refs/heads/main'")

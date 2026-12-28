@@ -1131,8 +1131,7 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   const move = inspectOnly || recovery ? null : checkoutMove(git, upstream, head, target)
   if (move?.state) return move
   if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
-  // A force-push back to this commit can still leave files the interrupted move wrote.
-  if (head === target && !move?.unfinished) return currentCheckout(git, move?.index)
+  if (head === target) return currentCheckout(git, move?.index)
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
   if ((!known?.originalAncestor || isCrewWorkspace(root)) && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
     if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly })
@@ -2990,20 +2989,8 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     const read = git(["merge-base", "--is-ancestor", target, tip], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
     return read.error || read.signal ? null : read.status
   }
-  // Once Git has pruned a rewritten commit, nothing can prove which files Desk wrote.
-  const pruned = target => {
-    const read = git(["cat-file", "-e", target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
-    return !read.error && !read.signal && read.status === 1
-  }
-  // A checkout reset to a history that shares nothing with the recorded commit holds none of its changes.
-  const unrelated = target => {
-    const read = git(["merge-base", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
-    return !read.error && !read.signal && read.status === 1
-  }
   const targets = []
-  let rewritten = false
   for (const target of move.targets) {
-    if (pruned(target)) continue
     const local = reached(target, head)
     if (local !== 0 && local !== 1) return UNVERIFIED_MOVE
     if (local === 0) continue
@@ -3018,12 +3005,8 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     if (!branch || upstream.merge !== `refs/heads/${branch}` ||
         git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== branch ||
         git(["rev-parse", "--verify", "-q", upstream.tracking]).stdout.trim() !== fetched) return null
-    if (unrelated(target)) continue
-    // The checkout can never move there now, but it still says which files Desk wrote.
-    targets.push(target)
-    rewritten = true
   }
-  if (targets.length) return { ...move, targets, rewritten }
+  if (targets.length) return { ...move, targets }
   forgetMove(move)
   return null
 }
@@ -3088,8 +3071,7 @@ function treeBeforeMove(git, file, snapshot, head, tip) {
 // and a way to install the prepared index, which an ordinary move does before the branch moves.
 function installCheckout({ git, index, head, target, branch, obstacles, stillAtHead }, install) {
   if (obstacles?.blocked.length && !obstacles.staged) return refusedCheckout(obstacles)
-  // Reaching the target proves that a dead repair prepared its index, except where the branch was there all along.
-  const taken = lockIndex(index, target, obstacles && head !== target ? "repairing" : "moving", branch)
+  const taken = lockIndex(index, target, obstacles ? "repairing" : "moving", branch)
   // Another Desk is moving this checkout, or has just finished: nobody's edit is in the way.
   if (taken === "held" && (deskLock(index) || !existsSync(`${index}.lock`))) return { state: "behind", reason: "moved" }
   if (taken !== "locked") return obstacles ? refusedCheckout(obstacles) : { refusal: { stderr: "" } }
@@ -3202,7 +3184,7 @@ function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, 
     const read = git(["merge-base", head, prior], undefined, original)
     const base = read.stdout.trim()
     if (read.status !== 0 || read.error || read.signal || !OBJECT_ID.test(base)) return { state: "behind", reason: "moved" }
-    if (base === head && unfinished.targets.length === 1 && !unfinished.rewritten) {
+    if (base === head && unfinished.targets.length === 1) {
       const finished = catchUp({ git, index, upstream, head, target: prior })
       if (finished.state !== "caught_up") return finished
       forgetMove(unfinished)
@@ -3215,7 +3197,7 @@ function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, 
     earlier.push({ target: prior, entries })
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
-  if (unfinished && followed.state !== "behind") forgetMove(unfinished)
+  if (unfinished && followed.state === "caught_up") forgetMove(unfinished)
   return followed
 }
 
@@ -3246,8 +3228,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   }
   const stillAtHead = () => onBranch() && git(["rev-parse", "HEAD"]).stdout.trim() === head
   const now = git(["rev-parse", "HEAD"]).stdout.trim()
-  const level = head === target
-  if (now === target && ((level && !earlier.length) || alreadyInstalled(git, upstream, target))) return currentCheckout(git, index)
+  if (now === target && (head === target || alreadyInstalled(git, upstream, target))) return currentCheckout(git, index)
   if (now !== head || !onBranch()) return changed
   const refused = (run, result, remaining = checkoutObstacles(run, head, target)) => {
     if (alreadyInstalled(git, upstream, target)) return { state: "current" }
@@ -3321,8 +3302,6 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   if (earlier.length) {
     const obstacles = checkoutObstacles(git, head, target, earlier)
     if (!obstacles) return changed
-    // A level checkout has nothing coming in, so only Desk's own writes need undoing.
-    if (level && !obstacles.blocked.length && !obstacles.matches.length) return currentCheckout(git, index)
     if (obstacles.matches.length || obstacles.blocked.length) return attempt(obstacles)
   }
   // Git's index may hold stale file stamps, and refreshing them stats every file; do it only when the move is refused for them.

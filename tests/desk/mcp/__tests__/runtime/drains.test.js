@@ -2464,7 +2464,6 @@ test("generic same-login updates cannot replace a named handoff, its age or its 
 const ouroPrPost = (id, text, marker, when, login = "maintainer") => ({ id, body: `${text}\n\n<!-- ouro-${marker} -->`, created_at: when, updated_at: when, user: { login } })
 const claimPost = (id, name, when, login) => ouroPrPost(id, `Claimed by ${name}: building this now.`, `claim: ${name}`, when, login)
 const releasePost = (id, name, when) => ouroPrPost(id, `Released by ${name}.`, `claim-release: ${name}`, when)
-const by = (author_association, post) => ({ ...post, author_association, user: { login: "somebody" } })
 const savedClaim = (id, when) => ({ ...claim(id, `Ready for review: ${work}`, when), created_at: when })
 const hoursOn = hours => new Date(Date.parse(T(0)) + hours * HOUR).toISOString().replace(".000Z", "Z")
 
@@ -2486,10 +2485,6 @@ for (const [name, comments, id] of [
   ["a peer that claimed first keeps the issue", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(0.1))]],
   ["a peer that claimed after its lapse has the issue", [savedClaim(1, hoursOn(0)), claimPost(2, "peer", hoursOn(3))]],
   ["a claim it released is over", [savedClaim(1, hoursOn(0)), releasePost(2, owner.claimAs, hoursOn(1))]],
-  ["a stranger's release changes nothing", [claimPost(1, owner.claimAs, hoursOn(0)), by("NONE", releasePost(2, owner.claimAs, hoursOn(0.1)))], 1],
-  ["a stranger's claim doesn't keep it from the drain", [by("CONTRIBUTOR", claimPost(1, "peer", hoursOn(0))), claimPost(2, owner.claimAs, hoursOn(0.1))], 2],
-  ["a teammate's claim from another account does", [by("MEMBER", claimPost(1, "peer", hoursOn(0))), claimPost(2, owner.claimAs, hoursOn(0.1))]],
-  ["the drain's own account counts, whatever GitHub calls it", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), author_association: "NONE" }], 1],
   ["another account can't claim in its name", [claimPost(1, "peer", hoursOn(0)), releasePost(2, "peer", hoursOn(0.1)), claimPost(3, owner.claimAs, hoursOn(0.2), "stranger")]],
 ]) test(`of several claims on an issue, ${name}`, async () => {
   const w = await world([{ ...issue(7, hoursOn(4)), comments: comments.length }, issue(8, hoursOn(4))], { drain: owner })
@@ -4506,7 +4501,7 @@ test("newsOf reads the changed issues in one GraphQL query and answers in REST's
   const spawn = () => ({ status: 0, stdout: "tok" })
   const bodies = []
   const answer = { data: { rateLimit: { cost: 1 }, repository: {
-    i7: { comments: { totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null, { databaseId: 71, body: "Old.", createdAt: "a", updatedAt: "a", authorAssociation: "MEMBER", author: null }, { databaseId: 70, body: "Report.", createdAt: "a", updatedAt: "b", authorAssociation: "NONE", author: { __typename: "Bot", login: "github-actions" } }] },
+    i7: { comments: { totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null, { databaseId: 71, body: "Old.", createdAt: "a", updatedAt: "a", author: null }, { databaseId: 70, body: "Report.", createdAt: "a", updatedAt: "b", author: { __typename: "Bot", login: "github-actions" } }] },
       timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
         null,
         { __typename: "LabeledEvent", createdAt: "c", actor: { __typename: "User", login: "ari" }, label: { name: "bug" } },
@@ -4527,7 +4522,7 @@ test("newsOf reads the changed issues in one GraphQL query and answers in REST's
   assert.match(bodies[0][1].query, /i7: issue\(number: 7\)[\s\S]*comments\(first: 100, orderBy: \{ field: UPDATED_AT, direction: DESC \}\)[\s\S]*timelineItems\(since: "2026-12-07T10:00:00Z"[\s\S]*i8: issue\(number: 8\)/u)
   assert.deepEqual(news.get(7), {
     since: "2026-12-07T10:00:00Z", commentsWhole: true, commentsFloor: null, eventsWhole: true,
-    comments: [{ id: 70, user: { login: "github-actions[bot]", type: "Bot" }, author_association: "NONE", body: "Report.", created_at: "a", updated_at: "b" }, { id: 71, user: null, author_association: "MEMBER", body: "Old.", created_at: "a", updated_at: "a" }],
+    comments: [{ id: 70, user: { login: "github-actions[bot]", type: "Bot" }, body: "Report.", created_at: "a", updated_at: "b" }, { id: 71, user: null, body: "Old.", created_at: "a", updated_at: "a" }],
     events: [{ event: "labeled", created_at: "c", actor: { login: "ari", type: "User" }, label: { name: "bug" } }, { event: "assigned", created_at: "d", actor: { login: "lee", type: "User" }, assignee: { login: "lee", type: "User" }, assigner: { login: "ari", type: "User" } }, { event: "reopened", created_at: "h", actor: null }],
     references: [{ event: "cross-referenced", created_at: "e", source: { type: "issue", issue: { number: 12, body: "Fixes #7", repository_url: "https://api.github.com/repos/o/r", labels: [{ name: "drain: fixing" }], pull_request: {} } } }, { event: "cross-referenced", created_at: "f", source: { type: "issue", issue: { number: 3, body: "See #7", repository_url: "https://api.github.com/repos/o/s", labels: [] } } }],
     heads: [["o/r#12", "drain/7"]],
