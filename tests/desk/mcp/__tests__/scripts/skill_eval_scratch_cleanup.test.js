@@ -80,6 +80,14 @@ test("a runner that can't say when it started leaves no marker", t => {
   assert.deepEqual(fs.readdirSync(directory), [])
 })
 
+test("a record that can't be published leaves nothing half-written", { skip: process.platform === "win32" }, t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-mark-"))
+  t.after(() => removeTreeSync(directory))
+  fs.mkdirSync(path.join(directory, ".skill-eval-runner.json"))
+  assert.throws(() => markScratch(directory, false), { syscall: "rename" })
+  assert.deepEqual(fs.readdirSync(directory), [".skill-eval-runner.json"])
+})
+
 test("cleanup leaves a folder replaced while its processes stopped, and passes on a real fault", { skip: process.platform === "win32" }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-swap-"))
   try {

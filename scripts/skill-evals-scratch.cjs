@@ -25,10 +25,11 @@ function markScratch(directory, isolated) {
   try {
     fs.writeFileSync(pending, JSON.stringify({ pid: process.pid, start, isolated }), { flag: "wx", mode: 0o600 });
     /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
-    if (isolated && process.platform === "darwin" && require("node:child_process").spawnSync("/bin/chmod", ["-N", pending]).status !== 0) return;
+    if (isolated && process.platform === "darwin" && require("node:child_process").spawnSync("/bin/chmod", ["-N", pending]).status !== 0) return fs.unlinkSync(pending);
     fs.renameSync(pending, path.join(directory, marker));
-  } finally {
+  } catch (error) {
     fs.rmSync(pending, { force: true });
+    throw error;
   }
 }
 
