@@ -287,26 +287,33 @@ test("a running session keeps its desk if access changes during Git's owner look
   const { launchBinding } = resolveAdmissionInputs(input)
   const spawn = childProcess.spawnSync
   const deny = () => lock(t, join(project, ".git", "config"), { file: true })
-  for (const [when, fallback] of [["before", true], ["after", true], ["before", false]]) {
+  for (const fallback of [true, false]) {
     if (!fallback) renameSync(personal, join(fixture.root, "old-desk"))
-    let unlock
-    const lookup = t.mock.method(childProcess, "spawnSync", (command, args, options) => {
-      if (command !== "git" || !args.includes(project) || unlock) return spawn(command, args, options)
-      if (when === "before") unlock = deny()
-      const result = spawn(command, args, options)
-      if (when === "after") unlock = deny()
-      return result
-    })
-    syncBuiltinESMExports()
-    try {
-      const resumed = resolveAdmissionInputs({ ...input, launchBinding })
-      assert.ok(unlock)
-      assert.equal(resumed.root.root, work, when)
-      assert.equal(resolveAdmissionInputs({ ...input, launchBinding: resumed.launchBinding }).root.root, work, when)
-    } finally {
-      lookup.mock.restore()
+    for (const when of ["before", "during", "after"]) {
+      let unlock
+      const lookup = t.mock.method(childProcess, "spawnSync", (command, args, options) => {
+        if (command !== "git" || !args.includes(project) || unlock) return spawn(command, args, options)
+        if (when !== "after") unlock = deny()
+        const result = spawn(command, args, options)
+        if (when === "after") unlock = deny()
+        if (when === "during") unlock()
+        return result
+      })
       syncBuiltinESMExports()
-      unlock?.()
+      try {
+        const resumed = resolveAdmissionInputs({ ...input, launchBinding })
+        assert.ok(unlock)
+        assert.equal(resumed.root?.root, work, when)
+        assert.equal(resolveAdmissionInputs({ ...input, launchBinding: resumed.launchBinding }).root.root, work, when)
+        unlock()
+        unlock = undefined
+        const boot = resolveBootRoot({ ...input, launch: { cwd: input.cwd, launchBinding } })
+        assert.deepEqual([boot.status, boot.path], ["ready", work], when)
+      } finally {
+        lookup.mock.restore()
+        syncBuiltinESMExports()
+        unlock?.()
+      }
     }
   }
 })

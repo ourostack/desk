@@ -10,6 +10,8 @@ import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
 import { readCopilotSession } from "./copilot-session.js"
 import {
   DESK_ROOT_NOT_FOUND,
+  HOME_FALLBACK,
+  OVERLAY_HOME_FALLBACK,
   REPO_OWNER_DESK,
   detectCwdBindingMismatch,
   expandHome,
@@ -92,27 +94,21 @@ export function resolveSessionDeskRoot({ args, env, homeDir, cwd = process.cwd()
   const previous = launchBinding && JSON.parse(launchBinding)
   const config = resolveStartupActivationConfigPath({ args, env })
   const options = { args, env, homeDir, cwd, activationConfigPath: config, readActivationConfig }
-  const knownProject = previous?.project === project && previous.projectId
-  const replaced = knownProject && previous.projectId !== projectIdentity(project, previous.root.source)
-  if (previous && (replaced || retain)) return verifyOriginal(replaced)
-
-  // Git can lose access during the owner lookup. Don't replace a verified binding with that lookup's guess.
-  const hadOwner = knownProject && previous.root.source === REPO_OWNER_DESK
-  let root
-  try {
-    root = resolveProjectRoot({ ...options, hostProjectRoot: host })
-  } catch (error) {
-    if (hadOwner && (error.code === "project_unopenable" || error.code === DESK_ROOT_NOT_FOUND) && unopenableProject(project)) return verifyOriginal(true)
-    throw error
+  const priorId = previous?.project === project ? previous.projectId : null
+  let replaced = priorId && priorId !== projectIdentity(project, previous.root.source)
+  let resolved
+  if (priorId && !replaced && previous.root.source === REPO_OWNER_DESK) {
+    // Access can change while Git looks up the owner. Keep the original desk if the project is now
+    // inaccessible; if access is back, confirm a missing owner once before trusting a weaker answer.
+    try {
+      resolved = resolveProjectRoot({ ...options, hostProjectRoot: host })
+    } catch (error) {
+      if (error.code !== "project_unopenable" && error.code !== DESK_ROOT_NOT_FOUND) throw error
+    }
+    replaced = priorId !== projectIdentity(project, previous.root.source)
+    if (replaced || resolved?.source === HOME_FALLBACK || resolved?.source === OVERLAY_HOME_FALLBACK) resolved = undefined
   }
-  const projectId = projectIdentity(project, root.source)
-  if (hadOwner && projectId === null) return verifyOriginal(true)
-  return { root, launchBinding: JSON.stringify({
-    project, projectId, config, rootId: directoryId(root.root),
-    root: { root: root.root, source: root.source, hint: root.hint, worktree: root.worktree },
-  }) }
-
-  function verifyOriginal(replaced) {
+  if (previous && (replaced || retain)) {
     // A folder recreated under the old name is not the project the host opened. Leave it out of selection, even if it looks like a desk.
     const prior = previous.root
     const pinned = replaced && (prior.source === REPO_OWNER_DESK || prior.source === "host-project")
@@ -120,10 +116,15 @@ export function resolveSessionDeskRoot({ args, env, homeDir, cwd = process.cwd()
       code: "root_unavailable", path: prior.root, source: prior.source, activation_config: previous.config,
     })
     if (config !== previous.config || directoryId(prior.root) !== previous.rootId || (pinned && !isDeskWorkspace(prior.root))) throw unavailable()
-    const root = resolveProjectRoot({ ...options, args: pinned ? { ...args, root: prior.root } : args, hostProjectRoot: replaced ? null : host })
+    const root = resolved ?? resolveProjectRoot({ ...options, args: pinned ? { ...args, root: prior.root } : args, hostProjectRoot: replaced ? null : host })
     if (root.root !== prior.root || root.worktree?.gitDir !== prior.worktree?.gitDir) throw unavailable()
     return { root: { ...root, source: prior.source, hint: prior.hint }, launchBinding }
   }
+  const root = resolved ?? resolveProjectRoot({ ...options, hostProjectRoot: host })
+  return { root, launchBinding: JSON.stringify({
+    project, projectId: resolved ? priorId : projectIdentity(project, root.source), config, rootId: directoryId(root.root),
+    root: { root: root.root, source: root.source, hint: root.hint, worktree: root.worktree },
+  }) }
 }
 
 // The server's own configuration first; then the saved binding Copilot's hook saw, because Copilot keeps its plugin data folder out of the server's environment.
