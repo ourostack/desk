@@ -477,6 +477,7 @@ test("text a branch committed again after it was published is shown, not dropped
   const { mine, theirs, main } = await fixture()
   await theirs(TRACK, (text) => `${text}\nSame words\n`)
   await commitOwn(mine, TRACK, (text) => `${text.replace("Why it exists.", "Same words\n\nSame words")}`)
+  await fs.appendFile(path.join(mine, TRACK), "\nSaved later\n")
   const answer = await again(mine, TRACK)
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.equal(count(await fs.readFile(path.join(mine, TRACK), "utf8"), "Same words"), 2)
