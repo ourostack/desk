@@ -33,10 +33,17 @@ test("a ready desk whose detail is still loading says so in the summary and flag
   // The session's own first answer already names the desk it admitted, and its summary no longer calls the root empty.
   const rooted = compactStatus({ status: "ok", state: "ready", detail_pending: true, root: { path: "/d", source: "activation-config" }, admission: { summary: "ok", blockers: [] } })
   assert.deepEqual(rooted.root, { path: "/d", source: "activation-config" })
-  assert.equal(rooted.summary, "Desk is ready, but its details (search, sync) are still loading, so the empty fields below are not a fault. Do not wait on it: task_focus the task you are on, or task_create one with focus: true (desk:start-task), so your work has a desk folder. Call desk_status again shortly.")
+  assert.equal(rooted.summary, "Desk is ready, but its details (search, sync, cards waiting for a hold) are still loading, so what is empty or missing below is not a fault. Do not wait on it: task_focus the task you are on, or task_create one with focus: true (desk:start-task), so your work has a desk folder. Call desk_status again shortly.")
   assert.equal(rooted.detail_pending, true)
   assert.ok(!("detail_pending" in compactStatus(ready)), "a complete status has no detail_pending")
   assert.equal(compactStatus({ ...ready, detail_pending: true, status: "admitting", state: "admitting" }).detail_pending, undefined, "only a ready desk is called ready")
+})
+
+test("an answer whose detail was read before the call says the cards waiting for a hold may be out of date", () => {
+  const { notes } = compactStatus({ ...ready, status_detail: "cached: slow", status_detail_from: "2026-11-14T10:00:00.000Z" })
+  assert.equal(notes.length, 1)
+  assert.match(notes[0], /^The cards waiting for a hold were read at 2026-11-14T10:00:00\.000Z, .*task_update.*Call desk_status again shortly\.$/u)
+  assert.deepEqual(compactStatus(ready).notes, [])
 })
 
 test("a repair Desk made at this session's start is one of the notes, in the words the repair log uses", () => {
@@ -102,7 +109,7 @@ test("the compact answer carries who is serving, and only the pending fields it 
   const identity = { plugin: { name: "desk", version: "1.2.3" }, plugin_root: "/p", source_mirror_path: null, source_mirror_hash: null, loaded: false }
   const compact = compactStatus({ ...ready, runtime: { ...identity, node: { abi: "1" } }, detail_pending: true, pending: ["activation", "sync", "active_tasks"] })
   assert.deepEqual(compact.runtime, identity)
-  assert.deepEqual(compact.pending, ["activation", "sync"])
+  assert.deepEqual(compact.pending, ["activation", "sync", "waiting_for_hold"])
   assert.equal(compactStatus({ ...ready, runtime: { ...identity, newest_release: { state: "current" } } }).runtime.newest_release.state, "current")
   assert.ok(!("pending" in compactStatus(ready)))
 })

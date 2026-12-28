@@ -1,1 +1,0 @@
-**A step in a repo the card doesn't list can take a pull request as its evidence.** Desk failed with `Cannot read properties of undefined` and saved nothing. Now the step is saved, with a note about the repo.

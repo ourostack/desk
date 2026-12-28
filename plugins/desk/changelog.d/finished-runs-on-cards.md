@@ -1,1 +1,0 @@
-When you open or update a task card, Desk now shows how GitHub Actions runs linked from unfinished steps ended, even if the card still says “queued”. It flags runs it couldn’t check and leaves the steps unchanged.
