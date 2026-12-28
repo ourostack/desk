@@ -114,7 +114,10 @@ const hostManifestFixtureFiles = [
   "plugins/desk/hooks/copilot-hooks.json",
   "plugins/desk/hooks/copilot-session-start.cjs",
   "plugins/desk/hooks/claude-session-start.cjs",
+  "plugins/desk/hooks/session-start.sh",
   "plugins/desk/hooks/lib/current-release.cjs",
+  "plugins/desk/hooks/lib/save-input",
+  "plugins/desk/hooks/lib/staged-answer.cjs",
   "plugins/desk/skills/operator-voice-comments/LICENSE-humanize",
   "plugins/desk/skills/operator-voice-comments/human-voice.md",
   "plugins/desk/skills/session-start/SKILL.md",
@@ -1036,8 +1039,12 @@ test("mechanical CI tests pushes to main, every pull request and a dispatched re
   for (const filename of ["desk-mcp-tests.yml", "validate-skills.yml"]) {
     const source = loadText(".github", "workflows", filename)
     const { data } = matter(`---\n${source}\n---\n`)
-    assert.deepEqual(Object.keys(data.on).sort(), ["pull_request", "push", "workflow_dispatch"], filename)
-    assert.deepEqual(data.on.push.branches, ["main"], filename)
+    // main-tests.yml starts desk-mcp-tests.yml for a push to main; validate-skills.yml starts itself.
+    const throughMainTests = filename === "desk-mcp-tests.yml"
+    assert.deepEqual(Object.keys(data.on).sort(), ["pull_request", throughMainTests ? "workflow_call" : "push", "workflow_dispatch"].sort(), filename)
+    const main = throughMainTests ? matter(`---\n${loadText(".github", "workflows", "main-tests.yml")}\n---\n`).data : data
+    assert.deepEqual(main.on.push.branches, ["main"], filename)
+    if (throughMainTests) assert.ok(Object.values(main.jobs).some((job) => job.uses === `./.github/workflows/${filename}`), `main-tests.yml calls ${filename}`)
     assert.equal(Object.hasOwn(data.on, "pull_request"), true, filename)
     for (const job of Object.values(data.jobs)) {
       for (const step of job.steps.filter(step => step.uses?.startsWith("actions/checkout@"))) {
@@ -1069,12 +1076,13 @@ test("desk MCP CI runs committed artifact and host manifest verifiers", () => {
 })
 
 test("desk MCP CI path filters include every host-facing freshness input", () => {
-  const workflow = loadText(".github", "workflows", "desk-mcp-tests.yml")
+  const workflow = loadText(".github", "workflows", "main-tests.yml")
 
   // Every pull request runs the workflow with no path filter, because main requires its "CI gate" job and a required check a
-  // filter skipped would never report (required_ci_gate.test.js). A push to main skips only the docs no test reads (paths-ignore),
+  // filter skipped would never report (required_ci_gate.test.js). A push to main starts it through
+  // main-tests.yml, which skips only the docs no test reads (paths-ignore),
   // so no freshness input may be on that list.
-  assert.match(workflow, /^on:\n  pull_request:\n  push:\n/mu, "desk MCP CI runs on every pull request")
+  assert.match(loadText(".github", "workflows", "desk-mcp-tests.yml"), /^on:\n  pull_request:\n  #/mu, "desk MCP CI runs on every pull request")
 
   const { data } = matter(`---\n${workflow}\n---\n`)
   assert.deepEqual(workflowPathFilters(workflow, "push"), [], "a push to main is not narrowed to a list of paths")
@@ -1083,7 +1091,7 @@ test("desk MCP CI path filters include every host-facing freshness input", () =>
   for (const required of [...requiredHostFreshnessPathFilters, "scripts/*.cjs", hostManifestScript]) {
     assert.ok(
       !ignored.some((filter) => pathFilterCovers(filter, required)),
-      `desk MCP CI push.paths-ignore must not skip ${required}`,
+      `main-tests.yml push.paths-ignore must not skip ${required}`,
     )
   }
 })
@@ -1429,7 +1437,8 @@ test("root host verifier reports each startup-composition drift and hook failure
       mutate: (root) => writeText(root, "plugins/desk/hooks/copilot-session-start.cjs", [
         "// spawnSync readdirSync path.join(pluginRoot, \"skills\", \"session-start\")",
         "// \"node:child_process\"",
-        "process.stdout.write(\"{}\")",
+        // session-start.sh takes only whole lines and would answer for the hook without this one's newline.
+        "process.stdout.write(\"{}\\n\")",
         "",
       ].join("\n")),
       patterns: [

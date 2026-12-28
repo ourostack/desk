@@ -8394,7 +8394,7 @@ test("batched GraphQL preserves title-edit attribution without duplicate RENAMED
 })
 
 
-// ── What a runner checks an offer against ──
+// ── What a poll saves with each offer ──
 // _wake_offers.json holds one synthetic offer of each kind as a poll saves and prints it, for a runner's own tests.
 // Wake wording may change without touching it. To write it again: UPDATE_WAKE_OFFERS=1.
 const OFFERS = new URL("./_wake_offers.json", import.meta.url)
@@ -8413,8 +8413,8 @@ function edit(w, change) {
 function confirms(offer) {
   const { wake } = offer
   const watch = offer.state[wake.repo].wakeWatch
-  assert.deepEqual([watch.id, watch.offeredSession, watch.numbers, watch.messageSha256],
-    [wake.id, wake.session, wake.events.map(event => event.number), createHash("sha256").update(wake.message, "utf8").digest("hex")])
+  assert.deepEqual([watch.id, watch.offeredSession, watch.numbers],
+    [wake.id, wake.session, wake.events.map(event => event.number)])
 }
 
 async function offerOf(w, seconds) {
@@ -8535,12 +8535,12 @@ test("each kind of wake is saved with the exact offer it prints, as the shared f
   assert.deepEqual(seen("another poll saved first").events.map(event => event.number), [3, 7])
   if (process.env.UPDATE_WAKE_OFFERS) writeFileSync(OFFERS, `${JSON.stringify(made, null, 2)}\n`)
   const shared = JSON.parse(readFileSync(OFFERS, "utf8"))
-  const reworded = all => JSON.parse(JSON.stringify(all, (key, value) => key === "message" || key === "messageSha256" ? typeof value : value))
+  const reworded = all => JSON.parse(JSON.stringify(all, (key, value) => key === "message" ? typeof value : value))
   for (const offer of Object.values(shared)) confirms(offer)
   assert.deepEqual(reworded(made), reworded(shared))
 })
 
-test("a changed message under the same batch ID replaces the saved digest", async () => {
+test("a changed message under the same batch ID keeps the first offer's time", async () => {
   const { w } = await ordinaryOffer()
   const successor = { from: DRAIN.session, to: SUCCESSOR, predecessor: DRAIN.session, at: T(9) }
   edit(w, state => { state.successor = successor })
@@ -8548,13 +8548,14 @@ test("a changed message under the same batch ID replaces the saved digest", asyn
   edit(w, state => { state.successor.unconfirmed = DRAIN.session })
   const warned = await offerOf(w, 3720)
   assert.deepEqual([warned.wake.id, warned.wake.session], [plain.wake.id, plain.wake.session])
-  assert.notEqual(warned.state[DRAIN.repo].wakeWatch.messageSha256, plain.state[DRAIN.repo].wakeWatch.messageSha256)
+  assert.notEqual(warned.wake.message, plain.wake.message)
   assert.equal(warned.state[DRAIN.repo].wakeWatch.since, plain.state[DRAIN.repo].wakeWatch.since)
 })
 
 for (const [saved, change] of [
   ["no watch", state => { delete state.wakeWatch }],
-  ["a watch from an older Desk", state => { delete state.wakeWatch.messageSha256; state.wakeWatch.refusal = "first" }],
+  ["a watch with a refusal", state => { state.wakeWatch.refusal = "first" }],
+  ["an offer under a shorter spelling of the session", state => { state.wakeWatch.offeredSession = SHORT }],
   ["another batch's watch", state => { state.wakeWatch.id = "0".repeat(16) }],
 ]) test(`a wake rebuilt from another writer's save is confirmed without losing that save: ${saved}`, async () => {
   const { w } = await ordinaryOffer()
@@ -8572,9 +8573,8 @@ for (const [saved, change] of [
   const { wakeWatch: before, ...rest } = winner
   const { wakeWatch: _, ...kept } = w.state()
   assert.deepEqual(kept, rest)
-  const { messageSha256, ...watch } = wakeWatch
-  if (before?.id === wakeWatch.id) assert.deepEqual(watch, before)
-  else assert.equal(watch.since, NOW + 3_660_000)
+  if (before?.id === wakeWatch.id) assert.deepEqual(wakeWatch, { ...before, offeredSession: DRAIN.session })
+  else assert.equal(wakeWatch.since, NOW + 3_660_000)
 })
 
 test("a poll that began before the drain moved to another session leaves that session's offer alone", async () => {

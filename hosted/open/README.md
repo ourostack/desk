@@ -19,7 +19,7 @@ It is one Cloudflare Worker, separate from the gateway at `desk.ouro.bot`.
 - **A whole desk** ([src/links.js](src/links.js)). For someone who has the Desk plugin on their computers and signs in at desk.ouro.bot ([../cloudflare/sign-in.js](../cloudflare/sign-in.js)). They find, save and change every note and task card. What only the plugin does, the instructions name, so a chat says so and offers to save it as a task.
 - **The outage check** ([check.mjs](check.mjs)). `node hosted/open/check.mjs` uses a made-up person's private link as an assistant does: it finds one note, changes it, and finds the change on GitHub. It says `OK`, `DOWN` or `UNREAD`, for an outage watch to run.
 - **Accounts and counts** ([src/accounts.js](src/accounts.js), [migrations](migrations)). Counts are a day, a name and a number. No note or its title is ever stored there, and addresses are kept only as codes made with `KEY`. It does hold the names of shared spaces, and the names people choose to be seen by in them.
-- **News** ([src/news.js](src/news.js)). Every five minutes the Worker sends word of new milestones: the first people, then each doubling, failing saves, signing in that is down or that nobody finishes, deleted desks that were not erased in time, Ouro sign-ins left or kept after one, and the month's cost. Our own desks never count, except in one that hasn't reached its repository for over 20 minutes, and in the cost, signing in and what deleting leaves behind, which cover everyone.
+- **News** ([src/news.js](src/news.js)). Every five minutes the Worker sends word of new milestones: the first people, then each doubling, failing saves, signing in that is down or that nobody finishes, deleted desks that were not erased in time, Ouro sign-ins left or kept after one, a daily limit reached, and the month's cost. Our own desks never count, except in one that hasn't reached its repository for over 20 minutes, and in the cost, signing in and what deleting leaves behind, which cover everyone.
 
 `SIGN_UPS` decides who can make a desk: `ours` for the people in `OUR_PEOPLE`, `open` for everyone.
 
@@ -29,12 +29,25 @@ A repository on GitHub can be far bigger. When Cloudflare has stopped a desk fiv
 
 A desk or space that we keep holds 50 MB, history included, because a bigger one can't be rebuilt from its second copy. One network can make 20 new desks a day, and one person 20 new spaces a day and 20 in all, so a script can't fill storage that costs money every month.
 
+At most 100 new people can sign up and 100 new desks can be made each day, across everyone (`NEW_A_DAY` in [src/accounts.js](src/accounts.js)). Days start at midnight UTC. Once either limit is reached, Microsoft turns newcomers away before it makes them a sign-in, with our words for when to come back. It asks [src/newcomers.js](src/newcomers.js) about each new person, and about nobody who has a sign-in, so people with a desk still get in. They can't add another way to sign in until there is room, and pressing **Add a way to sign in** says so. One network can bring 20 new people a day, so filling the day takes at least five. Someone who has a sign-in from another Ouro app but no desk is told on our own page. Slugger is told once a day for each limit ([src/news.js](src/news.js)).
+
+The most that new people can add in a 31-day month, 3,100 of them:
+
+| What | At most |
+| --- | --- |
+| Microsoft, about $0.03 for each person who signs in that month | about $93 |
+| Keeping their desks, each filled to 50 MB | about $107 a month |
+| Keeping their shared spaces too, each person's 20 filled to 50 MB | about $2,280 a month, desks included |
+
+So a month at the limit costs at most about $2,370. What is kept goes on costing its share each month until it is erased, and the next month at the limit adds as much again. Microsoft charges again only for people who sign in that month. Saving and searching cost extra and have no limit; Slugger hears when the month's estimate reaches $10, $25 and $50, and each doubling after that.
+
 ## Settings
 
 | Name | Meaning |
 | --- | --- |
 | `SIGN_UPS`, `CALLBACKS`, `PUBLIC_URL` | Who can make a desk, the addresses a sign-in may be sent to (comma-separated), and this service's address. ChatGPT and the person's own computer are always allowed, whatever `CALLBACKS` says. |
 | `ENTRA_URL`, `ENTRA_TENANT`, `ENTRA_CLIENT` | Ouro's sign-in. The `ouro-desk-open` app in each tenant is a public client that uses PKCE, so it has no secret. It asks for `openid profile email`, and its ID tokens carry the optional claim `auth_time`: only someone who signed in just now gets in, because Microsoft lets a browser it remembers straight through. |
+| `ENTRA_NEWCOMERS` | The id of the app that `node newcomers.mjs app` makes. Microsoft's calls to `/newcomer` must name it. They are set up for `ouro-desk-open` alone, so no other Ouro app has this limit. |
 | `GITHUB_URL`, `GITHUB_API`, `GITHUB_APP`, `GITHUB_CLIENT` | GitHub, and the App's address name and client ID. |
 | `NEWS_URL` | Where news is posted. |
 | `KEY` (secret) | Makes the codes for addresses and networks. It also signs our pages' one-hour sign-in and the invitations. Changing it forgets which addresses already have a desk, signs people out of our pages and cancels unused invitations. |
@@ -47,6 +60,8 @@ The Worker that deletes sign-ins has its own, in [leaving.jsonc](leaving.jsonc).
 ## Deploy
 
 With the commit to deploy checked out, `npm run deploy` puts it live at my.ouro.bot and records the commit on GitHub. The [list of released fixes to try](../../.github/workflows/see-it-working.yml) reads that record, so a plain `npx wrangler deploy` leaves its fixes off the list. After one, run `npm run postdeploy`.
+
+To start the newcomer limit in a tenant, on a Mac where `az` is signed in as its admin: run `node newcomers.mjs app`, put the id it prints in `ENTRA_NEWCOMERS`, deploy, then run `node newcomers.mjs on`. `node newcomers.mjs off` stops it: new sign-ins then have no daily limit, and new desks still stop at 100. Nobody can add another way to sign in on a day that reaches either limit. While `/newcomer` is down or takes over 2 seconds, newcomers get an error from Microsoft and no sign-in, so use `off` if that lasts.
 
 ## Tests
 

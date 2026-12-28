@@ -359,16 +359,7 @@ After the first inventory, a named drain can finish an hourly listing or a look-
 
 ### Check a wake before sending it
 
-Before `poll` prints a wake for a named session, it saves what it is about to offer in `wakeWatch`, under the repository's entry in `state.json`. A runner can check the wake against that instead of rebuilding the message, whose wording changes between Desk versions:
-
-| `wakeWatch` | Matches in the wake |
-| --- | --- |
-| `id` | `id` |
-| `offeredSession` | `session`, exactly |
-| `numbers` | The issue numbers in `events`, in order |
-| `messageSha256` | The SHA-256 of `message` in UTF-8, as lowercase hex |
-
-**Read it again just before sending.** The next offer replaces it, and the message can change while `id` stays the same. If a saved value differs, or `wakeWatch` is gone, don't send the wake or run its `done` command as delivered: the next poll offers whatever is still waiting. A match proves only that Desk wrote this message for this session. It doesn't show that the session is right, that nobody has replaced it or that the issues are still waiting, so keep those checks. `wakeWatch.session` can be a longer spelling of the ID, kept for owner alerts; never send to it. A state written by an older Desk has no `messageSha256`; that isn't a mismatch, so fall back to the checks you already make. Owner alerts (`alert-…`) aren't recorded here.
+Check who a wake is for and which batch it carries, not what it says. `done` must name the same repository, `id` and session. For an issue wake, `id` is the first 16 hex characters of the SHA-1 of `JSON.stringify([repo, events])`; an owner alert has an `alert-…` ID and no `events`. **Never rebuild `message` or compare its wording:** it changes between Desk versions, and a runner that did so refused real work. These checks don't show that the session is still the right one, so check that nobody has replaced it.
 
 ### When a batch stays unconfirmed
 
