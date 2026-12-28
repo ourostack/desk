@@ -54,7 +54,7 @@ test("only an exact `ax: read-only` line before a script's first code declares i
 
 test("an entry point that runs a kit CLI, a script a hooks file registers (directly or through a dispatcher), a library, vendored kits and tests are not doors of their own", async () => {
   const ids = (await walk(options("plug"))).doors.map((d) => d.id);
-  const files = ["scripts/tasks.js", "hooks/start.cjs", "hooks/fallback.sh", "hooks/session-start", "src/library.js", "src/lib/ouro-ui/ax-command.ts", "__tests__/x.test.js", "skills/helper/module.py", "skills/helper/test_audit.py"];
+  const files = ["scripts/tasks.js", "hooks/start.cjs", "hooks/fallback.sh", "hooks/session-start", "hooks/begin.sh", "hooks/claude-begin.cjs", "src/library.js", "src/lib/ouro-ui/ax-command.ts", "__tests__/x.test.js", "skills/helper/module.py", "skills/helper/test_audit.py"];
   for (const file of files) {
     assert.ok(!ids.some((id) => id.includes(file)), `${file} is not a door`);
   }

@@ -48,6 +48,7 @@ import { checkDelivery } from "./delivery-gate.js"
 import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-only.js"
 import { readCommittedCard, committedReaders, defaultBranchLacking, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
+import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
 import { prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
@@ -220,7 +221,7 @@ function evidenceInput(value, options) {
 
 // A reply's example call has blanks, such as `<kind>`. Passed back as they are, they would mark a task done with nothing behind it.
 function assertFilledIn(evidence, tool) {
-  const blank = ["kind", "ref"].find((field) => /^<[^<>]+>$/u.test(String(evidence?.[field]).trim()))
+  const blank = ["kind", "ref"].find((field) => String(evidence?.[field]).trim() === EVIDENCE_BLANK[field])
   if (blank !== undefined)
     throw Object.assign(new Error(`${tool}: Pass the real ${blank} in \`evidence\`, then call it again: ${evidence[blank]} is a blank to fill in, and nothing was changed. Example: ${DONE_EVIDENCE_EXAMPLE}`), { code: "evidence_blank_not_filled_in" })
 }
@@ -1147,10 +1148,10 @@ async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiv
   const { links } = await staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit })
   const base = defaultBranchLacking(archivedFile, spawnGit)
   const args = taskCall(desk, track, slug, call)
-  const next = [
-    base === null ? "Call" : `${mergeFirst(base)} Then call`,
-    `task_update with ${args} to finish this card`,
-  ].join(" ")
+  // task_update writes the card back as text, which would change every byte that isn't UTF-8.
+  const saveFirst = utf8Text(await fs.readFile(archivedFile)) === null ? `save ${relPath(deskRoot, archivedFile)} as UTF-8` : null
+  const steps = [base === null ? null : mergeFirst(base), saveFirst, `call task_update with ${args} to finish this card`].filter(Boolean)
+  const next = steps.map((step, i) => i === 0 ? `${step[0].toUpperCase()}${step.slice(1)}` : i === 1 && base !== null ? ` Then ${step}` : `, then ${step}`).join("")
   const dropped = outcome === undefined && evidence === undefined ? ', or with `status: "cancelled"` if the work was dropped' : ""
   return {
     next: [
@@ -1890,6 +1891,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   const archiveDir = await target([track, "_archive", slug])
   const archivedFile = await target([track, "_archive", slug, "task.md"])
 
+  // An entry task_update just wrote may still wait for the push worker (#3877). Committing it can bring newer files in, so it comes before every read.
+  if (await pathExists(srcDir)) commitWaitingLogsForArchive(deskRoot, srcDir, spawnGit)
   const srcExists = await pathExists(srcDir)
   const dstExists = await pathExists(archiveDir)
   let relocated = false
@@ -2028,8 +2031,14 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     throw Object.assign(new Error("task_archive: Call task_archive again: the card changed during completion preflight; nothing was moved"), { code: "task_archive_the_card_changed_during_completion" })
   // Writing a card back as text would change every byte that isn't UTF-8.
   const cardReadable = sourceCardBytes === null || utf8Text(sourceCardBytes) !== null
-  if (archiveBump && !cardReadable)
-    throw Object.assign(new Error("task_archive: Save task.md as UTF-8, then run it again: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed"), { code: "task_archive_the_card_is_not_utf_8" })
+  if (archiveBump && !cardReadable) {
+    const live = relPath(deskRoot, srcDir), archived = relPath(deskRoot, archiveDir)
+    // A folder that has already moved must match its last commit, so a card saved again there would be refused.
+    const fix = relocated
+      ? `Unstage the move with \`git reset -- ${live} ${archived}\`, move ${archived} back to ${live}, save its task.md as UTF-8, then run it again`
+      : "Save task.md as UTF-8, then run it again"
+    throw Object.assign(new Error(`task_archive: ${fix}: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed`), { code: "task_archive_the_card_is_not_utf_8" })
+  }
   if (!relocated) await assertArchiveSourceIsRelocationSafe({ srcDir, srcFile, archiveDir })
   const trackFile = await target([track, "track.md"])
   let trackPlan = await archiveTrackPlan(trackFile, slug, archiveBump?.status ?? retainedStatus)

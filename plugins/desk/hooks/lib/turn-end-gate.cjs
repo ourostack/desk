@@ -606,7 +606,7 @@ async function readTranscript(log, home, giveUpAt, visit) {
   }
 }
 
-async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, giveUpAt = Infinity }) {
+async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, giveUpAt = Infinity, endedAt = Date.now() }) {
   if (!plain(payload) || !["copilot", "claude"].includes(host)) return { status: "excluded" };
   if (env.DESK_FACTORY_HEADLESS && env.DESK_FACTORY_HEADLESS !== "0") return { status: "excluded" };
   if (payload.agentId || payload.agent_id || payload.agent_transcript_path || payload.parent_thread_id || payload.error) return { status: "excluded" };
@@ -625,7 +625,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   const home = host === "copilot" ? env.COPILOT_HOME || path.join(env.HOME || "", ".copilot") : path.join(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || "", ".claude"), "projects");
   const expected = host === "copilot" ? path.join(home, "session-state", id, "events.jsonl") : null;
   if (expected ? path.resolve(log) !== path.resolve(expected) : !path.resolve(log).startsWith(path.resolve(home) + path.sep) || path.basename(log) !== `${id}.jsonl`) return cannotJudge("foreign_transcript");
-  const until = host === "copilot" ? payload.timestamp : Date.now();
+  const until = host === "copilot" ? payload.timestamp : endedAt;
   if (!Number.isSafeInteger(until) || until < 0) return cannotJudge("invalid_timestamp");
   try {
     const diagnostic = await readTranscript(log, home, giveUpAt, e => {

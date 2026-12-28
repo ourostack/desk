@@ -461,7 +461,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         if (!own) continue
         entry.bytes = bytes
         rewritten.add(name)
-        moved.set(key, own)
+        // Desk records what it writes to a file Git ignores too, but that file never enters the index.
+        if (moved.has(key)) moved.set(key, own)
       }
       // Another writer may have committed part of the move, such as log.md. The index must hold the whole move or match HEAD on both sides.
       const published = headEntries(git, archiveDir)
@@ -488,7 +489,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     }
     for (const [name, entry] of snapshot) {
       if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !ignoredNames.has(name))
-        throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved"), { code: "task_archive_an_untracked_companion_is_not" })
+        throw Object.assign(new Error(`task_archive: Commit or move ${JSON.stringify(`${folder}/${name}`)} out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved`), { code: "task_archive_an_untracked_companion_is_not" })
     }
     if (relocated) {
       let verified = 0
@@ -512,8 +513,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     ]) {
       const changes = readGit(git.root, args, spawnGit).split("\0").filter(Boolean)
       cardEdited ||= changes.includes(card)
-      if (changes.some((file) => file !== card && !ignoredNames.has(file.slice(source.length + 1))))
-        throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: dirty, staged, or untracked companion bytes cannot be adopted; nothing was moved"), { code: "task_archive_dirty_staged_or_untracked_companion" })
+      const extra = changes.find((file) => file !== card && !ignoredNames.has(file.slice(source.length + 1)))
+      if (extra)
+        throw Object.assign(new Error(`task_archive: Commit or move ${JSON.stringify(extra)} out of the task folder, then run it again: dirty, staged, or untracked companion bytes cannot be adopted; nothing was moved`), { code: "task_archive_dirty_staged_or_untracked_companion" })
     }
     // A completed link rewrite leaves no work for the disk-based planner. Derive it from HEAD even when the index was restored.
     if (relocated && trackFile) {
@@ -688,7 +690,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
      * Whether a retry can't tell if the moved file `name` still holds its old links. Git ignores it, so no committed text shows whether the
      * archive, or another writer after it, has already updated them, and updating them twice would break them.
      */
-    unsure: (name) => relocated && ignoredNames.has(name) && !rewritten.has(name) && (recorded === null || recorded.has(`${gitPath(git, archiveDir)}/${name}`)),
+    unsure: (name) => relocated && ignoredNames.has(name) && !rewritten.has(name),
     /** Records the text this archive is about to write to the moved file `name`, unless the file holds edits from before the archive. */
     async cardWriting(text, name = "task.md") {
       if (!git?.head || (cardEdited && name === "task.md")) return

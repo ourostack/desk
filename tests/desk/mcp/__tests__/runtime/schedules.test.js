@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import fs, { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
+import * as os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -731,7 +732,13 @@ test("status leads from a late landing to one check-only receipt without ever of
   assert.equal(result.code, 0, result.err)
   assert.match(JSON.parse(result.out).status, /confirmed this finding only/iu)
   assert.doesNotMatch(result.out, /"wakes"|"id"|Condition: B|schedule ack/u)
-  assert.equal((await confirm()).code, 1)
+  const settled = readFileSync(paths.state, "utf8")
+  const again = await confirm()
+  assert.equal(again.code, 0, again.err)
+  assert.equal(JSON.parse(again.out).changed, false)
+  assert.match(JSON.parse(again.out).status, /already confirmed/u)
+  assert.equal((await confirm(randomUUID())).code, 1, "a different offer never confirmed this finding")
+  assert.equal(readFileSync(paths.state, "utf8"), settled)
   assert.deepEqual(callbacks, [pin.done])
   assert.doesNotMatch(await status(), /schedule confirm/u)
   const after = readScheduleStates(paths.state)
@@ -795,6 +802,81 @@ test("confirmation refuses a different offer, stale callback or changed schedule
   assert.deepEqual(callbacks, [])
 })
 
+test("a finding settled as not delivered is not reported as confirmed", async () => {
+  const { paths, pin, confirm } = await lateFinding()
+  ackSchedule({ paths, name: "watchdog", wake: pin.manifest.id, error: "not delivered", now: NOW + 7 * MIN })
+  assert.deepEqual(readScheduleStates(paths.state)[" held: watchdog"].hold.pending, {})
+  assert.equal((await confirm()).code, 1)
+})
+
+test("confirm and retire find the Shepherd that shepherd install --cli put on PATH or in ~/.local/bin", async () => {
+  const { paths, pin, confirm, env } = await lateFinding()
+  const root = path.join(path.dirname(paths.config), "it's here")
+  const bin = env.DESK_DRAINS_SHEPHERD
+  const shim = (folder, target = bin) => {
+    const file = path.join(folder, "shepherd")
+    mkdirSync(folder, { recursive: true })
+    const quote = text => `'${text.replaceAll("'", "'\\''")}'`
+    writeFileSync(file, `#!/bin/sh\n# shepherd-cli-shim\nexec ${quote(process.execPath)} ${quote(target)} "$@"\n`, { mode: 0o755 })
+    return file
+  }
+  const using = (extra) => {
+    const { DESK_DRAINS_SHEPHERD: _, ...rest } = env
+    return { env: { ...rest, PATH: "", ...extra } }
+  }
+  const refused = async (extra, pattern) => {
+    const result = await confirm(undefined, undefined, using(extra))
+    assert.equal(result.code, 1, result.out)
+    assert.match(result.err, pattern)
+  }
+  await refused({}, /found no Shepherd it recognizes on PATH or in ~\/\.local\/bin.*shepherd install --cli/u)
+  const stranger = path.join(root, "other")
+  mkdirSync(stranger, { recursive: true })
+  writeFileSync(path.join(stranger, "shepherd"), "#!/bin/sh\nexit 9\n")
+  await refused({ DESK_DRAINS_SHEPHERD: path.join(stranger, "shepherd") }, /does not lead to a Shepherd.*bin\/shepherd\.mjs or of the command/u)
+  await refused({ SHEPHERD_HOME: root }, /SHEPHERD_HOME/u)
+  await refused({ DESK_DRAINS_SHEPHERD: "bin/shepherd.mjs" }, /does not lead to a Shepherd/u)
+  await refused({ PATH: undefined }, /found no Shepherd it recognizes/u)
+  const padded = shim(path.join(root, "padded"))
+  fs.appendFileSync(padded, "#".repeat(16_384))
+  await refused({ DESK_DRAINS_SHEPHERD: padded }, /does not lead to a Shepherd/u)
+  const elsewhere = path.join(root, "elsewhere.mjs")
+  writeFileSync(elsewhere, "")
+  await refused({ DESK_DRAINS_SHEPHERD: shim(path.join(root, "misled"), elsewhere) }, /does not lead to a Shepherd/u)
+
+  const old = path.join(root, "old", "bin", "shepherd.mjs")
+  mkdirSync(path.dirname(old), { recursive: true })
+  mkdirSync(path.join(root, "old", "src"))
+  writeFileSync(old, "")
+  writeFileSync(path.join(root, "old", "package.json"), JSON.stringify({ version: "0.1.2" }))
+  writeFileSync(path.join(root, "old", "src", "index.mjs"), "export const unrelated = true")
+  const oldFolder = path.dirname(shim(path.join(root, "old-command"), old))
+  await refused({ PATH: oldFolder }, /found Shepherd 0\.1\.2 at .*it's here.*too old.*check-only/u)
+  await refused({ PATH: undefined, Path: oldFolder }, /found Shepherd 0\.1\.2 at .*too old/u)
+  writeFileSync(path.join(root, "old", "package.json"), "{}")
+  await refused({ PATH: oldFolder }, /found Shepherd \(version unknown\) at .*too old/u)
+  writeFileSync(path.join(root, "old", "package.json"), JSON.stringify({ version: "0.1.2" }))
+  writeFileSync(path.join(root, "old", "src", "schedule-retirement.mjs"), "throw Error('private detail')")
+  const retire = await cli(["schedule", "retire", "--occurrence", pin.occurrence, "--offer", pin.offerId, "--config", paths.config, "--state", paths.state], using({ PATH: oldFolder }))
+  assert.match(retire.err, /found Shepherd 0\.1\.2 at .*schedule-retirement\.mjs fails to load with Error/u)
+  assert.doesNotMatch(retire.err, /private detail/u)
+
+  const command = shim(path.join(root, "command"))
+  const accepted = async (extra, changed) => {
+    const result = await confirm(undefined, undefined, using(extra))
+    assert.equal(result.code, 0, result.err)
+    assert.equal(JSON.parse(result.out).changed, changed)
+  }
+  await accepted({ PATH: [stranger, path.dirname(command)].join(path.delimiter) }, true)
+  await accepted({ DESK_DRAINS_SHEPHERD: command }, false)
+  const local = shim(path.join(os.homedir(), ".local", "bin"))
+  try {
+    await accepted({}, false)
+  } finally {
+    fs.rmSync(local)
+  }
+})
+
 test("a missing check-only API, lost or changed pin, or wrong runner cannot turn confirmation into a send", async () => {
   const { paths, pin, poll, confirm, env, fixture, callbacks, configure } = await lateFinding()
   const original = readScheduleStates(paths.state)
@@ -849,7 +931,7 @@ test("authorizing an older landing during a gate preserves its one-poll finding 
   assert.deepEqual(Object.keys(readScheduleStates(paths.state)[" held: watchdog"].hold.pending), [result.wakes[0].id])
 })
 
-// Set DESK_TEST_SHEPHERD to the paired checkout's bin/shepherd.mjs. The only program on
+// Set DESK_TEST_SHEPHERD to the paired checkout's bin/shepherd.mjs or its installed command. The only program on
 // PATH is a local check-only stand-in; neither a host nor a real session is involved.
 test("paired Shepherd confirms four retired findings without replay, even with a newer offer", {
   skip: !process.env.DESK_TEST_SHEPHERD || process.platform === "win32",
@@ -950,7 +1032,9 @@ exec ${shellQuote(process.execPath)} ${shellQuote(path.join(home, "check.mjs"))}
     assert.equal(saved.pin.phase, "acked")
     assert.equal(saved.scheduleSettlement.id, pin.manifest.id)
     assert.deepEqual(pending(), pins.slice(0, pins.indexOf(pin)).map(item => item.manifest.id))
-    assert.equal(confirm(pin).status, 1, "a duplicate must not repeat the callback")
+    const again = confirm(pin)
+    assert.equal(again.status, 0, again.stderr)
+    assert.equal(JSON.parse(again.stdout).changed, false)
     assert.equal(current().watchdog.owedKey, fresh.id)
   }
   assert.deepEqual(log("callbacks"), pins.toReversed().map(pin => pin.done.slice(2)))
