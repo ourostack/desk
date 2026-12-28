@@ -631,6 +631,7 @@
   "tests/desk/mcp/__tests__/tools/archive_state_boundaries_part2.test.js": 7.3,
   "tests/desk/mcp/__tests__/tools/archive_state_boundaries_part3.test.js": 2.9,
   "tests/desk/mcp/__tests__/tools/archive_state_index_lock.test.js": 27.7,
+  "tests/desk/mcp/__tests__/tools/archive_stopped_before_commit.test.js": 25,
   "tests/desk/mcp/__tests__/tools/card_commit.test.js": 6.8,
   "tests/desk/mcp/__tests__/tools/card_elsewhere.test.js": 9,
   "tests/desk/mcp/__tests__/tools/card_tool_workflows.test.js": 6.7,

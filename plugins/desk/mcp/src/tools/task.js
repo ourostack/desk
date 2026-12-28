@@ -1940,7 +1940,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     throw Object.assign(new Error("task_archive: Call task_archive again: the card changed during completion preflight; nothing was moved"), { code: "task_archive_the_card_changed_during_completion" })
   if (!relocated) await assertArchiveSourceIsRelocationSafe({ srcDir, srcFile, archiveDir })
   const trackFile = await target([track, "track.md"])
-  let trackPlan = await archiveTrackPlan(trackFile, slug, archiveBump?.status ?? null)
+  let trackPlan = await archiveTrackPlan(trackFile, slug, archiveBump?.status ?? retainedStatus)
   // Links into and out of the task are planned before anything moves; a failed plan is reported in `links`, never blocks the archive.
   const linkWork = relocated ? null : await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit })
   const linkPlan = linkWork ? linkWork.plan : null
@@ -2072,7 +2072,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       await prepared.cardWritten(expected)
     }
     if (trackPlan) {
-      await prepared.assertTrack()
+      await prepared.trackWriting()
       await writeFileAtomic(trackPlan.file, trackPlan.after)
       search?.noteChange(relPath(deskRoot, trackPlan.file))
     }
