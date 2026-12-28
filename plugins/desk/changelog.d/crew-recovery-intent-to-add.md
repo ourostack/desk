@@ -1,1 +1,1 @@
-Crew recovery now copies a file marked with `git add -N`, including one that was removed with `git rm` and then written again. When it can't copy a file, it names that file and its Git status, where the reason used to be blank.
+Crew recovery now copies a file marked with `git add -N`, including one that was removed with `git rm` and then written again. When it stops at a file it can't read, it names that file and its Git status, where the reason used to be blank.
