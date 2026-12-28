@@ -55,7 +55,7 @@ export function commitBranchRefusal(root, spawnGit, stateBranch) {
 // because its hooks or filters may already have taken effect, unless Git refused it for the index lock, which it takes before them. Desk's background writers run with DESK_GIT_YIELD=1 and never wait.
 export const LOCK_WAIT_MS = 3000
 export const LOCK_RETRY_MS = 50
-const LOCK_HELD = /Unable to create '[^']*\.lock'|\.lock': File exists|cannot lock ref/u
+const LOCK_HELD = /Unable to create '[^']*\.lock'|^EEXIST: .*\.lock'|\.lock': File exists|cannot lock ref/u
 const INDEX_LOCK_HELD = /Unable to create '[^']*index\.lock'/u
 export const YIELD_ENV = "DESK_GIT_YIELD"
 
@@ -118,7 +118,7 @@ export function indexLockHeld(root, spawnGit) {
  * `stderr` from a save a lock refused, with each lock that is there named, and what to do about it. A busy `index.lock` goes by itself; a branch lock
  * that Desk can't trace to a dead Desk may stay until a person moves it, and nothing is committed until then (#4088).
  */
-function withLocksNamed(root, stderr, spawnGit) {
+export function withLocksNamed(root, stderr, spawnGit) {
   if (!LOCK_HELD.test(String(stderr))) return stderr
   const index = indexLockPath(root, spawnGit)
   const advice = index === null ? null : unownedLockAdvice(indexOf(index))

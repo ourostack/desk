@@ -213,7 +213,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     return {
       ...route,
       summary: "The index is locked, so Desk did not commit. The change is on disk. Get past the lock as the reason says, then commit the files as they are; don't make the same call again.",
-      steps: [look, { ...save, step: `Go on only once the index.lock named in the reason is gone. ${save.step}` }, push],
+      steps: [look, { ...save, step: `Go on only once the index.lock named in the reason is gone, and then do step 1 again, because the files may have changed while you waited. ${save.step}` }, push],
     }
   }
   // Without a capture nothing says which bytes at these paths are this call's (R2): a diff, a log line or a clean status is no
