@@ -470,6 +470,23 @@ test("a proxy child keeps the saved binding ahead of the launch folder and respe
   assert.match(readFileSync(join(fixture.desk, "ops", "harbor-lights", "task.md"), "utf8"), /^status: active$/mu)
 })
 
+test("a server whose input has just closed still answers the idle proxy's question for its focus (#4115)", async () => {
+  const fixture = await makeGitDesk("desk-late-question-")
+  const sent = []
+  const channel = Object.assign(new EventEmitter(), { send(message, done) { sent.push(message); done?.() } })
+  const session = await startInProcess({
+    argv: [], cwd: fixture.desk,
+    env: isolatedEnv(fixture, { DESK: fixture.desk, DESK_NEWEST_RELEASE: "0", DESK_FOCUS_HANDOFF_TOKEN: "test" }),
+    handoffChannel: channel,
+  })
+  const closing = session.close()
+  // Ticks run before the event loop turns: the server sees its input end, and the question already waiting comes next.
+  for (let tick = 0; tick < 100; tick += 1) await new Promise((resolve) => process.nextTick(resolve))
+  channel.emit("message", { desk: "focus-handoff", v: 1, token: "test", op: "snapshot", id: 7 })
+  await closing
+  assert.equal(sent.find((message) => message.op === "snapshot-result")?.id, 7)
+})
+
 for (const entry of [indexPath, bootstrapPath]) {
   const idle = entry === bootstrapPath
   test(`${idle ? "the idle proxy" : "the running server"} closes a task after the launch folder is removed`, async (t) => {

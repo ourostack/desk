@@ -135,6 +135,23 @@ test("a task_focus survives an idle restart: the resume writes nothing and task_
   assert.notEqual(first.pid, second.pid)
 })
 
+test("a server too busy to answer until after its input was closed still hands its focus over (#4115)", { skip: process.platform === "win32" && "Windows cannot pause a process with a signal" }, async (t) => {
+  const h = await open()
+  t.after(() => h.session.close())
+  assert.equal((await h.session.call("task_focus", { action: "focus", ...harbor })).isError, false)
+  const { pid } = h.servers().at(-1)
+  process.kill(pid, "SIGSTOP")
+  // The proxy asks once the server has been idle for IDLE_MS, closes its input 2 s later and kills it 3 s after that.
+  await sleep(IDLE_MS + 3000)
+  process.kill(pid, "SIGCONT")
+  await waitFor(() => !alive(pid), "the paused child to end")
+  await resume(h.session)
+  const result = await update(h.session)
+  assert.equal(result.isError, false, JSON.stringify(result.payload))
+  assert.equal(h.note(result), "silent", JSON.stringify(result.payload))
+  assert.match(h.session.stderr(), /focus handoff restored/u)
+})
+
 test("an explicit clear stays a declaration across a restart: no no-focus note and no stale focused-on hint", async (t) => {
   const h = await open()
   t.after(() => h.session.close())

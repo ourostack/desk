@@ -26,12 +26,10 @@ var QUICK_CRASH_MS = 10000;
 var MAX_QUICK_CRASHES = 3;
 var PARENT_CHECK_MS = 5000;
 var RESUME_ID = "desk-idle-proxy-resume";
-// Focus handoff. A Desk server remembers the task in focus only in its own memory, so an idle stop would lose it. A server started by this proxy has a private IPC channel to it (never the host's stdio): at an idle stop the proxy asks for the focus and keeps it in its own memory only, and the next server, once it has said hello, is asked to restore it after checking the desk and the card. The snapshot waits at most SNAPSHOT_WAIT_MS, the hello at most FOCUS_WAIT_MS, and the restore is over by RESTORE_WAIT_MS, the last two counted from the answer to the replayed initialize; a server that may have committed a restore it did not answer in time is ended, and the whole retirement is over by RETIRE_TOTAL_MS from the same start. What cannot be restored becomes a visible "unknown" note, never a silent "no task in focus".
+// Focus handoff. A Desk server remembers the task in focus only in its own memory, so an idle stop would lose it. A server started by this proxy has a private IPC channel to it (never the host's stdio): at an idle stop the proxy asks for the focus and keeps it in its own memory only, and the next server, once it has said hello, is asked to restore it after checking the desk and the card. The server's stdin is closed once the snapshot arrives or FOCUS_WAIT_MS has passed, and an answer still counts until the server has left. The hello waits at most FOCUS_WAIT_MS and the restore is over by RESTORE_WAIT_MS, both counted from the answer to the replayed initialize; a server that may have committed a restore it did not answer in time is ended, and the whole retirement is over by RETIRE_TOTAL_MS from the same start. What cannot be restored becomes a visible "unknown" note, never a silent "no task in focus".
 var FOCUS_WAIT_MS = 2000;
 // A restore waits for the server's admission. On a GitHub Windows machine running about six times slower than usual that passed 2 s in every restart (#4071), and giving up then costs the focus and starts yet another server, so it gets 10 s: an agent's estimate of 28 December 2026 from that one machine. Hosts allow a call far longer.
 var RESTORE_WAIT_MS = 10000;
-// The server being stopped answers as soon as its thread is free. On a busy machine that has passed 2 s too (#4115), and giving up costs the focus while waiting costs nothing: the session is idle, and a call that arrives meanwhile is held.
-var SNAPSHOT_WAIT_MS = RESTORE_WAIT_MS;
 var RETIRE_TOTAL_MS = RESTORE_WAIT_MS + 3000;
 var RESTORE_OUTCOMES = ["restored", "undeclared", "already_declared", "card_missing", "scope_changed", "unknown"];
 var FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -188,33 +186,29 @@ function createIdleProxy(options) {
     }
   }
 
-  // Ends the child by closing its stdin, which is how index.js shuts down cleanly; a child that does not leave is killed. A child that supports the handoff is first asked for its focus, which the proxy keeps in its own memory only. Its STOP_GRACE_MS to leave starts when its stdin is closed.
+  // Ends the child by closing its stdin, which is how index.js shuts down cleanly; a child that does not leave is killed. A child that supports the handoff is first asked for its focus, which the proxy keeps in its own memory only; the whole stop is still bounded by STOP_GRACE_MS from here.
   function stop() {
     stopping = true;
     var g = gen;
+    var stopped = child;
+    killTimer = options.setTimer(function () {
+      killTimer = null;
+      stopped.kill("SIGKILL");
+    }, STOP_GRACE_MS);
     if (clientEnded || !g.ipcCapable || !g.helloSeen || g.ipcClosed) {
       // This server cannot hand its focus over, but it served calls: what it held is unknown, never known to be nothing.
       if (!clientEnded && (g.sawToolCall || g.carried)) handoff = { unknown: "child_unsupported" };
-      return endStopped(g);
+      return endStdin(g);
     }
     g.snapId = nextIpcId++;
     snapTimer = options.setTimer(function () {
       snapTimer = null;
-      snapshotFailed(g, "no answer in " + SNAPSHOT_WAIT_MS + " ms");
-    }, SNAPSHOT_WAIT_MS);
+      // A busy server can still answer on its way out (#4115), so the question stays open until it has left.
+      endStdin(g);
+    }, FOCUS_WAIT_MS);
     sendIpc(g, { op: "snapshot", id: g.snapId }, function () {
       snapshotFailed(g, "the request could not be sent");
     });
-  }
-
-  // Closes the stdin of a server being stopped and starts its time to leave. A kill deadline already running stands.
-  function endStopped(g) {
-    endStdin(g);
-    if (killTimer !== null) return;
-    killTimer = options.setTimer(function () {
-      killTimer = null;
-      g.child.kill("SIGKILL");
-    }, STOP_GRACE_MS);
   }
 
   function snapshotFailed(g, why) {
@@ -226,7 +220,7 @@ function createIdleProxy(options) {
       handoff = { unknown: "snapshot_unavailable" };
       logHandoff("snapshot_unavailable: " + why);
     }
-    endStopped(g);
+    endStdin(g);
   }
 
   function validTask(task) {
@@ -248,7 +242,7 @@ function createIdleProxy(options) {
     g.snapId = null;
     options.clearTimer(snapTimer);
     snapTimer = null;
-    endStopped(g);
+    endStdin(g);
   }
 
   function handoffToDegraded(fn, arg, entries) {
@@ -434,7 +428,8 @@ function createIdleProxy(options) {
   function onDisconnect(g) {
     g.ipcClosed = true;
     if (g !== gen) return;
-    if (g.snapId !== null) snapshotFailed(g, "the channel closed");
+    // Once its stdin is closed, a server closes the channel by leaving, and its exit reports that.
+    if (g.snapId !== null && !g.stdinEnded) snapshotFailed(g, "the channel closed");
     if (hold === null) return;
     if (hold.phase === "support") {
       handoff = { unknown: "channel_closed" };
@@ -502,6 +497,14 @@ function createIdleProxy(options) {
   function onExit(exited, code, signal) {
     if (exited !== child) return;
     var g = gen;
+    if (g.snapId !== null && !clientEnded) {
+      // The exit can be seen before an answer the server had already sent, so read what has arrived first.
+      setImmediate(function () {
+        if (g.snapId !== null) snapshotFailed(g, "no answer before the server left");
+        onExit(exited, code, signal);
+      });
+      return;
+    }
     child = null;
     gen = null;
     resuming = false;
@@ -658,7 +661,7 @@ function createIdleProxy(options) {
     clearTimer(stopping);
     if (child === null) return finish(0);
     if (!stopping) return stop();
-    endStopped(gen);
+    endStdin(gen);
   }
 
   function begin() {
