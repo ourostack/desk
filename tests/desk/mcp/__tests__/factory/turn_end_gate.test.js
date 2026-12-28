@@ -1450,6 +1450,10 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Keep going. The header scrolls, so freeze it",
     "Don't start it yet because Sam is out, but keep going on the upload",
     "Don't start it yet because CI is on v2.1. Keep going on the upload.",
+    "Don't start it yet - Sam is out - keep going on the upload",
+    "Keep going, but put it on hold if CI fails",
+    "Go ahead and add a button, but keep it paused by default",
+    "Keep going. The header scrolls, but freeze it",
   ]) assert.equal(classifyPauseIntent(prompt), "resume", prompt)
 
   for (const prompt of [
@@ -1514,6 +1518,7 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Hold off (the launch)",
     "Once the PR is up, hold off because Sam wants to review",
     "The API is rate limited, so hold off for a minute between calls",
+    "Go ahead. The music starts on load, so pause it.",
   ]) assert.equal(classifyPauseIntent(prompt), null, prompt)
 })
 

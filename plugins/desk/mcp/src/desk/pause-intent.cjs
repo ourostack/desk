@@ -106,7 +106,7 @@ function opensWholeTask(lead, separator, object) {
 }
 
 // The reason between a hold and what to do meanwhile: "Don't start it yet (Sam is out). Keep going on the upload."
-const LEADING_REASON = /^(?:\s*\([^)]*\)|\s+(?:because|since|due\s+to|[-–])\s(?:[^.!?;,\n]|[.,](?=\S))*(?=[.!?;,\n]))/iu;
+const LEADING_REASON = /^(?:\s*\([^)]*\)|\s+(?:because|since|due\s+to|[-–])\s(?:[^.!?;,\s]|[^\S\n](?![-–]\s)|[.,](?=\S))*(?=[.!?;,\n]|\s[-–]\s))/iu;
 
 function startIntent(text, deferrals) {
   let intent = null;
@@ -145,6 +145,8 @@ function onlyPausesLater(text) {
 const CONDITION = /(?:^|[.!?;:,(\n—–-]|\b(?:and|but|then))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\s+(?!(?:you\s+can|possible|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine|not\s+too\s+late))\b)[^.!?;\n]*$/iu;
 const SAMPLE_LABEL = /^(?:status|error|buttons?|tooltip|options?|menu|link|field)$/iu;
 const WHOLE_TASK = new RegExp(`\\b(?:hold(?:ing)?\\s+off|stop\\s+working|${SUBJECT})(?:\\s|$)`, "iu");
+// "Go ahead. The music starts on load, so pause it." RESUME_PHRASE misses the punctuated form, which matters only beside a reasoned hold.
+const GO_AHEAD = /(?:^|[.!?;:,\n]\s*|\b(?:please|yes|ok(?:ay)?)\s+)go\s+ahead\s*[.!,;:]/iu;
 
 function givesReason(text, { 0: phrase, index }, goAhead) {
   const before = text.slice(Math.max(0, index - 200), index);
@@ -152,11 +154,15 @@ function givesReason(text, { 0: phrase, index }, goAhead) {
   if (CONDITION.test(before) || introducesText(lead, phrase[0]) || (phrase[0] === ":" && SAMPLE_LABEL.test(lead))) return false;
   const [, joiner] = /^,\s*(so|but)\b/iu.exec(phrase) ?? [];
   // "Keep going. The header scrolls, so freeze it": a go-ahead stands unless the hold answers it directly, as in "Approved, but hold off".
-  if (goAhead && joiner?.toLowerCase() !== "but") return false;
+  if ((goAhead || GO_AHEAD.test(text)) && joiner?.toLowerCase() !== "but") return false;
   if (!joiner) return true;
   // "It distracts people, so pause it until they click" and "so hold off for a minute between calls" say how something should work.
   const after = text.slice(index + phrase.length);
   if (!WHOLE_TASK.test(phrase)) return false;
+  // "…, but put it on hold if CI fails" hasn't happened yet, and "…, but keep it paused by default" describes a feature.
+  if (/^\s+(?:if|when(?:ever)?|once|after|on|by\s+default)\b/iu.test(after)) return false;
+  // In "Keep going. The header scrolls, but freeze it", "it" is what that sentence describes.
+  if (goAhead && /\bit$/iu.test(phrase) && !RESUME_PHRASE.test(lead) && !UNPAUSE_PHRASE.test(lead)) return false;
   return !/^\s+(?:for(?!\s+(?:now|today)\b)|while|again)\b/iu.test(after) && !(/\bit\b/iu.test(phrase) && /^\s+until\b/iu.test(after));
 }
 
