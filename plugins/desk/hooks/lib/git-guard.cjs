@@ -2147,6 +2147,14 @@ function resolveHeadPushBranch(inv, curBranch, ctx) {
   return curBranch;
 }
 
+/** The remote a plain `git push` of this branch goes to. */
+function resolvePushRemote(inv, branch, ctx) {
+  return (branch && gitText(inv, ["config", "--get", `branch.${branch}.pushRemote`], ctx)) ||
+    gitText(inv, ["config", "--get", "remote.pushDefault"], ctx) ||
+    (branch && gitText(inv, ["config", "--get", `branch.${branch}.remote`], ctx)) ||
+    "origin";
+}
+
 /**
  * Resolves the destination repository and every destination branch targeted by a force push.
  * Any unresolvable directory, remote, or branch yields an `unknown` target so the note says what could not be looked up.
@@ -2183,11 +2191,7 @@ function resolvePushTargets(inv, parsed, ctx) {
   let remoteName = parsed.remoteArg;
   if (!remoteName) {
     const curBranch = getCurBranch();
-    remoteName =
-      (curBranch && gitText(inv, ["config", "--get", `branch.${curBranch}.pushRemote`], ctx)) ||
-      gitText(inv, ["config", "--get", "remote.pushDefault"], ctx) ||
-      (curBranch && gitText(inv, ["config", "--get", `branch.${curBranch}.remote`], ctx)) ||
-      "origin";
+    remoteName = resolvePushRemote(inv, curBranch, ctx);
   }
 
   let remoteUrl = null;
@@ -2891,9 +2895,24 @@ function undoForcePush({ repo, branch, oid, deletes }) {
 }
 
 const NEXT_NORMAL_PUSH =
-  "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If the PR's merge queue rebases, it drops merge commits, so open a replacement PR from a fresh branch with git merge --squash instead.";
+  "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If the PR's merge queue rebases, it drops merge commits, so rebase on the base branch instead, and push with --force-with-lease=<branch>:<the commit you last pushed>. If that push is rejected, open a replacement PR from a fresh branch.";
 const NEXT_REBASE_QUEUE_PUSH =
-  "Next time, a normal push keeps the history: add a commit (for a stray file, git rm --cached <path>). To take in the base branch, open a replacement PR from a fresh branch with git merge --squash: this PR's merge queue rebases, so it drops a merge commit and the conflict fixes in it.";
+  "Next time, add a commit and push normally (for a stray file, git rm --cached <path>). To take in the base branch, keep the PR: rebase on the base, because this PR's merge queue drops merge commits and the conflict fixes in them, and push with --force-with-lease=<branch>:<the commit you last pushed>. If that push is rejected or somebody else is working on the branch, open a replacement PR from a fresh branch with git merge --squash.";
+
+/** A force push that is rejected if anyone else, another agent on the same account included, has pushed since `sha`. */
+const leasedPush = (remote, branch, sha, source = branch) =>
+  `git push --force-with-lease=${shellWord(branch)}:${sha} ${shellWord(remote)} ${shellWord(source === branch ? branch : `${source}:${branch}`)}`;
+
+/**
+ * The commit last pushed to `head` from the local `branch`, or null when another push may have come after it. Worktrees of a
+ * clone share the record of pushes, so the commit must also be in the branch's own history. HEAD's history won't do: looking at
+ * another agent's commit puts it there.
+ */
+function lastPushFromHere(inv, remote, head, branch, ctx) {
+  const pushes = gitText(inv, ["reflog", "show", "--format=%H %gs", `refs/remotes/${remote}/${head}`], ctx) ?? "";
+  const sha = pushes.split("\n").find((line) => line.endsWith(" update by push"))?.split(" ")[0];
+  return sha && (gitText(inv, ["reflog", "show", "--format=%H", `refs/heads/${branch}`], ctx) ?? "").split("\n").includes(sha) ? sha : null;
+}
 
 /** One note for the whole push: what each branch is, what may be lost, how to put it back, and what to do next time. */
 function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
@@ -2902,11 +2921,13 @@ function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
   if (mirror) lines.push("--mirror also deletes every branch on the remote that this clone doesn't have.");
   if (unchecked.length > 0) lines.push(`Desk didn't look up the other ${unchecked.length}: ${unchecked.slice(0, 5).join(", ")}${unchecked.length > 5 ? " and more" : ""}.`);
   const undo = entries.filter((entry) => repo && entry.branch).map((entry) => undoForcePush({ repo, ...entry }));
-  const next = new Set(entries.map(({ branch, leasedOid, staleLease, rebases }) => (leasedOid
-    ? `${staleLease ? `${branch} is at ${leasedOid} on GitHub, which isn't the commit in your lease, so it may hold commits you haven't seen. ` : ""}` +
-      `Its merge queue rebases and every commit is yours, so a force push is a normal way to update ${branch}. Next time, run git fetch, read what's new there, and name the commit you read, so nothing unseen is overwritten: ` +
-      `git push --force-with-lease=${shellWord(branch)}:SHA_YOU_READ ${shellWord(remoteName || "origin")} ${shellWord(branch)}`
-    : rebases ? NEXT_REBASE_QUEUE_PUSH : NEXT_NORMAL_PUSH)));
+  const next = new Set(entries.map(({ branch, leasedOid, staleLease, rebases }) => {
+    if (!leasedOid) return rebases ? NEXT_REBASE_QUEUE_PUSH : NEXT_NORMAL_PUSH;
+    const remote = remoteName || "origin";
+    return `${staleLease ? `${branch} is at ${leasedOid} on GitHub, which isn't the commit in your lease, so it may hold commits you haven't seen. ` : ""}` +
+      `Its merge queue rebases and every commit is from your account, so a force push is a normal way to update ${branch}. Next time, name the commit you last pushed: ${leasedPush(remote, branch, "LAST_SHA_YOU_PUSHED")}\n` +
+      `That's the newest "update by push" in git reflog show ${shellWord(`refs/remotes/${remote}/${branch}`)}, if git reflog show ${shellWord(branch)} lists it too. If not, another agent on your account pushed it, and the lease would overwrite their work.`;
+  }));
   return [
     `${FORCE_PUSH_FIRST_SENTENCE} ${lines.join(" ")}`,
     "If it went through, commits the new history leaves out are gone from the branch, other people's included, and review comments on them come loose. If it was rejected, nothing changed and there is nothing to undo.",
@@ -3096,13 +3117,30 @@ function baseMergeNote({ inv, branch, remote, bases }, ctx) {
       node.mergeQueue?.configuration?.mergeMethod === "REBASE" && ours.has(node.headRepository?.nameWithOwner.toLowerCase()));
     if (!pr) continue;
     const base = shellWord(`${remote}/${pr.baseRefName}`);
+    const pushRemote = resolvePushRemote(inv, branch, ctx);
+    const pushed = lastPushFromHere(inv, pushRemote, head, branch, ctx);
+    const why = `The merge queue for ${nameWithOwner}#${pr.number} rebases, so it drops merge commits and the conflict fixes in them. A merge with no conflicts can usually stay.`;
+    if (!pushed) {
+      const byUrl = /[:/]/u.test(pushRemote);
+      return [
+        `Settle conflicts with ${pr.baseRefName} on a fresh branch, not in this merge. ${why} Desk can't tell that the last push of ${head} came from this branch, so a force push could overwrite another agent's work. If this merge conflicts:`,
+        `git merge --abort   # discards anything settled so far\n` +
+          `git fetch ${shellWord(remote)}\n` +
+          (byUrl ? `git fetch ${shellWord(pushRemote)} ${shellWord(head)}\n` : pushRemote === remote ? "" : `git fetch ${shellWord(pushRemote)}\n`) +
+          `git switch --no-track -c ${shellWord(`${branch}-2`)} ${base}\n` +
+          `git merge --squash ${byUrl ? "FETCH_HEAD" : shellWord(`${pushRemote}/${head}`)}`,
+        `Settle the conflicts and commit, then git cherry-pick any commits you hadn't pushed, except merges. Push, and open a PR that says it replaces #${pr.number}. Close #${pr.number} only if nobody is still working on it.`,
+      ].join("\n");
+    }
     return [
-      `Fix conflicts with ${pr.baseRefName} on a fresh branch, not in this merge. The merge queue for ${nameWithOwner}#${pr.number} rebases: it drops merge commits and the conflict fixes in them, so it can call the PR unmergeable while GitHub says it's fine. A merge with no conflicts can usually stay. If this one conflicts:`,
-      `git merge --abort   # skip this if you already committed the merge\n` +
+      `Settle conflicts with ${pr.baseRefName} by rebasing ${branch}, not in this merge, and keep the PR. ${why} If this one conflicts:`,
+      `git merge --abort   # discards anything settled so far\n` +
         `git fetch ${shellWord(remote)}\n` +
-        `git switch --no-track -c ${shellWord(`${branch}-2`)} ${base}\n` +
-        `git merge --squash ${shellWord(branch)}`,
-      `Fix the conflicts, commit, push, open a new PR that says it replaces #${pr.number}, and close #${pr.number}.`,
+        `git rebase ${base}\n` +
+        leasedPush(pushRemote, head, pushed, branch),
+      `If you've already settled the conflicts, commit the merge instead of aborting it. Then, before the fetch and rebase, run:\n` +
+        `git reset --soft "$(git merge-base HEAD ${base})" && git commit -m "WHAT_THE_PR_DOES"`,
+      `If somebody else is working on ${head}, or the push is rejected because they pushed, open a replacement PR as desk:git-hygiene says ("Fix a conflict in place when the queue rebases"). Don't lease a commit you only fetched, because that overwrites their work.`,
     ].join("\n");
   }
   return null;

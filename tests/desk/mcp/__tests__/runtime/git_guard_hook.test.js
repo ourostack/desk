@@ -1711,7 +1711,7 @@ test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-me
     author: "arimendelow",
   })
 
-  const nextCmd = "git push --force-with-lease=fix-2703:SHA_YOU_READ origin fix-2703"
+  const nextCmd = "git push --force-with-lease=fix-2703:LAST_SHA_YOU_PUSHED origin fix-2703"
   const unsafeCommands = [
     "git push --force origin fix-2703",
     "git push -f origin fix-2703",
@@ -1757,7 +1757,7 @@ test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-me
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
     noteOf(out, `${command}`)
     assertForcePushNote(noteOf(out))
-    assert.match(noteOf(out), /--force-with-lease=fix-2703:SHA_YOU_READ/u, `must show the leased push for: ${command}`)
+    assert.match(noteOf(out), /--force-with-lease=fix-2703:LAST_SHA_YOU_PUSHED/u, `must show the leased push for: ${command}`)
     assert.ok(noteOf(out).includes(`sha=${headOid}`), `must show how to put the branch back for: ${command}`)
     if (command.includes(" origin ")) {
       assert.ok(noteOf(out).includes(nextCmd), `must show the whole command for: ${command}`)
@@ -1795,7 +1795,7 @@ test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-me
     })
     noteOf(out)
     assertForcePushNote(noteOf(out))
-    assert.match(noteOf(out), new RegExp(`git push --force-with-lease=${longBranch}:SHA_YOU_READ origin ${longBranch}`, "u"))
+    assert.match(noteOf(out), new RegExp(`git push --force-with-lease=${longBranch}:LAST_SHA_YOU_PUSHED origin ${longBranch}`, "u"))
   }
 })
 
@@ -2136,10 +2136,15 @@ function baseMergeReply(nodes, { parent = null } = {}) {
   }
 }
 
+/** Records a push of `branch` from this worktree, as `git push` does. */
+const recordPush = (dir, branch, tracking = branch) => okGit(dir, ["update-ref", "-m", "update by push", `refs/remotes/origin/${tracking}`, branch])
+
 const askedBranch = (args) => args.find((arg) => arg.startsWith("branch="))?.slice("branch=".length)
 
-test("merging the base into a PR whose merge queue rebases shows the fresh-branch route, and the merge goes ahead", async () => {
+test("merging the base into a PR whose merge queue rebases shows how to fix the conflict in place, and the merge goes ahead", async () => {
   const { dir } = await initRepo({ remoteUrl: "https://github.com/acme/app.git", branch: "fix-1" })
+  recordPush(dir, "fix-1")
+  const pushed = okGit(dir, ["rev-parse", "fix-1"])
   const run = (command, call = claudeCall) => {
     const gh = fakeGh({ graphql: baseMergeReply([basePr()]) })
     return { out: decide(call(command, dir), { phase: "pre", env: {}, spawnGh: gh.spawnGh }), calls: gh.calls }
@@ -2163,9 +2168,9 @@ test("merging the base into a PR whose merge queue rebases shows the fresh-branc
     for (const call of [claudeCall, copilotCall]) {
       const { out, calls } = run(command, call)
       const note = noteOf(out, command)
-      assert.match(note, /^Fix conflicts with main on a fresh branch, not in this merge\./u)
+      assert.match(note, /^Settle conflicts with main by rebasing fix-1, not in this merge, and keep the PR\./u)
       assert.match(note, /acme\/app#7 rebases/u)
-      assert.match(note, /git switch --no-track -c fix-1-2 origin\/main\ngit merge --squash fix-1\n/u)
+      assert.ok(note.includes(`git rebase origin/main\ngit push --force-with-lease=fix-1:${pushed} origin fix-1\n`), command)
       assert.equal(calls.length, 1, `one GitHub request: ${command}`)
       assert.equal(askedBranch(calls[0]), "fix-1")
     }
@@ -2183,7 +2188,7 @@ test("merging the base into a PR whose merge queue rebases shows the fresh-branc
     "git checkout fix-9 && git checkout README.md && git merge origin/main",
   ]) {
     const { out, calls } = run(command)
-    assert.match(noteOf(out, command), /git merge --squash fix-9\n/u)
+    assert.match(noteOf(out, command), /git merge --squash origin\/fix-9\n/u, "nothing shows a push of fix-9 from here")
     assert.equal(askedBranch(calls[0]), "fix-9")
   }
 })
@@ -2250,48 +2255,112 @@ test("merging the base finds a fork's PR in the parent repository", async () => 
   const { spawnGh } = fakeGh({ graphql: baseMergeReply([], { parent: [basePr({ head: "me/app" })] }) })
   const out = decide(claudeCall("git merge origin/main", dir), { phase: "pre", env: {}, spawnGh })
   assert.match(noteOf(out), /upstream\/app#7 rebases/u)
+
+  // The base comes from one remote and the branch is pushed to another, under another name.
+  okGit(dir, ["remote", "add", "upstream", "https://github.com/upstream/app.git"])
+  okGit(dir, ["config", "branch.fix-1.remote", "origin"])
+  okGit(dir, ["config", "branch.fix-1.merge", "refs/heads/fix-gh"])
+  okGit(dir, ["config", "push.default", "upstream"])
+  const two = fakeGh({ graphql: { data: { repository: { nameWithOwner: "upstream/app", pullRequests: { nodes: [basePr({ head: "me/app" })] }, parent: null } } } })
+  const forkNote = () => noteOf(decide(claudeCall("git merge upstream/main", dir), { phase: "pre", env: {}, spawnGh: two.spawnGh }))
+  assert.match(forkNote(), /git fetch upstream\ngit fetch origin\ngit switch --no-track -c fix-1-2 upstream\/main\ngit merge --squash origin\/fix-gh\n/u)
+  recordPush(dir, "fix-1", "fix-gh")
+  assert.match(forkNote(), /git rebase upstream\/main\ngit push --force-with-lease=fix-gh:[0-9a-f]{40} origin fix-1:fix-gh\n/u)
 })
 
-test("the commands in the base-merge note carry the conflict fix through a queue that rebases", async () => {
+test("the commands in the base-merge note fix the PR in place, and never overwrite another agent's push", async () => {
   const { dir } = await initRepo({ remoteUrl: "https://github.com/acme/app.git", branch: "main" })
+  const github = "https://github.com/acme/app.git"
+  const server = path.join(await mkTempRoot("desk-inplace-"), "app.git")
+  okGit(dir, ["init", "-q", "--bare", server])
+  okGit(dir, ["remote", "set-url", "origin", server])
   const write = (text) => writeFileSync(path.join(dir, "README.md"), text)
   const commit = (message) => okGit(dir, ["commit", "-qam", message])
+  /** The commands in the note for a merge run now, by how each starts. */
+  const commandsNow = (cwd = dir) => {
+    okGit(dir, ["remote", "set-url", "origin", github])
+    const { spawnGh } = fakeGh({ graphql: baseMergeReply([basePr()]) })
+    const lines = noteOf(decide(claudeCall("git merge origin/main", cwd), { phase: "pre", env: {}, spawnGh })).split("\n")
+    okGit(dir, ["remote", "set-url", "origin", server])
+    return (start) => {
+      const found = lines.filter((line) => line.startsWith(start))
+      assert.ok(found.length <= 1, start)
+      return found[0]
+    }
+  }
+  const run = (command, cwd = dir) => runGit(cwd, command.split(" ").slice(1))
+
   okGit(dir, ["switch", "-qc", "fix-1"])
   write("ours\n")
   commit("ours")
   okGit(dir, ["switch", "-q", "main"])
   write("theirs\n")
   commit("theirs")
-  okGit(dir, ["update-ref", "refs/remotes/origin/main", "main"])
   okGit(dir, ["switch", "-q", "fix-1"])
+  okGit(dir, ["push", "-q", "origin", "main", "fix-1"])
 
   // Merging the base, fixing the conflict and rebasing, as the queue does, meets the same conflict again.
+  const note = commandsNow()
   runGit(dir, ["merge", "origin/main"])
   write("both\n")
   commit("merge main")
   assert.notEqual(runGit(dir, ["rebase", "origin/main"]).status, 0)
   okGit(dir, ["rebase", "--abort"])
 
-  const { spawnGh } = fakeGh({ graphql: baseMergeReply([basePr()]) })
-  const note = noteOf(decide(claudeCall("git merge origin/main", dir), { phase: "pre", env: {}, spawnGh }))
-  const commands = note.split("\n").filter((line) => /^git (?:switch|merge --squash)/u.test(line))
-  assert.equal(commands.length, 2)
-  for (const command of commands) okGit(dir, command.split(" ").slice(1))
-  assert.equal(runGit(dir, ["config", "--get", "branch.fix-1-2.merge"]).status, 1, "a plain push can't aim at main")
-  okGit(dir, ["commit", "-qm", "fix, with main"])
-  okGit(dir, ["rebase", "origin/main"])
+  // The note's route for conflicts already settled keeps the files, even when the base has moved on since that merge.
+  okGit(dir, ["switch", "-q", "main"])
+  writeFileSync(path.join(dir, "later.txt"), "later\n")
+  okGit(dir, ["add", "later.txt"])
+  commit("later")
+  okGit(dir, ["push", "-q", "origin", "main"])
+  okGit(dir, ["switch", "-q", "fix-1"])
+  assert.equal(note("git reset"), 'git reset --soft "$(git merge-base HEAD origin/main)" && git commit -m "WHAT_THE_PR_DOES"')
+  okGit(dir, ["reset", "-q", "--soft", okGit(dir, ["merge-base", "HEAD", "origin/main"])])
+  commit("fix, with main")
+  assert.equal(run(note("git rebase")).status, 0)
   assert.equal(okGit(dir, ["show", "HEAD:README.md"]), "both")
-  assert.equal(okGit(dir, ["rev-list", "--count", "origin/main..HEAD"]), "1")
+  assert.equal(okGit(dir, ["diff", "--name-only", "origin/main", "HEAD"]), "README.md", "undoes nothing that landed later")
+  assert.equal(run(note("git push")).status, 0)
+  assert.equal(okGit(server, ["rev-parse", "fix-1"]), okGit(dir, ["rev-parse", "HEAD"]), "the same branch, so the same PR")
+
+  // Another agent pushes from its own clone. The lease on this worktree's last push is rejected, even after a fetch.
+  const theirClone = path.join(path.dirname(server), "their-clone")
+  okGit(dir, ["clone", "-q", "-b", "fix-1", server, theirClone])
+  okGit(theirClone, ["commit", "-q", "--allow-empty", "-m", "another agent"])
+  okGit(theirClone, ["push", "-q", "origin", "fix-1"])
+  okGit(dir, ["fetch", "-q", "origin"])
+  okGit(dir, ["commit", "-q", "--amend", "-m", "again"])
+  assert.notEqual(run(commandsNow()("git push")).status, 0)
+  assert.equal(okGit(server, ["rev-parse", "fix-1"]), okGit(theirClone, ["rev-parse", "HEAD"]))
+
+  // Another agent pushes from a worktree of this clone, which records its push where this worktree's is. No lease is offered.
+  const theirWorktree = path.join(path.dirname(server), "their-worktree")
+  okGit(dir, ["worktree", "add", "-q", "-b", "theirs", theirWorktree, "origin/fix-1"])
+  writeFileSync(path.join(theirWorktree, "theirs.txt"), "theirs\n")
+  okGit(theirWorktree, ["add", "theirs.txt"])
+  okGit(theirWorktree, ["commit", "-qm", "another agent, same clone"])
+  okGit(theirWorktree, ["push", "-q", "origin", "HEAD:fix-1"])
+  // Looking at that commit doesn't make it this branch's own.
+  okGit(dir, ["switch", "-q", "--detach", "origin/fix-1"])
+  okGit(dir, ["switch", "-q", "fix-1"])
+  const fresh = commandsNow()
+  assert.equal(fresh("git push"), undefined)
+
+  // The fresh branch holds everything pushed, and a plain push of it can't aim at main.
+  assert.equal(run(fresh("git switch")).status, 0)
+  assert.equal(run(fresh("git merge --squash")).status, 0)
+  assert.equal(runGit(dir, ["config", "--get", "branch.fix-1-2.merge"]).status, 1)
+  assert.equal(okGit(dir, ["write-tree"]), okGit(theirWorktree, ["rev-parse", "HEAD^{tree}"]))
 })
 
-test("the force-push note sends a PR on a queue that rebases to a fresh branch, not to a merge of the base", async () => {
+test("the force-push note on a queue that rebases keeps the PR first, not a merge of the base or a new PR", async () => {
   const { dir } = await initRepo({ remoteUrl: "https://github.com/acme/app.git", branch: "fix-1" })
   const prs = [{ number: 7, url: "https://github.com/acme/app/pull/7", headRefName: "fix-1" }]
   const nextStep = (mergeMethod) => {
     const { spawnGh } = fakeGh({ prs, graphql: makeGraphqlPrPayload({ number: 7, headRefName: "fix-1", mergeMethod, author: "other-dev", viewer: "me" }) })
     return noteOf(decide(claudeCall("git push --force origin fix-1", dir), { phase: "pre", env: {}, spawnGh })).split("\n").at(-1)
   }
-  assert.match(nextStep("REBASE"), /fresh branch with git merge --squash: this PR's merge queue rebases/u)
+  assert.match(nextStep("REBASE"), /keep the PR: rebase on the base, .*the commit you last pushed.* If that push is rejected .*replacement PR/u)
   assert.doesNotMatch(nextStep("REBASE"), /merge the base branch/u)
   assert.match(nextStep("SQUASH"), /merge the base branch/u)
 })
