@@ -263,10 +263,18 @@ function ignoredLogs(top, files, spawnGit) {
 
 /** Whether the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries. Null when that cannot be told. */
 export function otherTextState(root, rel, spawnGit) {
+  // Text looks like somebody else's when Git can't say where it came from, so that answer counts only when no call was cut off.
+  let cutOff = false
+  const asked = (...call) => {
+    const answer = spawnGit(...call)
+    if (answer.error || answer.status === null) cutOff = true
+    return answer
+  }
   try {
     const checkout = checkoutOf(root)
     const place = placeInCheckout(checkout, root, rel)
-    return place !== null && otherTextIn(checkout, place, spawnGit)
+    const other = place !== null && otherTextIn(checkout, place, asked)
+    return other === true && cutOff ? null : other
   } catch {
     return null
   }
@@ -291,13 +299,16 @@ function otherTextIn(checkout, place, spawnGit) {
 // Where the staged file at `file` may have been in HEAD. The whole index is compared, because Git sees a move only with both places. A wrong match hides nothing: the text would still differ from it.
 function movedFrom(top, file, recorded, spawnGit) {
   const git = logGit(top, spawnGit)
-  const fields = utf8Paths(git(["diff", "--cached", "-M10%", "--diff-filter=R", "--name-status", "-z"]) ?? "")
+  const renames = git(["diff", "--cached", "-M10%", "--diff-filter=R", "--name-status", "-z"])
+  const fields = utf8Paths(renames ?? "")
   for (let at = 0; at + 2 < fields.length; at += 3) if (fields[at + 2] === file) return [fields[at + 1]]
   // Git sees no move when Desk's entry is much longer than the log was. Desk's record of the entry still names the old place.
   const removed = git(["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z"])
   if (removed === null) throw new Error("Git could not list the staged removals")
   const gone = new Set(utf8Paths(removed))
-  return [...new Set(recorded)].filter((was) => gone.has(was))
+  const from = [...new Set(recorded)].filter((was) => gone.has(was))
+  if (renames === null && from.length === 0) throw new Error("Git could not list the staged moves")
+  return from
 }
 
 function addsOtherText(versions, disk, texts) {

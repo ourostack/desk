@@ -731,3 +731,28 @@ test("a moved log's text still counts as Desk's when Git can't say what moved, a
   const state = (spawnGit) => otherTextState(root, "track/moved/log.md", spawnGit)
   assert.deepEqual([state(spawnSync), state(failing("-M10%")), state(failing("--cached")), state(failing("cat-file"))], [false, false, null, null])
 })
+
+const cut = (verb) => failing(verb, { status: null, error: new Error("timed out"), stdout: "", stderr: "" })
+
+test("a moved log without an entry from Desk is nobody's draft, and nobody can tell when Git can't list the moves", async (t) => {
+  const { root } = await desk(t)
+  git(root, ["mv", "track/work", "track/moved"])
+  const state = (spawnGit) => otherTextState(root, "track/moved/log.md", spawnGit)
+  assert.deepEqual([state(spawnSync), state(failing("-M10%")), state(cut("-M10%"))], [false, null, null])
+  await append(root, DRAFT, "track/moved/log.md")
+  assert.deepEqual([state(spawnSync), state(cut("-M10%"))], [true, null])
+})
+
+test("main's newer text in a log is nobody's draft, and nobody can tell when Git is cut off saying where the branch publishes", async (t) => {
+  const { root } = await desk(t)
+  git(root, ["remote", "set-head", "origin", "main"])
+  git(root, ["checkout", "-qb", "work"])
+  await append(root, entry("On main."))
+  const newer = await read(root)
+  git(root, ["commit", "-qam", "Newer"])
+  git(root, ["push", "-q", "origin", "work:main"])
+  git(root, ["reset", "-q", "--hard", "HEAD~1"])
+  await fs.writeFile(path.join(root, LOG), newer)
+  git(root, ["add", "."])
+  assert.deepEqual([otherTextState(root, LOG, spawnSync), otherTextState(root, LOG, cut("symbolic-ref"))], [false, null])
+})
