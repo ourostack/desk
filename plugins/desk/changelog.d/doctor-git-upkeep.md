@@ -1,0 +1,1 @@
+**`desk_doctor` says when Git's own upkeep of a desk has stopped.** It reports a maintenance lock left from before the last restart, and a commit-graph three or more days behind the desk's newest commits, with the commands that fix each. Either can make Git take minutes over a question that should take a moment.
