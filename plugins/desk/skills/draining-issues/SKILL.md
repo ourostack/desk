@@ -98,6 +98,8 @@ Whenever a required check or proof remains unresolved—including unknown capabi
 | Was left for a person earlier, by a label or only a comment | Look again each time you work the queue. An answer, an ended pause, new evidence or something you can still measure or try first puts the work back without waiting for a new user message, unless the newest instruction says no or keeps the pause active. Follow any scope change and resume only within current scope and permissions. |
 | Needs a passkey, password or MFA code only the person holds, or an irreversible destructive step | Record the blocker and the person; do everything else. |
 
+When an applicable answer came from an archived card, attribute it on the issue as well as quoting any words permitted for that audience. Name the card and date if those details are safe to share; otherwise give an audience-safe description of the source and date only if permitted. Keep the exact source and restricted details in the private task record, and never publish a local path or private identifier. If no source description is safe to share or the update is denied, report the attribution as unsent through a permitted channel rather than implying it was posted.
+
 ## Watch without idle model turns
 
 For continuing discovery, use deterministic API polling, webhooks or another non-model detector. No new eligible issue/change means no model invocation, AI credits or tokens. A scheduled AI prompt that “checks first and exits quickly” still spends tokens; never use it for idle detection. Normal authorized issue work is not watcher overhead. If a scheduled job already wakes you for issues, leave no watch of your own running: a host may count it as busy and skip you every time.
