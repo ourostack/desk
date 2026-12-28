@@ -78,7 +78,7 @@ test("hostedInstructions: the foundation without frontmatter, the desk's AGENTS.
   }
   const hostedSection = text.slice(text.indexOf("# Hosted Desk"))
   assert.match(hostedSection, /^# Hosted Desk$/mu)
-  assert.match(hostedSection, /Skip session-start \(session boot\) and the skills listed below/u, "the hosted section itself says what to skip")
+  assert.match(hostedSection, /Skip the session boot, .*Skills with steps that need a shell \(read them with desk_skill and leave those steps out\)/su, "the hosted section says which steps to leave out")
   assert.match(hostedSection, /call desk_status first/u)
   assert.match(hostedSection, /work through the Desk tools/u)
   assert.match(hostedSection, /Don't use this client's built-in memory\./u, "the hosted section keeps durable context out of the client's memory")

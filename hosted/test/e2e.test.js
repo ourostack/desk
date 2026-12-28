@@ -315,18 +315,24 @@ describe("hosted Desk end to end", { skip: !ENABLED && "set DESK_E2E=1 to run (n
     const note = "Second hosted update, after a push from elsewhere.";
     const { result, body } = await call("task_update", { track: TRACK, slug: SLUG, note });
     assert.notEqual(result.isError, true, JSON.stringify(body));
-    await until("the push after task_update", () => git(["--git-dir", origin, "rev-parse", "main"]) !== elsewhere);
+    const delivered = await until("the push after task_update", () => {
+      const tip = git(["--git-dir", origin, "rev-parse", "main"]);
+      return tip === elsewhere ? null : tip;
+    });
     const hosted = reflog(cloneDir, "%H")[seen];
-    assert.equal(git(["--git-dir", origin, "log", "-1", "--format=%P", "main"]), `${elsewhere} ${hosted}`);
-    assert.equal(git(["--git-dir", origin, "show", "main:elsewhere.md"]), "Written on another machine.");
-    assert.ok(git(["--git-dir", origin, "show", `main:${TRACK}/${SLUG}/task.md`]).includes(note));
+    assert.equal(git(["--git-dir", origin, "log", "-1", "--format=%P", delivered]), `${elsewhere} ${hosted}`);
+    assert.equal(git(["--git-dir", origin, "show", `${delivered}:elsewhere.md`]), "Written on another machine.");
+    assert.ok(git(["--git-dir", origin, "show", `${delivered}:${TRACK}/${SLUG}/task.md`]).includes(note));
     // The clone's reflog since the call: Desk committed on the old tip first,
     // and only then moved the clone to what it delivered. A pull before the
     // commit would put the move first.
     const since = reflog(cloneDir).slice(seen);
     assert.match(since[0] ?? "", new RegExp(`^commit: task_update: ${TRACK}/${SLUG}`), since.join("\n"));
-    await until("the clone to follow what Desk delivered", () => reflog(cloneDir).slice(seen + 1).some((entry) => entry === "desk: catch up with delivered commits"));
-    assert.equal(git(["-C", cloneDir, "rev-parse", "HEAD"]), git(["--git-dir", origin, "rev-parse", "main"]));
+    // Git can append the HEAD reflog entry before it renames the branch lock into place.
+    await until(`the clone to follow ${delivered}`, () =>
+      reflog(cloneDir, "%H %gs").slice(seen + 1).includes(`${delivered} desk: catch up with delivered commits`) &&
+      git(["-C", cloneDir, "rev-parse", "HEAD"]) === delivered);
+    assert.equal(git(["--git-dir", origin, "rev-parse", "main"]), delivered);
   });
 
   it("answers every one of a burst of connections, from one Desk process", async () => {

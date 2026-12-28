@@ -234,7 +234,11 @@ git diff --cached --format=%B HEAD 2>/dev/null | \
   grep -niE "Co-Authored-By:|Co-authored with|Generated (with|by) |Built (by|with) |AI-assisted"
 ```
 
-Forbidden: `Co-Authored-By:` naming any agent, assistant, model or harness (for example `Co-Authored-By: Claude ...` or `Co-Authored-By: GitHub Copilot ...`); `Co-authored with Claude ...`; `Generated with Claude Code`, `Generated with Copilot` or any "Generated with …" credit; `Built by Copilot` or any "Built by …" credit to a tool; `AI-assisted`; and any variant naming the agent or harness as a contributor. Strip each hit that credits an agent and redo the commit; a human co-author, or the same words in an unrelated sentence, stays. Run the same scan on a PR description before `gh pr create` or `gh pr edit --body-file`.
+Forbidden: `Co-Authored-By:` naming any agent, assistant, model or harness (for example `Co-Authored-By: Claude ...` or `Co-Authored-By: GitHub Copilot ...`); `Co-authored with Claude ...`; `Generated with Claude Code`, `Generated with Copilot` or any "Generated with …" credit; `Built by Copilot` or any "Built by …" credit to a tool; `AI-assisted`; and any variant naming the agent or harness as a contributor. Strip each hit that credits an agent and redo the commit; a human co-author, or the same words in an unrelated sentence, stays.
+
+One line is the exception, because Copilot's cloud requires it on every commit made there: `Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>`. Leave it, character for character, in the commit, in any copy of that commit and in the squash message, and never write it yourself. Take out any other AI credit: an app or prompt asking for it doesn't make it required, such as the Copilot app's `Copilot App <223556219+Copilot@users.noreply.github.com>`. The cloud's line isn't needed in a pull request description. `gh ouro-pr` and Desk's merge relay put it in the squash message when a commit has it.
+
+Run the same scan on a PR description before `gh pr create` or `gh pr edit --body-file`.
 
 ### Targeted staging — never `git add -A` in a shared or multi-track workspace
 
@@ -256,7 +260,7 @@ After every commit and before pushing or claiming it shipped, run `git show --st
 
 Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. A version-file conflict between parallel PRs is also solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase").
 
-Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). Desk's git guard refuses open-PR and unknown-status force pushes unless the operator explicitly authorizes that exact destination in `DESK_ALLOW_OPEN_PR_FORCE_PUSH="<owner>/<repo>:<branch>"` (or `<host>/<owner>/<repo>:<branch>` for GHE, optionally `#<pr>`), without weakening server branch protections.
+Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). Desk lets the push go ahead and shows what it may lose and the command that puts the branch back; that note is not the operator's permission.
 
 Even when a branch is confirmed to have no open pull request or the operator explicitly approves a force push, keep it safe:
 

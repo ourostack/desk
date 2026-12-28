@@ -1,7 +1,8 @@
-import { test } from "node:test"
+import { mock, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,7 +16,8 @@ import {
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { spawnSync } from "node:child_process"
-import { gzipSync } from "node:zlib"
+import { syncBuiltinESMExports } from "node:module"
+import zlib, { gzipSync } from "node:zlib"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -520,6 +522,29 @@ test("prepareRuntime restores dependencies, reuses current cache, and imports up
   }
 })
 
+test("#3979: repairing the cache keeps the code another running release has not loaded yet", { timeout: 60_000 }, async () => {
+  const { importRuntimeServer } = await loadBootstrap()
+  const fixture = makeMcpFixture()
+  const runtimeCacheDir = path.join(fixture.root, "runtime-cache")
+  const start = () => importRuntimeServer({ mcpRoot: fixture.mcpRoot, runtimeCacheDir, platform: fixturePlatform, arch: fixtureArch, nodeAbi: fixtureNodeAbi })
+  try {
+    await writeRuntimePack({ mcpRoot: fixture.mcpRoot })
+    writeText(path.join(fixture.mcpRoot, "src", "later.js"), 'export const later = "loaded"\n')
+    writeText(path.join(fixture.mcpRoot, "src", "server.js"), 'export const loadLater = () => import("./later.js")\n')
+    const older = await start()
+
+    writeServer(fixture.mcpRoot, "newer")
+    const cached = path.join(runtimeCacheDir, "node_modules", "fixture-package", "package.json")
+    rmSync(cached)
+    assert.equal((await start()).marker, "newer")
+    assert.equal(existsSync(cached), true, "the cache was repaired")
+    assert.equal((await older.loadLater()).later, "loaded")
+    assert.deepEqual(readdirSync(fixture.root).filter((name) => name.includes(".backup-")), [])
+  } finally {
+    removeTreeSync(fixture.root)
+  }
+})
+
 test("exact admitted source identity reuses a validated source mirror without rehashing changed source", { timeout: 60_000 }, async () => {
   const {
     importRuntimeServer,
@@ -667,6 +692,205 @@ test("a persisted content identity cannot point at a differently hashed mirror",
       }),
       /source identity.*does not match/i,
     )
+  } finally {
+    removeTreeSync(fixture.root)
+  }
+})
+
+test("#3876: a start with a current cache does not unpack the archive, and still catches a changed pack or an incomplete cache", { timeout: 60_000 }, async () => {
+  const { inspectRuntimeDependencyPack, restoreRuntimeDependencies } = await loadBootstrap()
+  const fixture = makeMcpFixture()
+  const runtimeCacheDir = path.join(fixture.root, "runtime-cache")
+  const gunzip = mock.method(zlib, "gunzipSync")
+  syncBuiltinESMExports()
+  try {
+    const pack = await writeRuntimePack({ mcpRoot: fixture.mcpRoot })
+    const target = { target: pack.target, platform: fixturePlatform, arch: fixtureArch, nodeAbi: fixtureNodeAbi }
+    const inspect = (more) => inspectRuntimeDependencyPack({ mcpRoot: fixture.mcpRoot, ...target, supportMatrix: { targets: [{ id: pack.target }] }, ...more })
+    const start = () => {
+      const before = gunzip.mock.callCount()
+      const inspection = inspect({ verifiedCache: { runtimeCacheDir, env: {} } })
+      const { restored } = restoreRuntimeDependencies({ mcpRoot: fixture.mcpRoot, packageJson: pack.packageJson, packageLockPath: pack.packageLockPath, packPaths: pack.packPaths, runtimeCacheDir, ...target })
+      return { restored, unpacked: gunzip.mock.callCount() - before, entries: inspection.archiveEntries }
+    }
+    const first = start()
+    assert.equal(first.restored, true)
+    assert.ok(first.unpacked > 0)
+    assert.deepEqual(start(), { restored: false, unpacked: 0, entries: first.entries })
+
+    const record = path.join(runtimeCacheDir, ".desk-verified-files.json")
+    for (const [name, damage] of [
+      ["made by an older Desk", () => rmSync(record)],
+      ["unreadable", () => writeText(record, "{not json")],
+      ["for another pack", () => writeJson(record, { ...readJson(record), sha256: "0" })],
+      ["with a shortened list", () => writeJson(record, { ...readJson(record), entries: readJson(record).entries.slice(1) })],
+      ["with no list", () => writeJson(record, { sha256: readJson(record).sha256 })],
+    ]) {
+      damage()
+      const full = start()
+      assert.equal(full.restored, false, name)
+      assert.ok(full.unpacked > 0, `${name}: checked in full`)
+      assert.equal(start().unpacked, 0, `${name}: remembered again`)
+    }
+
+    rmSync(path.join(runtimeCacheDir, "node_modules", "fixture-package", "package.json"))
+    assert.equal(start().restored, true, "a missing file is still noticed and put back")
+    assert.equal(start().unpacked, 0)
+
+    // A cache that cannot take the record works as before.
+    rmSync(record)
+    mkdirSync(path.join(record, "in-the-way"), { recursive: true })
+    assert.equal(start().restored, false)
+    assert.ok(start().unpacked > 0)
+    assert.deepEqual(readdirSync(runtimeCacheDir).filter((name) => name.includes(".stage-")), [])
+    removeTreeSync(record)
+    start()
+
+    writeFileSync(pack.packPaths.archivePath, "changed")
+    assert.equal(inspect({ verifiedCache: { runtimeCacheDir, env: {} } }).failure_kind, "checksum_mismatch")
+    assert.throws(start, /checksum mismatch/u)
+  } finally {
+    gunzip.mock.restore()
+    syncBuiltinESMExports()
+    removeTreeSync(fixture.root)
+  }
+})
+
+test("#3971: a cached file that was emptied, cut short or replaced is put back from the archive, and one shipped empty is left alone", { timeout: 60_000 }, async () => {
+  const { restoreRuntimeDependencies } = await loadBootstrap()
+  const fixture = makeMcpFixture()
+  const runtimeCacheDir = path.join(fixture.root, "runtime-cache")
+  try {
+    const shippedEmpty = "node_modules/fixture-package/types.js"
+    const pack = await writeRuntimePack({
+      mcpRoot: fixture.mcpRoot,
+      archiveEntries: ["package.json", "package-lock.json", "runtime-deps.manifest.json", "node_modules/fixture-package/package.json", shippedEmpty],
+      archiveEntryBytes: { [shippedEmpty]: Buffer.alloc(0) },
+    })
+    const start = () => restoreRuntimeDependencies({
+      mcpRoot: fixture.mcpRoot,
+      packageJson: pack.packageJson,
+      packageLockPath: pack.packageLockPath,
+      packPaths: pack.packPaths,
+      runtimeCacheDir,
+      target: pack.target,
+      platform: fixturePlatform,
+      arch: fixtureArch,
+      nodeAbi: fixtureNodeAbi,
+    }).restored
+    assert.equal(start(), true)
+    assert.equal(start(), false, "the file shipped empty is right")
+    const file = path.join(runtimeCacheDir, "node_modules", "fixture-package", "package.json")
+    const good = readFileSync(file)
+    for (const [name, damage] of [
+      ["emptied", () => writeFileSync(file, "")],
+      ["cut short", () => writeFileSync(file, good.subarray(0, 5))],
+      ["replaced by a folder", () => { rmSync(file); mkdirSync(file) }],
+    ]) {
+      damage()
+      assert.equal(start(), true, name)
+      assert.deepEqual(readFileSync(file), good, name)
+      assert.equal(start(), false, name)
+    }
+    // An older Desk shares this cache and leaves its own record of names.
+    writeJson(path.join(runtimeCacheDir, ".desk-verified-pack.json"), { sha256: "older", entries: ["package.json"] })
+    writeFileSync(file, "")
+    assert.equal(start(), true, "beside an older Desk's record")
+    assert.deepEqual(readFileSync(file), good)
+  } finally {
+    removeTreeSync(fixture.root)
+  }
+})
+
+test("#3971: a cache that can't be put right names the wrong file", { timeout: 60_000 }, async () => {
+  const { findWrongCacheFile, restoreRuntimeDependencies } = await loadBootstrap()
+  const fixture = makeMcpFixture()
+  const runtimeCacheDir = path.join(fixture.root, "runtime-cache")
+  try {
+    const pack = await writeRuntimePack({ mcpRoot: fixture.mcpRoot })
+    const { packDir, archivePath } = pack.packPaths
+    const start = (more) => restoreRuntimeDependencies({
+      mcpRoot: fixture.mcpRoot,
+      packageJson: pack.packageJson,
+      packageLockPath: pack.packageLockPath,
+      packPaths: pack.packPaths,
+      runtimeCacheDir,
+      target: pack.target,
+      platform: fixturePlatform,
+      arch: fixtureArch,
+      nodeAbi: fixtureNodeAbi,
+      ...more,
+    })
+    const refused = { publishDirectory: () => { throw new Error("rename refused") } }
+    assert.throws(() => start(refused), (error) => error.message === "rename refused" && error.wrong_cache_file === null, "no cache yet, so no file is wrong")
+    start()
+    const find = () => findWrongCacheFile({ packDir, runtimeCacheDir })
+    assert.equal(find(), null)
+
+    const file = path.join(runtimeCacheDir, "node_modules", "fixture-package", "package.json")
+    const good = readFileSync(file)
+    writeFileSync(file, "")
+    assert.throws(() => start(refused), (error) => {
+      assert.equal(error.message, "rename refused")
+      assert.deepEqual(error.wrong_cache_file, { path: file, problem: "is empty", delete_to_repair: false })
+      return true
+    })
+    writeFileSync(file, good.subarray(0, 5))
+    assert.equal(find().problem, `is 5 bytes and should be ${good.length}`)
+    rmSync(file)
+    assert.equal(find().problem, "is missing")
+    mkdirSync(file)
+    assert.equal(find().problem, "is not a file")
+    removeTreeSync(file)
+    writeFileSync(file, Buffer.alloc(good.length))
+    assert.deepEqual(find(), { path: file, problem: "has the wrong contents or can't be read", delete_to_repair: true })
+    // A changed file does not hide the emptied one a start would notice, and is not one to delete when the repair itself failed.
+    const lock = path.join(runtimeCacheDir, "package-lock.json")
+    const goodLock = readFileSync(lock)
+    writeFileSync(lock, Buffer.alloc(goodLock.length))
+    writeFileSync(file, "")
+    assert.deepEqual(find(), { path: file, problem: "is empty", delete_to_repair: false })
+    writeFileSync(file, good)
+    writeFileSync(lock, goodLock)
+    const cachedPackage = path.join(runtimeCacheDir, "package.json")
+    const goodPackage = readFileSync(cachedPackage)
+    writeFileSync(cachedPackage, Buffer.alloc(goodPackage.length))
+    assert.throws(() => start(refused), (error) => {
+      assert.deepEqual(error.wrong_cache_file, { path: cachedPackage, problem: "has the wrong contents or can't be read", delete_to_repair: false })
+      return true
+    })
+    writeFileSync(cachedPackage, goodPackage)
+    // A folder that can't be entered is named, and the first error is kept. A looping link stands in for it, because root enters any folder.
+    if (process.platform !== "win32") {
+      const folder = path.dirname(file)
+      removeTreeSync(folder)
+      symlinkSync(folder, folder)
+      assert.throws(() => start(refused), (error) => {
+        assert.equal(error.message, "rename refused")
+        assert.deepEqual(error.wrong_cache_file, { path: file, problem: "can't be read (ELOOP)", delete_to_repair: false })
+        return true
+      })
+      rmSync(folder)
+      mkdirSync(folder)
+      writeFileSync(file, good)
+    }
+    // Root and Windows read a file whatever its mode.
+    if (process.platform !== "win32" && process.getuid() !== 0) {
+      chmodSync(file, 0)
+      assert.deepEqual(find(), { path: file, problem: "has the wrong contents or can't be read", delete_to_repair: true })
+      chmodSync(file, 0o644)
+    }
+
+    const marker = path.join(runtimeCacheDir, ".complete.json")
+    const goodMarker = readFileSync(marker)
+    writeFileSync(marker, "")
+    assert.deepEqual(find(), { path: marker, problem: "is missing or unreadable", delete_to_repair: false })
+    writeFileSync(marker, goodMarker)
+
+    writeFileSync(archivePath, "not an archive")
+    assert.equal(find(), null)
+    rmSync(archivePath)
+    assert.equal(find(), null)
   } finally {
     removeTreeSync(fixture.root)
   }
@@ -1026,10 +1250,10 @@ test("bootstrap pack verifier rejects missing metadata, drift, corrupt archives,
         errors: [],
         manifest: valid.manifest,
         archiveEntries: [
-          "node_modules/fixture-package/package.json",
-          "package-lock.json",
-          "package.json",
-          "runtime-deps.manifest.json",
+          ["node_modules/fixture-package/package.json", '{"name":"fixture-package"}\n'.length],
+          ["package-lock.json", statSync(valid.packageLockPath).size],
+          ["package.json", statSync(path.join(fixture.mcpRoot, "package.json")).size],
+          ["runtime-deps.manifest.json", JSON.stringify(embeddedManifestForArchive(valid.manifest), null, 2).length],
         ],
       },
     )
@@ -1980,6 +2204,43 @@ test("a publisher builds its staging tree only while the destination is missing,
     assert.deepEqual(third, { destinationDir: raced, published: false, reused: true })
     assert.equal(readFileSync(path.join(raced, "complete"), "utf8"), "first\n", "the copy already in use stays")
     assert.deepEqual(readdirSync(root).sort(), ["cache", "raced"])
+  } finally {
+    removeTreeSync(root)
+  }
+})
+
+test("#3979: a kept folder survives when another server publishes first, and one that can't be kept doesn't fail the publication", { timeout: 60_000 }, async () => {
+  const { publishDirectoryAtomically } = await loadBootstrap()
+  const root = makeTempDir()
+  const destinationDir = path.join(root, "cache")
+  const stagingDir = path.join(root, "cache.stage-a")
+  const complete = path.join(destinationDir, "complete")
+  const publish = (rename) => publishDirectoryAtomically({
+    destinationDir,
+    stagingDir,
+    validateDestination: (candidate) => existsSync(path.join(candidate, "complete")),
+    build: () => writeText(path.join(stagingDir, "complete"), "ours\n"),
+    keepFolder: "copies",
+    ...(rename === undefined ? {} : { rename }),
+  })
+  try {
+    writeText(path.join(destinationDir, "copies", "older", "code.js"), "older\n")
+    writeText(path.join(destinationDir, "copies", "both", "code.js"), "ours\n")
+    const lost = publish((from, to) => {
+      if (from === destinationDir) return renameSync(from, to)
+      writeText(complete, "theirs\n")
+      writeText(path.join(destinationDir, "copies", "both", "code.js"), "theirs\n")
+      throw Object.assign(new Error("destination exists"), { code: "ENOTEMPTY" })
+    })
+    assert.equal(lost.reused, true)
+    assert.equal(readFileSync(path.join(destinationDir, "copies", "older", "code.js"), "utf8"), "older\n")
+    assert.equal(readFileSync(path.join(destinationDir, "copies", "both", "code.js"), "utf8"), "theirs\n", "a copy already there stays")
+
+    rmSync(complete)
+    removeTreeSync(path.join(destinationDir, "copies"))
+    writeText(path.join(destinationDir, "copies"), "not a folder\n")
+    assert.equal(publish().published, true)
+    assert.deepEqual(readdirSync(root), ["cache"])
   } finally {
     removeTreeSync(root)
   }

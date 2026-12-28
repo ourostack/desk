@@ -9,6 +9,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
+import { offerRecord } from "./_remote_offer.js"
 import { installLauncher } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { launch, makeGit, withCallbackReceipt } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 
@@ -31,6 +32,25 @@ function cacheOf(root, entries) {
 }
 
 const offline = () => ({ status: 1, stderr: "offline\n" })
+
+test("the issue poll shares its two minutes with release lookup and can still run from cache", async t => {
+  const root = await mkTempRoot("desk-launcher-")
+  const cache = cacheOf(root, [["latest", SPEC("release"), 1, true]])
+  const start = Date.now()
+  t.mock.timers.enable({ apis: ["Date"], now: start })
+  let cloneBudget
+  const result = run(root, cache, { git: ([command], timeout) => {
+    if (command === "ls-remote") {
+      t.mock.timers.tick(18_000)
+      return { status: 0, stdout: "a".repeat(40) }
+    }
+    cloneBudget = timeout
+    return offline()
+  } })
+  assert.equal(result.status, 0)
+  assert.ok(cloneBudget > 0 && cloneBudget + 18_000 < 120_000)
+  assert.equal(result.calls[0][2].env.DESK_DRAINS_POLL_STARTED_AT, String(start))
+})
 
 function run(root, cache, extra = {}) {
   const calls = []
@@ -561,21 +581,6 @@ const ledger = (records, occurrence) => path.join(records, `${digest(occurrence)
 const landedAt = "2026-12-01T11:59:00Z"
 const acknowledged = { phase: "acked", landedAt, ackedAt: "2026-12-01T12:00:00Z" }
 
-// A synthetic Shepherd contract-1 record: the wake id binds the exact offer, destination and callback.
-function offerRecord(manifest, done, { legacy = false, generation = 1, ...fields } = {}) {
-  const { occurrence, message } = manifest
-  const runner = "test", session = "11111111-2222-4333-8444-555555555555", host = "far", delivery = "immediate"
-  const offerId = randomUUID()
-  const payload = digest(message)
-  const wire = legacy ? occurrence : `offer:${digest(JSON.stringify([occurrence, runner, offerId, generation, manifest, session, host, delivery, done]))}`
-  const bytes = createHash("sha1").update(Buffer.from("6d1f3a5258c14a8e9a4e3f0b9c7d2e11", "hex")).update(JSON.stringify([wire, session, payload])).digest()
-  bytes[6] = 0x50 | (bytes[6] & 15)
-  bytes[8] = 0x80 | (bytes[8] & 63)
-  const wakeId = bytes.toString("hex", 0, 16).replace(/^(........)(....)(....)(....)(.*)$/u, "$1-$2-$3-$4-$5")
-  return { occurrence, runner, name: manifest.name, session, host, message, delivery, digest: payload, wakeId, phase: "pending", firstAt: landedAt, attempts: 1,
-    ...(!legacy ? { generation, offerId, manifest } : {}), done, ...fields }
-}
-
 function saveSlot(records, pin, held = []) {
   mkdirSync(records, { recursive: true })
   const file = ledger(records, pin.occurrence)
@@ -611,12 +616,14 @@ async function legacyCopies() {
   const slot = { ...JSON.parse(readFileSync(file, "utf8")), observation: randomUUID() }
   writeFileSync(file, JSON.stringify(slot))
   const state = path.join(dir, "schedules-state.json")
-  const schedule = { name, session, prompt, everyMinutes: 10, when: [process.execPath, "-e", "console.log('fresh')"], alertOnly: true }
+  const report = path.join(dir, "report")
+  writeFileSync(report, "during the hold")
+  const schedule = { name, session, prompt, everyMinutes: 10, when: [process.execPath, "-e", `console.log(require("fs").readFileSync(${JSON.stringify(report)}, "utf8"))`], alertOnly: true }
   writeFileSync(path.join(dir, "schedules.json"), JSON.stringify({ schedules: [schedule] }))
   const debt = { nextAt, everyMinutes: 10, owedAt: seenAt, offered: id, owedKey: id, offeredSession: session, offeredMessage: message, receipt: "missing" }
   writeFileSync(state, JSON.stringify({ example: debt }))
   commit("4")
-  return { ...fixture, file, slot, pin, held, state, debt, occurrence }
+  return { ...fixture, file, slot, pin, held, state, debt, occurrence, report }
 }
 
 test("only a complete terminal no-credit record can free the exact legacy callbacks", async () => {
@@ -646,9 +653,9 @@ test("only a complete terminal no-credit record can free the exact legacy callba
   assert.deepEqual(present(), [false, false])
 })
 
-// Point DESK_TEST_SHEPHERD at the paired checkout's bin/shepherd.mjs. Only the local libraries and fake home are used.
+// Point DESK_TEST_SHEPHERD at the paired checkout's bin/shepherd.mjs, as CI's "Paired Shepherd tests" job does. Only the local libraries and fake home are used.
 test("the paired CLI retires one legacy landing and the next gate produces a fresh offer", { skip: !process.env.DESK_TEST_SHEPHERD }, async () => {
-  const { root, dir, refresh, file, slot, pin, held, state, debt, occurrence } = await legacyCopies()
+  const { root, dir, refresh, file, slot, pin, held, state, debt, occurrence, report } = await legacyCopies()
   const config = path.join(root, ".config", "shepherd")
   mkdirSync(config, { recursive: true })
   writeFileSync(path.join(config, "remote.json"), JSON.stringify({ sessions: { [pin.session]: { host: pin.host } } }))
@@ -657,7 +664,15 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
   const cli = (...args) => spawnSync(process.execPath, [script, "schedule", ...args], { env, encoding: "utf8" })
   const args = ["retire", "--occurrence", occurrence, "--offer", pin.offerId]
-  assert.deepEqual(JSON.parse(cli("poll").stdout).wakes, [])
+  // A held schedule keeps checking: something new is offered as its own run, and the held one stays as it was.
+  const { wakes: [during, ...others] } = JSON.parse(cli("poll").stdout)
+  assert.deepEqual(others, [])
+  assert.equal(during.receipt, "desk-schedule-v1")
+  assert.notEqual(during.occurrence, occurrence)
+  assert.match(during.message, /Condition: during the hold/u)
+  const polled = readFileSync(state, "utf8")
+  assert.deepEqual(JSON.parse(polled).example, debt)
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), slot)
   const refuse = (...request) => {
     const before = [file, state].map(path => readFileSync(path, "utf8"))
     assert.equal(cli(...request).status, 1)
@@ -669,7 +684,7 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   writeFileSync(file, JSON.stringify(slot))
   writeFileSync(state, JSON.stringify({ example: { ...debt, lastSentAt: debt.owedAt } }))
   refuse(...args)
-  writeFileSync(state, JSON.stringify({ example: debt }))
+  writeFileSync(state, polled)
   mkdirSync(path.dirname(pin.done[1]), { recursive: true })
   writeFileSync(pin.done[1], "throw Error('the callback must not run')")
   refuse(...args)
@@ -710,6 +725,7 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   assert.deepEqual(held.map(copy => existsSync(copy.done[1])), [false, false])
   const { pollSchedules } = await import("../../../../../plugins/desk/mcp/src/runtime/schedules.js")
   const paths = { state, config: path.join(dir, "schedules.json") }
+  writeFileSync(report, "fresh")
   const { wakes: [fresh] } = await pollSchedules({ paths, now: Date.parse(result.nextAt), ackCommand: ["node", script] })
   assert.equal(fresh.receipt, "desk-schedule-v1")
   assert.notEqual(fresh.occurrence, occurrence)

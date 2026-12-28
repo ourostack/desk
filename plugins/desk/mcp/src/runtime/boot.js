@@ -84,6 +84,7 @@ import { pendingMigrations, migrationLine, bashHint, runnableRoot } from "./pend
 import { runner } from "./deliver.js"
 import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
+import { staleCheckoutWarning } from "./sync-worker.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
@@ -775,6 +776,8 @@ export async function resolvePushAccounts({
     : chooseAccount({ store, runner, deadlineMs: Math.min(remaining, perCallTimeoutMs), now }))))
   const resolved = new Map(stores.map((store, index) => [store, answers[index]]))
   for (const entry of entries) results.push({ ...entry.label, store: entry.store, ...resolved.get(entry.store) })
+  // With no account listed, nothing was checked: push access is unknown, not refused.
+  for (const entry of results) if (entry.result === "no_account_can_deliver" && entry.accounts.length === 0) entry.result = "no_account_found"
   return results
 }
 
@@ -1137,6 +1140,11 @@ function parserName(nested) {
   return nested ? "gray-matter" : "lite"
 }
 
+// A gh that can't run fails its sign-in check too: one fault, so one line.
+function sameGhFault(name, prereqs) {
+  return name === "auth" && ["gh_missing", "gh_error"].includes(prereqs.gh.reason)
+}
+
 function prereqAction(name, check) {
   if (name === "gh" && check.reason === "gh_missing") {
     return "Install gh: macOS `brew install gh`, Windows `winget install --id GitHub.cli`, Linux see https://cli.github.com/."
@@ -1150,7 +1158,7 @@ function prereqAction(name, check) {
   if (name === "auth" && check.reason === "auth_stale") {
     return `Re-authenticate: run \`gh auth login --hostname github.com\` (gh said: ${check.detail.replace(/\s+/gu, " ")}).`
   }
-  return `Fix the ${name} prerequisite (${check.reason}) before continuing.`
+  return `Repair ${name} (${[check.reason, check.detail.replace(/\s+/gu, " ")].filter(Boolean).join(": ")}).`
 }
 
 function cardLocation(entry) {
@@ -1259,10 +1267,8 @@ function syncInstruction(sync, root) {
 function pushInstruction(entry, where) {
   const store = entry.store
   if (entry.result === "no_account_can_deliver") {
-    const reasons = Array.isArray(entry.accounts) && entry.accounts.length > 0
-      ? ` (${entry.accounts.map((item) => `${item.account}: ${item.reason}`).join("; ")})`
-      : ""
-    return `Do not push ${store} (${where}): no signed-in account can${reasons}. Ask the operator which account to use, or fork, and say so in one line when you report on the task.`
+    const reasons = entry.accounts.map((item) => `${item.account}: ${item.reason}`).join("; ")
+    return `Do not push ${store} (${where}): no signed-in account can (${reasons}). Ask the operator which account to use, or fork, and say so in one line when you report on the task.`
   }
   if (entry.result === "account_found") {
     const active = entry.accounts[0].account
@@ -1277,7 +1283,7 @@ function pushInstruction(entry, where) {
     return null
   }
   if (entry.result === "pending" || entry.result === "not_a_github_repo") return null
-  return `Push access for ${store} (${where}) could not be checked (${entry.result}): treat it as unknown and verify with \`gh auth status\` before pushing.`
+  return `Push access for ${store} (${where}) is unknown (${entry.result}). Only if you come to push there, call task_focus again: it checks every account.`
 }
 
 // One line per store and outcome: boot checks push routes only for the task the operator named, so every line is that task's.
@@ -1391,7 +1397,8 @@ function buildInstructionItems(ctx) {
   if (ctx.notes) add(notesInstruction(ctx.notes))
   for (const [name, check] of Object.entries(prereqResults)) {
     if (check.ok || check.soft === true || check.reason.endsWith("_timeout")) continue
-    add(`Prerequisite unavailable: ${prereqAction(name, check)} Only operations depending on ${name} are affected. Do not use an unverified identity, bypass a real access denial or protected write, or claim this check passed. Continue independent authorized work through available trusted tools.`)
+    if (sameGhFault(name, prereqResults)) continue
+    add(`Prerequisite unavailable: ${prereqAction(name, check)} Do this only when a step needs ${name === "jq" ? "jq" : "GitHub"}; until then, don't check it again. Do not use an unverified identity, bypass a real access denial or protected write, or claim this check passed. Continue independent authorized work through available trusted tools.`)
   }
   const syncLine = syncInstruction(sync, root)
   if (syncLine !== null) add(syncLine)
@@ -1518,6 +1525,7 @@ export async function bootOnce({
   for (const entry of migrationEntries) {
     if (entry.state === "unchecked") pending.push(`migration ${entry.id}: not checked in time`)
     if (entry.state === "bash_unavailable") degraded.push(`migration ${entry.id}: not checked, bash could not run (${bashHint(platform)})`)
+    if (entry.state === "folder_unusable") degraded.push(`migration ${entry.id}: not checked, ${entry.reason}`)
     if (entry.state === "restart" || entry.state === "run") degraded.push(`migration ${entry.id}: ${entry.state === "restart" ? "needs a restart" : entry.reason}`)
   }
   const migrationSummary = migrationEntries.map((entry) => ({ id: entry.id, state: entry.state }))
@@ -1535,8 +1543,11 @@ export async function bootOnce({
     // `codedError` wrapping) always attaches both `.message` and `.path` to,
     // so neither field falls back to a placeholder here.
     degraded.push(`root: ${root.message}`)
+    const carryOn = "Continue independent authorized work through trusted available tools."
     return { ...emptyResult({ status: root.status, degraded, pending, root, host }), migrations: migrationSummary, instructions: [
-      `Desk operations unavailable: the desk configured at ${root.path} is missing or unreadable. Never use a different desk to work around this. Continue independent authorized work through trusted available tools. Preserve the binding and diagnostic; restoration or rebinding is separate scoped work, not a prerequisite for the independent task.`,
+      root.reason === "project_unopenable"
+        ? `Desk operations unavailable: ${root.message} ${carryOn}`
+        : `Desk operations unavailable: the desk configured at ${root.path} is missing or unreadable. Never use a different desk to work around this. ${carryOn} Preserve the binding and diagnostic; restoration or rebinding is separate scoped work, not a prerequisite for the independent task.`,
     ] }
   }
   if (stopForMigration) {
@@ -1615,9 +1626,9 @@ export async function bootOnce({
 
   const prereqs = await prereqsStarted
   for (const [name, check] of Object.entries(prereqs)) {
-    if (check.ok) continue
+    if (check.ok || sameGhFault(name, prereqs)) continue
     if (check.soft === true) {
-      pending.push(`${name}: Could not verify GitHub sign-in (${check.why}); continuing; pushes may fail until it clears`)
+      pending.push(`${name}: Could not verify GitHub sign-in (${check.why}); only steps that need GitHub are affected, so check it then`)
     } else if (check.reason.endsWith("_timeout")) {
       pending.push(`${name}: ${check.reason}`)
     } else {
@@ -1625,7 +1636,8 @@ export async function bootOnce({
     }
   }
 
-  const syncProblem = syncDegradation(sync)
+  const checkoutWarning = sync === null && !headless ? staleCheckoutWarning({ root: root.path, env }) : sync?.checkout_warning
+  const syncProblem = checkoutWarning ? `sync: ${checkoutWarning}` : syncDegradation(sync)
   if (syncProblem !== null) degraded.push(syncProblem)
   let lastSyncAt = null
   try {
@@ -1633,7 +1645,7 @@ export async function bootOnce({
   } catch {
     lastSyncAt = null
   }
-  const syncSummaryText = syncSummary({ sync, timedOut: syncTimedOut, lastSyncAt })
+  const syncSummaryText = syncSummary({ sync, timedOut: syncTimedOut, lastSyncAt, checkoutWarning })
   // The desk's own rules, read after the sync so a pull that changed them is already in. Never throws.
   let agentsMd = null
   try {
@@ -1666,8 +1678,7 @@ export async function bootOnce({
   } catch {
     personAgentsMd = null
   }
-  // The lessons lesson_add moved to the shelf beside this person's AGENTS.md (the desk's own on a solo desk) once it
-  // outgrew that budget: session start lists their topics, and task_focus returns their text.
+  // The shelf sits beside this person's AGENTS.md (the desk's own on a solo desk).
   let lessonsShelf = null
   try {
     if (who?.status === "ok") lessonsShelf = shelfFn(path.join(root.path, who.personPrefix))
@@ -1856,10 +1867,11 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
     flags: {
       task: { type: "string", placeholder: "<name>", description: "The task to open; a blank name is no task." },
       "task-only": { type: "boolean", description: "Check only the named task." },
+      publication: { type: "string", description: "How commits reach the remote; `deferred` leaves the push for later." },
       deliver: { type: "string", placeholder: "<file>", description: "Write the text to this file, renamed into place, and print nothing." },
     },
     run: async (input) => {
-      applyPublicationMode({}, env)
+      applyPublicationMode({ publication: input.publication }, env)
       const taskQuery = typeof input.task === "string" && input.task.trim() !== "" ? input.task : null
       const taskOnly = input["task-only"] === true
       const deliverTo = typeof input.deliver === "string" && input.deliver !== "" ? input.deliver : null

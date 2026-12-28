@@ -60,16 +60,15 @@ test("task_update still treats a null or absent frontmatter as no change", async
   assert.equal(after.data.status, "drafting")
 })
 
-test("track_update parses a JSON-string frontmatter and validates its scope", async () => {
+test("track_update parses a JSON-string frontmatter and reads its scope", async () => {
   const { root, filePath } = await trackFixture()
   await track_update({ deskRoot: root, input: { slug: "desk-plugin", frontmatter: JSON.stringify({ status: "paused" }) } })
   const after = await readFront(filePath)
   assert.equal(Object.hasOwn(after.data, "0"), false)
   assert.equal(after.data.status, "paused")
-  await assert.rejects(
-    track_update({ deskRoot: root, input: { slug: "desk-plugin", frontmatter: JSON.stringify({ scope: "" }) } }),
-    /track_update: Pass a valid value: invalid `scope`/,
-  )
+  const { scope_note: note } = await track_update({ deskRoot: root, input: { slug: "desk-plugin", frontmatter: JSON.stringify({ scope: "" }) } })
+  assert.match(note, /scope/)
+  assert.ok(!(await readFront(filePath)).data.scope)
 })
 
 test("track_update rejects a non-object frontmatter and leaves the card byte-identical", async () => {

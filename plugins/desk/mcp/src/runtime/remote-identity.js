@@ -182,7 +182,9 @@ export function remoteIdentityEnv({ root, args: given, env, spawn, cache = looku
   let at = 0
   while (given[at] === "-c") at += 2
   const args = given.slice(at)
-  const lazy = LAZY_COMMANDS.has(args[0])
+  // Comparing patch IDs can fetch blobs even after the branch fetch succeeded. Counting commits doesn't need them.
+  const lazy = LAZY_COMMANDS.has(args[0]) ||
+    (args[0] === "rev-list" && args.includes("--cherry-pick") && !/^(?:1|true|yes|on)$/iu.test(env.GIT_NO_LAZY_FETCH))
   if (!NETWORK_COMMANDS.has(args[0]) && !lazy) return env
   const tokenSet = TOKEN_VARIABLES.some((name) => name !== "GH_HOST" && (env[name] ?? "") !== "")
   if (!hasCredentialOverride(env) && !tokenSet) return env

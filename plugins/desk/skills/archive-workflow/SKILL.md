@@ -19,9 +19,9 @@ when a task is done — merged or set aside — i slide it toward the back of th
 
 If a tool reads files at a fixed path in the folder, name every reader with `task_update`, for example `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":["nightly importer"]}}`. Check that the declaration reaches the branch the tools use. Desk cannot discover undeclared readers. Keep the task, its files and its track in place even if the work is done. Only after redirecting or retiring every reader and verifying that none uses the old path, set `frontmatter.live_readers` to `[]` with `task_update`.
 
-Use `task_archive` for each task. Never move a task by hand. When a result carries `archive_due: { track, slug }`, the owning main agent calls the tool with that key before final delivery. A protected task is the exception to the usual `task-lifecycle` cue: terminal updates and reinspection return `archive_blocked` instead. The cue grants no ownership. Preserve the unsigned delivery packet.
+Use `task_archive` for each task. Never move a task by hand. When a result carries `archive_due: { track, slug }`, the owning main agent calls the tool with that key before final delivery. A task with readers is the exception to the usual `task-lifecycle` cue: terminal updates and reinspection return `live_readers_note` instead, naming who still reads the folder. The cue grants no ownership. Preserve the unsigned delivery packet.
 
-Sync before sweeping. Skip `archive_blocked` cards. If the tool refuses with `task_archive_live_readers`, report the readers and continue with the next task. For `task_archive_invalid_live_readers`, leave the folder in place and flag the declaration for repair. Follow the named repair action for any other refusal or `archive_pending`. Count only confirmed archives.
+Sync before sweeping. Before archiving each card, check its `live_readers` and skip the ones that name a reader: `task_archive` moves the folder anyway. If its answer carries `live_readers_note`, those tools will miss the folder. Unless you meant that, make the call the note gives to bring it back. Follow the named repair action for a refusal or `archive_pending`. Count only confirmed archives.
 
 After a successful archive, check whether the track can move. Follow `git-hygiene`'s targeted staging for the iteration and track moves below.
 
@@ -50,7 +50,7 @@ iteration archival is not tied to PR merge alone — short-lived tasks where the
       $DESK/<track>/<task>/<repo>/_archive/<iteration-slug>
    ```
 
-2. update the task card's `iterations:` block with `task_update` (`frontmatter.iterations`; it commits the card for you, and the desk's own git hook refuses a hand commit that changes a card):
+2. update the task card's `iterations:` block with `task_update` (`frontmatter.iterations`; it commits the card for you):
    - move the archived iteration's entry from `active:` (if it was there) or update it in `history[]` so `path:` points at the `_archive/` location.
    - set `outcome:` to the terminal value (`merged`, `shipped-to-pr`, `reverted`).
 
@@ -114,6 +114,8 @@ cat <desk path>/<track>/_archive/<task>/task.md
 
 search reaches every surface — the active desk and the back-of-the-room shelves both. nothing falls off the index when it gets archived.
 
-## The archive is read-only
+## Changing an archived task
 
-don't edit archived tasks in place. if a cancelled task needs to be restarted, create a new task instead of un-archiving it. the only reopening is for delivered work that needs a sign-off or a refusal handled, which goes through `task_update` with `unarchive: true` (see "Archiving a delivered task"). the archive is the historical record; resurrecting a directory in place loses the "this was abandoned then restarted" signal that a fresh task preserves.
+the archive is the historical record. to add something it lacks, such as evidence, a pointer or a correction, call `task_update` on the archived task: the card is changed where it is and stays archived.
+
+if a cancelled task needs to be restarted, create a new task instead of un-archiving it. the only reopening is for delivered work that needs a sign-off or a refusal handled, which goes through `task_update` with `unarchive: true` (see "Archiving a delivered task"). resurrecting a directory in place loses the "this was abandoned then restarted" signal that a fresh task preserves.

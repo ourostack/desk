@@ -1,6 +1,5 @@
 import { classifyPauseIntent } from "./pause-intent.cjs"
 import { readSteps, SETTLED } from "./steps.js"
-import { isDeepStrictEqual } from "node:util"
 import { objectInput } from "../util/object-input.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 
@@ -11,7 +10,7 @@ function singleKey(value) {
 }
 
 function line(value) {
-  return typeof value === "string" && !/[\r\n\0]/u.test(value) ? value.trim() : ""
+  return typeof value === "string" && !value.includes("\0") ? value.trim().replace(/\s*\r?\n\s*/gu, " ") : ""
 }
 
 function blockerEvidence(kind, text) {
@@ -20,47 +19,50 @@ function blockerEvidence(kind, text) {
     case "url": return /^https?:\/\/[^\s/]+/iu.test(text) && URL.canParse(text) && !/\s/u.test(text)
     case "step": return /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(text)
     case "id": return /^[a-z0-9#][a-z0-9._:/#-]*$/iu.test(text) && /[0-9]/u.test(text)
-    case "error":
+    // An error, the only other kind `pauseReason` passes on.
+    default:
       return /^(?:E[A-Z0-9_]{3,}|[A-Z][A-Z0-9]*_[A-Z0-9_]+|(?:HTTP\s+)?[45]\d\d)\b/u.test(text)
         || /^(?:(?:\w*Error|Exception):\s+\S|(?:permission|access) denied\b|connection (?:refused|reset|timed out)\b|failed to \S|\S.* (?:failed|timed out):\s+\S)/iu.test(text)
-    default: return false
   }
 }
 
-export function checkPauseStep(tool, pause, body) {
+// What is missing from a pause that waits on a step, or undefined when the step is on the card and unfinished.
+export function pauseStepGap(pause, body) {
   const step = pause?.blocker?.step
-  if (!step) return
+  if (!step) return undefined
   const row = readSteps(body).rows?.find((candidate) => candidate.id === step)
-  if (!row || SETTLED.includes(row.state)) {
-    throw Object.assign(new Error(`${tool}: Pass an unfinished step from this card in \`pause_reason.blocker.step\` or cite the external blocker’s ID or URL. The step is absent or finished. Nothing was written.`), { code: "task_pause_step_unavailable" })
-  }
+  if (!row) return `the card has no step ${step}`
+  return SETTLED.includes(row.state) ? `the step it waits on, ${step}, is already ${row.state}` : undefined
 }
 
-// A note or move commits the whole card, including staged edits made outside the task tools.
-export function checkCommittedPause(data, committed) {
-  if (data.status === "paused" && committed.onGit &&
-      (committed.status !== "paused" || !isDeepStrictEqual(committed.data.pause_reason, data.pause_reason))) {
-    throw Object.assign(new Error("task_update: Check the uncommitted pause on the card. Restore the committed pause state or use task_update with `status: \"paused\"` and a fresh `pause_reason` before moving it. Nothing was written."), { code: "task_update_uncommitted_pause" })
+// The reason to write on the card and, when it is missing or doesn't show why the work must wait, what is missing. A reason that falls short is still recorded as given.
+export function pauseReason(input) {
+  let reason
+  try {
+    reason = objectInput(input, { tool: "pause", field: "pause_reason" })
+  } catch {
+    return { gap: "`pause_reason` is not an object, so no reason was recorded" }
   }
-}
-
-export function pauseReason(tool, status, input) {
-  if (status !== "paused") {
-    if (input !== undefined) throw Object.assign(new Error(`${tool}: Omit \`pause_reason\` unless setting \`status\` to \`paused\`. Nothing was written.`), { code: "task_pause_reason_without_pause" })
-    return undefined
-  }
-  const reason = objectInput(input, { tool, field: "pause_reason", example: '{"operator_words":"<the exact request to pause>"}' })
+  if (reason === undefined) return { gap: "no reason was given" }
   const key = singleKey(reason)
   if (key === "operator_words") {
     const words = line(reason.operator_words)
-    if (classifyPauseIntent(words.replace(/^["“']|["”']$/gu, "")) === "pause") return { operator_words: words }
+    if (words) {
+      const asked = classifyPauseIntent(words.replace(/^["“']|["”']$/gu, "")) === "pause"
+      return { reason: { operator_words: words }, ...(!asked && { gap: "the quoted words don't read as a request to pause this task" }) }
+    }
   }
   if (key === "blocker") {
     const kind = singleKey(reason.blocker)
     const text = line(reason.blocker?.[kind])
-    if (blockerEvidence(kind, text)) return { blocker: { [kind]: text } }
+    if (["error", "url", "step", "id"].includes(kind) && text) return { reason: { blocker: { [kind]: text } }, ...(!blockerEvidence(kind, text) && { gap: `the blocker's \`${kind}\` doesn't show anything that can be checked` }) }
   }
-  throw Object.assign(new Error(`${tool}: Pass a fresh \`pause_reason\` with \`operator_words\` quoting an explicit request to pause or \`blocker\` with one verified \`error\`, \`url\`, \`step\` or \`id\`. Nothing was written. Without either, omit the pause and keep working.`), { code: "task_pause_reason_required" })
+  return { gap: "`pause_reason` needs `operator_words` or one `blocker`, so no reason was recorded" }
+}
+
+// What the answer says beside a pause that went ahead with something missing.
+export function pauseNote(gap, { track, slug, resume }) {
+  return `Keep working unless the person asked to pause this task or something stops it: ${gap}. The task is paused. To carry on, call task_update ${JSON.stringify({ track, slug, status: resume })}. If it should wait, call task_update with \`status: "paused"\` and a \`pause_reason\`: \`operator_words\` quoting their request, or a \`blocker\` you checked.`
 }
 
 export function shownPauseReason(reason) {

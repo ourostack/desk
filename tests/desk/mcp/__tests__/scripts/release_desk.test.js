@@ -56,6 +56,27 @@ function snapshot(root, relativePaths = path) {
 
 const fragment = (root, name, text) => writeFileSync(path.join(root, fragmentDir, name), text)
 
+test("the released Copilot manifest carries only the latest declared public advisory, not a new ID per patch", (t) => {
+  const initial = { name: "desk", version: "3.2.980", hooks: "./hooks/copilot-hooks.json" }
+  const root = fixture(t, initial.version)
+  const declaration = path.join(root, "plugins/desk/security-fix.txt")
+  const manifest = path.join(root, "plugins/desk/plugin.json")
+  writeFileSync(manifest, JSON.stringify(initial))
+  const ship = (version, expected) => {
+    fragment(root, "change.md", "An ordinary note mentioning a security fix and EXAMPLE-99.")
+    release.releaseDesk({ root, date: "2026-12-01" })
+    assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), { ...initial, version, ...expected })
+  }
+  ship("3.2.981", {})
+  writeFileSync(declaration, "EXAMPLE-1.a_b\r\n")
+  ship("3.2.982", { security_fix: "EXAMPLE-1.a_b" })
+  ship("3.2.983", { security_fix: "EXAMPLE-1.a_b" })
+  writeFileSync(declaration, "EXAMPLE-2\n")
+  ship("3.2.984", { security_fix: "EXAMPLE-2" })
+  const claude = JSON.parse(readFileSync(path.join(root, "plugins/desk/.claude-plugin/plugin.json"), "utf8"))
+  assert.equal(Object.hasOwn(claude, "security_fix"), false)
+})
+
 test("snapshot preservation lookups use repository-relative keys for POSIX and Windows paths", (t) => {
   const root = fixture(t)
   const marketplace = readFileSync(path.join(root, ".claude-plugin/marketplace.json"), "utf8")
@@ -279,11 +300,14 @@ test("a release merges cleanly with a pull request that edits any description on
   assert.ok(edited >= 3, "the plugin manifests have descriptions to edit")
 })
 
-test("a bad fragment, date or changelog stops the release before any file changes, and a stale surface list stops it loudly", (t) => {
+test("a bad fragment, advisory ID, date or changelog stops the release before any file changes, and a stale surface list stops it loudly", (t) => {
   for (const [breakFixture, date, pattern] of [
     [(root) => fragment(root, "empty.md", " \n\n"), "2026-10-01", /changelog\.d\/empty\.md is empty/u],
     [(root) => fragment(root, "heading.md", "Intro.\n\n## 9.9.9 — someday\n"), "2026-10-01", /heading\.md has a # or ## heading/u],
     [(root) => fragment(root, "title.md", "# Title\n"), "2026-10-01", /title\.md has a # or ## heading/u],
+    [(root) => writeFileSync(path.join(root, "plugins/desk/security-fix.txt"), "\n"), "2026-10-01", /security-fix\.txt.*public advisory ID/u],
+    [(root) => writeFileSync(path.join(root, "plugins/desk/security-fix.txt"), "EXAMPLE-1\nEXAMPLE-2"), "2026-10-01", /security-fix\.txt.*public advisory ID/u],
+    [(root) => mkdirSync(path.join(root, "plugins/desk/security-fix.txt")), "2026-10-01", /security-fix\.txt.*regular file/u],
     [(root) => writeFileSync(path.join(root, release.CHANGELOG), "# Changes\n"), "2026-10-01", /CHANGELOG\.md must begin with its title/u],
     [() => {}, "October 1st", /the release date must be YYYY-MM-DD: October 1st/u],
     [(root) => mkdirSync(path.join(root, fragmentDir, "dir.md")), "2026-10-01", /changelog\.d\/dir\.md is not a regular file/u],
@@ -673,6 +697,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
   git(root, "init", "-q", "-b", "main")
   commit("Release Desk 3.2.980", "-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com")
   git(root, "branch", "release")
+  writeFileSync(path.join(root, "plugins/desk/security-fix.txt"), "EXAMPLE-1\n")
   fragment(root, "ready.md", "Ready change.")
   const ready = commit("Ready (#10)")
   fragment(root, "later.md", "Later change.")
@@ -747,6 +772,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     return readFileSync(path.join(extra.RUNNER_TEMP, "calls"), "utf8")
   }
   const first = publish("first", ready)
+  assert.equal(JSON.parse(git(origin, "show", "release:plugins/desk/plugin.json")).security_fix, "EXAMPLE-1")
   assert.match(first, /issues\/10\/comments --field body=Released in Desk 3\.2\.981/u)
   assert.doesNotMatch(first, /issues\/11\//u)
   const newest = git(root, "rev-parse", "HEAD")
@@ -759,6 +785,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
   git(work, "clone", "--quiet", origin, probe)
   assert.deepEqual(releaseCandidates(record, probe), [], "the old tip does not carry the release made on its sibling")
   const second = publish("second", record)
+  assert.equal(JSON.parse(git(origin, "show", "release:plugins/desk/plugin.json")).security_fix, "EXAMPLE-1")
   assert.match(second, /issues\/10\/comments --field body=Released in Desk 3\.2\.981/u)
   assert.match(second, /issues\/11\/comments --field body=Released in Desk 3\.2\.982/u)
   assert.equal(git(origin, "rev-parse", "main"), git(origin, "rev-parse", "release"))
@@ -874,8 +901,8 @@ test("CI dry-runs auto, RC and stable on every pull request and on main through 
     assert.deepEqual(result.stdout.trim().split("\n"), ["--dry-run", "--stage", stage])
   }
   assert.deepEqual(tests.jobs["ci-gate"].needs, [
-    "quick-checks", "blackbox", "browser", "crew-member-binding", "desk-mcp-coverage-shards",
-    "offline-eval-tests", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs",
+    "quick-checks", "blackbox", "browser", "crew-member-binding", "paired-shepherd", "desk-mcp-coverage-shards",
+    "offline-eval-tests", "eval-walls", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs",
     "desk-native-windows", "macos-checks", "unused-code",
   ])
   assert.equal(tests.jobs["ci-gate"].name, "CI gate")

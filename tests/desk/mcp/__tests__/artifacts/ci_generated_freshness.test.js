@@ -1041,6 +1041,12 @@ test("mechanical CI tests pushes to main, every pull request and a dispatched re
     assert.equal(Object.hasOwn(data.on, "pull_request"), true, filename)
     for (const job of Object.values(data.jobs)) {
       for (const step of job.steps.filter(step => step.uses?.startsWith("actions/checkout@"))) {
+        if (step.with?.repository === "ourostack/shepherd") {
+          assert.match(step.with.ref, /^[0-9a-f]{40}$/u, `${filename} must pin Shepherd to a commit`)
+          assert.ok(step.with.path, `${filename} must keep Shepherd in its own folder, beside the triggering revision`)
+          continue
+        }
+        assert.equal(step.with?.repository, undefined, `${filename} must test this repository`)
         assert.equal(step.with?.ref, undefined, `${filename} must test the triggering revision`)
       }
     }
@@ -1435,7 +1441,7 @@ test("root host verifier reports each startup-composition drift and hook failure
         /Copilot hook must not scan workspace or task files/u,
         /Copilot hook must not read onboarding, migration, session-start, or RFC files/u,
         /startup-composition copilot must include the canonical using-desk body exactly once; found 0/u,
-        /startup-composition copilot must include "The human supplies intent" exactly once; found 0/u,
+        /startup-composition copilot must include "Within the human's intent" exactly once; found 0/u,
         /startup-composition copilot must carry one Desk RFC line naming the installed RFC that exists; found \[\]/u,
       ],
     },

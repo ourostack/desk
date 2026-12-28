@@ -10,12 +10,17 @@
 // unknown never passes, and the store lives on GitHub, so an unreachable store means CI is impaired anyway), or the
 // store's file no longer has a reason table this check can read.
 
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 const repoRoot = path.resolve(__dirname, "..");
-const DEFAULT_URL = "https://raw.githubusercontent.com/ourostack/factory/main/site/src/format.js";
+const STORE_PATH = "site/src/format.js";
+const STORE_REPO = "https://github.com/ourostack/factory";
+const DEFAULT_URL = `https://raw.githubusercontent.com/ourostack/factory/main/${STORE_PATH}`;
+const CONTENTS_URL = `https://api.github.com/repos/ourostack/factory/contents/${STORE_PATH}?ref=main`;
 const FETCH_ATTEMPTS = 3;
 const FETCH_TIMEOUT_MS = 20_000;
 
@@ -51,36 +56,90 @@ async function deskReasonCodes(root) {
   ])].sort();
 }
 
-/** The store's file text, or `{ error }` when it cannot be fetched after a few attempts. */
-async function fetchStoreSource({ url, fetchImpl = fetch, attempts = FETCH_ATTEMPTS, timeoutMs = FETCH_TIMEOUT_MS }) {
+/** A fresh bare clone keeps the checkout's credentials out of Git and never checks out or runs the store's code. */
+function readStoreFromGit(exec, timeoutMs) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "desk-factory-reasons-"));
+  try {
+    const env = {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_EXEC_PATH: process.env.GIT_EXEC_PATH,
+      HOME: cwd, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: cwd,
+      GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https",
+    };
+    const deadline = performance.now() + timeoutMs;
+    const git = (...args) => exec("git", args, {
+      cwd, env, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      timeout: Math.max(1, Math.ceil(deadline - performance.now())),
+    });
+    git("clone", "--quiet", "--template=", "--bare", "--depth=1", "--no-tags", "--single-branch", "--branch", "main", "--filter=blob:none", `${STORE_REPO}.git`, ".");
+    const revision = git("rev-parse", "--verify", "refs/heads/main^{commit}").trim();
+    const source = git("cat-file", "blob", `${revision}:${STORE_PATH}`);
+    return { source, url: `${STORE_REPO}/blob/${revision}/${STORE_PATH}` };
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+/** Only a transient default raw read can spend the next attempt on Git. A refusal on either transport is final. */
+async function fetchStoreSource({ url, fetchImpl = fetch, exec = execFileSync, attempts = FETCH_ATTEMPTS, timeoutMs = FETCH_TIMEOUT_MS }) {
   let error = "no attempt was made";
+  const target = url || DEFAULT_URL;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    let response;
     try {
-      const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
-      if (response.ok) return { source: await response.text() };
+      const options = { signal: AbortSignal.timeout(timeoutMs), credentials: "omit" };
+      if (target === CONTENTS_URL) options.headers = { Accept: "application/vnd.github.raw+json" };
+      response = await fetchImpl(target, options);
+      if (response.ok) return { source: await response.text(), url: target };
       error = `HTTP ${response.status}`;
+      if (![408, 500, 502, 503, 504].includes(response.status)) break;
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
+      if (response) break;
+      if (caught?.name !== "TimeoutError") continue;
+      error = "timed out";
+    }
+    if (!url && attempt < attempts) {
+      const first = `GitHub raw file: ${error}.`;
+      try {
+        const store = readStoreFromGit(exec, timeoutMs);
+        return { ...store, evidence: `${first} Git read ${store.url}.` };
+      } catch (caught) {
+        // Git diagnostics can include credentials or local paths. Report only the status.
+        const http = /URL returned error: ([45]\d\d)\b/u.exec(caught.stderr);
+        const failure = http ? `failed with HTTP ${http[1]}` : caught.code === "ETIMEDOUT" ? "timed out" : "failed";
+        return { error: `${first} Git read ${failure}`, url: `${STORE_REPO}/blob/main/${STORE_PATH}` };
+      }
     }
   }
-  return { error };
+  return target === url ? { error } : { error, url: target };
 }
 
 /** Runs the check and returns `{ code, lines, summary }`; `lines` are workflow log lines. */
-async function run({ env = process.env, root = repoRoot, fetchImpl, attempts, timeoutMs } = {}) {
-  const url = env.FACTORY_REASON_TEXT_URL || DEFAULT_URL;
+async function run({ env = process.env, root = repoRoot, fetchImpl, exec, attempts, timeoutMs } = {}) {
+  let url = env.FACTORY_REASON_TEXT_URL || DEFAULT_URL;
   const deskReasons = await deskReasonCodes(root);
-  let storeSource;
+  let storeSource, evidence;
   if (env.FACTORY_REASON_TEXT_FILE) {
     storeSource = fs.readFileSync(env.FACTORY_REASON_TEXT_FILE, "utf8");
   } else {
-    const fetched = await fetchStoreSource({ url, fetchImpl, attempts, timeoutMs });
+    const fetched = await fetchStoreSource({ url: env.FACTORY_REASON_TEXT_URL, fetchImpl, exec, attempts, timeoutMs });
+    url = fetched.url ?? url;
     if (fetched.error !== undefined) {
       const message = `Factory store reason text NOT CHECKED: could not read ${url} (${fetched.error}). Desk's ${deskReasons.length} reasons were not compared with the store, so this is not a pass and the step fails.`;
       return { code: 1, lines: [`::error title=Factory store reason text not checked::${message}`], summary: `## Factory store reason text: NOT CHECKED\n\n${message}\n` };
     }
     storeSource = fetched.source;
+    evidence = fetched.evidence;
   }
+  const report = checkStore({ deskReasons, storeSource, url });
+  if (evidence) {
+    report.lines.unshift(evidence);
+    report.summary += `\n${evidence}\n`;
+  }
+  return report;
+}
+
+function checkStore({ deskReasons, storeSource, url }) {
   const result = compareReasons({ deskReasons, storeSource });
   if (result.state === "unreadable") {
     const message = `Factory store reason text could not be read: ${url} has no \`const REASON_TEXT = {...}\` table this check understands. The store moved or renamed its reason table; update scripts/check-factory-reason-text.cjs to read the new place, so Desk reasons are checked again.`;

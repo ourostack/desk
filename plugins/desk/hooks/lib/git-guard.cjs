@@ -7,14 +7,12 @@
 //      `--force-with-lease=<branch>:<sha>` push to a single-writer PR on a rebase merge queue gets no note, nor does a branch
 //      named in DESK_ALLOW_OPEN_PR_FORCE_PUSH.
 //   2. `git add -A` that stages a symlink (mode 120000) or a `node_modules` path.
-//   3. In Claude Code only, a bash associative array (`declare -A`, `local -A`): its safety parser has stopped sessions on a
-//      false "Dangerous rm operation not ruled out" prompt (six stalls, 2026-11-07 to 11-20).
-//   4. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
+//   3. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
 //      (2026-10-01 and 2026-11-29).
-//   5. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
-// Two notes come before the command, because their harm can't be undone: printing a credential file, and on macOS an inline
-// script that gives a browser a different HOME or calls the Keychain directly. The first try returns the note and the same
-// command sent again runs. That is tracked per agent, and when it can't be tracked the command runs.
+//   4. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
+// Desk stops the first try per agent for credential prints, Mac Keychain risks, and (Claude Bash only) variable or
+// scripted removals and associative arrays. A permission prompt can stall a helper before it gets result context.
+// A repeat goes to the host's usual checks. Without tracking, the note can only accompany the result.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
@@ -95,24 +93,28 @@ const FORCE_PUSH_FIRST_SENTENCE = "Make sure this force push dropped nobody's co
 const SHOWN_LATE = "This note arrived with the result. If a secret printed or a dialog opened, tell the person so they can replace the secret or close the dialog, and don't repeat the secret.";
 const MAX_FORCE_PUSH_BRANCHES = 3;
 const FORCE_PUSH_LOOKUP_MS = 4000;
-const HELD_FIRST_TRY = "Nothing ran yet: this note comes first because the harm can't be undone. If you still want it, send the same command again and it runs.";
+const HELD_FIRST_TRY = "This is advice, not a block, and the job can still be done: it comes before the command only because the harm can't be undone. Nothing ran yet. Make the change above, or send the same command again and it runs.";
+const BASH_FIRST_TRY = "Nothing ran. Revise this command rather than repeating it. Claude Code still checks permissions.";
 
-const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
 const ASSOC_ARRAY_NOTE =
-  'Keep seen keys in a file next time (grep -qxF "$k" seen || echo "$k" >> seen) instead of declare -A. ' +
-  "Claude Code's shell safety parser can't rule out rm in bash associative arrays, and has stopped sessions on a false " +
-  '"Dangerous rm operation not ruled out" prompt, even with bypass permissions on, until a person answered it. A seen-file, jq or a python3 script avoids it.';
+  "Leave out unused Bash associative arrays and check what each key expands to. Claude Code can show an rm permission prompt even when the script deletes nothing.";
+const REMOVAL_NOTE =
+  "Leave out optional cleanup. For necessary removals, check the exact paths against what the person authorized. " +
+  "An empty variable can change the target. Claude Code may show a permission prompt for rm or rmdir in a loop or script.";
 
 const MIN_WATCH_INTERVAL_SECONDS = 60;
+const WATCH_INTERVAL_ADVICE = "Add --interval 120 (or more) to gh run watch and gh pr checks --watch, and watch one run at a time.";
 const WATCH_INTERVAL_NOTE =
-  "Add --interval 120 (or more) to gh run watch and gh pr checks --watch, and watch one run at a time. " +
+  `${WATCH_INTERVAL_ADVICE} ` +
   "This watch started at the speed you gave it. The defaults poll every 3 to 10 seconds, about 1,200 GitHub API requests an " +
   "hour per watcher, and a few parallel watchers have drained the account's shared quota, failing every agent's gh calls " +
   "with HTTP 403. If this one is still running, stop it and start it again with an interval.";
 
-const BROWSER_HOME_NOTE =
-  "Keep the browser's normal HOME and use a fresh temporary profile. Give a temporary HOME only to the app under test. " +
-  "An alternate browser HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain.";
+const BROWSER_HOME_RISK =
+  "Playwright's chromium.launch() already starts with an empty temporary profile. None of the person's settings get in. " +
+  "A browser with another HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain. " +
+  "Give a temporary HOME only to the app under test.";
+const BROWSER_HOME_NOTE = `Leave HOME as it is and run it now: ${BROWSER_HOME_RISK}`;
 const KEYCHAIN_TEST_NOTE =
   "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
   "It can open a dialog on the person's screen. Never test against, change or reset their Keychain: they can lose their passwords.";
@@ -401,10 +403,12 @@ function isFunctionHeader(tokens) {
  * tracking POSIX heredocs, nested `$(...)` / backtick / `<(...)` substitutions, `( ... )` subshells,
  * and `{ ... }` brace groups without executing anything.
  */
-function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects = false } = {}) {
+function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects = false, bashArgv = false } = {}) {
+  const parameterStart = bashArgv ? /[A-Za-z_{?0-9*@]/u : /[A-Za-z_{?]/u;
   const statements = [];
   let current = [];
   let currentHeredocs = [];
+  const heredocsByFd = bashArgv ? new Map() : null;
   let currentSubstitutions = [];
   let currentSubshell = null;
   let currentGroupRange = null;
@@ -415,13 +419,23 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
   let tokenDynamic = false;
   let tokenQuoted = false;
   let outputRedirect = false;
+  let redirect = null;
   let quote = null;
 
-  const pushToken = () => {
+  // In <&3<file the 3 belongs to the copy, not to the following redirect.
+  const isIoNumber = () => redirect === null && !tokenQuoted && !tokenDynamic && /^\d+$/u.test(token);
+
+  const pushToken = (ioNumber = false) => {
     if (!inToken) return;
     const word = { value: token, dynamic: tokenDynamic };
     if (outputRedirect) word.outputRedirect = true;
-    current.push(word);
+    if (redirect) {
+      // A descriptor copy takes the source as it is now, even if a later redirection replaces it.
+      const source = redirect.copy && /^\d+$/u.test(token) && heredocsByFd.get(Number(token));
+      if (source) heredocsByFd.set(redirect.fd, source);
+      else heredocsByFd.delete(redirect.fd);
+      redirect = null;
+    } else if (!ioNumber) current.push(word);
     token = "";
     inToken = false;
     tokenDynamic = false;
@@ -431,6 +445,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
 
   const pushStatement = (separator = null) => {
     pushToken();
+    redirect = null;
     if (
       current.length > 0 ||
       currentHeredocs.length > 0 ||
@@ -442,6 +457,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
         tokens: current,
         separator,
         heredocs: currentHeredocs,
+        stdinHeredoc: heredocsByFd?.get(0),
         substitutions: currentSubstitutions,
         subshell: currentSubshell,
         groupRange: currentGroupRange,
@@ -452,6 +468,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
       currentSubshell = null;
       currentGroupRange = null;
     }
+    heredocsByFd?.clear();
   };
 
   const len = input.length;
@@ -513,7 +530,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
         currentSubstitutions.push(input.slice(i + 1));
         tokenDynamic = true;
       }
-      if (ch === "$" && /[A-Za-z_{?]/u.test(next)) tokenDynamic = true;
+      if (ch === "$" && parameterStart.test(next)) tokenDynamic = true;
       token += ch;
       continue;
     }
@@ -549,6 +566,19 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
     if (ch === ";") {
       pushStatement(";");
       continue;
+    }
+
+    // Only argv operands can be deletion targets. Keep substitutions in redirections, but omit the redirection words.
+    if (bashArgv && (ch === "<" || ch === ">" || ch === "&")) {
+      const op = /^(?:<<<|<(?![<(])[>&]?|>(?!\()[>&|]?|&>>?)/u.exec(input.slice(i));
+      if (op) {
+        const ioNumber = ch !== "&" && isIoNumber();
+        const fd = ioNumber ? Number(token) : ch === "<" ? 0 : 1;
+        pushToken(ioNumber);
+        redirect = { fd, copy: op[0] === "<&" || op[0] === ">&" };
+        i += op[0].length - 1;
+        continue;
+      }
     }
 
     // Mark the operator before stripping quotes: >"file name" redirects, but ">file" is an argument.
@@ -607,15 +637,10 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
       }
       const redir = readHeredocRedirection(input, i);
       if (redir) {
-        if (inToken) {
-          // Pure-digit unquoted prefix immediately before `<<` is a POSIX IO_NUMBER (e.g. `0<<'EOF'`), not a word.
-          if (!tokenQuoted && !tokenDynamic && /^\d+$/u.test(token)) {
-            token = "";
-            inToken = false;
-          } else {
-            pushToken();
-          }
-        }
+        // Consume every body in order, but only the last redirection of fd 0 supplies the shell's script.
+        const ioNumber = isIoNumber();
+        const fd = ioNumber ? Number(token) : 0;
+        pushToken(ioNumber);
         const hd = {
           delimiter: redir.delimiter,
           quoted: redir.quoted,
@@ -623,6 +648,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
           body: "",
           terminated: false,
         };
+        heredocsByFd?.set(fd, hd);
         currentHeredocs.push(hd);
         pendingHeredocs.push(hd);
         i = redir.nextIndex - 1;
@@ -732,7 +758,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
       continue;
     }
 
-    if (ch === "$" && /[A-Za-z_{?]/u.test(next)) tokenDynamic = true;
+    if (ch === "$" && parameterStart.test(next)) tokenDynamic = true;
     inToken = true;
     token += ch;
   }
@@ -884,6 +910,7 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
   let sawEnvAssign = false;
   let sawExec = false;
   let sawOpaqueWrapper = false;
+  let commandLookup = false;
 
   while (idx < tokens.length) {
     const t = tokens[idx];
@@ -910,6 +937,7 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
       if (v === "exec") sawExec = true;
       idx += 1;
       while (idx < tokens.length && tokens[idx].value.startsWith("-") && tokens[idx].value !== "--") {
+        if (v === "command" && /^-[pvV]*[vV]/u.test(tokens[idx].value)) commandLookup = true;
         if ((v === "exec" && tokens[idx].value === "-a")) idx += 2;
         else idx += 1;
       }
@@ -976,6 +1004,7 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
     sawEnvAssign,
     sawExec,
     sawOpaqueWrapper,
+    commandLookup,
   };
 }
 
@@ -1089,7 +1118,7 @@ function recordInlineConfig(raw, aliases) {
 }
 
 /** Extracts inline shell commands from `bash -c "..."`, `sh -lc '...'`, `pwsh -Command "..."`, and literal `eval "..."`. */
-function extractInlineShellScript(tokens) {
+function extractInlineShellScript(tokens, { inspectDynamicPosix = false } = {}) {
   const name = baseCommandName(tokens[0]?.value);
   if (name === "eval" && !tokens[0]?.dynamic) {
     let start = 1;
@@ -1106,7 +1135,7 @@ function extractInlineShellScript(tokens) {
       if (v === "--") break;
       if (!v.startsWith("-")) break;
       if (v === "-c" || (/^-[A-Za-z]*c$/u.test(v) && !v.startsWith("--"))) {
-        if (tokens[i + 1] && !tokens[i + 1].dynamic) {
+        if (tokens[i + 1] && (inspectDynamicPosix || !tokens[i + 1].dynamic)) {
           return { script: tokens[i + 1].value, isPowerShell: false };
         }
         return null;
@@ -3119,9 +3148,9 @@ function inspectPostAdd(inv, parsedAdd, hasLaterCommit, ctx) {
   return formatStagingWarning({ ...findings, verb: "staged" });
 }
 
-/** Shows a note before the command runs. Only for harm that can't be undone; the same command sent again runs. */
-function formatNoteFirst(host, note) {
-  const reason = `${note} ${HELD_FIRST_TRY}`;
+/** Stop this attempt so the agent sees the note before the command runs. Never approve another attempt. */
+function formatNoteFirst(host, note, ending = HELD_FIRST_TRY) {
+  const reason = `${note} ${ending}`;
   if (host === "claude") {
     return {
       hookSpecificOutput: {
@@ -3197,6 +3226,55 @@ function shellSegments(command) {
   }
   endSegment();
   return segments;
+}
+
+function shellReadsStdin(argv) {
+  let stdin = false;
+  for (let i = 1; i < argv.length; i++) {
+    const flag = argv[i].value;
+    if (flag === "--" || flag === "-") return stdin || i === argv.length - 1;
+    if (!/^-[A-Za-z]+$/u.test(flag)) return stdin;
+    if (flag.includes("c")) return false;
+    if (flag.includes("s")) stdin = true;
+    if (flag.endsWith("o") || flag.endsWith("O")) i++;
+  }
+  return true;
+}
+
+// Inspect shell code, not quoted examples, comments or data passed to another program.
+function claudeBashNotes(command, home, depth = 0, notes = new Set()) {
+  if (depth > MAX_INLINE_DEPTH || !/\brm(?:dir)?\b|\b(?:declare|typeset|local)\s+-/u.test(command)) return notes;
+  const { statements } = tokenizeStatements(command, { bashArgv: true });
+  const nested = (script) => claudeBashNotes(script, home, depth + 1, notes);
+  for (const { tokens, stdinHeredoc, subshell, substitutions } of statements) {
+    if (subshell) nested(subshell);
+    for (const sub of substitutions) nested(sub);
+    const { tokens: argv, commandLookup } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    if (commandLookup) continue;
+    const name = baseCommandName(argv[0]?.value);
+    if (name === "rm" || name === "rmdir") {
+      const scripted = depth > 0 || statements.length > 1;
+      let options = true;
+      for (const arg of argv.slice(1)) {
+        if (options && arg.value === "--") { options = false; continue; }
+        if (arg.dynamic || (scripted && (!options || !arg.value.startsWith("-") || arg.value === "-"))) {
+          notes.add(REMOVAL_NOTE);
+          break;
+        }
+      }
+    } else if (name === "declare" || name === "typeset" || name === "local") {
+      for (const arg of argv.slice(1)) {
+        if (!/^-[A-Za-z]+$/u.test(arg.value)) break;
+        if (arg.value.includes("A")) notes.add(ASSOC_ARRAY_NOTE);
+      }
+    }
+    const inline = extractInlineShellScript(argv, { inspectDynamicPosix: true });
+    if (inline && !inline.isPowerShell) nested(inline.script);
+    if (stdinHeredoc && POSIX_SHELLS.has(name) && shellReadsStdin(argv)) {
+      nested(stdinHeredoc.body);
+    }
+  }
+  return notes;
 }
 
 /** The parsed watch interval in seconds: null when none is given, NaN when it can't be read (a variable), a number otherwise. */
@@ -3278,21 +3356,23 @@ function printsCredentialFile(command, isPowerShell) {
   return false;
 }
 
-// Inspect only code supplied to the interpreter. Never open a script, run a command or look up a Keychain.
-function inlineSource(args, heredocs, python) {
+// Inspect only source supplied in the tool call. Never open a script, run a command or look up a Keychain.
+function interpreterInput(args, heredocs, python) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i].value;
     if (args[i].outputRedirect) {
       if (OUTPUT_REDIR_STANDALONE_RE.test(arg)) i++;
       continue;
     }
-    if (python ? arg === "-c" : arg === "-e" || arg === "--eval") return args[i + 1]?.value;
-    if (!python && arg.startsWith("--eval=")) return arg.slice(7);
+    if (python ? arg === "-c" : arg === "-e" || arg === "--eval") return { source: args[i + 1]?.value };
+    if (!python && arg.startsWith("--eval=")) return { source: arg.slice(7) };
     if (!python && arg === "--input-type") { i++; continue; }
     if (arg === "-") break;
-    if (python ? !/^-[BIOSsEu]+$/u.test(arg) : !/^--input-type=(?:module|commonjs)$/u.test(arg)) return;
+    if (arg === "--") return { script: args[i + 1] };
+    if (python ? /^-[BIOSsEu]+$/u.test(arg) : /^--(?:no-warnings|input-type=(?:module|commonjs))$/u.test(arg)) continue;
+    return arg.startsWith("-") ? {} : { script: args[i] };
   }
-  return heredocs.at(-1)?.body;
+  return { source: heredocs.at(-1)?.body };
 }
 
 // Keep quoted literals as single tokens so examples, strings and comments cannot become calls.
@@ -3354,11 +3434,20 @@ function browserHomeOverride(tokens, start, prefixOverride, home) {
   const value = tokens[start];
   if (home && (value === `"${home}"` || value === `'${home}'`) && [",", "}"].includes(tokens[start + 1])) return false;
   const inherited = (tokens.slice(start, start + 5).join("") === "process.env.HOME" && [",", "}"].includes(tokens[start + 5])) ||
-    (/^os\.environ\[(?:"HOME"|'HOME')\]$/u.test(tokens.slice(start, start + 6).join("")) && [",", "}"].includes(tokens[start + 6]));
+    (/^os\.environ\[(?:"HOME"|'HOME')\]$/u.test(tokens.slice(start, start + 6).join("")) && [",", "}"].includes(tokens[start + 6])) ||
+    (/^os\.environ\.get\((?:"HOME"|'HOME')\)$/u.test(tokens.slice(start, start + 8).join("")) && [",", "}"].includes(tokens[start + 8]));
   return !inherited || prefixOverride;
 }
 
-function overridesBrowserHome(tokens, prefixOverride, home) {
+function overridesBrowserHome(tokens, prefixOverride, home, before = []) {
+  // Ignore unchanged tokens on either side of an edit. A second copy of an existing launch is still a new call.
+  let start = 0;
+  let end = tokens.length;
+  while (start < end && tokens[start] === before[start]) start++;
+  if (start === end) return false;
+  let oldEnd = before.length;
+  while (oldEnd > start && end > start && tokens[end - 1] === before[oldEnd - 1]) { end--; oldEnd--; }
+
   // Follow launch → options → env, so an app's spawn options in the same script don't count.
   const scopes = [];
   const launches = [];
@@ -3370,19 +3459,42 @@ function overridesBrowserHome(tokens, prefixOverride, home) {
     if (word === "(" && /^(?:launch|launchPersistentContext|launch_persistent_context)$/u.test(tokens[i - 1]) &&
         tokens[i - 2] === "." && /^(?:chromium|firefox|webkit)$/u.test(tokens[i - 3]) && !doubles.has(tokens[i - 3])) {
       scopes.push("launch");
-      launches.push(prefixOverride);
+      launches.push({ start: i - 3, override: prefixOverride });
     } else if (word === "{" && (scope === "options" || scope === "launch") &&
         /^(?:env|"env"|'env')$/u.test(tokens[i - 2]) && [":", "="].includes(tokens[i - 1])) {
       scopes.push("env");
     } else if (word === "{" || word === "[" || word === "(") {
       scopes.push(scope === "launch" && word === "{" ? "options" : "other");
     } else if (word === "}" || word === "]" || word === ")") {
-      if (scopes.pop() === "launch" && launches.pop()) return true;
+      if (scopes.pop() === "launch") {
+        const launch = launches.pop();
+        if (launch.override && launch.start < end && i >= start) return true;
+      }
     } else if (scope === "env" && /^(?:HOME|"HOME"|'HOME')$/u.test(word) && tokens[i + 1] === ":") {
-      launches[launches.length - 1] = browserHomeOverride(tokens, i + 2, prefixOverride, home);
+      launches.at(-1).override = browserHomeOverride(tokens, i + 2, prefixOverride, home);
+    } else if (scope === "env" && word === "HOME" && ["{", ","].includes(tokens[i - 1]) && [",", "}"].includes(tokens[i + 1])) {
+      launches.at(-1).override = true;
     }
   }
   return false;
+}
+
+function browserScriptNote(file, source, home, { prefixOverride = false, before } = {}) {
+  if (typeof file !== "string" || !/\.(?:[cm]?[jt]s|py)$/u.test(file)) return;
+  const python = file.endsWith(".py");
+  const previous = typeof before === "string" ? scriptTokens(before, python) : [];
+  if (overridesBrowserHome(scriptTokens(source, python), prefixOverride, home, previous)) return BROWSER_HOME_NOTE;
+}
+
+// Only a simple stdout redirect copies the here-document to the named script. Keep it for the next statement only.
+function catScript(argv, heredocs) {
+  const doc = heredocs.at(-1);
+  const redirect = argv[1];
+  if (!doc?.terminated || !redirect?.outputRedirect || !/^1?>(?![>&|])/u.test(redirect.value)) return;
+  const attached = redirect.value.replace(/^1?>/u, "");
+  if (argv.length !== (attached ? 2 : 3)) return;
+  const literal = (doc.quoted || !/[$`\\]/u.test(doc.body)) && !redirect.dynamic && !argv[2]?.dynamic;
+  return { file: attached || argv[2].value, source: doc.body, literal };
 }
 
 function isPluginInspection(name, argv) {
@@ -3393,9 +3505,17 @@ function isPluginInspection(name, argv) {
 function inspectMacKeychain(command, home) {
   let changedHome = false;
   let warn = false;
+  let written;
+  let draftNote;
   for (const { tokens, heredocs, separator } of tokenizeStatements(command, { markOutputRedirects: true }).statements) {
-    const { tokens: argv } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    const { tokens: argv, cwd, cwdUnknown } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
     const name = baseCommandName(argv[0]?.value);
+    const previous = written;
+    written = name === "cat" ? catScript(argv, heredocs) : undefined;
+    if (written) {
+      draftNote ??= browserScriptNote(written.file, written.source, home);
+      continue;
+    }
     const assignments = name === "export" ? argv.slice(1) : tokens.slice(0, tokens.length - argv.length);
     const assignment = assignments.findLast((t) => t.value.startsWith("HOME="));
     const inherits = !assignment || (assignment.dynamic && ["HOME=$HOME", "HOME=${HOME}"].includes(assignment.value));
@@ -3409,13 +3529,18 @@ function inspectMacKeychain(command, home) {
 
     const python = /^python(?:\d+(?:\.\d+)*)?$/u.test(name);
     if (!python && name !== "node") continue;
-    const source = inlineSource(argv.slice(1), heredocs, python);
+    const { script, source } = interpreterInput(argv.slice(1), heredocs, python);
+    if (previous?.literal && cwd === "." && !cwdUnknown && script && !script.dynamic && !script.value.startsWith("-") &&
+        previous.file.endsWith(".py") === python && previous.file.replace(/^\.\//u, "") === script.value.replace(/^\.\//u, "")) {
+      const noteFirst = browserScriptNote(previous.file, previous.source, home, { prefixOverride: override });
+      if (noteFirst) return { noteFirst };
+    }
     if (!source) continue;
     const code = scriptTokens(source, python);
     if (python && callsNativeKeychain(code)) return { noteFirst: KEYCHAIN_TEST_NOTE };
     if (overridesBrowserHome(code, override, home)) return { noteFirst: BROWSER_HOME_NOTE };
   }
-  return { warn };
+  return { warn, draftNote };
 }
 
 function postToolFailed(payload) {
@@ -3448,24 +3573,45 @@ function decide(payload, options = {}) {
     const homeDir = options.homeDir ?? (envHomeDir(env, platform) || os.homedir());
     const notes = [];
     let advisory = {};
-    const answer = () => (notes.length > 0 ? formatNote(host, phase, notes.join("\n\n")) : advisory);
+    let lateBash = [];
+    const answer = () => {
+      if (notes.length) return formatNote(host, phase, [...notes, ...lateBash].join("\n\n"));
+      if (lateBash.length) return { ...advisory, ...formatNote(host, phase, lateBash.join("\n\n")) };
+      return advisory;
+    };
 
     if (phase === "pre") {
-      if (host === "claude" && !isPowerShell && ASSOC_ARRAY_RE.test(command)) notes.push(ASSOC_ARRAY_NOTE);
       if (/\bgh\b/iu.test(command) && hasFastGhWatch(command)) notes.push(WATCH_INTERVAL_NOTE);
 
       const first = [];
       if (/rc|cred|\.env/iu.test(command) && printsCredentialFile(command, isPowerShell)) first.push(CREDENTIAL_PRINT_NOTE);
       if (!isPowerShell && platform === "darwin" &&
           (command.includes("SecItem") || (command.includes("HOME") && (command.includes("launch") || command.includes("plugin"))))) {
-        const { noteFirst, warn } = inspectMacKeychain(command, options.homeDir ?? env.HOME);
+        const { noteFirst, warn, draftNote } = inspectMacKeychain(command, options.homeDir ?? env.HOME);
         if (noteFirst) first.push(noteFirst);
-        if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
+        if (draftNote) notes.push(draftNote);
+        if (warn && draftNote) notes.push(PLUGIN_HOME_WARNING);
+        else if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
       }
-      if (first.length > 0) {
+      const bash = host === "claude" && !isPowerShell ? [...claudeBashNotes(command, homeDir)] : [];
+      if (first.length || bash.length) {
         const seen = noteSeen(payload, command, { env, homeDir });
-        if (seen === "first") return formatNoteFirst(host, first.join(" "));
-        if (seen === "unknown") notes.push(...first, SHOWN_LATE);
+        if (seen === "first") {
+          if (bash.length) {
+            // Result notes can say a watch started or suggest running a draft now. This call did neither.
+            const warnings = [...first, ...bash, ...notes].map((note) => {
+              if (note === WATCH_INTERVAL_NOTE) return WATCH_INTERVAL_ADVICE;
+              if (note === BROWSER_HOME_NOTE) return `Leave HOME as it is. ${BROWSER_HOME_RISK}`;
+              return note;
+            });
+            return { ...advisory, ...formatNoteFirst(host, warnings.join(" "), BASH_FIRST_TRY) };
+          }
+          return formatNoteFirst(host, first.join(" "));
+        }
+        if (seen === "unknown") {
+          if (first.length) notes.push(...first, SHOWN_LATE);
+          lateBash = bash;
+        }
       }
     }
     if (!/\bgit(?:\.exe)?\b/iu.test(command)) return answer();
@@ -3542,6 +3688,7 @@ function main(argv = process.argv.slice(2), stdin = process.stdin, stdout = proc
 module.exports = {
   main,
   decide,
+  browserScriptNote,
   FORCE_PUSH_FIRST_SENTENCE,
   HELD_FIRST_TRY,
   SHOWN_LATE,

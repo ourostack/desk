@@ -11,7 +11,7 @@ import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { closeDb, indexDbPath, openDb } from "../../../../../plugins/desk/mcp/src/db/init.js"
 import { createSearchEngine, SEARCH_WORDING } from "../../../../../plugins/desk/mcp/src/search/engine.js"
 import { loadEmbedder } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
-import { moveTaskAlone } from "../../../../../plugins/desk/mcp/src/tools/move.js"
+import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { mkTempDeskRoot, writeFile } from "../tools/_search_helpers.js"
 import { fixtureModel } from "./_model_fixture.js"
 import { removeTree } from "../_remove_tree.js"
@@ -192,7 +192,25 @@ test("a model that fails to load is reported plainly and tried again later; an e
   await engine.reindex()
   await engine.settled()
   assert.equal(attempts, 2)
-  assert.equal(engine.searchStatus().state, "preparing")
+  assert.equal(engine.searchStatus().state, "getting_ready", "a model that could not embed is dropped")
+  await engine.reindex()
+  await engine.settled()
+  assert.equal(attempts, 3)
+  assert.equal(engine.searchStatus().state, "ready")
+})
+
+test("a recall whose model file has gone answers with exact words, and the next one downloads it again", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR })
+  const engine = engineFor(t, deskRoot, { ...countingModel(), watch: () => ({ close() {} }) })
+  await engine.reindex()
+  await engine.settled()
+  await removeTree(path.join(deskRoot, ".state", "embedding-model"))
+  const first = await engine.semantic({ kind: "recall", topic: "automobile soup" })
+  assert.equal(first.search_mode, "exact_words")
+  assert.equal(first.note, SEARCH_WORDING.recallGettingReady)
+  const second = await engine.semantic({ kind: "recall", topic: "automobile soup" })
+  assert.equal(second.search_mode, "meaning")
+  assert.equal(second.results[0].path, "cars/task-a/task.md")
 })
 
 test("a changed Markdown file is reread on its own; a folder, a vanished folder or a .gitignore reads the whole desk", async (t) => {
@@ -335,7 +353,7 @@ for (const source of ["old.v1", "old.md", "_archive/old.v1", "_archive/old.md"])
     const first = hits("all")
     await reading.started
     if (source.startsWith("_archive/")) {
-      await moveTaskAlone({ deskRoot, search: engine, input: { track: "food", slug: path.basename(source), to_slug: "new", unarchive: true } })
+      await moveTask({ deskRoot, search: engine, input: { track: "food", slug: path.basename(source), to_slug: "new", unarchive: true } })
     } else {
       await fs.rename(path.join(deskRoot, "food", source), path.join(deskRoot, "food/new"))
       engine.noteChange(`food/${source}`)

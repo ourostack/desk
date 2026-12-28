@@ -1,1 +1,0 @@
-[Schedules](docs/schedules.md#when-an-alert-is-held) keep checking for new findings when Desk cannot verify an earlier alert. Desk notifies the owner once and gives each new finding its own receipt, without resending or settling the held alert.

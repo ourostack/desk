@@ -101,9 +101,14 @@ test("a log entry reaches a commit and the remote when the server is killed insi
 
 test("a log entry rides with the rest of the call and the card keeps its own commit", async (t) => {
   const root = await fixture(t)
+  const origin = path.join(root, ".git", "synthetic-origin.git")
+  git(root, ["init", "--bare", "-q", "-b", "main", origin])
+  git(root, ["remote", "set-url", "origin", origin])
+  git(root, ["push", "-qu", "origin", "main"])
   const answer = await call(root, { log: "Ruling: ship it.", note: "Shipped." })
   assert.equal(answer.status, "updated")
-  assert.deepEqual(answer.log, { path: "track/work/log.md", commit: "queued" })
+  assert.equal(answer.desk_push, "pending")
+  assert.deepEqual(answer.log, { path: "track/work/log.md", commit: "queued", committer: "background_worker", desk_push: "pending" })
   assert.match(git(root, ["log", "-1", "--format=%s"]), /task_update: track\/work/u)
   commitWaitingLogs(root)
   assert.match(git(root, ["log", "-1", "--format=%s"]), /task_update: log track\/work/u)

@@ -207,7 +207,7 @@ function save(file, stateFile, drains, states, now, { observations, moved, store
     const live = readStates(stateFile)
     let changed = false
     for (const { repo, causeOfferSeconds } of eligible) {
-      const generation = states[repo].pollGeneration
+      const generation = states[repo]?.pollGeneration
       if (!generation || live[repo]?.pollGeneration?.epoch !== generation.epoch || live[repo].pollGeneration.step < generation.step) continue
       const entry = data.drains[repo]?.generation.epoch === generation.epoch ? data.drains[repo] : { ...empty(), generation }
       if (generation.step > entry.applied && Date.parse(entry.evaluatedAt) > now) continue

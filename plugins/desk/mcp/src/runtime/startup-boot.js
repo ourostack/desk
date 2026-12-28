@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url"
 
 import { resolveDeskStateDir } from "./last-start.js"
 import { sessionHost } from "./other-sessions.js"
+import { publicationArgs } from "./publication-mode.js"
 import { assertNotRealStateUnderTest, looksLikeNodeTestRunner } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 
@@ -107,6 +108,14 @@ function bootProcess(env, cwd, launch) {
   return launch ? { env: { ...env, DESK_MCP_BOOT_CONTEXT: JSON.stringify(launch) } } : { env, cwd }
 }
 
+function bootStartReason(error) {
+  const line = String(error.message).split(/[\r\n]/u, 1)[0]
+  // Keep the code at one end, even if a newline in "spawn <path> <code>" cut it off.
+  const code = hasText(error.code) ? error.code : ""
+  const reason = line.endsWith(code) || line.startsWith(code) ? line : `${code}: ${line}`
+  return reason.length <= 120 ? reason : `${reason.slice(0, 60)}...${reason.slice(-57)}`
+}
+
 /**
  * Starts the session's boot unless one is already started: returns `{ state: "started" | "already" | "failed", paths }`.
  * `fresh` first forgets an earlier boot under the same key (a resumed session, or a new Claude session in the same folder).
@@ -130,27 +139,28 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
       childEnv.DESK_SESSION_HOST_PID = String(host.pid)
       childEnv.DESK_SESSION_HOST_START = host.started
     }
-    const failed = (reason) => {
+    const failed = (error) => {
       try {
-        writeText(paths.text, `Desk boot: it could not start (${reason}). desk_status reports the desk's state.\n`)
+        writeText(paths.text, `Desk boot: it could not start because Node reported ${bootStartReason(error)}. Call desk_status for the desk's state.\n`)
       } catch {
         // The reader times out and says so.
       }
       return { state: "failed", paths }
     }
     try {
-      const child = spawn(process.execPath, [script, "--deliver", paths.text], {
+      const child = spawn(process.execPath, [script, "--deliver", paths.text, ...(launch ? publicationArgs(env) : [])], {
         ...bootProcess(childEnv, hasText(folder) && existsSync(folder) ? folder : undefined, launch),
         detached: true,
         stdio: "ignore",
         windowsHide: true,
       })
-      child.on?.("error", () => {})
+      // Node reports most spawn failures here, after spawn returned a child with no pid. Unsaid, a reader takes that for a boot still running.
+      child.on?.("error", failed)
       child.unref?.()
       if (typeof child.pid === "number") writeFileSync(paths.start, JSON.stringify({ at: now(), pid: child.pid }))
       return { state: "started", paths }
     } catch (error) {
-      return failed(String(error.message).split("\n")[0].slice(0, 120))
+      return failed(error)
     }
   } catch {
     return { state: "failed", paths: null }
@@ -332,7 +342,7 @@ export async function defaultTaskBoot({ env, cwd, launch, track, slug, waitMs = 
   if (script !== null && script !== BOOT_SCRIPT) {
     const printed = await new Promise((resolve) => {
       try {
-        exec(process.execPath, [script, "--task", `${track}/${slug}`, "--task-only"], { ...bootProcess(env, cwd, launch), timeout: waitMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)))
+        exec(process.execPath, [script, "--task", `${track}/${slug}`, "--task-only", ...(launch ? publicationArgs(env) : [])], { ...bootProcess(env, cwd, launch), timeout: waitMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)))
       } catch {
         resolve(null)
       }

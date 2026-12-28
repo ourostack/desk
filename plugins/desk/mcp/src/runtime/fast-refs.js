@@ -22,7 +22,7 @@ function readText(file) {
 
 // The directory holding this checkout's HEAD, and the one holding refs and config (the same unless this is a linked worktree).
 // Walks up from subfolders (such as `<deskRoot>/<track>/<slug>`) so card commits from nested directories avoid spawning Git too.
-function gitDirs(root) {
+export function gitDirs(root) {
   let dir = path.resolve(root)
   for (;;) {
     const entry = lstatSync(dir, { throwIfNoEntry: false })
@@ -679,9 +679,9 @@ export function fastGitAnswer(root, args, input, env) {
       return null
     }
     if (same(args, "rev-parse", "--is-inside-work-tree")) return answer("true")
-    if (same(args, "rev-parse", "--show-toplevel")) return answer(realpathSync.native(dirs.top).replaceAll("\\", "/"))
+    if (same(args, "rev-parse", "--show-toplevel")) return answer(realpathSync.native(dirs.top).replaceAll(path.sep, "/"))
     if (same(args, "rev-parse", "--show-prefix")) {
-      const rel = path.relative(dirs.top, path.resolve(root)).replaceAll("\\", "/")
+      const rel = path.relative(dirs.top, path.resolve(root)).replaceAll(path.sep, "/")
       return { ...answer(""), stdout: rel === "" ? "\n" : `${rel}/\n` }
     }
     if (args[0] === "rev-parse" && args[1] === "--git-path" && args.length === 3) return answer(gitPath(dirs, args[2]))

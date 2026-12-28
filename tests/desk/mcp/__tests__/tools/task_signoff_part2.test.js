@@ -241,19 +241,94 @@ test("the signoff status refresh runs after a write with the environment, the de
 test("on a Git desk the card and the track row are committed together and the answer says so", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
-  await delivered(root, "committed-no")
+  await legacyDone(root, "committed-no")
+  await fs.writeFile(path.join(root, "t", "track.md"), TRACK_CARD(["committed-no"]).replace("| processing |", "| done |"))
+  settle(root)
   const pushes = []
   const result = await sign(root, "committed-no", { outcome: "refused", reason: "defect", return_reason: "agent_error" }, { schedulePush: (options) => pushes.push(options) })
   assert.equal(git(root, "log", "-1", "--format=%s").trim(), "task_signoff: t/committed-no")
   assert.deepEqual(lastFiles(root), ["t/committed-no/task.md", "t/track.md"])
   assert.equal(result.desk_commit, git(root, "rev-parse", "--short", "HEAD").trim())
   assert.equal(result.desk_pushed, false)
-  assert.match(result.desk_note, /^Desk card only: Desk committed this card/)
+  assert.equal(result.desk_push, "not_applicable")
+  assert.match(result.desk_note, /no remote/u)
   assert.deepEqual(Object.keys(result).slice(0, 2), ["status", "desk_note"])
   assert.equal(pushes.length, 1)
   assert.equal(pushes[0].root, root)
   assert.equal("commit" in result, false)
 })
+
+for (const deferred of [false, true]) {
+  test(`a feature branch sign-off reports ${deferred ? "deferred" : "published"} against the actual remote`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    await legacyDone(root, "review")
+    settle(root)
+    const origin = await mkTempDeskRoot()
+    git(origin, "init", "--bare", "-q", "-b", "main")
+    git(root, "remote", "add", "origin", origin)
+    git(root, "push", "-qu", "origin", "main")
+    git(root, "remote", "set-head", "origin", "main")
+    git(root, "switch", "-c", "feature")
+    const before = git(origin, "show-ref")
+    assert.ok(before.includes("refs/heads/main"))
+    assert.equal(git(root, "branch", "--show-current").trim(), "feature")
+    const env = deferred ? { ...process.env, DESK_PUBLICATION: "deferred" } : process.env
+    const pushes = []
+    const result = await sign(root, "review", { outcome: "accepted" }, { env, schedulePush: args => pushes.push(args) })
+    assert.equal(result.status, "signed")
+    if (deferred) {
+      assert.equal(git(origin, "show-ref"), before)
+      assert.match(git(root, "show", "HEAD:t/review/task.md"), /state: accepted/u)
+      assert.equal(result.desk_commit, git(root, "rev-parse", "--short", "HEAD").trim())
+      assert.match(result.desk_note, /publication is deferred/iu)
+    } else {
+      assert.match(git(origin, "show", "main:t/review/task.md"), /state: accepted/u)
+      assert.equal(result.desk_commit, git(origin, "rev-parse", "--short", "main").trim())
+      assert.match(result.desk_note, /already on the remote/u)
+      assert.equal(pushes.length, 0)
+    }
+    assert.equal(result.desk_pushed, !deferred)
+    assert.equal(result.desk_push, deferred ? "deferred" : "published")
+  })
+}
+
+for (const [state, deferred] of [["failed", false], ["unknown", false], ["unknown", true]]) {
+  test(`${state === "failed" ? "a failed" : "an unknown"} unarchive commit stops the sign-off after the on-disk move${deferred ? " with publication deferred" : ""}`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    const file = await legacyDone(root, "restore")
+    await fs.mkdir(path.join(root, "t", "_archive"))
+    await fs.rename(path.dirname(file), path.join(root, "t", "_archive", "restore"))
+    settle(root)
+    const before = headOf(root)
+    const finalize = spy()
+    const spawnGit = (cmd, args, options) => {
+      if (state === "failed" && args.includes("commit-tree")) return { status: 1, stdout: "", stderr: "commit refused" }
+      if (state === "unknown" && args.includes("update-ref")) return { status: null, signal: "SIGTERM", stdout: "", stderr: "timeout" }
+      return spawnSync(cmd, args, options)
+    }
+    const env = deferred ? { ...process.env, DESK_PUBLICATION: "deferred" } : process.env
+    const result = await sign(root, "restore", { outcome: "refused", reason: "defect", return_reason: "agent_error" }, { spawnGit, finalize: finalize.fn, env })
+    assert.equal(result.status, `commit_${state}`)
+    assert.equal(result.commit.status, state)
+    assert.ok(result.commit.route_around)
+    if (state === "unknown") {
+      assert.doesNotMatch(result.next, /not committed/iu)
+      assert.match(result.next, /^Verify whether.*commit\.route_around\.steps/iu)
+      if (deferred) assert.match(result.next, /isolated checkout.*keep publication deferred/iu)
+    } else assert.match(result.next, /not committed/iu)
+    assert.equal(result.from, "t/_archive/restore")
+    assert.equal(result.to, "t/restore")
+    assert.match(result.say, /moved.*sign-off was not recorded/iu)
+    assert.equal(result.signoff, undefined)
+    assert.equal(finalize.calls.length, 0)
+    assert.equal(headOf(root), before)
+    const { data } = await readFront(file)
+    assert.equal(data.status, "done")
+    assert.equal(data.signoff, undefined)
+  })
+}
 
 test("a commit that fails is reported and the sign-off stays written", async () => {
   const root = await mkTempDeskRoot()
@@ -308,6 +383,8 @@ test("the answer carries the sentence the agent must say and no card body text, 
     await sign(root, "private-two", { outcome: "refused", reason: "defect", return_reason: "agent_error" }),
     await sign(root, "private-three", { outcome: "refused", reason: "other", return_reason: "external" }),
     await sign(root, "private-one", { outcome: "accepted" }),
+    await sign(root, "private-one", { outcome: "accepted", reason: "defect" }),
+    await sign(root, "private-one", { outcome: "refused" }),
   ]
   for (const answer of answers) {
     const text = JSON.stringify(answer)
@@ -317,17 +394,14 @@ test("the answer carries the sentence the agent must say and no card body text, 
     assert.ok(answer.say.startsWith("Recorded: ") || answer.say.startsWith("Already recorded: "))
   }
   const errors = []
-  for (const input of [{ outcome: "accepted", reason: "defect" }, { outcome: "refused" }]) {
-    try { await sign(root, "private-one", input) } catch (error) { errors.push(error.message) }
-  }
   try { await sign(root, "gone", { outcome: "accepted" }) } catch (error) { errors.push(error.message) }
-  assert.equal(errors.length, 3)
+  assert.equal(errors.length, 1)
   for (const message of errors) assert.ok(!message.includes(SENTINEL) && !message.includes(root))
 })
 
 test("the tool is listed, has a schema whose fields match TASK_SIGNOFF_FIELDS, and dispatches", async () => {
   assert.ok(TOOL_NAMES.includes("task_signoff"))
-  assert.ok(TOOL_DESCRIPTIONS.task_signoff.startsWith("Record the operator's answer to a delivered task: accepted or refused. Call it only after the operator has answered, in a turn after the one that delivered the work. A refusal needs `reason` (theirs) and `return_reason` (your own reading) and puts the task back to processing."))
+  assert.ok(TOOL_DESCRIPTIONS.task_signoff.startsWith("Record the operator's answer to a delivered task: accepted or refused. Call it only after the operator has answered, in a turn after the one that delivered the work. A refusal puts the task back to processing; give it `reason` (theirs) and `return_reason` (your own reading) when you know them, or add them later."))
   assert.ok(!/witness/iu.test(TOOL_DESCRIPTIONS.task_signoff))
   const schema = TOOL_INPUT_SCHEMAS.task_signoff
   assert.deepEqual(Object.keys(schema.properties).sort(), [...TASK_SIGNOFF_FIELDS].sort())

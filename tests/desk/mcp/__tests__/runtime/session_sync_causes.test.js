@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { classifyPullFailure, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 
-// These tests are about the fetch; the detached delivery a pull may start is covered in sync_deliver.test.js.
+// These tests are about the fetch; the detached delivery a pull may start is covered in sync_deliver_recovery.test.js.
 const noDelivery = () => {}
 
 
@@ -71,6 +71,10 @@ test("an unreachable origin is reported as unreachable with its URL and git's ow
   assert.ok(existsSync(path.join(root, "stray.txt")), "the stray file stays where it was")
   assert.match(result.diagnostic, /`git status` will read clean/u)
   assert.equal(git(root, ["status", "--porcelain"]).trim(), "?? stray.txt")
+
+  const deferred = await syncWorkspace({ root, env: { ...env, DESK_PUBLICATION: "deferred" } })
+  assert.match(deferred.diagnostic, /publication is deferred/iu)
+  assert.doesNotMatch(deferred.diagnostic, /delivers its local commits|retries with every write/u)
 })
 
 test("a checkout that is only behind is caught up, never rebased or stashed", async () => {

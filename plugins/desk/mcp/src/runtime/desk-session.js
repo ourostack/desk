@@ -1008,7 +1008,7 @@ export function createDeskSession(deps) {
       deskRoot: context.root.root,
       name,
       input,
-      ...(name === "desk_search" || name === "desk_recall" ? { env } : {}),
+      env,
       person: context.person ?? null,
       statusContext: statusContext(search),
       signal,
@@ -1615,7 +1615,7 @@ function rootOutcome(error, deps) {
   return {
     state: "degraded",
     code: "root_unavailable",
-    summary: `The bound desk root is unavailable, and Desk does not fall back to another desk: ${describe(error)}`,
+    summary: error?.code === "project_unopenable" ? describe(error) : `The bound desk root is unavailable, and Desk does not fall back to another desk: ${describe(error)}`,
     fix: rootUnavailableFix(error),
     diagnostic: { mode: "degraded", observed: observed(error), root: boundRoot(error) },
   }
@@ -1634,6 +1634,7 @@ function boundRoot(error) {
 function rootUnavailableFix(error) {
   const missing = typeof error?.path === "string" ? error.path : "the desk root"
   const recheck = "then call desk_status: Desk rechecks the root in place, with no restart."
+  if (error?.code === "project_unopenable") return `Allow access to the project folder, ${recheck} To name a desk instead, start Desk with --root <path> and reconnect the Desk MCP server.`
   if (error?.source === "activation-config") {
     return `The saved desk binding ${error.activation_config} names ${missing}, which could not be validated. Restore access to that existing desk or correct the saved association through its authorized configuration; ${recheck}`
   }

@@ -9,6 +9,7 @@ import "../_isolated_env.mjs"
 import { promises as fs } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { strict as assert } from "node:assert"
 import { after } from "node:test"
 import matter from "gray-matter"
 import { removeTree } from "../_remove_tree.js"
@@ -43,4 +44,18 @@ export async function readFriction(root) {
   const folder = path.join(root, "_meta", "_friction")
   const names = (await fs.readdir(folder)).filter((name) => name.endsWith(".md")).sort()
   return (await Promise.all(names.map((name) => fs.readFile(path.join(folder, name), "utf8")))).join("\n")
+}
+
+/** The task finished and its evidence held up. */
+export function clean(result, label) {
+  assert.ok(["updated", "archived"].includes(result.status), label)
+  assert.equal(result.done_gaps, undefined, label)
+  return result
+}
+
+/** The task finished, and the answer says what is missing and what adds it. */
+export function gapped(result, pattern, label) {
+  assert.ok(["updated", "archived"].includes(result.status), label)
+  assert.match((result.done_gaps ?? []).join("\n"), pattern, label)
+  return result
 }

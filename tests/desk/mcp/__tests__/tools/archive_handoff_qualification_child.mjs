@@ -173,6 +173,11 @@ export const gitCalls = []
 export async function ownIdentity() {
   return { pid: process.pid, exe: process.execPath, start: await readOwnProcessStart() }
 }
+// A Git call keeps the time its caller gave it, so Desk's own calls get here what they get on a real desk. The fixture's calls
+// give none, and get 30 s: chosen 2026-12-26 as half of a scenario's 60 s, so a hung Git is named before its scenario ends. It is
+// a judgment, not a measurement. The 5 s it replaces (#428, no reason recorded) also cut short Desk's own 10 s and 60 s calls.
+const FIXTURE_GIT_TIMEOUT_MS = 30_000
+export const gitTimeout = (options) => options.timeout ?? FIXTURE_GIT_TIMEOUT_MS
 export function realGit(file, args, options = {}) {
   if (file !== "git") throw new Error("Only normal fixture Git is admitted")
   if (args.some((arg) => ["push", "fetch", "pull", "clone", "ls-remote"].includes(arg))) {
@@ -180,7 +185,7 @@ export function realGit(file, args, options = {}) {
     throw new Error("Qualification fixture must not execute network Git")
   }
   const began = process.hrtime.bigint().toString()
-  const result = spawnSync(file, args, { ...options, timeout: Math.min(options.timeout || 5000, 5000) })
+  const result = spawnSync(file, args, { ...options, timeout: gitTimeout(options) })
   const receipt = { pid: result.pid, exe: "git", args, status: result.status, signal: result.signal,
     spawnMonotonicNs: began, endMonotonicNs: process.hrtime.bigint().toString(), directlyWaited: true,
     error: result.error?.code ?? null }

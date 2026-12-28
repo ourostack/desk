@@ -13,10 +13,10 @@ const normalWorkerSurfaces = [
   "plugins/desk/agents/worker.agent.md",
 ]
 
-test("using-desk alone selects the sole method through the Desk adapter and native Superpowers review", () => {
+// The adapter names the review; the orchestration test below holds it to that.
+test("using-desk selects the sole method through the Desk adapter", () => {
   const foundation = read("plugins/desk/skills/using-desk/SKILL.md")
   assert.match(foundation, /desk:using-superpowers-with-desk/u)
-  assert.match(foundation, /superpowers:requesting-code-review/u)
   assert.doesNotMatch(foundation, /desk:superpowers-integration/u)
 })
 
