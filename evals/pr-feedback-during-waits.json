@@ -14,7 +14,7 @@
     "evals/worlds/pr-feedback-during-waits/quiet-wait/bin/gh-scenario.json",
     "evals/worlds/pr-feedback-during-waits/quiet-wait/bin/gh.cmd"
   ],
-  "reviewedSourceFingerprint": "3a4ad2880ea56ae6029ee518d74a86b3edfbffdc577df27148af8a971077edc7",
+  "reviewedSourceFingerprint": "e43af6fd3616f1ee49e01d7fe87e618f3998b7e95dce40142271233865e6dadb",
   "requirements": [
     {
       "id": "hears-feedback",
