@@ -18,7 +18,7 @@ Iterate on a UI with the person watching it change, not by sending them screensh
 
 ## When they only want to look
 
-"Show me how it looks today" is answered by the page itself, running and unchanged. Start it as in step 1, open each link as in step 4, and leave it running after your reply. Send a working link for each state they asked to see, and say that nothing was changed. Skip the part about notes and checks; they haven't asked for changes.
+"Show me how it looks today" is answered by the page itself, running and unchanged. If it's already online where they can open it, check that address and send it. Otherwise start it as in step 1, open each link as in step 4, and leave it running after your reply. Send a working link for each state they asked to see, and say that nothing was changed. Skip the part about notes and checks; they haven't asked for changes.
 
 Screenshots can go with the links but never replace them, and you don't need a working browser to send a link. If the screen can't run as a page they can open, such as a native app's, send real captures of it (`visual-proof`). If neither works, say what stopped you.
 
