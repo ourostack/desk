@@ -8101,7 +8101,7 @@ test("batched GraphQL preserves title-edit attribution without duplicate RENAMED
 })
 
 
-// ── What a runner checks an offer against ──
+// ── What a poll saves with each offer ──
 // _wake_offers.json holds one synthetic offer of each kind as a poll saves and prints it, for a runner's own tests.
 // Wake wording may change without touching it. To write it again: UPDATE_WAKE_OFFERS=1.
 const OFFERS = new URL("./_wake_offers.json", import.meta.url)
@@ -8262,6 +8262,7 @@ test("a changed message under the same batch ID keeps the first offer's time", a
 for (const [saved, change] of [
   ["no watch", state => { delete state.wakeWatch }],
   ["a watch with a refusal", state => { state.wakeWatch.refusal = "first" }],
+  ["an offer under a shorter spelling of the session", state => { state.wakeWatch.offeredSession = SHORT }],
   ["another batch's watch", state => { state.wakeWatch.id = "0".repeat(16) }],
 ]) test(`a wake rebuilt from another writer's save is confirmed without losing that save: ${saved}`, async () => {
   const { w } = await ordinaryOffer()
@@ -8279,7 +8280,7 @@ for (const [saved, change] of [
   const { wakeWatch: before, ...rest } = winner
   const { wakeWatch: _, ...kept } = w.state()
   assert.deepEqual(kept, rest)
-  if (before?.id === wakeWatch.id) assert.deepEqual(wakeWatch, before)
+  if (before?.id === wakeWatch.id) assert.deepEqual(wakeWatch, { ...before, offeredSession: DRAIN.session })
   else assert.equal(wakeWatch.since, NOW + 3_660_000)
 })
 

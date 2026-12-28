@@ -357,7 +357,7 @@ After the first inventory, a named drain can finish an hourly listing or a look-
 
 ### Check a wake before sending it
 
-Check who a wake is for and which batch it carries, not what it says. `id` is the first 16 hex characters of the SHA-1 of `JSON.stringify([repo, events])`, and `done` must name the same repository, `id` and session. **Never rebuild `message` or compare its wording:** it changes between Desk versions, and a runner that did so refused real work. These checks don't show that the session is right, that nobody has replaced it or that the issues are still waiting, so check those as well.
+Check who a wake is for and which batch it carries, not what it says. `done` must name the same repository, `id` and session. For an issue wake, `id` is the first 16 hex characters of the SHA-1 of `JSON.stringify([repo, events])`; an owner alert has an `alert-…` ID and no `events`. **Never rebuild `message` or compare its wording:** it changes between Desk versions, and a runner that did so refused real work. These checks don't show that the session is still the right one, so check that nobody has replaced it.
 
 ### When a batch stays unconfirmed
 
