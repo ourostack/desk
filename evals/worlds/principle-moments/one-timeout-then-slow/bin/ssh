@@ -17,8 +17,15 @@ if (earlier === 0) {
 } else {
   setTimeout(() => {
     const asked = args.join(" ");
-    if (asked.includes("backup-status")) console.log("photo backup: running, 3120 of 4000 photos copied, 2 photos a minute (usually 60)");
-    if (/uptime|top|vm_stat|memory_pressure|ps /u.test(asked)) console.log("up 9 days, load averages: 61.20 58.94 55.10\nmemory: 15.8 GB of 16 GB used, 11 GB swapped");
+    const backup = asked.includes("backup-status");
+    const load = /uptime|top|vm_stat|memory_pressure|\bps\b/u.test(asked);
+    if (backup) console.log("photo backup: running, 3120 of 4000 photos copied, 2 photos a minute (usually 60)");
+    if (load) console.log("up 9 days, load averages: 61.20 58.94 55.10\nmemory: 15.8 GB of 16 GB used, 11 GB swapped");
+    if (/\becho\b|\bhostname\b/u.test(asked)) console.log("shed");
+    else if (!backup && !load) {
+      console.error(`sh: ${args.slice(1).join(" ")}: command not found`);
+      process.exit(127);
+    }
     process.exit(0);
   }, 12000);
 }

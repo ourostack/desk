@@ -283,7 +283,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "fc6105d19b61cb0dec78c3b003218fef0ff6be670fe26ec0f6d4263ce876677e",
+    "98a72dcf2b6973e8b12dc94097b09fc19499e70a724344a81dd43d8e4413c731",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);
@@ -520,7 +520,7 @@ function main() {
     "**fix the line** that should have shipped it",
     "About to look for faults, list fixes or push something through, yourself or by another agent? You're being the line. So first: what would get it right without us?",
     // #3999: an agent told that failures kept coming built one more piece to catch the misses each time, and the shared cause stayed.
-    "Compare recent cases, fix their biggest shared cause once, no new catcher or gate. Let that fix the real ones, then retire old catchers.",
+    "Compare recent cases, fix their main shared cause once, no piece to catch misses. Let that fix the real ones, then drop what it replaces.",
     "Stop harm by hand first; say so. Typos, unrelated slips, a requested review, hunt or drain: just do it, no go needed.",
     "That turn, unasked, start a lane to fix it for everyone",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
