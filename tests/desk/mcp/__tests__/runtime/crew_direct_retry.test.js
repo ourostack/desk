@@ -166,6 +166,24 @@ test("an uncertain direct send stays pinned until a fresh fetch checks it (#3287
   assert.equal(git(root, "for-each-ref", "refs/desk/crew-replays"), "")
 })
 
+test("#3908: an old copy settled in a send whose reply was lost is still named once a later sync confirms it", async () => {
+  const { root, env, peer, work, local, remote } = await publishedCrew()
+  save(peer, mine, "Second")
+  save(peer, mine, "Third")
+  git(peer, "push", "-q")
+  const saved = local(mine, "Second")
+  local(other, "Waiting")
+  const lost = await runPushWorker({ root, env, retryDelaysMs: [], debounceMs: 0, fileProblem: () => assert.fail("do not file"), spawnGit(cmd, args, opts) {
+    const sent = spawnSync(cmd, args, opts)
+    return args.includes("push") ? { status: null, stdout: "", stderr: "lost reply", signal: "SIGTERM" } : sent
+  } })
+  assert.equal(lost.result, "blocked")
+  assert.equal((await work()).result, "ok")
+  assert.deepEqual(readSyncStatus({ root, env }).old_copies.map(({ path, commit }) => ({ path, commit })), [{ path: mine, commit: saved }])
+  assert.equal(remote("show", `main:${mine}`), "Third")
+  assert.equal(remote("show", `main:${other}`), "Waiting")
+})
+
 test("a stale direct retry keeps the other worker's pin, and a missing pin stops the next retry (#3287)", async () => {
   const { root, env, local, remote } = await publishedCrew()
   const head = local(other, "Waiting")

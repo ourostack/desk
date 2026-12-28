@@ -2956,7 +2956,9 @@ function checkoutObstacles(git, head, target, earlier = []) {
 function behindSkipped(git, head, target) {
   const remote = git(["diff", "--no-relative", "--no-renames", "--name-only", "-z", `${head}...${target}`])
   const incoming = new Set(remote.status === 0 ? remote.stdout.split("\0") : [])
-  const paths = (checkoutObstacles(git, head, target)?.blocked ?? []).filter(file => incoming.has(file))
+  // A file can be in the way of an incoming folder, or sit in a folder an incoming file replaces.
+  const inWay = file => incoming.has(file) || parentFile(file, incoming) || [...incoming].some(path => path.startsWith(`${file}/`))
+  const paths = (checkoutObstacles(git, head, target)?.blocked ?? []).filter(inWay)
   return { state: "behind", ...(paths.length ? { reason: "local_changes", paths } : { reason: "skipped_commits" }) }
 }
 
