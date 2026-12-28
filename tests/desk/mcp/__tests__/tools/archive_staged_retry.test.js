@@ -166,6 +166,65 @@ test("staged retry leaves a track with no archive links unchanged", async () => 
   assert.equal(git(f.root, "diff", "--cached", "--name-only"), "unrelated.txt")
 })
 
+// 0xe9 is "é" in Latin-1 and is not UTF-8.
+const oddByte = text => Buffer.concat([Buffer.from(`${text}\nA caf`), Buffer.from([0xe9]), Buffer.from("\n")])
+
+for (const [where, content] of [
+  ["only in its row", trackBefore],
+  ["in its row and its text", `${trackBefore}\nSee [the job](mode-proof/task.md).\n`],
+]) test(`an archive names the line of a track card that isn't UTF-8 before it changes anything, with links ${where}`, async () => {
+  const f = await archiveFixture()
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte(content)
+  await fs.writeFile(track, bytes)
+  git(f.root, "add", "--", "t/track.md")
+  git(f.root, "commit", "-q", "-m", "a card from an older editor")
+  const head = git(f.root, "rev-parse", "HEAD")
+
+  await assert.rejects(retry(f), error => {
+    assert.equal(error.code, "task_archive_the_track_card_is_not_utf_8")
+    assert.match(error.message, new RegExp(`Save t/track\\.md as UTF-8 and commit it, then run it again: line ${content.split("\n").length + 1} `, "u"))
+    return true
+  })
+  assert.deepEqual(await fs.readFile(track), bytes)
+  assert.equal(git(f.root, "rev-parse", "HEAD"), head)
+  assert.equal(git(f.root, "status", "--porcelain"), "")
+
+  await fs.writeFile(track, bytes.toString("latin1"))
+  git(f.root, "commit", "-qam", "saved as UTF-8")
+  assert.equal((await retry(f)).status, "archived")
+  assert.equal(await fs.readFile(track, "utf8"), `${content.replaceAll("(mode-proof/", "(_archive/mode-proof/")}\nA café\n`)
+})
+
+test("a retry names a track card that stopped being UTF-8 after the move, and finishes once it is saved", async () => {
+  const f = await archiveFixture({ relocated: true })
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte(trackBefore)
+  await fs.writeFile(track, bytes)
+  git(f.root, "add", "--", "t/track.md")
+  git(f.root, "commit", "-q", "-m", "a card from an older editor")
+  const index = git(f.root, "ls-files", "-s")
+
+  const pending = await retry(f)
+  assert.equal(pending.status, "archive_pending")
+  assert.match(pending.publication.reason, /Save t\/track\.md as UTF-8 and commit it, then run it again: line 5 /u)
+  assert.deepEqual(await fs.readFile(track), bytes)
+  assert.equal(git(f.root, "ls-files", "-s"), index)
+
+  await fs.writeFile(track, bytes.toString("latin1"))
+  git(f.root, "commit", "-q", "-m", "saved as UTF-8", "--", "t/track.md")
+  assert.equal((await retry(f)).status, "archived")
+  assert.equal(await fs.readFile(track, "utf8"), `${trackAfter}\nA café\n`)
+})
+
+test("an archive with nothing to update in a track card that isn't UTF-8 leaves its bytes alone", async () => {
+  const f = await archiveFixture()
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte("# Track\n")
+  await fs.writeFile(track, bytes)
+  git(f.root, "add", "--", "t/track.md")
+  git(f.root, "commit", "-q", "-m", "a card from an older editor")
+  assert.equal((await retry(f)).status, "archived")
+  assert.deepEqual(await fs.readFile(track), bytes)
+})
+
 test("the returned repair cannot overwrite an archive commit from an independent index", async () => {
   const f = await archiveFixture()
   const foreign = "t/_archive/mode-proof/foreign.md"

@@ -16,7 +16,7 @@ import { defaultBranchForPublication, publishCardCommit } from "../util/main-pub
 import { commitFailure, commitRoute, recordCapture, withNext } from "../util/route-around.js"
 import { archiveCaptureRecord, removeCaptureRecord } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
-import { archivedTrackTexts, planRetryTrackLinks, recoverLinkedFiles, retryLinkState } from "./archive-links.js"
+import { archivedTrackTexts, planRetryTrackLinks, recoverLinkedFiles, retryLinkState, utf8Text } from "./archive-links.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
@@ -381,10 +381,20 @@ async function ancestry(boundary, destination) {
   } }
 }
 
+// The row is edited as text, which would change every byte that isn't UTF-8, so such a card is refused before anything is written.
+async function assertTrackIsUtf8({ file }, git, deskRoot) {
+  const bytes = await fs.readFile(file)
+  if (utf8Text(bytes) !== null) return
+  const kept = Buffer.from(bytes.toString("utf8"))
+  const line = bytes.subarray(0, bytes.findIndex((byte, at) => byte !== kept[at])).toString("latin1").split("\n").length
+  throw Object.assign(new Error(`task_archive: Save ${relative(deskRoot, file)} as UTF-8${git ? " and commit it" : ""}, then run it again: line ${line} has the first byte that isn't UTF-8, and updating the task's row would damage it; nothing was changed`), { code: "task_archive_the_track_card_is_not_utf_8" })
+}
+
 export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, srcFile, trackPlan, trackFile, slug, spawnGit, relocated = false }) {
   const snapshot = await tree(relocated ? archiveDir : srcDir)
   const fence = await ancestry(effectiveRoot, archiveDir)
   const git = await gitContext(effectiveRoot, spawnGit, deskRoot)
+  if (trackPlan) await assertTrackIsUtf8(trackPlan, git, deskRoot)
   let track = null
   let tracked = []
   let originals = new Map()
