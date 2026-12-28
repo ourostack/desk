@@ -1371,13 +1371,13 @@ const workers = new Map()
 // Sleeps $1 seconds, then waits while process $2 lives, however slow it is: a second worker beside a slow one is what fills a small machine.
 // It waits no longer than $3 seconds for a worker that only waits for a pull request's checks (the status file $5 says so), which can take
 // hours, and never longer than $4, in case the process number was reused. Then, while Linux's memory file $6, or the memory limit
-// of the container it runs in (folder $9), says that less than $7 kB can be had, it waits up to $8 seconds more; without those files it doesn't.
-// In a container $6 describes the whole host. File cache counts as room in both, because Linux gives it up when asked. Then the shell becomes the
+// of the container it runs in (cgroup v2, folder $9), says that less than $7 kB can be had, it waits up to $8 seconds more; without those files it doesn't.
+// In a container $6 describes the whole host, and one too small ever to have $7 to spare is asked for a quarter of its limit instead. File cache counts as room in both, because Linux gives it up when asked. Then the shell becomes the
 // command that follows.
 const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; '
   + 'short() { while read -r k v u; do [ "$k" != MemAvailable: ] || { [ "$v" -lt "$2" ]; return; }; done 2>/dev/null < "$1"; return 1; }; '
   + 'full() { [ -r "$1/memory.max" ] && read -r m < "$1/memory.max" && [ "$m" != max ] && [ -r "$1/memory.current" ] && read -r c < "$1/memory.current" && [ -r "$1/memory.stat" ] || return 1; '
-  + 'while read -r k v; do case "$k" in active_file|inactive_file|slab_reclaimable) c=$((c-v));; esac; done < "$1/memory.stat"; [ $((m-c)) -lt $(($2*1024)) ]; }; '
+  + 'while read -r k v; do case "$k" in active_file|inactive_file|slab_reclaimable) c=$((c-v));; esac; done < "$1/memory.stat"; r=$(($2*1024)); [ $((m/4)) -ge "$r" ] || r=$((m/4)); [ $((m-c)) -lt "$r" ]; }; '
   + 'n=0; while [ "$n" -lt "$8" ] && { { [ -r "$6" ] && short "$6" "$7"; } || full "$9" "$7"; }; do sleep 1 || break; n=$((n+1)); done; shift 9; exec "$@"'
 const TURN_WAIT_S = 30
 const LONGEST_WAIT_S = 3600

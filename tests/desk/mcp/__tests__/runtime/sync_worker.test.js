@@ -600,6 +600,8 @@ test("#3876: in a container short of memory the push waits for room, though the 
   assert.equal(waits({ max: 1024 * MB, used: 870 }), 3, "154 MB left: it waits as long as it may")
   assert.equal(waits({ max: 1024 * MB, used: 300 }), 0, "724 MB left")
   assert.equal(waits({ max: 1024 * MB, used: 1000, cache: 600 }), 0, "file cache is room")
+  assert.equal(waits({ max: 512 * MB, used: 340 }), 0, "a small container with a third of it left")
+  assert.equal(waits({ max: 512 * MB, used: 400 }), 3, "a small container with 112 MB left")
   assert.equal(waits({ max: "max", used: 870 }), 0, "no limit")
 })
 
