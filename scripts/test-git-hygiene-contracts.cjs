@@ -62,6 +62,20 @@ function main() {
   assert.match(deliveryPolicy, /Neither technical access nor a provider's finishing options extends publication authority/u, "access must not expand publication authority");
   assert.doesNotMatch(deliveryPolicy, /This release's alpha-only exception|Production ADO delivery/u, "Generic guidance must not impose a task-specific release or employer-specific rule");
 
+  const localDelivery = skill.split("\n").find((line) => line.startsWith("When the person asks for a local-only fix"));
+  assert.ok(localDelivery, "git-hygiene must specify the local-only delivery endpoint");
+  for (const phrase of [
+    "original checkout's existing branch",
+    "authorized, clean, has no active writer or Git operation, and can fast-forward",
+    "never switch its branch, stash its changes or overwrite its work",
+    "Verify the commit and the fix in the original checkout",
+    "report their location and the blocker, and do not claim delivery",
+    "An explicitly named alternative endpoint still controls",
+    "never push or open a PR without authority",
+  ]) {
+    assert.match(localDelivery, new RegExp(escapeRegExp(phrase), "iu"), `local-only delivery must mention "${phrase}"`);
+  }
+
   const attribution = subsection(skill, "AI-attribution strip");
   for (const phrase of [
     "Operator authorship overrides repository conventions",
