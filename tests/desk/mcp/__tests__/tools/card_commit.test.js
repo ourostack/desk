@@ -300,7 +300,8 @@ test("a person's commit refused for the index lock is made again until the lock 
     }
     return { spawn, commits: () => commits }
   }
-  const refused = { ok: false, stderr: lockError.stderr, readback: "absent", capture: { before: "a".repeat(40), branch: "main", expected: [] } }
+  // No lock file exists here, so the refusal also says the lock has gone.
+  const refused = { ok: false, stderr: `${lockError.stderr}The index lock that refused this is gone now.`, readback: "absent", capture: { before: "a".repeat(40), branch: "main", expected: [] } }
   const person = script(2)
   assert.equal(commitPaths("/desk", ["a.md"], "m", person.spawn).ok, true)
   assert.equal(person.commits(), 3)
