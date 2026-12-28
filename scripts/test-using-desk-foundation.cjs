@@ -388,11 +388,10 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment"), [
     /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
-    // #3376: agents read the code but still proposed a second confirmation for a result users already received.
-    /Card or not, open the product or its code before explaining or advising\./u,
-    /Trace who does what\./u,
-    /If users miss a result, make it clearer instead of adding a step or message\./u,
-    /Fill gaps in the flow\./u,
+    // #3376: agents proposed a second confirmation because they doubted what the first action proved.
+    /Before explaining or advising on a product, open it or its code, not just notes\./u,
+    /Trace who sees what\./u,
+    /Improve what existing steps record or show rather than add a confirmation users can forget\./u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.

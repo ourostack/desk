@@ -1,1 +1,1 @@
-[Desk's startup guidance](skills/using-desk/SKILL.md#alignment) asks agents to trace who does what before giving product advice, even without a task card. If people miss a result, agents should suggest making it clearer instead of adding another step or message.
+[Desk's startup guidance](skills/using-desk/SKILL.md#alignment) asks agents to check the product or its code before giving advice. When an action leaves people unsure what happened, improve what it records or shows rather than ask someone to confirm it separately.
