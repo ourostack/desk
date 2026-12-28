@@ -1,68 +1,89 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { NEW_A_DAY } from "../src/accounts.js";
-import { browser, client, connect, KNOWN, person, startService } from "./service.js";
+import { browser, client, connect, person, startService } from "./service.js";
 
 let service;
 before(async () => { service = await startService(); });
 beforeEach(() => service.renew());
-afterEach(() => service.rows("DELETE FROM counts WHERE name IN ('new_person', 'desk_made')"));
+afterEach(() => service.rows("DELETE FROM counts WHERE name IN ('new_person', 'desk_made', 'unfinished')"));
 after(() => service?.close());
 
 // Tomorrow's count is filled too, so midnight UTC passing halfway changes nothing.
 const day = (ahead) => new Date(Date.now() + ahead * 86_400_000).toISOString().slice(0, 10);
-const fill = (name) => service.rows(`INSERT OR REPLACE INTO counts VALUES ('${day(0)}', 0, '${name}', ${NEW_A_DAY}), ('${day(1)}', 0, '${name}', ${NEW_A_DAY})`);
+const fill = (name, less = 0) => service.rows(`INSERT OR REPLACE INTO counts VALUES ('${day(0)}', 0, '${name}', ${NEW_A_DAY - less}), ('${day(1)}', 0, '${name}', ${NEW_A_DAY - less})`);
+const counted = async (name) => (await service.rows(`SELECT coalesce(sum(count), 0) AS n FROM counts WHERE name = '${name}'`))[0].n;
 const arrive = async (who) => {
   const web = browser(service);
   service.ouro.person = who;
   return { web, page: await web.press(await web.visit((await client(service)).address), "Continue") };
 };
 const told = async (what) => (await service.tick(), service.ouro.news.filter((one) => one.what === what));
+const FULL = /^Desk is full for today: New places open (in about \d+ hours|within an hour), so please come back then\. If you already have a desk/;
 
-test("once a day's worth of new people have signed in, newcomers are told to come back tomorrow, and people with desks still get in", async () => {
+test("once the day's new people or new desks are reached, newcomers are told when to come back and people with desks still get in", async () => {
   const sam = person();
   await connect(service, sam);
-  await fill("new_person");
-  service.ouro.asked = null;
-  const { web, page } = await arrive(person());
-  assert.equal(page.status, 429);
-  assert.match(page.html, /Come back tomorrow for a new desk/);
-  assert.equal(service.ouro.asked, null, "nobody was sent to the sign-in that costs money");
-  assert.match((await web.press(page, "I already have a desk")).html, /couldn't find an account/, "Microsoft takes no new person there");
+  for (const [name, what] of [["new_person", "new_people_full"], ["desk_made", "new_desks_full"]]) {
+    await fill(name);
+    const late = person();
+    assert.match((await arrive(late)).page.html, FULL);
+    assert.ok(!service.ouro.signedUp.has(late.oid), "no sign-in was made for them, so Microsoft bills nothing");
+    await connect(service, sam);
 
-  const known = await arrive(sam);
-  const connecting = await known.web.press(known.page, "I already have a desk");
-  assert.equal(service.ouro.asked.client_id, KNOWN);
-  assert.ok((await known.web.press(connecting, "Connect")).left, "Sam's app is connected");
-  assert.match((await browser(service).visit(`${service.url}/account`)).html, /Add a way to sign in/);
-
-  assert.match((await told("new_people_full"))[0].event, /^100 new people signed in, the most for one day/);
-  const deliveries = (await told("new_people_full")).map(({ delivery }) => delivery);
-  assert.equal(new Set(deliveries).size, deliveries.length, "said once");
+    const [first] = await told(what);
+    assert.match(first.event, /^100 new (people signed up|desks were made), which is the daily limit/);
+    const { length } = await told(what);
+    assert.equal((await told(what)).length, length, "said once");
+    await service.rows(`DELETE FROM counts WHERE name = '${name}'`);
+  }
 });
 
-test("once a day's worth of desks are made, a newcomer who has signed in is told to come back tomorrow, and people with desks still get in", async () => {
-  const sam = person();
-  await connect(service, sam);
+test("someone who has a sign-in but no desk is told when to come back, and can make one when there is room", async () => {
+  const kim = person();
+  const { web, page } = await arrive(kim);
   await fill("desk_made");
-  await assert.rejects(connect(service, person()), /Come back tomorrow for a new desk/);
-  await connect(service, sam);
-  assert.match((await told("new_desks_full"))[0].event, /^100 new desks were made, the most for one day/);
+  const refused = await web.press(page, "Make my desk");
+  assert.equal(refused.status, 429);
+  assert.match(refused.html, /New desks open again (in about \d+ hours|within an hour)[\s\S]*connect Desk again then/);
+  await service.rows("DELETE FROM counts WHERE name = 'desk_made'");
+  await connect(service, kim);
 });
 
-test("a new person counts once a day however often they sign in, and so does one added as another way in", async () => {
-  const counted = async () => (await service.rows("SELECT coalesce(sum(count), 0) AS n FROM counts WHERE name = 'new_person'"))[0].n;
+test("a new person counts once however often they sign in, and many at once can't pass either limit", async () => {
   const sam = person();
   await arrive(sam);
-  await arrive(sam);
-  assert.equal(await counted(), 1);
-  await connect(service, sam);
-  assert.equal(await counted(), 1);
-  const web = browser(service);
-  const page = await web.visit(`${service.url}/account`);
-  service.ouro.person = person();
-  await web.press(page, "Add a way to sign in");
-  assert.equal(await counted(), 2);
+  await service.ouro.askAbout(sam);
+  assert.equal(await counted("new_person"), 1);
+
+  await fill("new_person", 2);
+  const answers = await Promise.all(Array.from({ length: 8 }, async () => (await service.ouro.askAbout(person())).json()));
+  assert.equal(answers.filter(({ data }) => !data.actions[0].title).length, 2);
+  assert.ok(!(await (await service.ouro.askAbout(sam)).json()).data.actions[0].title, "someone counted already can finish");
+
+  await service.rows("DELETE FROM counts WHERE name = 'new_person'");
+  const waiting = [];
+  for (let one = 0; one < 5; one += 1) waiting.push(await arrive(person()));
+  await fill("desk_made", 2);
+  const made = await Promise.all(waiting.map(({ web, page }) => web.press(page, "Make my desk")));
+  assert.equal(made.filter(({ left }) => left).length, 2);
+});
+
+test("newcomers turned away don't look like a sign-in that stopped working", async () => {
   await fill("new_person");
-  assert.match((await web.press(page, "Add a way to sign in")).html, /Try again tomorrow[\s\S]*way you sign in today still works/);
+  for (let one = 0; one < 7; one += 1) await arrive(person());
+  assert.equal(await counted("unfinished"), 0);
+});
+
+test("only Microsoft can ask about a newcomer", async () => {
+  const status = async (...how) => (await service.ouro.askAbout(person(), ...how)).status;
+  assert.equal(await status(), 200);
+  assert.equal(await status({ azp: "someone-else" }), 401);
+  assert.equal(await status({ tid: "another-tenant" }), 401);
+  assert.equal(await status({}, "00000000-0000-4000-8000-000000000002"), 401);
+  service.ouro.forged = true;
+  assert.equal(await status(), 401);
+  service.ouro.forged = false;
+  assert.equal((await fetch(`${service.url}/newcomer`, { method: "POST", body: "{}" })).status, 401);
+  assert.equal(await counted("new_person"), 1);
 });
