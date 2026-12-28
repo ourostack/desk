@@ -45,7 +45,7 @@ const invalid = () => Object.assign(new Error("Check the relay journal clone, it
 export function journalSignIn(error) {
   if (error.code === "work_journal_sign_in") return error
   if (!["work_journal_git_failed", "work_journal_push_unconfirmed"].includes(error.code) || !GIT_SIGN_IN_TEXT.test(error.message)) return undefined
-  return Object.assign(new Error("Sign Git in to the journal's repository with an account that can read and push to it, then poll again. For GitHub, run this in the journal clone: git config credential.https://github.com.helper '!gh auth git-credential'. The remote refused this machine's Git sign-in, or that account has no access to the repository. The journal itself was not checked."), { code: "work_journal_sign_in" })
+  return Object.assign(new Error("Sign Git in to the journal's repository with an account that can read and push to it, then poll again. For GitHub, run these in the journal clone: git config --replace-all credential.https://github.com.helper '' && git config --add credential.https://github.com.helper '!gh auth git-credential'. The remote refused this machine's Git sign-in, that account has no access to the repository, or the clone's origin names the wrong one."), { code: "work_journal_sign_in" })
 }
 
 /** Use the verified URL, never a mutable remote name, for subsequent transport. */
@@ -68,7 +68,9 @@ export async function openPinnedJournal({ clone, origin, initialCommit, trustedC
         await read("config", "--get-regexp", "^remote\\.origin\\.(url|pushurl|mirror|receivepack|uploadpack)$") !== `remote.origin.url ${origin}` ||
         await read("remote", "get-url", "--all", "origin") !== origin ||
         await read("remote", "get-url", "--push", "--all", "origin") !== origin) throw invalid()
-    const journal = createWorkJournal({ repo: clone, card, env: gitEnv, spawn, destination: origin, initialCommit, trustedCommit, requireContinuation, linearHistory })
+    const shared = createWorkJournal({ repo: clone, card, env: gitEnv, spawn, destination: origin, initialCommit, trustedCommit, requireContinuation, linearHistory })
+    const signedIn = call => (...args) => call(...args).catch(error => { throw journalSignIn(error) ?? error })
+    const journal = { ...shared, read: signedIn(shared.read), swap: signedIn(shared.swap) }
     const current = await journal.read()
     const seed = JSON.parse(await read("show", `${initialCommit}:record.json`))
     return { journal, current, seed }

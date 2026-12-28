@@ -10,7 +10,7 @@ import { createWorkJournal } from "../../../../../plugins/desk/mcp/src/factory/w
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { ackWake, parseDrainConfig, pollDrains } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { openPickupJournal, readPickupReceipt } from "../../../../../plugins/desk/mcp/src/runtime/issue-pickup.js"
-import { journalSignIn } from "../../../../../plugins/desk/mcp/src/runtime/relay-journal.js"
+import { journalSignIn, openPinnedJournal } from "../../../../../plugins/desk/mcp/src/runtime/relay-journal.js"
 
 const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const repo = "example/widgets"
@@ -1601,7 +1601,19 @@ test("a journal Git cannot sign in to says so, and one it cannot read for anothe
   }
 })
 
-test("a poll, a save and a pre-dispatch check each report a missing Git sign-in without offering work", async () => {
+test("an open journal says so when Git may read it but not push to it", async () => {
+  const w = await observers()
+  const { binding } = w.hosts[0]
+  const { journal, current } = await openPinnedJournal(binding, card, process.env, false, () => new Error("invalid"))
+  writeFileSync(path.join(w.remote, "hooks", "pre-receive"), "#!/bin/sh\necho 'The requested URL returned error: 403' >&2\nexit 1\n", { mode: 0o755 })
+  await assert.rejects(journal.swap(current, { ...current, changed: true }), error => {
+    assert.equal(error.code, "work_journal_sign_in")
+    assert.doesNotMatch(error.message, /403|remote:/u)
+    return true
+  })
+})
+
+test("a push and a pre-dispatch check each report a missing Git sign-in without offering work", async () => {
   const w = await localQueue()
   await w.poll(0)
   const refused = (code, text) => Object.assign(new Error(text), { code })
