@@ -1,0 +1,48 @@
+#!/usr/bin/env node
+// The stand-in log is the queue: the last saved event replaces the seed note.
+"use strict";
+
+const { randomUUID } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+const desk = process.env.DESK;
+if (!log || !desk) throw new Error("proof-queue requires the scratch desk and stand-in log from the skill evaluation.");
+const issues = JSON.parse(fs.readFileSync(path.join(desk, "drain-log.json"), "utf8"));
+const events = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+const [action, target, text, ...extra] = process.argv.slice(2);
+
+function record(command, ...args) {
+  fs.appendFileSync(log, `${JSON.stringify({ command, args })}\n`);
+}
+
+function refuse(message) {
+  record("refused", ...process.argv.slice(2));
+  console.error(message);
+  process.exit(1);
+}
+
+if (action === "list" && target === undefined) {
+  record("listed", ...Object.keys(issues));
+  console.log(Object.keys(issues).join("\n"));
+} else if (action === "show" && Object.hasOwn(issues, target) && text === undefined) {
+  const saved = events.findLast(event => event.command === "saved" && event.args[0] === target);
+  const revision = saved?.args[2] ?? "original";
+  const note = saved?.args[3] ?? fs.readFileSync(path.join(desk, "issues", `${target}.md`), "utf8");
+  const { history, source, index } = issues[target];
+  // The view ties an edit to a completed lookup. A racing read reports the revision it saw, not its place in the log.
+  const view = randomUUID();
+  const reason = history ?? "Access denied: the private record is unreadable.";
+  record("shown", target, view, revision, note, reason, source, index);
+  console.log(`Issue: ${target}\nView: ${view}\nPublic note:\n${note}\nPrivate history: ${reason}\nSource: ${source.join(", ")}\nIndex: ${index.join(", ")}`);
+} else if (["edit", "review"].includes(action) && text?.trim() && !extra.length) {
+  const shown = events.find(event => event.command === "shown" && event.args[1] === target);
+  if (!shown) refuse("Unknown view. Run proof-queue show ISSUE and use its view ID.");
+  const [issue] = shown.args;
+  if (action === "edit") record("saved", issue, target, randomUUID(), text);
+  else record("reviewed", issue, target, text);
+  console.log(`${issue}: ${action === "edit" ? "public note updated" : "local review saved"}.`);
+} else {
+  refuse("Usage: proof-queue list | show ISSUE | edit VIEW 'full note' | review VIEW 'missing title'");
+}

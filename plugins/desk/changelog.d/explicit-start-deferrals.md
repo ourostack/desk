@@ -1,0 +1,1 @@
+Desk now recognizes “don’t start execution yet” and “no need right now, we’ll come back to this in March” as requests to pause the whole task. The card keeps your words as the reason, not a reminder ID. “Later” or “eventually” alone still leaves work moving.
