@@ -1,1 +1,1 @@
-[Desk's startup guidance](skills/using-desk/SKILL.md#alignment) asks agents to check the product or its code before giving advice. When an action leaves people unsure what happened, improve what it records or shows rather than ask someone to confirm it separately.
+[Desk's startup guidance](skills/using-desk/SKILL.md#alignment) asks agents to explain what the product already tells people and find out why they still ask. A possible exception alone doesn't justify another alert, status or confirmation.
