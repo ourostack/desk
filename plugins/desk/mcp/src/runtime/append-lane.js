@@ -18,7 +18,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEn
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { takeInLog } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
-import { checkoutOf, compareLog, entriesAt, logGit, logText, movedFrom, readLogRecords, readWaitingLogs, writeLogBlob } from "./log-entries.js"
+import { archivedFrom, checkoutOf, compareLog, entriesAt, logGit, logText, readLogRecords, readWaitingLogs, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -233,7 +233,7 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync,
   const own = entryIn(`${head}`)?.sha
   if (published === undefined || own === published.sha || git(["hash-object", "--path", file, "--", file])?.trim() !== published.sha) return
   const staged = indexEntries(top, [file], spawnGit)
-  const before = moved ? entriesAt(git, head, [movedFrom(top, file)].filter(Boolean))?.values().next().value?.sha : undefined
+  const before = moved ? entriesAt(git, head, [archivedFrom(top, file)].filter(Boolean))?.values().next().value?.sha : undefined
   if (staged === null || staged.some((entry) => ![own, published.sha, before].includes(entry.sha))) return
   const entry = { ...published, stage: "0", path: file }
   if (setIndexEntries(top, [entry], spawnGit)) commitIndexPaths(top, [file], [entry], commitMessage([file]), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })

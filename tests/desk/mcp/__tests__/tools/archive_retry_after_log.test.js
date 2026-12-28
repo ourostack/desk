@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { archiveFixture, git, retry, taskWithLog } from "./_archive_state_helpers.js"
@@ -10,6 +10,7 @@ import { mkTempDeskRoot } from "./_helpers.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { otherTextState } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`, log = `${destination}/log.md`
 const CANCEL = {input:{track:"t",slug:"mode-proof",outcome:"cancelled"}}
@@ -173,4 +174,15 @@ test("#4143: when the waiting entry can't be committed, the reply says the folde
   await assert.rejects(retry(f,CANCEL),error => /the folder stays where the archive moved it/u.test(error.message) && !/nothing was moved/u.test(error.message))
   await fs.unlink(hook)
   assertFinished(f,await retry(f,CANCEL))
+})
+
+test("#4143: after a stopped archive, Desk still knows its own entry from before the move, and somebody's draft",async () => {
+  const f = await openTask({log:true})
+  await update(f,{log:"written before the archive"})
+  mkdirSync(at(f,"t/_archive"),{recursive:true})
+  renameSync(at(f,source),at(f,destination))
+  assert.match(read(f,log),/written before the archive/u)
+  assert.equal(otherTextState(f.root,log,spawnSync),false)
+  appendFileSync(at(f,log),"a draft\n")
+  assert.equal(otherTextState(f.root,log,spawnSync),true)
 })

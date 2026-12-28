@@ -72,7 +72,7 @@ function stillInPlace({ top }, file) {
  * Where an archived task's log was before the move, or null when `file` is no archived log or its old folder is still on disk. Until an archive
  * that stopped is finished, commits hold the log only there, and an entry added since belongs after that text (#4143).
  */
-export function movedFrom(top, file) {
+export function archivedFrom(top, file) {
   const [, track, task] = /^(.+)\/_archive\/([^/]+\/log\.md)$/u.exec(file) ?? []
   return track !== undefined && !existsSync(path.join(top, track, path.dirname(task))) ? `${track}/${task}` : null
 }
@@ -85,14 +85,24 @@ function publishesTo(top, spawnGit) {
 
 /**
  * The versions of a log its text here can have come from, as a checkout would write them, or "" for one that isn't there: HEAD's, and on a
- * branch that publishes to the default branch also the version of that branch it was made from and the newest one.
+ * branch that publishes to the default branch also the version of that branch it was made from and the newest one. `sure` throws when Git could not read one, instead of taking it for one that isn't there.
  */
-function knownVersions(top, file, spawnGit) {
+function knownVersions(top, file, spawnGit, { sure = false } = {}) {
   const onto = publishesTo(top, spawnGit)
   const commits = onto === null ? ["HEAD"] : ["HEAD", textMadeFrom({ top, file, onto, spawnGit }), onto]
-  const read = (commit, at) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${at}`])
-  const before = movedFrom(top, file)
+  const read = (commit, at) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${at}`]) ?? (sure ? missingFrom(top, commit, at, spawnGit) : null)
+  const before = archivedFrom(top, file)
   return commits.map((commit) => read(commit, file) ?? (before === null ? null : read(commit, before)))
+}
+
+// Thrown when Git gave no answer. It has no text, because `otherTextState` turns it into null and nobody reads it.
+class Unanswered extends Error {}
+
+// Null when `commit` has no `file`. Throws when Git doesn't say so: the text it holds could then not be read.
+function missingFrom(top, commit, file, spawnGit) {
+  const found = spawnGit("git", ["-C", top, "rev-parse", "--verify", "--quiet", `${commit}:${file}`], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
+  if (found.status !== 1) throw new Unanswered()
+  return null
 }
 
 const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
@@ -170,6 +180,23 @@ export function recordLogEntry(root, rel, texts) {
   }
 }
 
+// Entries this process wrote that have no record, by checkout. They only tell whose text a log holds: the worker never commits them.
+const unrecorded = new Map()
+
+/** Remembers `texts`, about to be appended to `rel` without a record, as Desk's own for `otherTextState`, for as long as this process runs. */
+export function rememberLogEntry(root, rel, texts) {
+  try {
+    const checkout = checkoutOf(root)
+    const log = placeInCheckout(checkout, root, rel)
+    if (log === null) return
+    unrecorded.set(checkout.dir, [...(unrecorded.get(checkout.dir) ?? []), { path: log, texts: texts.map(asBytes) }])
+  } catch {
+    // Outside Git nothing asks whose text it is.
+  }
+}
+
+const asBytes = (text) => Buffer.from(text, "utf8").toString("latin1")
+
 /** The records in this checkout: `[{ file, path, at, texts }]`, `texts` as `logGit` reads bytes. */
 export function readLogRecords({ dir }) {
   const folder = path.join(dir, FOLDER)
@@ -183,7 +210,7 @@ export function readLogRecords({ dir }) {
     const file = path.join(folder, name)
     try {
       const { path: log, at, texts } = JSON.parse(readFileSync(file, "utf8"))
-      return [{ file, path: log, at, texts: texts.map((text) => Buffer.from(text, "utf8").toString("latin1")) }]
+      return [{ file, path: log, at, texts: texts.map(asBytes) }]
     } catch {
       // Another process finished with it between the listing and the read.
       return []
@@ -248,38 +275,72 @@ function ignoredLogs(top, files, spawnGit) {
   return each.includes(null) ? null : new Set(each.flatMap((found) => [...found]))
 }
 
-/** True when the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries. False when that cannot be told. */
-export function holdsOtherText(root, rel, spawnGit) {
+/** Whether the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries. Null when that cannot be told. */
+export function otherTextState(root, rel, spawnGit) {
+  // Text looks like somebody else's when Git can't say where it came from, so that answer counts only when no call was cut off.
+  let cutOff = false
+  const asked = (command, args, options) => {
+    const answer = spawnGit(command, args, { ...options, windowsHide: true })
+    if (answer.error || answer.status === null) cutOff = true
+    return answer
+  }
   try {
     const checkout = checkoutOf(root)
     const place = placeInCheckout(checkout, root, rel)
-    return place !== null && otherTextIn(checkout, place, spawnGit)
+    const other = place !== null && otherTextIn(checkout, place, asked)
+    return other === true && cutOff ? null : other
   } catch {
-    // Only a hint for the reply, so nothing here may keep the entry from being written.
-    return false
+    return null
   }
 }
 
 function otherTextIn(checkout, place, spawnGit) {
-  const records = readLogRecords(checkout)
+  const records = [...readLogRecords(checkout), ...(unrecorded.get(checkout.dir) ?? [])]
   const spell = gitSpelling(checkout.top, [place, ...records.map((record) => record.path)], spawnGit)
-  if (spell === null) return false
+  if (spell === null) return null
   const file = spell(place)
   const disk = logOnDisk(checkout.top, file)
   if (disk === null) return false
-  const versions = knownVersions(checkout.top, file, spawnGit)
+  const versions = knownVersions(checkout.top, file, spawnGit, { sure: true })
+  const own = (...places) => records.filter((record) => places.includes(spell(record.path))).flatMap((record) => record.texts)
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
-  const texts = records.filter((record) => spell(record.path) === file).flatMap((record) => record.texts)
+  // Until a stopped archive is finished, an entry from before the move is still recorded where the log was.
+  if (!addsOtherText(versions, disk, own(file, archivedFrom(checkout.top, file)))) return false
+  // A log an earlier step moved without committing is compared with the one it was.
+  const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
+  return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), disk, own(file, was)))
+}
+
+// Where the staged file at `file` may have been in HEAD. The whole index is compared, because Git sees a move only with both places. A wrong match hides nothing: the text would still differ from it.
+function movedFrom(top, file, recorded, spawnGit) {
+  const git = logGit(top, spawnGit)
+  const renames = git(["diff", "--cached", "-M10%", "--diff-filter=R", "--name-status", "-z"])
+  const fields = utf8Paths(renames ?? "")
+  for (let at = 0; at + 2 < fields.length; at += 3) if (fields[at + 2] === file) return [fields[at + 1]]
+  // Git sees no move when Desk's entry is much longer than the log was. Desk's record of the entry still names the old place.
+  const removed = git(["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z"])
+  if (removed === null) throw new Unanswered()
+  const gone = new Set(utf8Paths(removed))
+  const from = [...new Set(recorded)].filter((was) => gone.has(was))
+  if (renames === null && from.length === 0) throw new Unanswered()
+  return from
+}
+
+function addsOtherText(versions, disk, texts) {
   const { rest } = compareLog("", disk, versions.length === 1 ? [] : texts)
   if (versions.length === 1) return compareLog(versions[0] ?? "", disk, texts).rest !== lf(versions[0] ?? "")
   // The file on a branch may hold what it committed there and what the default branch has, in no single version.
-  const known = new Set(versions.flatMap((text) => lf(text ?? "").split("\n")))
-  return rest.split("\n").some((line) => !known.has(line))
+  const lines = (text) => new Set(lf(text ?? "").split("\n"))
+  const known = new Set(versions.flatMap((text) => [...lines(text)]))
+  if (rest.split("\n").some((line) => !known.has(line))) return true
+  // A committed line that is gone was taken out by somebody.
+  const here = lines(disk)
+  return [...lines(versions[0])].some((line) => !here.has(line))
 }
 
 /**
  * The recorded entries and what the commit `head` (`""` for an unborn branch) holds of them, one item per log:
- * `[{ path, before, disk, entry, inHead, base, records, missing, whole }]`. `before` is where `movedFrom` finds an archived log that no commit has there yet, else null. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
+ * `[{ path, before, disk, entry, inHead, base, records, missing, whole }]`. `before` is where `archivedFrom` finds an archived log that no commit has there yet, else null. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
  * (HEAD's, or the default branch's when this checkout publishes there), and `base` its text as a
  * checkout would write it. Null when Git could not read them. Drops the records that are finished with: that version holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
@@ -290,7 +351,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const records = spelledRecords(checkout, spawnGit)
   if (records === null) return null
   const paths = [...new Set(records.map((record) => record.path))]
-  const before = new Map(paths.map((file) => [file, movedFrom(checkout.top, file)]))
+  const before = new Map(paths.map((file) => [file, archivedFrom(checkout.top, file)]))
   const places = [...new Set([...paths, ...[...before.values()].filter((file) => file !== null)])]
   const entries = entriesAt(git, head, places)
   const ignored = entries === null ? null : ignoredLogs(checkout.top, paths, spawnGit)
