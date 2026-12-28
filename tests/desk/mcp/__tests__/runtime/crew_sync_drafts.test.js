@@ -98,9 +98,11 @@ test("retries reuse only a verified copy of the same Crew draft layers (#3826)",
 
 test("a staged deletion never adopts the untracked replacement as a Crew draft (#3826)", async () => {
   const { root, env, recover, head } = await mixedSquash()
-  git(root, "update-index", "--force-remove", "--", mine)
+  git(root, "rm", "-q", "--", mine)
   write(root, mine, "Private replacement")
-  const ref = draftRef(await pushCli(root, env, { recover }))
+  const result = await pushCli(root, env, { recover })
+  const ref = draftRef(result)
+  assert.match(result.output, /untracked replacement.*not included.*checkout/iu)
   for (const revision of [ref, `${ref}~1`]) assert.equal(git(root, "ls-tree", revision, "--", mine), "")
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(readFileSync(join(root, mine), "utf8"), "Private replacement")
