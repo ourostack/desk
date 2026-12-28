@@ -4,7 +4,7 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url"
 import { bootFixtureEnv } from "../_boot_fixture.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import { FRONT_DOOR_TOOLS } from "../../../../../plugins/desk/mcp/src/runtime/front-door.js"
+import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url)).replace(/[\\/]$/u, "")
 const hook = path.join(plugin, "hooks", "claude-session-start.cjs")
@@ -180,6 +181,9 @@ test("a change too long for the preview names the new inputs, and month-old list
   const run = scratch()
   const earlier = withoutCorrect().map(tool => tool.name === "task_update" ? { ...tool, description: "Update a card." } : { ...tool, description: `Earlier: ${tool.name}` })
   sessionStart(withTools(run, earlier), "startup")
+  // This session's own list outlives the 30 days: it is what the resume compares with.
+  const lists = path.join(resolveDeskStateDir({ env: run.env }), "claude-tools")
+  for (const name of readdirSync(lists)) utimesSync(path.join(lists, name), new Date(0), new Date(0))
   const text = sessionStart(run.env, "resume").slice(0, 2000)
   const file = currentList(run.env, text)
   assert.match(text, /new inputs: correct/u)

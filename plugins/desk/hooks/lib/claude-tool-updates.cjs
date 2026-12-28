@@ -140,7 +140,7 @@ async function loadedList(pluginRoot, current, dir) {
   try { return path.resolve(root) === path.resolve(pluginRoot) ? current : await advertised(root, dir); } catch { return null; }
 }
 
-// Each release adds a list of about 75 KB. A session that outlives its own is pointed to the current one.
+// Each release adds a list of about 75 KB. A session whose own list was removed is pointed to the current one.
 function dropOldLists(dir, keep) {
   for (const name of fs.readdirSync(dir)) {
     const file = path.join(dir, name);
@@ -181,7 +181,7 @@ async function toolUpdates(pluginRoot, { source, session_id: id }) {
   const lists = [...new Set([current, loaded])].filter(Boolean);
   const missing = lists.filter(list => !list.intact);
   for (const list of missing) replace(list.file, list.text);
-  if (missing.length) dropOldLists(dir, lists.map(list => list.file));
+  if (missing.length) dropOldLists(dir, [record, alternate, path.join(dir, `${compare}.json`), ...lists.map(list => list.file)]);
   if (source !== "resume") {
     if (!loaded) fs.rmSync(record, { force: true });
     else if (previous !== loaded.key) replace(record, loaded.key);
