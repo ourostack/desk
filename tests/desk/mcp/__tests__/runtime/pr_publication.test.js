@@ -6,7 +6,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { checkPollDelay, PUBLICATION_SLO_MS, publicationPolicy, publicationRecovery, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
+import { checkPollDelay, PUBLICATION_SLO_MS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 
 const head = "a".repeat(40)
 const onto = "b".repeat(40)
@@ -330,6 +330,29 @@ test("remote, branch, JSON, lookup, creation and merge failures refuse without c
       assert.doesNotMatch(error.message, /made-up-private-credential/u)
       return true
     })
+  }
+})
+
+test("malformed publication remote addresses are refused without sign-in details", () => {
+  const folder = "../example/workspace.git"
+  const f = fixture({ remote: folder })
+  assert.throws(() => publishPullRequest(f.request), (error) => {
+    assert.equal(error.code, "pr_publication_give_the_repository_a_github")
+    assert.equal(error.beforePush, true)
+    assert.ok(error.message.includes(folder))
+    assert.match(error.message, /GitHub HTTPS or SSH address/u)
+    return true
+  })
+  assert.ok(!f.calls.some((call) => call.includes("push")))
+
+  const credentials = ["person", "secret"].join(":")
+  assert.throws(() => repository(`https://${credentials}@bad host/example/workspace`), (error) => {
+    assert.match(error.message, /publication remote.*GitHub HTTPS or SSH address/u)
+    assert.doesNotMatch(`${error.message} ${error.stack} ${JSON.stringify(error)}`, /person|secret/u)
+    return true
+  })
+  for (const remote of ["https://github.example/example/workspace.git", "ssh://git@github.example/example/workspace.git", "git@github.example:example/workspace.git"]) {
+    assert.equal(repository(remote).full, "github.example/example/workspace")
   }
 })
 

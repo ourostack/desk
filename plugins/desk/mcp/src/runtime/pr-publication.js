@@ -71,7 +71,12 @@ export function repository(remote) {
   let host, name
   if (scp !== null) [host, name] = scp.slice(1)
   else {
-    const url = new URL(remote)
+    let url
+    try { url = new URL(remote) } catch (error) {
+      if (error.code !== "ERR_INVALID_URL") throw error
+      const address = /^[\w./\\ -]+$/u.test(remote) ? JSON.stringify(redactCredentialLikeText(remote)) : "(address omitted)"
+      throw Object.assign(new Error(`Set the publication remote to a GitHub HTTPS or SSH address: PR publication cannot use remote address ${address}`), { code: "pr_publication_give_the_repository_a_github" })
+    }
     if (!["https:", "ssh:"].includes(url.protocol)) throw Object.assign(new Error("Give the repository a GitHub HTTPS or SSH remote: PR publication needs a GitHub HTTPS or SSH remote"), { code: "pr_publication_give_the_repository_a_github" })
     host = url.hostname
     name = url.pathname.replace(/^\//u, "")
