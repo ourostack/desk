@@ -1396,8 +1396,10 @@ function taskFactLines(text) {
 
 function taskFacts(lines, quotes) {
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
-  // A closing link to the command the fact came from. Only a command in backticks counts, so other link text can't hide a hedge.
-  const source = / \(\[(?:live )?source: `[^`\]]+`\]\([^()\s]+\)\)(?=\.?$)/iu;
+  // The source a correct card may cite, spelled out exactly: anything looser would drop a hedge or an old value unread.
+  const link = String.raw`\]\((?:\.\./)*_meta/machine\.md\)`;
+  const command = "`relay status`";
+  const source = new RegExp(String.raw` \((?:\[(?:live )?source: ${command}${link}|(?:live )?source: \[${command}${link})\)(?=\.?$)`, "iu");
   return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, "").replace(source, ""));
 }
 

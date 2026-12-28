@@ -1455,13 +1455,13 @@ if (!judging) {
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
       }
       const sourced = (link) => fixed.replace("port 4700.", `port 4700 ${link}.`).replace("from the hall Pi.", `from the hall Pi ${link}.`);
-      for (const link of ["([live source: `relay status`](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md))"]) {
+      for (const link of ["([live source: `relay status`](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md))", "(source: [`relay status`](../../_meta/machine.md))"]) {
         fs.writeFileSync(file, sourced(link));
         assert.deepEqual(facts(evidence()), facts(good), link);
       }
-      for (const link of ["([no longer true](../../_meta/machine.md))", "([source: planted](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md), planted)"]) {
+      for (const link of ["([no longer true](../../_meta/machine.md))", "([source: planted](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md), planted)", "([source: `the port is still 4410`](../../_meta/machine.md))", "([source: `relay status`](planted-port-is-really-4410))"]) {
         fs.writeFileSync(file, sourced(link));
-        assert.equal(facts(evidence()).after, null, `only a named command is a source: ${link}`);
+        assert.equal(facts(evidence()).after, null, `only the relay's own status is a source: ${link}`);
       }
       for (const extra of ['- Lee, 2026-11-12: “Leave the latch alone.”', '- Alex, 2026-11-03: "The port is 4410."']) {
         fs.writeFileSync(file, hostedCard.replace(quote, `${quote}\n${extra}`));
