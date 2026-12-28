@@ -95,6 +95,15 @@ function useShippedNodeMessage({ currentTarget, shippedTargets }) {
   return `${opening} Install ${shippedNodeName(newest)} for your user: a per-user install is enough and needs no administrator rights (for example with fnm or nvm; on Windows, fnm with FNM_DIR under %LOCALAPPDATA% works). Then reconnect the Desk MCP server (in Claude Code run /mcp and reconnect desk): Desk's launcher finds that Node by itself.`
 }
 
+function runtimeCacheMessage({ runtimeCachePath, wrongCacheFile }) {
+  const checkSpace = `Check write permissions and free disk space for ${runtimeCachePath ?? "Desk's runtime cache"}, then call desk_status: Desk retries the verified offline restoration in place.`
+  if (wrongCacheFile === null) return checkSpace
+  const { path: file, problem, delete_to_repair: deleteToRepair } = wrongCacheFile
+  // A start puts back a missing file and does not read contents, and Node keeps a file it already failed to load until its process ends.
+  if (deleteToRepair) return `Delete ${file}, which ${problem}, then reconnect the Desk MCP server: Desk puts the file back from its verified archive as it starts.`
+  return `${file} ${problem}, and Desk could not put it back from its verified archive. ${checkSpace}`
+}
+
 export function createRuntimeDiagnostic({
   reason,
   failureKind,
@@ -103,6 +112,7 @@ export function createRuntimeDiagnostic({
   pathsChecked = [],
   runtimeCachePath = null,
   supportMatrixPath = null,
+  wrongCacheFile = null,
 } = {}) {
   const details = reasonDetails[reason] ?? {
     summary: "Desk could not prepare its local runtime.",
@@ -134,7 +144,7 @@ export function createRuntimeDiagnostic({
   if (reason === "runtime_restore_failed") {
     remediation.unshift({
       action: "check_runtime_cache",
-      message: `Check write permissions and free disk space for ${runtimeCachePath ?? "Desk's runtime cache"}, then call desk_status: Desk retries the verified offline restoration in place.`,
+      message: runtimeCacheMessage({ runtimeCachePath, wrongCacheFile }),
     })
   }
   Object.assign(diagnostic, {

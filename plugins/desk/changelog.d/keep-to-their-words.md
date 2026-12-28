@@ -1,0 +1,1 @@
+When a named person asked for one thing to stop and another agent passed it on as a wider stop, agents now go by the person's own words. They correct the wider version on the card and in shared rules, and finish everything the person didn't ask to stop. The rule is in [`preflight-actions`](skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to).
