@@ -1,9 +1,11 @@
 name: Desk release
+# The gate finds an unfinished requested release by this name. Every other run keeps GitHub's own title.
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.stage != 'auto' && format('Desk release, {0} requested', inputs.stage) || '' }}
 
 # Releases Desk from the changelog fragments merged pull requests leave in plugins/desk/changelog.d/. Pull requests
 # never bump Desk's version or edit the head of its changelog, so they do not conflict with each other; this workflow
 # follows the current alpha, RC or stable line on every release surface, folds pending fragments into one changelog entry and commits the
-# release straight to main (scripts/release-desk.cjs). Runs one at a time; a run that finds no fragment, because an
+# release straight to main (scripts/release-desk.cjs). Runs of one stage go one at a time; a run that finds no fragment, because an
 # earlier run already released them, does nothing.
 #
 # Separate jobs, because steps in one job share a runner and anything a step leaves behind (a git hook, a background
@@ -61,12 +63,14 @@ on:
 
 permissions: {}
 
+# One run per stage, and at most one waiting: a newer run takes the waiting one's place. Every automatic run judges the main it finds when it
+# starts, so the newest does the work of all it replaced, and a release never waits behind runs with nothing to do (#4012). A requested rc
+# or stable, the release's own push and a re-run, which may repeat only the marking, have groups of their own, so none replaces a run that
+# would release. An automatic run whose gate finds a requested stage still publishing releases nothing, and that stage's run starts
+# a new one (the resume job). Where two runs still overlap, the push job publishes only onto the main and release it checked, or hands off.
 concurrency:
-  group: desk-release
+  group: desk-release-${{ github.run_attempt > 1 && github.run_id || github.event_name == 'push' && github.event.head_commit.author.email == '41898282+github-actions[bot]@users.noreply.github.com' && startsWith(github.event.head_commit.message, 'Release Desk ') && 'own-push' || inputs.stage || 'auto' }}
   cancel-in-progress: false
-  # Preserve pending RC/handoff intent when later auto runs arrive: one running, up to 100 waiting.
-  # GitHub queue:max orders entry into the waiting group, not dispatch time; excess arrivals are canceled.
-  queue: max
 
 jobs:
   main-ci:
@@ -110,8 +114,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_STAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.stage || 'auto' }}
-          EVENT: ${{ github.event_name }}
-          TRIGGER_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          # Any automatic run may have replaced the merge's own, so each accepts the proof a merge brings: its pull request's checks.
+          EVENT: ${{ github.event_name == 'workflow_dispatch' && inputs.stage != 'auto' && 'workflow_dispatch' || 'push' }}
         run: |
           set -euo pipefail
           head="$(git rev-parse HEAD)"
@@ -130,7 +134,7 @@ jobs:
           while [ "$(git log -1 --format=%ae "$judged")" = "41898282+github-actions[bot]@users.noreply.github.com" ] && git log -1 --format=%s "$judged" | grep -Eq '^Release Desk [0-9]+\.[0-9]+\.[0-9]+(-(alpha|rc)\.[0-9]+)?$'; do
             judged="$(git rev-parse "$judged^")"
           done
-          result="$(node .github/scripts/release-gate.mjs --repo "$GITHUB_REPOSITORY" --head "$judged" --tip "$head" --event "$EVENT" --trigger-conclusion "$TRIGGER_CONCLUSION" 2> "$RUNNER_TEMP/gate-reason.txt")" || { cat "$RUNNER_TEMP/gate-reason.txt"; exit 1; }
+          result="$(node .github/scripts/release-gate.mjs --repo "$GITHUB_REPOSITORY" --head "$judged" --tip "$head" --event "$EVENT" 2> "$RUNNER_TEMP/gate-reason.txt")" || { cat "$RUNNER_TEMP/gate-reason.txt"; exit 1; }
           cat "$RUNNER_TEMP/gate-reason.txt" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "$result" >> "$GITHUB_OUTPUT"
 
@@ -151,7 +155,7 @@ jobs:
     env:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       # The release's own push (one bot commit "Release Desk <version>" that deletes the fragments it folded) matches the
-      # paths filter but has nothing to release, because every merge queues its own run (queue: max above). Such a run
+      # paths filter but has nothing to release, because every merge starts its own run. Such a run
       # skips the build and so the push, which saves the install and the checks, and still runs the marking and the report:
       # if the pushing run's marking failed, this run retries it about a minute later.
       SELF_PUSH: ${{ github.event_name == 'push' && github.event.head_commit.author.email == '41898282+github-actions[bot]@users.noreply.github.com' && startsWith(github.event.head_commit.message, 'Release Desk ') }}
@@ -173,9 +177,12 @@ jobs:
         if: env.SELF_PUSH != 'true'
         env:
           CHECKED: ${{ needs.main-ci.outputs.head }}
+          LAST: ${{ needs.main-ci.outputs.last }}
         run: |
           set -euo pipefail
-          [[ "$CHECKED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::main-ci handed over no checked commit."; exit 1; }
+          [[ "$CHECKED" =~ ^[0-9a-f]{40}$ && "$LAST" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::main-ci handed over no checked commit."; exit 1; }
+          # Another stage may have released since. Build on the release main-ci saw; the push job sees the newer one and hands off.
+          git update-ref refs/remotes/origin/release "$LAST"
           git merge-base --is-ancestor "$CHECKED" HEAD || { echo "::error::The checked commit $CHECKED is not on main."; exit 1; }
           git checkout --quiet -B main "$CHECKED"
 
@@ -340,7 +347,14 @@ jobs:
           [ "$(git rev-parse refs/desk-release/checked)" = "$SHA" ] || { echo "::error::The release bundle does not hold the checked commit $SHA."; exit 1; }
           [ "$(git rev-list --parents -n 1 "$SHA")" = "$SHA $BASE" ] || { echo "::error::The release commit $SHA is not a single commit on $BASE."; exit 1; }
           git merge-base --is-ancestor "$BASE" "$TIP"
-          git merge-base --is-ancestor refs/remotes/origin/release "$BASE"
+          hand_off() {
+            gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage="$RELEASE_STAGE"
+            echo "handed_off=true" >> "$GITHUB_OUTPUT"
+            echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          [ "$(git rev-parse refs/remotes/origin/release)" = "$LAST" ] || hand_off "Another release was published during the build. A new run will check the current main."
+          git merge-base --is-ancestor "$LAST" "$BASE"
           version="$(git show "$SHA:plugins/desk/plugin.json" | sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' | head -n 1)"
           bot="41898282+github-actions[bot]@users.noreply.github.com"
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|rc)\.[0-9]+)?$ ]] || [ "$(git log -1 --format='%an <%ae> %s' "$SHA")" != "github-actions[bot] <$bot> Release Desk $version" ]; then
@@ -359,10 +373,7 @@ jobs:
           carry=false
           if [[ "$FULL" = true && "$RELEASE_STAGE" = auto && "$version" != *-* ]]; then carry=true; fi
           if [ "$current" != "$TIP" ] && [ "$carry" != true ]; then
-            gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage="$RELEASE_STAGE"
-            echo "handed_off=true" >> "$GITHUB_OUTPUT"
-            echo "This input needs a verified tip. A new run will check the current main." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
+            hand_off "This input needs a verified tip. A new run will check the current main."
           fi
           git diff --no-renames --name-status "$BASE" "$SHA" > "$RUNNER_TEMP/release-changes"
           # A merge after confirmation can hide a failure before the red-main issue opens. The writer may use
@@ -395,8 +406,8 @@ jobs:
           # Rebuild only the bookkeeping parent when main races the atomic push. Never change the checked release.
           prepare_refs() {
             git merge-base --is-ancestor "$TIP" "$current"
-            [ "$(git rev-parse refs/remotes/origin/release)" = "$LAST" ] || { echo "::error::The stable channel advanced during the build."; exit 1; }
-            git diff --quiet "$TIP" "$current" -- scripts/release-desk.cjs plugins/desk/CHANGELOG.md || { echo "::error::The release rules or history changed on main."; exit 1; }
+            [ "$(git rev-parse refs/remotes/origin/release)" = "$LAST" ] || hand_off "Another release was published during the build. A new run will check the current main."
+            git diff --quiet "$TIP" "$current" -- scripts/release-desk.cjs plugins/desk/CHANGELOG.md || hand_off "The release rules or history changed on main during the build. A new run will check the current main."
             git -c core.hooksPath=/dev/null read-tree "$current"
             while IFS=$'\t' read -r status file; do
               if [ "$status" = "M" ] && printf '%s\n' "$allowed" | grep -qxF -- "$file"; then continue; fi
@@ -456,10 +467,7 @@ jobs:
                   continue
                 fi
               fi
-              gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage="$RELEASE_STAGE"
-              echo "handed_off=true" >> "$GITHUB_OUTPUT"
-              echo "main moved while this release was pushed, so the push was refused; a new run releases on the current main." | tee -a "$GITHUB_STEP_SUMMARY"
-              exit 0
+              hand_off "main moved while this release was pushed, so the push was refused; a new run releases on the current main."
             fi
             # GitHub's ruleset evaluator can fail server-side with `remote: fatal error in commit_refs_rules` (#2373).
             # Retry once for that exact message so ordinary ruleset rejections and other push errors still fail immediately.
@@ -480,6 +488,21 @@ jobs:
           fi
           exit 1
 
+  # Automatic runs held for a requested stage have ended. Start one again whatever became of the stage; a handed-off stage's new run does it.
+  resume:
+    name: Start the automatic releases again
+    needs: push
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.stage != 'auto' && needs.push.outputs.handed_off != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start an automatic release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage=auto
+
   # Marking is a catch-up, not a one-shot: every merged pull request on main that lacks the `released` label and has a release
   # commit after its merge commit gets a "Released in Desk <version>" comment (the version of the first release after it) and the
   # label. So a run whose marking failed, or a release that was handed off, is repaired by the next run that gets this far, and a
@@ -492,6 +515,11 @@ jobs:
     if: always() && needs.build.result == 'success' && (needs.push.result == 'success' || needs.push.result == 'skipped') && (needs.build.outputs.released != 'true' || needs.push.result == 'success') && needs.push.outputs.handed_off != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Two runs marking together would each miss the other's comment and post it twice. Runs wait here instead of being replaced.
+    concurrency:
+      group: desk-release-marking
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       # Only to create the `released` label, add it and comment on the pull requests.
@@ -544,11 +572,12 @@ jobs:
           [ "$marked" -gt 0 ] || echo "Every released pull request already carries the $LABEL label." | tee -a "$GITHUB_STEP_SUMMARY"
 
   # One open issue per problem: a new failure comments on it, and the next run that releases or finds nothing pending
-  # closes it. A run that handed its release to a new run leaves it open, because its fragments are still pending.
+  # closes it. A run that handed its release to a new run leaves it open, because its fragments are still pending. A held run built
+  # nothing and has nothing to report, so it takes no runner here. The release's own push judged nothing (no tip), so it closes nothing.
   report:
     name: Report the release outcome
     needs: [main-ci, build, confirm, push, announce]
-    if: always() && needs.main-ci.result != 'cancelled' && needs.build.result != 'cancelled' && needs.confirm.result != 'cancelled' && needs.push.result != 'cancelled' && needs.announce.result != 'cancelled'
+    if: always() && needs.main-ci.result != 'cancelled' && needs.build.result != 'cancelled' && needs.confirm.result != 'cancelled' && needs.push.result != 'cancelled' && needs.announce.result != 'cancelled' && (needs.main-ci.result == 'failure' || needs.build.result != 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -578,7 +607,7 @@ jobs:
           fi
 
       - name: Close the release issue after a successful run
-        if: needs.build.result == 'success' && needs.confirm.result != 'failure' && (needs.push.result == 'success' || needs.push.result == 'skipped') && (needs.announce.result == 'success' || needs.announce.result == 'skipped') && needs.push.outputs.handed_off != 'true'
+        if: needs.main-ci.outputs.tip != '' && needs.build.result == 'success' && needs.confirm.result != 'failure' && (needs.push.result == 'success' || needs.push.result == 'skipped') && (needs.announce.result == 'success' || needs.announce.result == 'skipped') && needs.push.outputs.handed_off != 'true'
         run: |
           set -euo pipefail
           for number in $(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$ISSUE_TITLE\" in:title" --json number,title --jq "map(select(.title == env.ISSUE_TITLE)) | .[].number"); do

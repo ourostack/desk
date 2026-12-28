@@ -31,7 +31,7 @@ export function fixtureModel() {
   const fetch = async (url) => {
     requests.push(url)
     const bytes = files[url.slice(model.url.length + 1)]
-    return { ok: true, status: 200, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }
+    return new Response(bytes)
   }
   return { model, fetch, requests, files, vocab: new Map(Object.entries(vocab)) }
 }

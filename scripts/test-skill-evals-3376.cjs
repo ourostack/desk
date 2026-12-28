@@ -22,7 +22,7 @@ const options = (over = {}) => parseOptions([...Object.entries(over).flatMap(([k
 
 function verbatimPromptAndSubjectEffort() {
   const opts = options({ "--subject-reasoning-effort": "high", "--judge-reasoning-effort": "medium" });
-  const verbatim = subjectArguments({ prompt: "EXACT PROMPT", verbatimPrompt: true }, opts, []);
+  const verbatim = subjectArguments({ prompt: "EXACT PROMPT", verbatimPrompt: true }, opts, [], 23012);
   assert.equal(verbatim[0], "-p");
   assert.equal(verbatim[1], "EXACT PROMPT", "a verbatim case sends the prompt alone, with no scenario note");
   assert.equal(verbatim[verbatim.indexOf("--reasoning-effort") + 1], "high", "the subject runs at the subject effort");
@@ -38,6 +38,7 @@ function judgeEffortIsIndependent() {
   const one = options({ "--reasoning-effort": "high" });
   assert.equal(one.subjectReasoningEffort, "high");
   assert.equal(one.judgeReasoningEffort, "high", "one --reasoning-effort still covers both roles");
+  assert.ok(judge.includes("--available-tools="), "the judge is offered no tools, so no judgement pays to send their descriptions");
   console.log("3376 independent judge effort: ok");
 }
 
