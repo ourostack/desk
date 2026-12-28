@@ -5,7 +5,7 @@ import { strict as assert } from "node:assert"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 
-import { __searchInternalsForTests, desk_search as routedSearch, newestDocuments as routedTimeline, indexedSearch, indexedTimeline as indexedTimelineOn } from "../../../../../plugins/desk/mcp/src/tools/search.js"
+import { __searchInternalsForTests, desk_search as routedSearch, newestDocuments as routedTimeline, indexedSearch, indexedTimeline as indexedTimelineOn, loadTaskContext } from "../../../../../plugins/desk/mcp/src/tools/search.js"
 import { createSearchEngine, SEARCH_WORDING } from "../../../../../plugins/desk/mcp/src/search/engine.js"
 import {
   buildFixtureIndex,
@@ -23,6 +23,35 @@ function engineFor(t, deskRoot, options = {}) {
   t.after(() => engine.close())
   return engine
 }
+
+test("archive owner lookup spans more than SQLite's bind limit without losing the last scoped log", async () => {
+  const root = await mkTempDeskRoot()
+  const last = "garden/_archive/part-17000"
+  await writeFile(root, `${last}/task.md`, "Irrigation")
+  await writeFile(root, `${last}/log.md`, "Sam's decision")
+  await writeFile(root, "garden/_archive/other/log.md", "Other work")
+  await buildFixtureIndex(root)
+  const rows = Array.from({ length: 17001 }, (_, i) => ({ is_archived: 1, doc_path: `garden/_archive/part-${i}/task.md` }))
+  const { tasks, logs } = loadTaskContext(fixtureDb(root), rows)
+  assert.deepEqual([...tasks.keys()], [last])
+  assert.deepEqual([...logs.keys()], [last])
+})
+
+test("a hit finds its archived task when the task, its whole track or a crew member's track was archived, and no other archive counts", async () => {
+  const root = await mkTempDeskRoot()
+  const archived = ["garden/_archive/plan", "_archive/orchard/plan", "_archive/orchard/_archive/older-plan", "desks/sam/garden/_archive/plan", "desks/sam/_archive/orchard/plan"]
+  const notTasks = ["garden/live/_archive/draft.md", "_archive/_friction/log.md"]
+  for (const dir of [...archived, "garden/live"]) {
+    await writeFile(root, `${dir}/task.md`, "Irrigation")
+    await writeFile(root, `${dir}/log.md`, "Sam's decision")
+  }
+  for (const file of notTasks) await writeFile(root, file, "Irrigation")
+  await buildFixtureIndex(root)
+  const rows = [...archived.map((dir) => `${dir}/plans/part-four.md`), ...notTasks].map((doc_path) => ({ is_archived: 1, doc_path }))
+  const { tasks, logs } = loadTaskContext(fixtureDb(root), rows)
+  assert.deepEqual([...tasks.keys()].sort(), [...archived].sort())
+  assert.deepEqual([...logs.keys()].sort(), [...archived].sort())
+})
 
 test("before the search engine starts, search and timeline read the files and carry no meaning-search fields", async () => {
   const root = await mkTempDeskRoot()
