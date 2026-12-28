@@ -419,3 +419,49 @@ test("text a branch committed and main has after a squash merge doesn't stop a s
   assert.match(main(TRACK), /Their note\.[\s\S]*My note\./u)
   assert.equal(count(main(TRACK), "Branch paragraph"), 1)
 })
+
+test("a log keeps each entry whole beside the branch's own, and text main removes later isn't published again", async () => {
+  const { mine, theirs, main } = await fixture()
+  const [own, private_] = [entry(3, "Own entry"), entry(2, "Private line")]
+  await commitOwn(mine, LOG, (text) => text + own)
+  await theirs(LOG, (text) => text + private_)
+  await log(mine, "Entry A")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  const here = await fs.readFile(path.join(mine, LOG), "utf8")
+  for (const part of [own, private_]) assert.equal(count(here, part), 1, here)
+  await theirs(LOG, (text) => text.replace(private_, "") + own)
+  await log(mine, "Entry B")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  await fs.appendFile(path.join(mine, LOG), "\nSaved later\n")
+  const saved = await again(mine, LOG)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  for (const text of ["Seed entry", "Own entry", "Entry A", "Entry B", "Saved later"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, main(LOG))
+  assert.doesNotMatch(main(LOG), /Private line/u)
+})
+
+test("a save right after the branch's own entry reached main doesn't double it", async () => {
+  const { mine, theirs, main } = await fixture()
+  const own = entry(3, "Own entry")
+  await commitOwn(mine, LOG, (text) => text + own)
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  await log(mine, "Entry A")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  await theirs(LOG, (text) => text + own)
+  await fs.appendFile(path.join(mine, LOG), "\nSaved later\n")
+  const saved = await again(mine, LOG)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  for (const text of ["Seed entry", "Their entry", "Own entry", "Entry A", "Saved later"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, main(LOG))
+})
+
+test("an earlier entry corrected on the branch doesn't get its old words back", async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text.replace("Seed entry", "Seed entry corrected"))
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  for (const text of ["Entry A", "Entry B"]) {
+    await log(mine, text)
+    assert.equal(commitWaitingLogs(mine), "committed")
+    const here = await fs.readFile(path.join(mine, LOG), "utf8")
+    assert.deepEqual(["Seed entry corrected\n", "Seed entry\n", `\n${text}\n`].map((part) => count(here, part)), [1, 0, 1], here)
+  }
+  assert.doesNotMatch(main(LOG), /corrected/u)
+})
