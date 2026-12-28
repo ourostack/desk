@@ -28,6 +28,7 @@ import { commitHashAnswer, headSha } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, indexEntries, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
+import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
@@ -180,6 +181,7 @@ const unreadShared = (relativePath, hidden) => Object.assign(new Error(`desk_sav
 
 // O_NOFOLLOW: a symbolic link put at the target after the check fails the open instead of being written through.
 async function writeFiles(checked, deskRoot, search) {
+  for (const { absolute } of checked) beforeWrite(absolute, { rewrite: true })
   // Another person's save may have landed since the check. This look and the writes below are one step for this process, with nothing awaited between.
   for (const { absolute, before, relativePath, hidden } of checked) {
     if (before === undefined) continue
@@ -432,7 +434,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (unstaged.length > 0) {
     const staged = stagePaths(deskRoot, unstaged, spawnGit, undefined, { all: true })
     if (!staged.ok) {
-      return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, staged.stderr) }
+      const next = staged.clearsAt === undefined ? {} : { next: `The change is on disk but not committed: a Desk sync was killed here and its Git may still be writing. After ${new Date(staged.clearsAt).toISOString()}, call desk_save again with \`paths\`: ${JSON.stringify(paths)} and the same message; that save clears the lock and commits.` }
+      return { ...next, status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, staged.stderr) }
     }
   }
   // A staged move committed by one side only keeps both files (the new path listed) or deletes the file on the remote while its
@@ -459,7 +462,11 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, keepNewer: changes.flatMap((change) => change.paths).filter(isLiveCardPath) })
   if (!committed.ok) {
-    return commitNotMade(commitFailure({ root: deskRoot, paths: listed, message, committed }))
+    // Only what this save commits: Git holds an unchanged file already. The whole desk is named by its changed files.
+    const names = listed.filter((_, i) => changed.includes(paths[i]))
+    const files = names.includes("") ? [...new Set(changes.flatMap((change) => change.paths))] : names
+    if (names.includes("") && committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => files.includes(line.slice(line.indexOf("\t") + 1)))
+    return commitNotMade(commitFailure({ root: deskRoot, paths: files, message, committed }))
   }
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   const published = committed.published === true
@@ -479,6 +486,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     answer.checkout = committed.checkout
     answer.checkout_note = committed.checkout_note
   }
+  if (committed.merge_note !== undefined) answer.merge_note = committed.merge_note
   if (contentAdmission !== null) answer.content_admission = contentAdmission
   return deskCommit === null ? answer : {
     ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }),

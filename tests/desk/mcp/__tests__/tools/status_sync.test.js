@@ -95,10 +95,11 @@ test("desk_status reports ahead/behind counts and the worker's last recorded pus
 test("desk_status reports sync.blocked true with reason and paths when a push has failed twice", async () => {
   const { cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "more.md", "more\n", "more")
-  seedStatus(cloneA, { blocked: true, reason: "push_rejected_after_retry", paths: ["more.md"], at: new Date().toISOString() })
+  const at = new Date().toISOString()
+  seedStatus(cloneA, { blocked: true, reason: "push_rejected_after_retry", paths: ["more.md"], at })
 
   const body = await desk_status({ deskRoot: cloneA, env })
-  assert.deepEqual(body.sync, { blocked: true, reason: "push_rejected_after_retry", paths: ["more.md"], unpushed: null })
+  assert.deepEqual(body.sync, { blocked: true, reason: "push_rejected_after_retry", failed_at: at, paths: ["more.md"], unpushed: null })
 })
 
 test("desk_status reports how many local commits a blocked push left off the remote", async () => {
@@ -106,6 +107,35 @@ test("desk_status reports how many local commits a blocked push left off the rem
   seedStatus(cloneA, { blocked: true, reason: "auth_failed", paths: [], unpushed: 4 })
   const body = await desk_status({ deskRoot: cloneA, env })
   assert.deepEqual(body.sync, { blocked: true, reason: "auth_failed", paths: [], unpushed: 4 })
+})
+
+test("#3846: desk_status drops a block whose commits reached the remote, even once the clone is behind or has a newer save", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "more.md", "more\n", "more")
+  const at = new Date(Date.now() + 1000).toISOString()
+  seedStatus(cloneA, { blocked: true, reason: "conflict", paths: ["more.md"], unpushed: 1, at, blocked_ref: "main refs/remotes/origin/main" })
+  const sync = async () => (await desk_status({ deskRoot: cloneA, env })).sync
+  assert.equal((await sync()).failed_at, at, "still only here")
+
+  // Squashed into a newer commit nobody pushed, or left behind on another branch, the work is still only here.
+  git(cloneA, ["commit", "-q", "--amend", "--no-edit", "--date", new Date(Date.now() + 60_000).toISOString()])
+  assert.equal((await sync()).blocked, true, "newer than the block, but never pushed")
+  const old = { blocked: true, reason: "conflict", paths: ["more.md"], unpushed: 1, at: new Date(Date.now() - 60_000).toISOString(), blocked_ref: "main refs/remotes/origin/main" }
+  git(cloneA, ["checkout", "-q", "-b", "side", "origin/main"])
+  seedStatus(cloneA, old)
+  assert.equal((await sync()).blocked, true, "another branch says nothing about this one")
+  git(cloneA, ["checkout", "-q", "main"])
+
+  git(cloneA, ["push", "-q", "origin", "main"])
+  const cloneB = await mkTempRoot("desk-status-sync-b-")
+  git(cloneB, ["clone", "-q", "-b", "main", origin, "."])
+  git(cloneB, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "theirs"])
+  git(cloneB, ["push", "-q", "origin", "main"])
+  git(cloneA, ["fetch", "-q"])
+  assert.deepEqual(await sync(), { blocked: false, ahead: 0, behind: 1, last_push_at: null })
+
+  git(cloneA, ["commit", "-q", "--allow-empty", "-m", "newer", "--date", new Date(Date.now() + 60_000).toISOString()])
+  assert.equal((await sync()).blocked, false)
 })
 
 test("desk_status exposes checked-publication receipts and missing-receipt recovery truthfully", async () => {

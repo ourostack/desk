@@ -19,6 +19,7 @@
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { writeCaptureRecord } from "./capture-record.js"
+import { finishesSavesLater } from "./main-publish.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 
@@ -168,7 +169,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
   }
   if (capture && card !== null) return captureId === null ? cardRoute({ root, paths, message, readback, card, capture }) : recordedCardRoute({ root, paths, message, readback, card, captureId, deskRoot })
   if (capture && tooLongForArgv(capture)) {
-    captureId = recordCapture({ root, paths, message, capture })
+    captureId ??= recordCapture({ root, paths, message, capture, deskRoot })
     if (captureId === null) capture = null
   }
   if (capture) {
@@ -180,7 +181,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     const proof = captureId === null || checkArchive ? { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" } : recordedCommittedWhen(root, paths, message)
     if (publicationDeferred()) return localFinish(check, argvFor(true), proof, newer)
     if (checkArchive) return {
-      summary: "Git refused to stage the archive. Check whether another commit saved just the matching log.",
+      summary: "Git refused to stage the archive. Check that nothing else changed the task, then let task_archive finish it.",
       steps: [
         { step: `Check the captured move on ${capture.branch}. ${READS_ONLY} Exit 0: the move is already committed. Exit 3: go on. ${STOP}`, argv: check },
         { step: `Only on exit 3, run task_archive in this checkout on ${capture.branch}. It checks the moved files before staging them. If it reports archive_pending, preserve the files and report its reason.`, tool: "task_archive", arguments: unstagedArchive },
@@ -250,6 +251,8 @@ function beforePushRoute({ root, paths, committed }) {
   }
 }
 
+const MEANWHILE = "Desk also tries this commit again in the background, and after later saves and syncs. desk_status names these files while they wait. Until they are committed, this whole checkout stops taking in newer changes as soon as somebody else's change touches one of them."
+
 /** The failure object a commit step returns: `failed` when the commit did not land, `unknown` when Desk cannot tell, always with its route. */
 export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root }) {
   if (publicationDeferred() && (committed.beforePush || committed.publication)) {
@@ -259,8 +262,8 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   }
   if (committed.beforePush) return { status: "failed", reason: committed.stderr, route_around: beforePushRoute({ root, paths, committed }) }
   if (committed.newer) {
-    const { top, files, remoteRef, again } = committed.newer
-    const compare = ["git", "-C", top, "diff", "--exit-code", remoteRef, "--", ...files]
+    const { top, files, remoteRef, again, staged } = committed.newer
+    const compare = ["git", "-C", top, "diff", "--exit-code", ...(staged ? ["--cached", "--no-renames"] : []), remoteRef, "--", ...files]
     return {
       status: "failed", reason: committed.stderr,
       route_around: {
@@ -298,11 +301,16 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   }
   const readback = committed.readback === "absent" ? "absent" : "unknown"
   const capture = committed.capture ?? null
-  const captureId = card !== null && capture !== null ? recordCapture({ root, paths, message, capture }) : null
+  // Recorded for every captured change, so the background worker can finish it. A route names the record only for a card or a change too long for a command line.
+  const recorded = capture === null || committed.archiveRetry ? null : recordCapture({ root, paths, message, capture, deskRoot })
+  const captureId = recorded !== null && (card !== null || tooLongForArgv(capture)) ? recorded : null
+  const retried = recorded !== null && !publicationDeferred() && finishesSavesLater(deskRoot)
+  if (retried) void import("../runtime/sync-worker.js").then(({ retrySaves }) => retrySaves({ root: deskRoot }))
   return {
     status: readback === "absent" ? "failed" : "unknown",
     reason: committed.stderr,
     ...(committed.landed ? { landed: committed.landed } : {}),
+    ...(retried ? { meanwhile: MEANWHILE } : {}),
     route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry }),
   }
 }
@@ -339,10 +347,10 @@ export function withNext(answer, kind = UNFINISHED.COMMIT) {
   return answer
 }
 
-/** Desk's record of a card change it could not finish, or null when the state folder cannot be written (the route is then held). */
-function recordCapture({ root, paths, message, capture }) {
+/** Desk's record of a change it could not finish, or null when the state folder cannot be written (the route is then held). */
+function recordCapture({ root, paths, message, capture, deskRoot }) {
   try {
-    return writeCaptureRecord({ stateDir: resolveDeskStateDir(), root, paths, message, capture })
+    return writeCaptureRecord({ stateDir: resolveDeskStateDir(), root, paths, message, capture, deskRoot })
   } catch {
     return null
   }

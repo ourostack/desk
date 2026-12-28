@@ -48,6 +48,14 @@ const ISSUE_FIXES = {
 
 const ABOUT = new Set(["setup", "system"])
 
+const CREDENTIAL_LABELS = {
+  slack: "a Slack token",
+  token: "a password, secret, token or key written with its value",
+  password: "a password written with its value",
+  key: "a word shaped like a key or token (a long commit ID can look the same)",
+  address: "an IP address (a version number can look the same)",
+}
+
 // The result's account of what `rewritePrivate` changed, or null when it changed nothing.
 function rewroteLine(homePaths, paths, emails) {
   const parts = [
@@ -165,7 +173,8 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
  * name) becomes `<home>`, each other machine path `<path>` and each email address `<email>`, and the result's `rewrote` says what
  * changed. Text that looks like it holds a credential is shown first (`friction_add_looks_like_a_credential`, nothing saved), and
  * the same call again files it. Desk's own parts also keep the improvement card; the other
- * tools get the issue alone. The result gains `issue` ("filed" | "known"), `issue_url` and `repo`. A `plugin` that names no
+ * tools get the issue alone. The result gains `issue` ("filed" | "known"), `issue_url` and `repo`; a filed one also gains
+ * `closest_issues`, the open issues nearest to it, and `closest_next`, which asks what is new about it. A `plugin` that names no
  * owned tool gains `issue: "unknown_tool"` and `issue_next`, which names the argument that files it. A filing that fails
  * writes the entry (with the paste-ready text), then throws `friction_add_issue_not_filed`. `error_code` reports and a
  * `fileIssue` of `null` (a caller that must not file, such as lesson_add) file nothing. Deferred publication keeps
@@ -218,9 +227,12 @@ async function recordFriction({ deskRoot, input, person = null, search, env = pr
   const keepsCard = card !== null && (tool === null || tool === "desk" || tool === "superpowers")
   const deferred = publicationDeferred(env)
   // A public issue can't be taken back, so text that looks like it holds a credential is shown once before anything is saved; the same call again files it.
-  const credential = tool === null || deferred ? null : credentialIn(card.title) ?? credentialIn(body)
+  const check = tool !== null && !deferred
+  const inTitle = check ? credentialIn(card.title) : null
+  const credential = inTitle ?? (check ? credentialIn(body) : null)
   if (credential !== null && firstTime("friction_add", tool, card.title, body)) {
-    throw Object.assign(new Error(`friction_add: Take the credential out of the text, or make the same call again to file it as it is. It seems to hold ${credential}, and it goes on ${OWNED_TOOLS[tool]}, which is public. Nothing was saved or filed yet.`), { code: "friction_add_looks_like_a_credential" })
+    const where = inTitle ? "The title" : `Body line ${credential.line}`
+    throw Object.assign(new Error(`friction_add: Take the credential out of the text, or make the same call again to file it as it is. ${where} seems to hold ${CREDENTIAL_LABELS[credential.category]}, and it goes on ${OWNED_TOOLS[tool]}, which is public. Nothing was saved or filed yet.`), { code: "friction_add_looks_like_a_credential" })
   }
 
   // The desk write must be possible before anything is filed.
@@ -237,6 +249,7 @@ async function recordFriction({ deskRoot, input, person = null, search, env = pr
     card.title = title.text
     filedBody = text.text
     rewrote = rewroteLine(title.homePaths + text.homePaths, title.paths + text.paths, title.emails + text.emails)
+    if (text.firstPath && /[\r\n]/u.test(body)) rewrote += ` First ${text.firstPath.category} in the body: line ${text.firstPath.line}.`
   }
   const fingerprint = card === null || !keepsCard ? null : await fingerprintIfReady(env, deskRoot, card)
   let filed = null
@@ -295,6 +308,10 @@ async function recordFriction({ deskRoot, input, person = null, search, env = pr
   if (issue?.url) {
     result.status = "filed"
     if (!keepsCard) result.url = issue.url
+  }
+  if (issue?.closest) {
+    result.closest_issues = issue.closest
+    result.closest_next = `Your issue is filed. What's new about it? One of these open issues may already cover it, so read any that looks close before you move on. If one covers it, comment there with whatever yours adds, then close yours: gh issue close ${issue.url} --duplicate-of <that issue's link>. If none does, leave yours open. Sharing a topic isn't enough: it has to be the same problem.`
   }
   if (card !== null && !reporting && fileIssue !== null && tool === null) {
     result.issue = "unknown_tool"

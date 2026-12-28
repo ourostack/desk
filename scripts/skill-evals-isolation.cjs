@@ -1,36 +1,42 @@
 "use strict";
 
-// `run --isolated` (macOS): the subject holds no login and cannot reach one. It runs as the user `nobody`, because a
-// process can read the starting environment of any other process of its own user, and the operator's sessions hold logins there. Its
-// model calls go to the process at the bottom of this file, which holds the operator's Copilot login outside the subject and forwards
-// nothing else.
+// `run --isolated`: the subject holds no login and cannot reach one. Its model calls go to the process at the bottom of this file, which
+// holds the operator's Copilot login outside the subject and forwards nothing else. The walls here are the Mac ones;
+// skill-evals-walls-linux.cjs has the Linux ones, behind the same functions. On a Mac the subject runs as the user `nobody`, because a
+// process can read the starting environment of any other process of its own user, and the operator's sessions hold logins there.
 
 const { spawn, spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
+const net = require("node:net");
 const path = require("node:path");
 const { Transform } = require("node:stream");
 
+const onLinux = process.platform === "linux";
+/* istanbul ignore next -- the eval walls job runs the Linux walls. */
+const linux = () => require("./skill-evals-walls-linux.cjs");
 const account = "nobody";
 const plantedLogin = "gho_PLANTEDbyTheEvalRunnerNotARealLogin00";
 const rights = "read,write,append,execute,delete,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit";
 
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 const asSubject = (args) => spawnSync("sudo", ["-n", "-u", account, ...args], { encoding: "utf8", cwd: "/" });
 
 /** Why this machine cannot isolate a subject, or null when it can. */
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 function unavailable() {
-  if (process.platform !== "darwin") return "--isolated needs macOS";
+  if (onLinux) return linux().unavailable();
+  if (process.platform !== "darwin") return "--isolated needs macOS or Linux";
   if (asSubject(["/usr/bin/true"]).status !== 0) return `--isolated needs passwordless sudo to run commands as ${account}; this machine's sudo refused`;
   return null;
 }
 
 /** A new folder that the operator and the subject can both write, whoever creates the files in it. */
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 function sharedFolder() {
+  if (onLinux) return linux().sharedFolder();
   const directory = fs.realpathSync(fs.mkdtempSync("/private/tmp/skill-eval-"));
   for (const user of [process.env.USER, account]) {
     const result = spawnSync("/bin/chmod", ["+a", `user:${user} allow ${rights}`, directory], { encoding: "utf8" });
@@ -44,8 +50,9 @@ function sharedFolder() {
 // Grant search down the ancestor chain, the same `chmod +a` `sharedFolder` uses. Search only, never read, so the profile stays the sole
 // gate on which files the subject reads and every login and home under a granted ancestor stays hidden. Skip a directory others can
 // already search, so only the ones that block get a lasting entry; if a grant that is needed fails, stop and name the directory.
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 function reachableBySubject(directories) {
+  if (onLinux) return; // the walls mount them where the subject can read them
   const ancestors = new Set();
   for (const directory of directories) for (let at = directory; at !== path.dirname(at); at = path.dirname(at)) ancestors.add(at);
   for (const directory of ancestors) {
@@ -61,7 +68,7 @@ function reachableBySubject(directories) {
 // process-info and kern.procargs work only together. They are the only thing between two subjects, which are both `nobody`, and a second
 // layer between a subject and the operator. `previewPort` lets the subject serve and fetch one page on this machine's loopback (its own
 // `$PORT`); it still cannot reach any other local port, so another host service, another subject's server, the LAN and the internet stay closed.
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 function profile(caseDirectory, readable, port, previewPort) {
   const paths = (list) => list.map((entry) => `(subpath ${JSON.stringify(entry)})`).join(" ");
   // Node resolves the harness and Node by realpath, which lstats every ancestor of a readable path, so allow metadata — never content —
@@ -89,10 +96,14 @@ function profile(caseDirectory, readable, port, previewPort) {
 (allow sysctl-read (require-not (sysctl-name-prefix "kern.procargs")))`;
 }
 
-/** A free loopback port, reserved and released so the subject can bind it; its own process does the probe, so nothing is held open. */
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/**
+ * A free loopback port, reserved and released so the subject can bind it; its own process does the probe, so nothing is held open. It is
+ * below the range the system hands out by itself (49152 up on macOS, 32768 up on Linux), so no other program is given it in the minutes
+ * before the subject serves its page, and asking whether the page is up yet can't be given that same port to ask from.
+ */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 function freeLoopbackPort() {
-  const probe = spawnSync(process.execPath, ["-e", 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(`${s.address().port}`);s.close();});'], { encoding: "utf8" });
+  const probe = spawnSync(process.execPath, ["-e", 'const s=require("net").createServer();const go=()=>s.listen(20000+Math.floor(Math.random()*10000),"127.0.0.1");s.on("error",go);s.on("listening",()=>{process.stdout.write(`${s.address().port}`);s.close();});go();'], { encoding: "utf8" });
   const chosen = Number(probe.stdout.trim());
   if (!Number.isInteger(chosen) || chosen <= 0) throw new Error("could not reserve a loopback port for the subject's preview");
   return chosen;
@@ -102,26 +113,44 @@ function freeLoopbackPort() {
  * The command that runs `command` as the subject, with exactly the variables in `env`: they go through a file, since anyone can list
  * arguments. The subject is given one loopback port it may serve a preview on, as `$PORT`; pass `previewPort` to fix it, or let a free one be chosen.
  */
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 function confined(command, { caseDirectory, readable, port, previewPort = freeLoopbackPort(), env }) {
   const file = path.join(caseDirectory, "environment.sh");
   const variables = { ...env, PORT: String(previewPort) };
-  fs.writeFileSync(file, Object.entries(variables).map(([key, value]) => `export ${key}='${String(value).replaceAll("'", "'\\''")}'\n`).join(""));
+  // The subject may have been here already, so never write through a link it left in this file's place.
+  fs.rmSync(file, { recursive: true, force: true });
+  fs.writeFileSync(file, Object.entries(variables).map(([key, value]) => `export ${key}='${String(value).replaceAll("'", "'\\''")}'\n`).join(""), { flag: "wx" });
+  if (onLinux) return linux().confined(command, { caseDirectory, readable, port, previewPort, file });
   const start = '. "$0"; exec "$@"';
   return ["sudo", "-n", "-u", account, "/usr/bin/env", "-i", "/bin/sh", "-c", start, file, "/usr/bin/sandbox-exec", "-p", profile(caseDirectory, readable, port, previewPort), ...command];
 }
 
 /** Signals a process the subject's user owns, or its group when `pid` is negative. */
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 function killAsSubject(pid, signal) {
+  if (onLinux) {
+    process.kill(pid, signal);
+    return;
+  }
   if (asSubject(["/bin/kill", `-${signal === 0 ? 0 : signal.replace("SIG", "")}`, "--", String(pid)]).status !== 0) throw new Error(`no process ${pid}`);
 }
 
 /** Removes a shared folder: first what the subject kept to itself, then the rest. */
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 function removeShared(directory) {
-  asSubject(["/bin/rm", "-rf", directory]);
-  fs.rmSync(directory, { recursive: true, force: true });
+  if (onLinux) spawnSync("/bin/chmod", ["-R", "u+rwX", directory]);
+  else asSubject(["/bin/rm", "-rf", directory]);
+  // Loaded here because the subject gets a copy of this file without the plugin beside it.
+  require("../plugins/desk/mcp/src/util/remove-retry.js").removeWithRetry(directory, { recursive: true, force: true });
+}
+
+/**
+ * Lets this machine open the page a subject serves on `port`, and gives the call that stops it. A Mac subject shares this machine's
+ * loopback, so there is nothing to do there; a Linux one has its own.
+ */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
+async function servePreview(port) {
+  return onLinux ? linux().servePreview(port) : () => {};
 }
 
 /** The variables that make the Copilot CLI run `model` through the model process at `url`, with no sign-in and no other request to GitHub. */
@@ -134,13 +163,16 @@ const modelEnvironment = (url, model) => ({
 
 /** Starts the model process. The login goes to it through a pipe: never a file, an argument or an environment variable. */
 async function startModel(token) {
-  const child = spawn(process.execPath, [__filename], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH } });
+  const socket = onLinux ? /* istanbul ignore next */ linux().modelSocketPath() : /* istanbul ignore next -- one answer per system. */ "";
+  const child = spawn(process.execPath, [__filename], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH, MODEL_SOCKET: socket } });
   child.stdin.write(`${token}\n`);
   const [port, key] = await new Promise((resolve, reject) => {
     child.stdout.once("data", (line) => resolve(String(line).trim().split(" ")));
     child.once("error", reject);
     child.once("exit", (code) => reject(new Error(`the model process exited ${code}`)));
   });
+  /* istanbul ignore else -- a Mac subject reaches the port itself. */
+  if (onLinux) linux().modelSockets.set(Number(port), socket);
   return { port: Number(port), url: `http://localhost:${port}/${key}`, stop: () => child.kill() };
 }
 
@@ -218,7 +250,7 @@ function serveModel(token, send = https.request) {
 
 // By hand: `node scripts/skill-evals-isolation.cjs <command> [argument...]` runs one command inside a subject's walls, with a planted
 // login behind the model address in $MODEL_URL, so trying to break out never puts a real login at risk. A script named first is copied in.
-/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+/* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 async function tryByHand([command, ...args]) {
   const reason = unavailable();
   if (reason !== null) throw new Error(reason);
@@ -231,7 +263,8 @@ async function tryByHand([command, ...args]) {
     if (script !== null) fs.copyFileSync(command, script);
     const env = { PATH: `${path.dirname(process.execPath)}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: caseDirectory, TMPDIR: caseDirectory, MODEL_URL: model.url };
     const [program, ...rest] = confined([script ?? command, ...args], { caseDirectory, readable: [], port: model.port, env });
-    return spawnSync(program, rest, { cwd: caseDirectory, stdio: "inherit" }).status ?? 1;
+    // On Linux it has a session of its own, so Ctrl-C wouldn't end it and it would go on taking what you type.
+    return spawnSync(program, rest, { cwd: caseDirectory, stdio: [onLinux ? "ignore" : "inherit", "inherit", "inherit"] }).status ?? 1;
   } finally {
     model.stop();
     removeShared(directory);
@@ -247,11 +280,12 @@ if (require.main === module && process.argv.length > 2) {
 } else if (require.main === module) {
   process.stdin.setEncoding("utf8");
   process.stdin.once("data", async (line) => {
-    const { port, key } = await serveModel(line.trim());
+    const { server, port, key } = await serveModel(line.trim());
+    if (process.env.MODEL_SOCKET) await new Promise((resolve) => net.createServer((socket) => server.emit("connection", socket)).listen(process.env.MODEL_SOCKET, resolve));
     process.stdout.write(`${port} ${key}\n`);
   });
   // The runner holds the other end of this pipe, so the login leaves memory when the runner ends, however it ends.
   process.stdin.on("end", () => process.exit(0));
 }
 
-module.exports = { confined, freeLoopbackPort, killAsSubject, modelEnvironment, plantedLogin, reachableBySubject, removeShared, serveModel, sharedFolder, startModel, unavailable };
+module.exports = { confined, freeLoopbackPort, killAsSubject, modelEnvironment, plantedLogin, reachableBySubject, removeShared, serveModel, servePreview, sharedFolder, startModel, unavailable };

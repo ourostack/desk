@@ -12,6 +12,7 @@ import { topicList } from "./lessons-shelf.js"
 import { ELSEWHERE_NOTE, saysElsewhere } from "./elsewhere-note.js"
 import { readSyncStatus, WORKTREE_SYNC } from "./sync-worker.js"
 import { sizeClause } from "./unmerged-saves.js"
+import { failedWhen } from "./admission-isolation.js"
 import { blockedWords } from "./deliver.js"
 import { unsignedLines } from "../desk/unsigned-deliveries.js"
 import { memberSourceLabel } from "../desk/crew-member.js"
@@ -48,15 +49,17 @@ const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`
  * nothing to sync, which is not a sync that worked. `sync` is `syncWorkspace`'s answer (null when it did not return
  * one); `timedOut` says boot stopped waiting, not that the operation stopped; `lastSyncAt` is ISO text or null.
  */
-export function syncSummary({ sync, timedOut = false, lastSyncAt = null }) {
+export function syncSummary({ sync, timedOut = false, lastSyncAt = null, checkoutWarning = sync?.checkout_warning }) {
   const asOf = `local desk is as of ${lastSyncAt ?? "unknown"}`
   const failed = (why) => `sync failed: ${why}; effects unverified; ${asOf}`
-  if (timedOut) return `sync pending: it did not finish within the boot's time budget; effects unknown; verify with direct Git`
-  if (sync === null || sync === undefined) return failed("it did not run")
+  const stale = checkoutWarning ? ` ${checkoutWarning}` : ""
+  if (timedOut) return `sync pending: it did not finish within the boot's time budget; effects unknown; verify with direct Git${stale}`
+  if (sync === null || sync === undefined) return failed("it did not run") + stale
   const unpushed = unpushedText(sync.unpushed)
+  if (checkoutWarning && (sync.state !== "unresolved" || sync.cause === "local_changes" || sync.cause === "index_unverified")) return `${checkoutWarning}${unpushed}`
   if (sync.state === "unresolved") {
     const paths = sync.cause === "local_changes" && Array.isArray(sync.conflicted) && sync.conflicted.length > 0 ? ` (in the way: ${sync.conflicted.join(", ")})` : ""
-    return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}`
+    return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}${stale}`
   }
   if (sync.nothingToSync === "headless") return "headless session; nothing synced"
   if (sync.nothingToSync === "worktree") return WORKTREE_SYNC
@@ -72,7 +75,8 @@ export function syncSummary({ sync, timedOut = false, lastSyncAt = null }) {
 function unpushedText(unpushed) {
   if (!(unpushed?.count > 0)) return ""
   const commits = `${plural(unpushed.count, "local commit")} ${unpushed.count === 1 ? "is" : "are"} not on the remote`
-  const verb = unpushed.partial_delivery === true ? "the last push partially delivered, then stopped because" : "the last push failed because"
+  const when = failedWhen(unpushed.failed_at)
+  const verb = unpushed.partial_delivery === true ? `the last push partially delivered, then stopped${when} because` : `the last push failed${when} because`
   const why = unpushed.reason ? ` (${verb} ${blockedWords(unpushed.reason, unpushed.paths ?? [], unpushed.blocking ?? [])})` : ""
   return unpushed.delivering
     ? `; ${commits}${why}; Desk is delivering them from a clean copy in the background`
@@ -194,8 +198,8 @@ function pushNote(entry) {
     return `${store}: no signed-in account can push${reasons}. Do not push; ask the operator which account to use, or fork. ${SAY_ROUTE}`
   }
   if (entry.result === "not_a_github_repo") return null
-  if (entry.result === "pending") return `${store}: push route not checked in time; run \`gh auth status\` and check before pushing.`
-  return `${store}: push access could not be checked (${entry.result}); verify with \`gh auth status\` before pushing.`
+  if (entry.result === "pending") return `${store}: push route not checked in time. Only if you come to push there, call task_focus again: it checks every account.`
+  return `${store}: push access is unknown (${entry.result}). Only if you come to push there, call task_focus again: it checks every account.`
 }
 
 // A `--task-only` run has no task list to print the routes on, so they get their own section: every route, even a direct push by the active account.
@@ -363,6 +367,16 @@ function cleanupLines(result) {
   return ["", `Cleanup due: ${plural(cleanup.items, "item")} on ${plural(cleanup.cards, "card")} (see the task lines)`, ...cleanup.finished.map((entry) => `- ${entry.card} (finished): ${entry.due} due`), ...(cleanup.more > 0 ? [`- and ${cleanup.more} more finished ${cleanup.more === 1 ? "card" : "cards"}`] : [])]
 }
 
+// Every card that waits for a hold, over all the cards boot read: the task list shows only a few, and a parked card is seldom among them.
+function holdLines(result) {
+  const waiting = result.active_tasks?.waiting_for_hold
+  if (waiting === undefined) return []
+  // A named task leads; the rest is one line, as in taskSection.
+  if (result.task?.status === "resolved") return ["", `Cards waiting for a hold: ${waiting.count} (desk_status lists them)`]
+  const more = waiting.count - waiting.cards.length
+  return ["", `Cards waiting for a hold (${waiting.count}): ${waiting.fix}`, ...waiting.cards.map(({ card, waits }) => `- ${card}: "${waits}"`), ...(more > 0 ? [`- and ${more} more, listed as these are dealt with`] : [])]
+}
+
 /** The one instruction about the open notes teammates left (`result.notes`, from runtime/inbox.js). */
 export function notesInstruction(notes) {
   const one = notes.count === 1
@@ -449,6 +463,7 @@ export function formatBootText(result) {
   const middle = [...namedTaskLines(result.task)]
   if (result.task_only === true) middle.push(...routeSection(result.push_accounts))
   else taskSection(result, middle)
+  if (result.task_only !== true) middle.push(...holdLines(result))
   middle.push(...cleanupLines(result))
   middle.push(...unsignedLines(result.unsigned_deliveries))
   if ((result.open_prs ?? []).length > 0) middle.push("", "Open pull requests:", ...result.open_prs.map(prLine))
@@ -461,10 +476,9 @@ export function formatBootText(result) {
   // Each file's heading, blank lines and cut marker, which names its path again.
   const frame = (md, name) => name.length + 2 * md.path.length + 100
   const notes = []
-  // The shelved lessons are not printed, but every topic is named (up to a bound that says how many more), so none is dropped silently.
   const shelf = result.lessons_shelf
   const shelfLines = shelf
-    ? ["", `## Your shelved lessons (${shelf.path})`, "", `${shelf.count} ${shelf.count === 1 ? "lesson is" : "lessons are"} shelved here because AGENTS.md outgrew what session start prints. Call task_focus to load the ones for your task, or read this file before work on any of these topics: ${topicList(shelf.topics)}.`]
+    ? ["", `## Your shelved lessons (${shelf.path})`, "", `${shelf.count} ${shelf.count === 1 ? "lesson is" : "lessons are"} on this shelf. Call task_focus for lessons related to your task, or read this file for the full list. Newest topics: ${topicList(shelf.topics)}.`]
     : []
   // Room for the AGENTS.md files and the shelf before anything else, so the shortening falls on the task list.
   let room = BOOT_TEXT_MAX_CHARS - size(lines) - size(tail) - size(shelfLines) - BOOT_NOTE_CHARS

@@ -275,6 +275,42 @@ test("drains.js lanes plan prints the plan as one JSON value, and refuses with w
   await assert.rejects(listLaneProcesses({ platform: "darwin", run: async () => ({ ok: false, stdout: "", stderr: "" }) }), /ps refused to list this host's processes and said nothing/u)
 })
 
+test("lanes plan still reads the keeper's default desks with a retired card restarter setting", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "lanes-home-"))
+  try {
+    const dir = path.join(home, "ouroboros-skills", "desk", "drains")
+    mkdirSync(dir, { recursive: true })
+    const lanes = {
+      ...fakes(),
+      listProcesses: async () => ({ processes: agent() }),
+      readCards: async desks => ({ cards: [DONE].filter(card => desks.includes(card.desk)), problems: [] }),
+    }
+    const plan = async config => {
+      writeFileSync(path.join(dir, "keepers.json"), JSON.stringify({ session: "owner", desks: [DONE.desk], ...config }))
+      let out = ""
+      const io = { stdout: { write: chunk => { out += chunk } }, stderr: { write: assert.fail } }
+      const code = await runDrainsCli({ argv: ["lanes", "plan"], script: "/x/drains.js", env: { XDG_STATE_HOME: home }, io, lanes })
+      assert.equal(code, 0)
+      return JSON.parse(out)
+    }
+    for (const mode of ["observe", "act"]) {
+      const result = await plan({ reconcile: { mode, routes: [["fixture"]] } })
+      assert.deepEqual(result.end.map(lane => lane.worktree), [WT], mode)
+      assert.match(result.end[0].why, /done and pushed/u)
+    }
+    for (const invalid of [
+      { session: " " }, { delivery: {} }, { peers: [{ host: "a" }, { host: "a" }] },
+      { reconcile: { mode: "typo" } }, { reconcile: { mode: "act", launch: 1, routes: [["fixture"]] } },
+    ]) {
+      const result = await plan({ reconcile: { mode: "observe", routes: [["fixture"]] }, ...invalid })
+      assert.deepEqual(result.end, [])
+      assert.match(result.status.at(-1), /no desk given/u)
+    }
+  } finally {
+    removeTreeSync(home)
+  }
+})
+
 test("the host process table pairs each process with its working folder and open files, from one lsof on macOS and /proc on Linux", async () => {
   const table = "  10     1   501  2048 /u/bin/claude --keep-open\n  11    10   501    16 /bin/bash -c x\n  12     1     0     8 /usr/sbin/root-daemon\n  13     1   501     8 /exited\n  99     1   501     8 node drains.js\nnot a row"
   const lsofCalls = []

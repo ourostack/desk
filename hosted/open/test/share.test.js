@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { browser, connect, person, startService } from "./service.js";
 
 let service;
 before(async () => { service = await startService(); });
+beforeEach(() => service.renew());
 after(() => service?.close());
 
 const pageOf = (text) => /https?:\S+\/spaces\/\S+/.exec(text)[0];

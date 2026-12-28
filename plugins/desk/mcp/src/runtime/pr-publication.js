@@ -66,13 +66,20 @@ export function publicationPolicy(git, commit) {
   return policy
 }
 
+// A folder path or file address is named. Anything else could hold sign-in details, so it is left out.
+function unusableRemote(remote) {
+  const folder = /^(?:file:\/\/\/|[A-Za-z]:(?=[\\/]))?[\w./\\ ~+-]+$/u.test(remote)
+  const address = folder ? JSON.stringify(redactCredentialLikeText(remote)) : "(left out because it could hold sign-in details; `git remote -v` shows it)"
+  return Object.assign(new Error(`Set the publication remote to a GitHub HTTPS or SSH address: PR publication cannot use remote address ${address}`), { code: "pr_publication_give_the_repository_a_github" })
+}
+
 export function repository(remote) {
   const scp = /^git@([^:]+):(.+)$/u.exec(remote)
   let host, name
   if (scp !== null) [host, name] = scp.slice(1)
   else {
-    const url = new URL(remote)
-    if (!["https:", "ssh:"].includes(url.protocol)) throw Object.assign(new Error("Give the repository a GitHub HTTPS or SSH remote: PR publication needs a GitHub HTTPS or SSH remote"), { code: "pr_publication_give_the_repository_a_github" })
+    const url = URL.canParse(remote) ? new URL(remote) : null
+    if (!["https:", "ssh:"].includes(url?.protocol)) throw unusableRemote(remote)
     host = url.hostname
     name = url.pathname.replace(/^\//u, "")
   }

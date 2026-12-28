@@ -1,13 +1,16 @@
-// What a card's words cannot know: which pull requests and issues it names have merged or closed. A step in the `## Steps` table is read
-// from GitHub when the card is written (desk/step-delivery.js), but a sentence such as "wait for #12" stays as it was typed. So the tools
-// that open one card (task_focus, desk_context) ask GitHub, in one request, and answer beside the card's text. Nothing is written.
+// Show what has changed since the card was written. Opening a card checks its pull requests and issues in one request.
+// Opening or updating it also checks Actions runs linked from open steps. A run result never sets a step's state.
 
 import { nextStepText, withoutFences } from "../desk/card-text.js"
+import { readStepLinks } from "../desk/step-delivery.js"
+import { readSteps, SETTLED } from "../desk/steps.js"
+import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import { commandRunner } from "../runtime/boot.js"
 import { looksLikeNodeTestRunner } from "../runtime/test-state-guard.js"
 import { ghChildEnv } from "./delivery-gate.js"
 
 const TIMEOUT_MS = 2000
+const githubReader = (gh, env) => gh ?? commandRunner("gh", { env: ghChildEnv(env, process.platform) })
 // A URL, `owner/repo#12`, or a bare `#12` (two digits or more, so "#1 priority" is not one), read as a full link with that number on the same card, else as the card's only repository's.
 const LINK = /(?:https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/(?:pull|issues)\/|(?<![\w./-])([\w-]+)\/([\w.-]+)#)(\d+)|(?<![\w./#&-])#(\d{2,})\b/giu
 const REPO = /^(?:https:\/\/(?:www\.)?github\.com\/)?([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/iu
@@ -54,16 +57,80 @@ export function linksIn(content, repos) {
   return { links: [...links.values()], unnamed }
 }
 
-/**
- * `{ settled_links: { note, links } }` for a card that names a merged or closed pull request or issue, with `not_checked` naming those
- * nobody could look up; nothing for a card that names none, whose links are all open, or that is itself finished. Never throws.
- */
-export async function settledLinks({ card, env = process.env, gh }) {
-  const { status, repos } = card.data
-  const { links, unnamed } = linksIn(card.content, repos)
-  if (links.length + unnamed.length === 0 || status === "done" || status === "cancelled" || (gh === undefined && looksLikeNodeTestRunner(env))) return {}
-  // istanbul ignore next -- every test hands its own runner.
-  const run = gh ?? commandRunner("gh", { env: ghChildEnv(env, process.platform) })
+// A sentence can end in a run link followed by a period. A suffix such as ".json" is part of a different path.
+const RUN_LINK = /https:\/\/(?:www\.)?github\.com\/([\w-]+\/(?!\.{1,2}\/)[\w.-]+)\/actions\/runs\/([1-9]\d*)(?:\/(job|attempts)\/([1-9]\d*))?\/?(?=[?#]|[.,;:!]*(?:$|[\s'"`)\]>]))/giu
+const ACTIVE = new Set(["queued", "in_progress", "pending", "requested", "waiting"])
+const CONCLUSIONS = new Set(["success", "failure", "cancelled", "timed_out", "action_required", "neutral", "skipped", "stale", "startup_failure"])
+
+function runsIn({ id: step, state, evidence }) {
+  if (SETTLED.includes(state)) return []
+  const runs = new Map()
+  for (const [, name, id, target, number] of evidence.matchAll(RUN_LINK)) {
+    const repo = name.toLowerCase()
+    const job = target?.toLowerCase() === "job"
+    const suffix = target ? `/${target.toLowerCase()}/${number}` : ""
+    const url = `https://github.com/${repo}/actions/runs/${id}${suffix}`
+    const route = `/repos/${repo}/actions/${job ? `jobs/${number}` : `runs/${id}${suffix}`}`
+    runs.set(url, { step, url, repo, id, job, number, route })
+  }
+  return [...runs.values()]
+}
+
+const sameId = (value, expected) => Number.isSafeInteger(value) && String(value) === expected
+
+async function readRun(gh, { repo, id, job, number, route }, timeoutMs) {
+  let run
+  try {
+    const result = await gh(["api", "--hostname", "github.com", route], { timeoutMs })
+    if (result.code !== 0) return null
+    run = JSON.parse(result.stdout)
+  } catch {
+    return null
+  }
+  if (job) {
+    if (!sameId(run?.id, number) || !sameId(run.run_id, id) || typeof run.run_url !== "string" || run.run_url.toLowerCase() !== `https://api.github.com/repos/${repo}/actions/runs/${id}`) return null
+  } else {
+    if (!sameId(run?.id, id) || typeof run.repository?.full_name !== "string" || run.repository.full_name.toLowerCase() !== repo) return null
+    if (number && !sameId(run.run_attempt, number)) return null
+  }
+  if (ACTIVE.has(run.status)) return { status: run.status }
+  if (run.status !== "completed") return null
+  return { status: "completed", conclusion: CONCLUSIONS.has(run.conclusion) ? run.conclusion : "unavailable" }
+}
+
+/** Only finished or unchecked runs need attention. Keep the step and the link together even if the card body is cut short. */
+export async function stepRuns(body, { env = process.env, gh, budgetMs = TIMEOUT_MS }) {
+  if (!/\/actions\/runs\//iu.test(body) || (gh === undefined && looksLikeNodeTestRunner(env))) return {}
+  const links = (readSteps(body).rows ?? []).flatMap(runsIn)
+  if (links.length === 0) return {}
+  const run = githubReader(gh, env)
+  const answers = await readStepLinks(links, (link, remaining) => readRun(run, link, remaining), budgetMs)
+  const shown = []
+  for (const { step, url, job } of links) {
+    const answer = answers.get(url) ?? { status: "unavailable" }
+    if (!ACTIVE.has(answer.status)) shown.push({ step, url, ...(job ? { kind: "job" } : {}), ...answer })
+  }
+  return shown.length === 0 ? {} : { step_runs: shown }
+}
+
+export async function settledLinks(input) {
+  return (await cardLinkDetails(input)).answer
+}
+
+// Keep the unchecked references separate from their explanation so a budgeted reply can show the names alone.
+export async function cardLinkDetails({ card, env = process.env, gh }) {
+  if (TERMINAL_STATES.includes(card.data.status) || (gh === undefined && looksLikeNodeTestRunner(env))) return { answer: {} }
+  const [{ unchecked, ...issues }, runs] = await Promise.all([
+    settledIssues(card, env, gh),
+    stepRuns(card.content, { env, gh }),
+  ])
+  return { answer: { ...issues, ...runs }, unchecked }
+}
+
+async function settledIssues(card, env, gh) {
+  const { links, unnamed } = linksIn(card.content, card.data.repos)
+  if (links.length + unnamed.length === 0) return {}
+  const run = githubReader(gh, env)
   const fields = links.map(({ owner, name, number }, index) => `l${index}: repository(owner: "${owner}", name: "${name}") { issueOrPullRequest(number: ${number}) { __typename ... on PullRequest { state closedAt } ... on Issue { state closedAt } } }`)
   let data = null
   try {
@@ -89,6 +156,7 @@ export async function settledLinks({ card, env = process.env, gh }) {
   ]
   if (settled.length + notChecked.length === 0) return {}
   return {
+    unchecked: [...unknown, ...unnamed],
     settled_links: {
       ...(settled.length === 0 ? {} : { note: NOTE, links: settled }),
       ...(notChecked.length === 0 ? {} : { not_checked: `${notChecked.join("; ")}. Check before you rely on what the card says about them.` }),

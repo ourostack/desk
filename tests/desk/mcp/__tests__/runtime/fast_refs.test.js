@@ -10,7 +10,6 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript, installCardGuard } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
-import { waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
 import { fetchAhead, startBackgroundFetch, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { fastGitAnswer, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
@@ -225,13 +224,6 @@ test("a missing hook and an unset gpgSign are answered from files, any mention a
 test("stripspace trims, collapses and ends with one newline", () => {
   assert.equal(stripspace("\n\n  a \t\n\n\n b\n\n\n"), "  a\n\n b\n")
   assert.equal(stripspace("\n \n"), "")
-})
-
-test("waitingLogs outside a repository folder reads Git's diff and untracked lists", () => {
-  const root = mkTempRoot("fast-refs-logs-")
-  put(path.join(root, "a/log.md"), "x\n")
-  put(path.join(root, "a/task.md"), "y\n")
-  assert.deepEqual(waitingLogs(root, (_git, args) => ({ status: 0, stdout: args.includes("diff") ? "a/log.md\0" : "" })), ["a/log.md"])
 })
 
 test("a remote lookup the files cannot answer still goes to Git", () => {

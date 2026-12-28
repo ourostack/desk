@@ -68,7 +68,7 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
         const stdout = fault === "wrong patch owner" ? result.stdout.replace(last, "0".repeat(last.length)) : result.stdout
         return { ...result, stdout, stderr: "warning: unrelated Git setting\n" }
       }
-      if (args.at(-1) !== "@{u}..HEAD") return result
+      if (!/^(?:@\{u\}\.\.HEAD|[0-9a-f]{40,64}\.\.[0-9a-f]{40,64})$/u.test(args.at(-1))) return result
       if (args.includes("--count")) return fault === "bad count" ? { ...result, stdout: "unknown\n" } : result
       if (fault === "range failed") return { ...result, status: 128 }
       if (fault === "range short") return { ...result, stdout: result.stdout.replace(`${last}\n`, "") }

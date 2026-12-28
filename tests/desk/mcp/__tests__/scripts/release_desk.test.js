@@ -10,7 +10,7 @@ import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
-import { gate, releaseCandidates } from "../../../../../.github/scripts/release-gate.mjs"
+import { gate, releaseCandidates, requestedRelease } from "../../../../../.github/scripts/release-gate.mjs"
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
 const require = createRequire(import.meta.url)
@@ -55,6 +55,27 @@ function snapshot(root, relativePaths = path) {
 }
 
 const fragment = (root, name, text) => writeFileSync(path.join(root, fragmentDir, name), text)
+
+test("the released Copilot manifest carries only the latest declared public advisory, not a new ID per patch", (t) => {
+  const initial = { name: "desk", version: "3.2.980", hooks: "./hooks/copilot-hooks.json" }
+  const root = fixture(t, initial.version)
+  const declaration = path.join(root, "plugins/desk/security-fix.txt")
+  const manifest = path.join(root, "plugins/desk/plugin.json")
+  writeFileSync(manifest, JSON.stringify(initial))
+  const ship = (version, expected) => {
+    fragment(root, "change.md", "An ordinary note mentioning a security fix and EXAMPLE-99.")
+    release.releaseDesk({ root, date: "2026-12-01" })
+    assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), { ...initial, version, ...expected })
+  }
+  ship("3.2.981", {})
+  writeFileSync(declaration, "EXAMPLE-1.a_b\r\n")
+  ship("3.2.982", { security_fix: "EXAMPLE-1.a_b" })
+  ship("3.2.983", { security_fix: "EXAMPLE-1.a_b" })
+  writeFileSync(declaration, "EXAMPLE-2\n")
+  ship("3.2.984", { security_fix: "EXAMPLE-2" })
+  const claude = JSON.parse(readFileSync(path.join(root, "plugins/desk/.claude-plugin/plugin.json"), "utf8"))
+  assert.equal(Object.hasOwn(claude, "security_fix"), false)
+})
 
 test("snapshot preservation lookups use repository-relative keys for POSIX and Windows paths", (t) => {
   const root = fixture(t)
@@ -279,11 +300,14 @@ test("a release merges cleanly with a pull request that edits any description on
   assert.ok(edited >= 3, "the plugin manifests have descriptions to edit")
 })
 
-test("a bad fragment, date or changelog stops the release before any file changes, and a stale surface list stops it loudly", (t) => {
+test("a bad fragment, advisory ID, date or changelog stops the release before any file changes, and a stale surface list stops it loudly", (t) => {
   for (const [breakFixture, date, pattern] of [
     [(root) => fragment(root, "empty.md", " \n\n"), "2026-10-01", /changelog\.d\/empty\.md is empty/u],
     [(root) => fragment(root, "heading.md", "Intro.\n\n## 9.9.9 — someday\n"), "2026-10-01", /heading\.md has a # or ## heading/u],
     [(root) => fragment(root, "title.md", "# Title\n"), "2026-10-01", /title\.md has a # or ## heading/u],
+    [(root) => writeFileSync(path.join(root, "plugins/desk/security-fix.txt"), "\n"), "2026-10-01", /security-fix\.txt.*public advisory ID/u],
+    [(root) => writeFileSync(path.join(root, "plugins/desk/security-fix.txt"), "EXAMPLE-1\nEXAMPLE-2"), "2026-10-01", /security-fix\.txt.*public advisory ID/u],
+    [(root) => mkdirSync(path.join(root, "plugins/desk/security-fix.txt")), "2026-10-01", /security-fix\.txt.*regular file/u],
     [(root) => writeFileSync(path.join(root, release.CHANGELOG), "# Changes\n"), "2026-10-01", /CHANGELOG\.md must begin with its title/u],
     [() => {}, "October 1st", /the release date must be YYYY-MM-DD: October 1st/u],
     [(root) => mkdirSync(path.join(root, fragmentDir, "dir.md")), "2026-10-01", /changelog\.d\/dir\.md is not a regular file/u],
@@ -375,7 +399,7 @@ const stepNamed = (job, name) => {
   return found
 }
 
-test("manual release stage is a choice defaulting to auto and survives both concurrent-main handoffs", () => {
+test("manual release stage is a choice defaulting to auto and survives a handoff", () => {
   const { workflow } = releaseWorkflow()
   const input = { ...workflow.on.workflow_dispatch.inputs.stage }
   delete input.description
@@ -388,7 +412,7 @@ test("manual release stage is a choice defaulting to auto and survives both conc
   assert.equal(build.env.RELEASE_STAGE, expression)
   assert.equal(push.env.RELEASE_STAGE, expression)
   const handoffs = push.run.split("\n").filter((line) => line.includes("gh workflow run desk-release.yml"))
-  assert.equal(handoffs.length, 2)
+  assert.equal(handoffs.length, 1)
   for (const line of handoffs) {
     for (const stage of ["auto", "rc", "stable"]) {
       const result = spawnSync("bash", ["-c", `gh() { printf '%s\\n' "$@"; }\n${line}`], {
@@ -456,15 +480,34 @@ test("release setup installs all committed dependency sets before running native
   ], "the actual release job must establish native dependencies before acceptance, just like the PR dry run")
 })
 
-test("the shared release queue retains pending RC intent without allowing concurrent releases", () => {
+test("a waiting release run is replaced only by a run that does its work", () => {
   const { workflow } = releaseWorkflow()
-  // GitHub's queue:max contract (verified 2026-10-20): one running run, up to 100 pending;
-  // FIFO by entry into the waiting group, not dispatch time; excess arrivals are canceled.
-  // Test our emitted workflow configuration, not a mock implementation of GitHub's scheduler.
-  assert.deepEqual(workflow.concurrency, { group: "desk-release", "cancel-in-progress": false, queue: "max" })
-  for (const job of Object.values(workflow.jobs)) {
-    assert.equal(job.concurrency, undefined, "stage-specific/job-level groups must not bypass the shared workflow lock")
-  }
+  const { concurrency, jobs } = workflow
+  assert.equal(concurrency["cancel-in-progress"], false)
+  assert.equal(concurrency.queue, undefined, "queue: max kept releases hours behind runs with nothing to do (#4012)")
+  const [, prefix, expression] = concurrency.group.match(/^([\w-]+)\$\{\{ (.+) \}\}$/u)
+  const group = (event_name, { stage, email, message, run_attempt = 1 } = {}) => prefix + Function("github", "inputs", "startsWith", `return ${expression}`)(
+    { event_name, run_attempt, run_id: 77, event: { head_commit: { author: { email }, message } } }, { stage }, (text, start) => String(text).startsWith(start))
+  const bot = "41898282+github-actions[bot]@users.noreply.github.com"
+  const automatic = group("push", { email: "dev@example.com", message: "Release Desk faster (#1)" })
+  for (const other of [group("workflow_run"), group("schedule"), group("workflow_dispatch", { stage: "auto" })]) assert.equal(other, automatic)
+  const groups = [automatic, group("workflow_dispatch", { stage: "rc" }), group("workflow_dispatch", { stage: "stable" }), group("push", { email: bot, message: "Release Desk 3.2.1" }), group("push", { run_attempt: 2 })]
+  assert.equal(new Set(groups).size, 5, "a requested stage, the release's own push and a re-run never replace, or are replaced by, an automatic release")
+  // Any automatic run can stand in for the merge's own, so all of them accept a merge's pull request checks as proof.
+  const event = stepNamed(jobs["main-ci"], "Decide whether main may be released now").env.EVENT.match(/^\$\{\{ (.+) \}\}$/u)[1]
+  const judged = (event_name, stage) => Function("github", "inputs", `return ${event}`)({ event_name }, { stage })
+  for (const run of [["push"], ["workflow_run"], ["schedule"], ["workflow_dispatch", "auto"]]) assert.equal(judged(...run), "push")
+  for (const stage of ["rc", "stable"]) assert.equal(judged("workflow_dispatch", stage), "workflow_dispatch")
+  const title = workflow["run-name"].match(/^\$\{\{ (.+) \}\}$/u)[1]
+  const named = (event_name, stage) => Function("github", "inputs", "format", `return ${title}`)({ event_name }, { stage }, (text, value) => text.replace("{0}", value))
+  for (const stage of ["rc", "stable"]) assert.equal(requestedRelease("o/r", (route) => route.includes("/jobs") ? { jobs: [{ name: jobs.push.name, status: "queued" }] } : { workflow_runs: [{ status: "queued", display_title: named("workflow_dispatch", stage) }] }), true, "the gate recognises the name the workflow gives a requested release")
+  assert.equal(jobs.push.name, "Push the Desk release to main", "the gate reads this job to see that a requested release is done")
+  assert.equal(jobs.resume.needs, "push")
+  assert.equal(jobs.resume.if, "always() && github.event_name == 'workflow_dispatch' && inputs.stage != 'auto' && needs.push.outputs.handed_off != 'true'", "the automatic runs it held start again even when the requested release fails")
+  assert.match(jobs.resume.steps[0].run, /-f stage=auto$/u)
+  assert.equal(named("workflow_dispatch", "auto"), "")
+  assert.equal(named("push"), "")
+  assert.deepEqual(jobs.announce.concurrency, { group: "desk-release-marking", "cancel-in-progress": false, queue: "max" }, "two runs marking together would comment twice")
 })
 
 test("publication requires a fresh read-only verdict for the original input even when main has not moved", () => {
@@ -485,14 +528,13 @@ test("publication requires a fresh read-only verdict for the original input even
   }
 })
 
-test("the release workflow runs on main one at a time and daily, checks the release, pushes it and reports a failure", () => {
+test("the release workflow runs on main and daily, checks the release, pushes it and reports a failure", () => {
   const { text, workflow } = releaseWorkflow()
   assert.deepEqual(workflow.on.push, { branches: ["main"], paths: ["plugins/desk/changelog.d/**"] })
   assert.ok("workflow_dispatch" in workflow.on)
   assert.match(workflow.on.schedule[0].cron, /\S/u)
   assert.deepEqual(workflow.permissions, {})
-  assert.deepEqual(workflow.concurrency, { group: "desk-release", "cancel-in-progress": false, queue: "max" })
-  assert.deepEqual(Object.keys(workflow.jobs), ["main-ci", "build", "confirm", "push", "announce", "report"])
+  assert.deepEqual(Object.keys(workflow.jobs), ["main-ci", "build", "confirm", "push", "resume", "announce", "report"])
   // The release never waits for a run. main-ci decides from the pull request's checks, main's finished runs and the "main is red" issues, and a held release starts again when main's run finishes.
   const mainCi = workflow.jobs["main-ci"]
   assert.deepEqual(mainCi.permissions, { actions: "read", contents: "read", issues: "read", "pull-requests": "read" })
@@ -516,7 +558,7 @@ test("the release workflow runs on main one at a time and daily, checks the rele
   assert.match(sharedScript(), /user\.email="41898282\+github-actions\[bot\]@users\.noreply\.github\.com"[\s\S]*commit --quiet --message "Release Desk \$version"/u, "the skip names the author and subject the release commit really has")
   assert.equal(workflow.jobs.push.if, "needs.build.outputs.released == 'true'", "a skipped build pushes nothing")
   assert.match(workflow.jobs.announce.if, /^always\(\) && needs\.build\.result == 'success' && \(needs\.push\.result == 'success' \|\| needs\.push\.result == 'skipped'\)/u, "marking runs when the build was skipped")
-  assert.doesNotMatch(workflow.jobs.report.if, /needs\.build\.result != 'skipped'/u, "the report runs on the release's own push")
+  assert.match(workflow.jobs.report.if, /&& \(needs\.main-ci\.result == 'failure' \|\| needs\.build\.result != 'skipped'\)$/u, "a held run reports nothing; a red main and the release's own push, whose build job runs, still report")
   const build = stepNamed(workflow.jobs.build, "Build and check the release").run
   assert.match(build, /scripts\/build-and-check-release\.sh --skip-release-tests --stage "\$RELEASE_STAGE"$/mu, "the release test step already ran in the pull request's dry run")
   assert.match(sharedScript(), /node scripts\/release-desk\.cjs --date/u)
@@ -527,6 +569,7 @@ test("the release workflow runs on main one at a time and daily, checks the rele
   assert.equal(stepNamed(report, "Report the failed release").if, "needs.main-ci.result == 'failure' || needs.build.result == 'failure' || needs.confirm.result == 'failure' || needs.push.result == 'failure' || needs.announce.result == 'failure'")
   assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.confirm\.result != 'failure'/u)
   assert.match(stepNamed(report, "Report the failed release").run, /gh issue create --repo "\$GITHUB_REPOSITORY" --title "\$ISSUE_TITLE"/u)
+  assert.match(stepNamed(report, "Close the release issue after a successful run").if, /^needs\.main-ci\.outputs\.tip != ''/u, "the release's own push judged nothing, so it can't resolve another run's failure")
   // A run that handed its release to a new run leaves the issue open: its fragments are still pending.
   assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.push\.outputs\.handed_off != 'true'/u)
   // A published release whose pull requests were not marked is a failure too: the done-gate would refuse them, and the issue is how the agent hears.
@@ -575,7 +618,7 @@ test("the release workflow checks every release surface in a read-only job and p
   assert.doesNotMatch(verify.run, /HEAD:main/u)
   assert.match(verify.run, /::add-mask::\$credential/u)
   assert.match(verify.run, /grep -qE \$'\^!\\t\[0-9a-f\]\{40\}:refs\/heads\/main\\t.*\(fetch first\|non-fast-forward\)/u, "only git's porcelain refusal line for main counts as main having moved")
-  assert.match(verify.run, /non-fast-forward[\s\S]*gh workflow run desk-release\.yml --repo "\$GITHUB_REPOSITORY" --ref main -f stage="\$RELEASE_STAGE"\n\s*echo "handed_off=true"/u, "a refusal because main moved starts a release on the new main")
+  assert.match(verify.run, /non-fast-forward[\s\S]*hand_off "main moved/u, "a refusal because main moved starts a release on the new main")
   // The allowlist is read, not run, from the release script, so it can never drift from the surfaces the release bumps.
   const release = require(script)
   const allowed = [...verify.run.matchAll(/git show "\$BASE:scripts\/release-desk\.cjs" \| sed -n '([^']+)'/gu)]
@@ -673,6 +716,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
   git(root, "init", "-q", "-b", "main")
   commit("Release Desk 3.2.980", "-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com")
   git(root, "branch", "release")
+  writeFileSync(path.join(root, "plugins/desk/security-fix.txt"), "EXAMPLE-1\n")
   fragment(root, "ready.md", "Ready change.")
   const ready = commit("Ready (#10)")
   fragment(root, "later.md", "Later change.")
@@ -686,8 +730,8 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     git(work, "clone", "--quiet", origin, build)
     const tip = git(build, "rev-parse", "HEAD")
     const decision = gate({
-      repo: "fixture/desk", head: tip, event: "workflow_run", trigger: { sha: passed, conclusion: "success" },
-      api: () => ({ workflow_runs: [{ head_branch: "main", head_sha: passed, created_at: "2026-12-01T01:00:00Z", event: "push", status: "completed", conclusion: "success" }] }),
+      repo: "fixture/desk", head: tip, event: "push",
+      api: (route) => route.includes("/pulls") ? [] : ({ workflow_runs: [{ head_branch: "main", head_sha: passed, created_at: "2026-12-01T01:00:00Z", event: "push", status: "completed", conclusion: "success" }] }),
       redMain: () => [], candidates: () => releaseCandidates(tip, build),
     })
     assert.equal(decision.sha, passed)
@@ -696,7 +740,9 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
       GITHUB_STEP_SUMMARY: bashPath(path.join(work, `${name}-summary`)), GITHUB_OUTPUT: bashPath(path.join(work, `${name}-output`)),
     }
     mkdirSync(extra.RUNNER_TEMP)
+    git(build, "update-ref", "refs/remotes/origin/release", tip)
     run(build, "bash", ["-c", stepNamed(jobs.build, "Release the commit main-ci checked").run], extra)
+    assert.equal(git(build, "rev-parse", "origin/release"), extra.LAST, "a release made since main-ci does not fail the build")
     run(build, "bash", ["-c", stepNamed(jobs.build, "Build and check the release").run], extra)
     const output = Object.fromEntries(readFileSync(extra.GITHUB_OUTPUT, "utf8").trim().split(/\r?\n/u).map((line) => line.split("=")))
     assert.equal(output.base, passed)
@@ -725,7 +771,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: bashPath(root), ORIGIN: bashPath(origin), CONFIRMED: tip }
     assert.throws(() => run(push, "bash", args, { ...inputs, CHECKED: "e".repeat(40) }), "build cannot substitute its own base")
     if (name === "first") {
-      assert.throws(() => run(push, "bash", args, { ...inputs, LAST: ready }), (error) => error.stdout.includes("stable channel advanced"))
+      assert.throws(() => run(push, "bash", args, { ...inputs, LAST: ready }), (error) => error.status === 91, "must hand off when another stage released during the build")
       for (const unsafe of [{ FULL: "false" }, { RELEASE_STAGE: "rc" }]) {
         assert.throws(() => run(push, "bash", args, { ...inputs, ...unsafe }), (error) => error.status === 91, "must hand off an unsafe stage or PR-only proof")
       }
@@ -747,6 +793,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     return readFileSync(path.join(extra.RUNNER_TEMP, "calls"), "utf8")
   }
   const first = publish("first", ready)
+  assert.equal(JSON.parse(git(origin, "show", "release:plugins/desk/plugin.json")).security_fix, "EXAMPLE-1")
   assert.match(first, /issues\/10\/comments --field body=Released in Desk 3\.2\.981/u)
   assert.doesNotMatch(first, /issues\/11\//u)
   const newest = git(root, "rev-parse", "HEAD")
@@ -759,6 +806,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
   git(work, "clone", "--quiet", origin, probe)
   assert.deepEqual(releaseCandidates(record, probe), [], "the old tip does not carry the release made on its sibling")
   const second = publish("second", record)
+  assert.equal(JSON.parse(git(origin, "show", "release:plugins/desk/plugin.json")).security_fix, "EXAMPLE-1")
   assert.match(second, /issues\/10\/comments --field body=Released in Desk 3\.2\.981/u)
   assert.match(second, /issues\/11\/comments --field body=Released in Desk 3\.2\.982/u)
   assert.equal(git(origin, "rev-parse", "main"), git(origin, "rev-parse", "release"))
@@ -874,8 +922,8 @@ test("CI dry-runs auto, RC and stable on every pull request and on main through 
     assert.deepEqual(result.stdout.trim().split("\n"), ["--dry-run", "--stage", stage])
   }
   assert.deepEqual(tests.jobs["ci-gate"].needs, [
-    "quick-checks", "blackbox", "browser", "crew-member-binding", "desk-mcp-coverage-shards",
-    "offline-eval-tests", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs",
+    "quick-checks", "blackbox", "browser", "crew-member-binding", "paired-shepherd", "desk-mcp-coverage-shards",
+    "offline-eval-tests", "eval-walls", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs",
     "desk-native-windows", "macos-checks", "unused-code",
   ])
   assert.equal(tests.jobs["ci-gate"].name, "CI gate")
@@ -1012,7 +1060,7 @@ sleep() { printf '%s\\n' "$*" >> "$PUSH_STATE_DIR/sleep.log"; }
 ${stepRun}
 `
   let seq = 0
-  const runScenario = (attempts) => {
+  const runScenario = (attempts, env = {}) => {
     seq += 1
     const stateDir = path.join(root, `state-${seq}`)
     mkdirSync(stateDir, { recursive: true })
@@ -1048,6 +1096,7 @@ ${stepRun}
         GIT_ALLOW_PROTOCOL: "file",
         SUMMARY: "Desk 3.2.981 from 1 changelog fragment(s): fixture.md",
         RELEASE_STAGE: "auto",
+        ...env,
       },
     })
     const readLines = (name) => {
@@ -1063,7 +1112,7 @@ ${stepRun}
       summary: readFileSync(summaryFile, "utf8"),
     }
   }
-  return { sha, base, runScenario }
+  return { git, sha, base, runScenario }
 }
 
 test("publication judges marketplace changes by the checked ancestor's release rules, not the newer tip's", (t) => {
@@ -1075,6 +1124,28 @@ test("publication judges marketplace changes by the checked ancestor's release r
   const newer = pushFixture(t, { marketplaceAtBase: false }).runScenario([{}])
   assert.equal(newer.pushes.length, 0)
   assert.match(newer.result.stdout, /marketplace\.json .*not a release surface/u)
+})
+
+test("a release from another stage during the build hands off instead of failing or publishing", (t) => {
+  for (const moved of ["channel", "history"]) {
+    const { git, base, runScenario } = pushFixture(t)
+    let tip = base
+    if (moved === "channel") {
+      git("commit", "-q", "--allow-empty", "-m", "another release")
+      git("update-ref", "refs/remotes/origin/release", "HEAD")
+      git("reset", "--hard", "--quiet", base)
+    } else {
+      git("commit", "-q", "--allow-empty", "-m", "later work")
+      tip = git("rev-parse", "HEAD")
+      git("rm", "-q", "plugins/desk/CHANGELOG.md")
+      git("commit", "-q", "-m", "an RC changed the history")
+    }
+    const { result, pushes, ghCalls, output } = runScenario([{}], { TIP: tip, CONFIRMED: tip })
+    assert.equal(result.status, 0, `${moved}: ${result.stdout}${result.stderr}`)
+    assert.deepEqual(pushes, [], moved)
+    assert.deepEqual(ghCalls, ["workflow run desk-release.yml --repo ourostack/desk --ref main -f stage=auto"], moved)
+    assert.match(output, /^handed_off=true\r?$/mu, moved)
+  }
 })
 
 test("release push retries once with logging only on exact remote fatal error in commit_refs_rules", (t) => {

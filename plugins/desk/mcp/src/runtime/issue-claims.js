@@ -4,10 +4,57 @@ import { withoutFences } from "../desk/card-text.js"
 export const CARRY = "carry on"
 export const handoffDue = marker => marker.claim?.handoff && !marker.notifiedHandoffs?.includes(marker.claim.handoff)
 export const claimOwner = drain => drain?.claimAs && JSON.stringify([drain.account.toLowerCase(), drain.claimAs, drain.session])
+const DAY_MS = 24 * 3_600_000
+export const offeredDaily = claim => Boolean(claim?.accepted || claim?.waiting)
+// A blocked or waiting claim is never news in itself.
+export const offersNow = claim => Boolean(claim && !claim.waiting)
+// Every wake carries the other claims. These rest for a day once delivered. An edit offers an accepted one
+// again at once. One that says it is blocked or waiting rests for a day after an edit too.
+export function claimAtRest({ claim, dailyOffer: last }, now) {
+  if (!offeredDaily(claim)) return false
+  const offered = last?.id === claim.id && last.at === claim.at ? Date.parse(last.offeredAt) : -Infinity
+  return now - Math.max(offered, claim.waiting ? Date.parse(claim.at) : -Infinity) < DAY_MS
+}
+
 const held = /^drain:\s*needs /iu
-const stopped = /^(?:blocked(?: by)?|blocker|waiting (?:on|for)|(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)|review accepted|claim released)(?:[:. ]|$)/imu
-const footer = /^<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->$/gmu
+const paused = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu
+const stopped = /^(?:(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)|claim released)(?:[:. ]|$)/imu
+const accepted = /^review accepted\b/imu
+const claimed = /^\s*<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
+export const statusNames = body => [...withoutFences(body).matchAll(/^[ \t]*<!-- ouro-(?:drain-status|claim): ([\w.-]+) -->[ \t]*\r?$/gmu)].map(match => match[1])
+
+const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
+const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
+const LAPSE_MS = 2 * 3_600_000
+
+// `gh ouro-pr` adds a comment for every claim, renewal, takeover and release, so an issue can hold several claims.
+// Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
+// its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
+// has made since taking the issue. Only a new claim takes a released issue back: an edit to the old one is a note.
+function standingClaims(claims, comments) {
+  const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
+    .map(([, name]) => ({ comment, name, release: true })))
+  if (claims.length === 1 && !releases.length) return claims
+  const at = ({ comment }) => Date.parse(comment.created_at)
+  const events = [...claims, ...releases]
+  if (events.some(event => Number.isNaN(at(event)))) return []
+  let held = []
+  for (const event of events.sort((a, b) => at(a) - at(b) || a.comment.id - b.comment.id)) {
+    const last = held.at(-1)
+    if (event.release) {
+      if (last?.name === event.name) held = []
+    } else if (last?.name === event.name) held.push(event)
+    else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) held = [event]
+  }
+  return held
+}
+
+// The comment `gh ouro-pr` posts when this drain claims, takes over or releases an issue is the drain's own doing.
+export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
+  comment.user?.login?.toLowerCase() === login.toLowerCase() &&
+  /^(?:Claimed|Taken over|Released) by /u.test(comment.body) &&
+  new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.
 export function readClaim(drain, issue, comments, waits) {
@@ -16,15 +63,16 @@ export function readClaim(drain, issue, comments, waits) {
   for (const comment of comments) {
     if (!comment.body?.includes("<!-- ouro-claim:")) continue
     const text = withoutFences(comment.body).trimEnd()
-    for (const [tag, name] of text.matchAll(footer)) {
-      if (text.endsWith(tag) || text.endsWith(`${tag}\n${DRAIN_STATUS_MARKER}`)) claims.push({ comment, text, name })
-    }
+    for (const [, name] of text.matchAll(claimed)) claims.push({ comment, text, name })
   }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
   const assigned = { claimed: true }
-  const { comment, text, name } = claims[0]
-  if (claims.length !== 1 || name !== drain.claimAs || waits.times || waits.problem || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
+  const standing = standingClaims(claims, comments).filter(item => item.name === drain.claimAs && owned(item.comment))
+  // A renewal says nothing about the work, so the drain's own marked record comes before it.
+  const peers = new Set(claims.filter(item => item.name !== drain.claimAs).map(item => item.comment))
+  const { comment, text } = standing.findLast(item => item.text.endsWith(DRAIN_STATUS_MARKER)) ?? standing.at(-1) ?? {}
+  if (!comment || waits.times || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
 
   if (stopped.test(text)) return assigned
   // Only legacy claim-only footers need a separate progress report. A generic status cannot replace
@@ -32,15 +80,21 @@ export function readClaim(drain, issue, comments, waits) {
   let latest = comment
   if (!text.endsWith(DRAIN_STATUS_MARKER)) {
     for (const reply of comments) {
-      if (owned(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
+      if (owned(reply) && !peers.has(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) &&
+          statusNames(reply.body).every(name => name === drain.claimAs) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
     }
   }
   const body = withoutFences(latest.body)
   if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || !(Date.parse(latest.updated_at) <= Date.parse(issue.updated_at)) || stopped.test(body)) return assigned
 
+  // Without a time to look again, nothing else brings a blocked or waiting claim back.
+  const waiting = paused.test(text) || paused.test(body)
+  if (waits.problem && !waiting) return assigned
   // Keep a pointer to older work even when it cannot prove a handoff. Never copy comment prose or arbitrary URLs.
   const claim = { id: latest.id, at: latest.updated_at }
-  const ready = latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").at(-3))?.[1]
+  if (waiting) claim.waiting = true
+  else if (accepted.test(body)) claim.accepted = true
+  const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").filter(line => line.trim()).at(-3))?.[1]
   const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || body)
   if (link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]
   if (ready && ((claim.commit && ready === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(ready))) {
@@ -50,11 +104,12 @@ export function readClaim(drain, issue, comments, waits) {
 }
 
 export function claimText(repo, event, span) {
-  const { number, carryOn: { id, at, commit, handoff } } = event
+  const { number, carryOn: { id, at, commit, handoff, accepted, waiting } } = event
   const source = `https://github.com/${repo}/${commit ? `commit/${commit}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
   const news = event.why === CARRY ? "" : `; ${event.why}`
-  return `#${number} (${handoff ? "review the handoff" : "check the handoff"}; quiet ${age}${news}) ${source}`
+  const step = waiting ? "blocked or waiting, with no time to look again" : accepted ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
+  return `#${number} (${step}; quiet ${age}${news}) ${source}`
 }
 
 // An unscoped error leaves the whole query uncertain. A field error invalidates just its alias.
@@ -105,7 +160,7 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
 }
 
 // Only a new, explicit checkpoint is news on its own. Every real wake also carries the outstanding
-// claims, including ones from before checkpoint reporting. Keep them in the same delivery and ack.
+// claims, including ones from before checkpoint reporting, except those at rest. Keep them in the same delivery and ack.
 export async function includeClaims(api, drain, state, previous, deferred, now, desk, affordable) {
   const left = new Set(deferred.map(item => item.number))
   const pending = new Map(state.pending.map(event => [event.number, event]))
@@ -113,7 +168,9 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
   for (const [key, marker] of Object.entries(state.seen)) {
     if (!marker.claim || marker.goneAt !== undefined) continue
     const { claim, updatedAt } = marker
-    claims.push({ number: Number(key), updatedAt, claim, due: handoffDue(marker) })
+    const number = Number(key)
+    if (!pending.has(number) && claimAtRest(marker, now)) continue
+    claims.push({ number, updatedAt, claim, due: handoffDue(marker) })
   }
   if (!state.pending.some(event => !event.waitForRead) && !claims.some(item => item.due)) return
   const checks = claims.filter(item => !left.has(item.number))
@@ -146,7 +203,7 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     const event = pending.get(number)
     if (!event && !trigger && !due) continue
     // A status refresh is not a new operation. Preserve the exact original offer until delivery.
-    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff
+    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff && old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting
     const carryOn = same ? old.carryOn : claim
     const current = event && event.why !== "new issue" ? event : same && old
     const offer = current ? { ...current }

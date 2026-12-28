@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -198,7 +198,7 @@ test("Desk running from an Agency session that loads the ms-desk overlay still n
     const load = async (container, overlays) => {
       const util = path.join(scratch, container, "desk", "mcp", "src", "util")
       mkdirSync(util, { recursive: true })
-      for (const file of ["paths.js", "desk-owner.js", "startup-direction.js", "redact.js", "agency-session.cjs"]) copyFileSync(path.join(mcpRoot, "src", "util", file), path.join(util, file))
+      for (const file of ["paths.js", "desk-owner.js", "folder-problem.js", "startup-direction.js", "redact.js", "agency-session.cjs"]) copyFileSync(path.join(mcpRoot, "src", "util", file), path.join(util, file))
       mkdirSync(path.join(util, "..", "factory"), { recursive: true })
       copyFileSync(path.join(mcpRoot, "src", "factory", "credential.js"), path.join(util, "..", "factory", "credential.js"))
       mkdirSync(path.join(util, "..", "desk"), { recursive: true })
@@ -370,6 +370,19 @@ test("a Crew-only operator opening a code repository is pointed to their registe
     assert.match(withCrew, /do not run desk:first-run-bootstrap to create another desk/u)
     assert.match(withCrew, STAND_DOWN)
     assert.doesNotMatch(withCrew, /no desk is bound yet/u)
+
+    // Permission bits don't stop root, and Windows ignores them.
+    if (process.platform !== "win32" && process.getuid() !== 0) {
+      const locked = path.join(codeRepo, "vendor")
+      mkdirSync(locked)
+      chmodSync(locked, 0)
+      try {
+        const line = copilotStartupDirection({ env: { ...env, DESK_REGISTRY: registry }, sessionFolder: locked, homeDir: home })
+        assert.ok(line.includes(`Allow access to the project folder ${locked},`), line)
+      } finally {
+        chmodSync(locked, 0o700)
+      }
+    }
 
     // Silencing the nudge on a Crew-only machine still suppresses DESK_SETUP_DIRECTION rather than pushing first-run-bootstrap.
     for (const mutedEnv of [
