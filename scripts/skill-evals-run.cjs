@@ -1981,15 +1981,31 @@ async function runCaseOnce(testCase, context, attempt = 1) {
   }
 }
 
-// Written before any model starts, so a run that is killed still counts as started. The judged results sit beside it as `<attempt>.json`.
-function claimSingleAttempt(keep, fail) {
-  const marker = path.join(keep, "one-attempt.started");
+// A `<attempt>.json` means a judged case, to this runner and to scripts that drive it, so a save that is cut off must not leave one.
+function saveWhole(file, text) {
+  const partial = `${file}.partial`;
   try {
-    fs.writeFileSync(marker, `${new Date().toISOString()}\n`, { mode: 0o600, flag: "wx" });
+    fs.writeFileSync(partial, text);
+    fs.renameSync(partial, file);
+  } catch (error) {
+    try { fs.rmSync(partial, { force: true }); } catch { /* the save's own error is the one to report */ }
+    throw error;
+  }
+}
+
+// Written before any model starts, so a run that is killed still counts as started. It names the cases, so a restart can say which are lost.
+function claimSingleAttempt(keep, entries, fail) {
+  const marker = path.join(keep, "one-attempt.started");
+  const cases = entries.flatMap((entry) => entry.selectedCases.map((testCase) => testCase.id));
+  try {
+    fs.writeFileSync(marker, `${JSON.stringify({ startedAt: new Date().toISOString(), cases })}\n`, { mode: 0o600, flag: "wx" });
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
-    const judged = fs.readdirSync(keep).filter((name) => name.endsWith(".json")).length;
-    fail(`--one-attempt already ran in ${keep} (started ${fs.readFileSync(marker, "utf8").trim()}) and ${judged === 0 ? "reached no verdict, so it is a lost run" : `left ${judged} judged case(s)`}. No model started. Give a different run its own --keep folder.`);
+    const judged = fs.readdirSync(keep).filter((name) => name.endsWith(".json"));
+    let started = null;
+    try { started = JSON.parse(fs.readFileSync(marker, "utf8")); } catch { /* killed while writing it: started, and nothing more is known */ }
+    const lost = (started?.cases ?? cases).filter((id) => !judged.some((name) => /^(.+)-\d+-[0-9a-f]+\.json$/u.exec(name)?.[1] === id));
+    fail(`--one-attempt already ran in ${keep}${started === null ? "" : ` (started ${started.startedAt})`}. ${lost.length === 0 ? "Every case was judged." : `Lost, with no verdict: ${lost.join(", ")}.`} No model started. Give a different run its own --keep folder.`);
   }
 }
 
@@ -2216,7 +2232,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
   try {
     if (options.keep !== null) {
-      fs.writeFileSync(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks: verdictChecks }, null, 2)}\n`);
+      saveWhole(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks: verdictChecks }, null, 2)}\n`);
     }
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
@@ -2453,7 +2469,7 @@ async function runSuite(entry, context, api) {
     const busy = unexpected.length === 0 && broken.length > 0 && rejected.every((error) => error.harnessError === true || error.busy);
     const lost = { busy, busyJudge: rejected.some((error) => error.harnessError === true && error.busy), ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
     if (suiteContext.completedAt >= suiteContext.deadline) {
-      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case.`);
+      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written${options.oneAttempt ? "" : `; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case`}.`);
       return { suite: suite.id, outcome: "failed", ...lost };
     }
     return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };
@@ -2581,7 +2597,7 @@ async function runCommand(args, api) {
   const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
-  if (options.oneAttempt) claimSingleAttempt(options.keep, api.fail);
+  if (options.oneAttempt) claimSingleAttempt(options.keep, entries, api.fail);
   const model = token === null ? null : await isolation.startModel(token);
   const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
   signInRefused = null;
@@ -2591,11 +2607,12 @@ async function runCommand(args, api) {
   model?.stop();
   // Whole-tree retries wait synchronously. No other suite's subject or judge may still be on the clock.
   for (const removeSuite of context.cleanup) removeSuite();
-  if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
+  const lostNote = `--one-attempt: a case without a verdict is lost and is not repeated. What was kept is in ${options.keep}.`;
+  if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*)${options.oneAttempt ? `.\n${lostNote}` : " and rerun."}`);
   // Neither a setup failure nor a missing verdict says anything about the skill.
   const harness = outcomes.flatMap((outcome) => {
     if (outcome.setupError !== undefined) {
-      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\n${outcome.busy ? busyAdvice() : "Check free space and write access in your temporary folder."}`];
+      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\n${outcome.busy ? (options.oneAttempt ? "" : busyAdvice()) : "Check free space and write access in your temporary folder."}`.trimEnd()];
     }
     return (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`);
   });
@@ -2609,7 +2626,7 @@ async function runCommand(args, api) {
     ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill, or add "knownFailure" with an issue URL if it fails for an unrelated reason.`] : []),
     ...(didNotRun.length > 0 ? [`suite(s) didn't finish on a busy computer: ${didNotRun.map((outcome) => outcome.suite).join(", ")}.${describe(didNotRun)}\nThese timeouts say nothing about the skill.${options.oneAttempt ? "" : ` ${busyAdvice()}`}`] : []),
     ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written${options.oneAttempt ? "." : `; rerun the suite.${outcomes.some((outcome) => outcome.busyJudge) ? ` ${busyAdvice()}` : ""}`}`] : []),
-    ...(options.oneAttempt && (harness.length > 0 || stopped.some((outcome) => outcome.error !== undefined)) ? [`--one-attempt: a case without a verdict is lost and is not repeated. What was kept is in ${options.keep}.`] : []),
+    ...(options.oneAttempt && (harness.length > 0 || stopped.some((outcome) => outcome.error !== undefined)) ? [lostNote] : []),
   ];
   if (outcomes.length === 1 && outcomes[0].judgedFailure) {
     markHostedRound(options, "judged-failure");

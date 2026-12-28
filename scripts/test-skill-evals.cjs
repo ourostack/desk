@@ -1895,6 +1895,7 @@ if (!judging) {
         ["judge-crash", { FAKE_MODE: "exit-judge" }, [], ["subject", "judge"], /the judge process exited 3/u],
         ["judge-timeout", { FAKE_MODE: "hang-judge" }, ["--timeout-seconds", "20"], ["subject", "judge"], /the judge process timed out/u],
         ["subject-timeout", { FAKE_MODE: "hang-subject" }, ["--timeout-seconds", "3"], ["subject"], /the subject process timed out/u],
+        ["sign-in-refused", { FAKE_SESSION_ERROR: JSON.stringify({ type: "session.error", data: { errorType: "authentication", message: "Authentication failed", statusCode: 401 } }) }, [], ["subject"], /the model refused the sign-in/u],
         ["judged", {}, [], ["subject", "judge"], null],
       ]) {
         const { dir, run, calls } = runFixture();
@@ -1905,7 +1906,7 @@ if (!judging) {
         if (message !== null) {
           assert.match(first.stderr, message, name);
           assert.match(first.stderr, /--one-attempt: a case without a verdict is lost and is not repeated/u, name);
-          assert.doesNotMatch(first.stderr, /rerun the suite|Run it on/u, `${name}: no advice to run it again`);
+          assert.doesNotMatch(first.stderr, /rerun|Run it on|raise --/u, `${name}: no advice to run it again`);
         }
         assert.deepEqual(calls().map((call) => call.role), roles, `${name}: one agent run and one question to the judge at most`);
         const kept = entries(keep);
@@ -1913,7 +1914,7 @@ if (!judging) {
         assert.equal(kept.filter((entry) => entry.endsWith(".json")).length, message === null ? 1 : 0, `${name}: only a judged run leaves a result`);
         const again = start();
         assert.equal(again.status, 1, name);
-        assert.match(again.stderr, message === null ? /left 1 judged case/u : /reached no verdict, so it is a lost run/u, name);
+        assert.match(again.stderr, message === null ? /Every case was judged/u : /Lost, with no verdict: case-1/u, name);
         assert.equal(calls().length, roles.length, `${name}: the restart starts no model`);
         assert.deepEqual(entries(keep), kept, `${name}: the restart changes nothing`);
       }
@@ -1923,15 +1924,37 @@ if (!judging) {
         const keep = path.join(dir, "slot");
         const mark = path.join(keep, "one-attempt.started");
         run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep], { FAKE_OBSTRUCT: mark, FAKE_OBSTRUCT_AT: "subject" });
-        assert.match(read(`${mark}.moved`), /^\d{4}-/u);
+        assert.deepEqual(JSON.parse(read(`${mark}.moved`)).cases, ["case-1"]);
         const killed = path.join(dir, "killed");
         fs.mkdirSync(killed);
         fs.renameSync(`${mark}.moved`, path.join(killed, "one-attempt.started"));
         const before = calls().length;
         const again = run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", killed]);
         assert.equal(again.status, 1);
-        assert.match(again.stderr, /reached no verdict, so it is a lost run/u);
+        assert.match(again.stderr, /Lost, with no verdict: case-1/u);
         assert.equal(calls().length, before, "restarting a killed run starts no model");
+      }
+      {
+        // One case judged and one lost: the restart names the lost one.
+        const { dir, run, calls } = runFixture((suite) => { suite.cases.push({ ...suite.cases[0], id: "case-2" }); });
+        const keep = path.join(dir, "slot");
+        const args = ["fixture", ...fake, "--no-receipt", "--one-attempt", "--concurrency", "1", "--keep", keep];
+        assert.equal(run(args, { FAKE_MODE: "empty-once" }).status, 1);
+        const started = calls().length;
+        const again = run(args);
+        assert.match(again.stderr, /Lost, with no verdict: case-1\. No model started/u);
+        assert.equal(calls().length, started);
+      }
+      {
+        // A result that can't be finished never appears as a judged case, or a script would skip a lost run as done.
+        const { dir, run, harness } = runFixture();
+        const keep = path.join(dir, "slot");
+        fs.appendFileSync(harness, `
+if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (name.endsWith(".raw")) fs.mkdirSync(${JSON.stringify(keep)} + "/" + name.replace(/raw$/u, "json.partial"));
+`);
+        const failed = run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep]);
+        assert.match(failed.stderr, /could not save the judged result under --keep/u);
+        assert.deepEqual(entries(keep).filter((name) => name.endsWith(".json")), []);
       }
       {
         const { run, calls } = runFixture();
