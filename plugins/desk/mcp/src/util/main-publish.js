@@ -239,20 +239,25 @@ const shown = (text) => {
 const argument = (value) => (/^[\w./:\\-]+$/u.test(value) ? value : commandArgument(value))
 
 // Neither text is dropped, and the caller sees both.
-function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, target, known, lost, main, mine } }) {
+function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, target, known, lost, own, main, mine } }) {
   const inTop = argument(top)
   const named = argument(file)
-  const what = lost ? `${file} here no longer has any of what ${branch} changed in it since this branch left. Desk can't tell whether you took that out or the file was put back to an older version` : main === "" && mine === ""
+  const what = lost ? `${file} here no longer has any of what ${branch} changed in it since this branch left. Desk can't tell whether you took that out or the file was put back to an older version`
+    : own ? `${file} here has text this branch committed that ${branch} doesn't have. Desk can't tell whether it was never published or was taken out there. It says ${JSON.stringify(shown(mine))}`
+    : main === "" && mine === ""
     ? `${branch} has a newer ${file} that Desk can't join with this save, which would have undone it`
     : `${branch} has a change to ${file} in the same place as yours, and this save would have undone it. There it says ${JSON.stringify(shown(main))}; here it says ${JSON.stringify(shown(mine))}`
   // Once this branch has the newer text, leaving it out is plainly this session's choice.
-  const again = target === file && known
+  const take = `Copy what you need from the file, run git -C ${inTop} checkout ${branch} -- ${named}, and`
+  const again = own && target === file
+    ? `${take} save the whole file with desk_save (\`files\`), putting back only the text ${branch} should have: it may hold a newer version of a line. Text put back by hand and saved with \`paths\` is stopped again`
+    : target === file && known
     ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
-    : target === file ? `Copy what you need from the file, run git -C ${inTop} checkout ${branch} -- ${named}, and make the change again with track_update or desk_save (\`files\`)`
-    : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it`
+    : target === file ? `${take} make the change again with track_update or desk_save (\`files\`)`
+    : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it${own ? `, putting back only the text ${branch} should have` : ""}`
   return {
-    ...fail(relPaths, what, "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
-    newer: { top, files: [file], remoteRef, again },
+    ...fail(relPaths, what, own ? "the text was committed on this branch with Git" : "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
+    newer: { top, files: [file], remoteRef, again, own },
     clashed: relPaths[full.indexOf(target)],
   }
 }

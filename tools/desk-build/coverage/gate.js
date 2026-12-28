@@ -119,7 +119,8 @@ function lineRanges(lines) {
   return ranges.map(([first, last]) => first === last ? `${first}` : `${first}-${last}`).join(", ")
 }
 
-export function assertCoverageCommandParity({ packageJsonPath, workflowPath }) {
+// `pushWorkflowPath` names the workflow a push to main starts when it is a separate one that calls `workflowPath`; its push filter then decides.
+export function assertCoverageCommandParity({ packageJsonPath, workflowPath, pushWorkflowPath }) {
   const issues = []
   const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"))
   const script = packageJson.scripts?.["test:coverage"]
@@ -134,8 +135,18 @@ export function assertCoverageCommandParity({ packageJsonPath, workflowPath }) {
   if (/run:\s*npm test\b/.test(workflow)) {
     issues.push("desk MCP CI still runs npm test instead of npm run test:coverage")
   }
-  const { filters: pathFilters, ignores, declared, limited } = extractWorkflowPathFilters(workflow)
+  const own = extractWorkflowPathFilters(workflow)
+  let push = own
+  if (pushWorkflowPath) {
+    const caller = readFileSync(pushWorkflowPath, "utf8")
+    push = extractWorkflowPathFilters(caller)
+    const call = `uses: ./.github/workflows/${path.basename(workflowPath)}`
+    if (!caller.split("\n").some((line) => stripYamlComment(line).trim() === call)) {
+      issues.push(`${path.basename(pushWorkflowPath)} must call ${path.basename(workflowPath)}`)
+    }
+  }
   for (const eventName of REQUIRED_WORKFLOW_EVENTS) {
+    const { filters: pathFilters, ignores, declared, limited } = eventName === "push" ? push : own
     const eventPaths = pathFilters.get(eventName) ?? []
     // A pull request with no path filter runs on every change, which covers the root scripts. Main requires the workflow's
     // "CI gate" job, and a filter that skipped the workflow would leave that required check missing.
