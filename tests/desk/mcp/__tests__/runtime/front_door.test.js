@@ -3,6 +3,8 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { PassThrough } from "node:stream"
+import { readFileSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { DOCTOR_REPAIRS, FRONT_DOOR_TOOLS, startFrontDoor } from "../../../../../plugins/desk/mcp/src/runtime/front-door.js"
 import { TOOL_ANNOTATIONS as ADMITTED_ANNOTATIONS, TOOL_NAMES } from "../../../../../plugins/desk/mcp/src/tool-names.js"
 
@@ -25,6 +27,20 @@ function serve(options = {}) {
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve))
+
+// mcp/idle-proxy.cjs answers these two for a server that has not started. After changing a tool, run this file with UPDATE_DESK_CATALOG=1 to rewrite desk-catalog.json.
+test("the idle proxy's own handshake and desk-catalog.json are what the front door answers", async () => {
+  const catalog = new URL("../../../../../plugins/desk/mcp/desk-catalog.json", import.meta.url)
+  if (process.env.UPDATE_DESK_CATALOG === "1") writeFileSync(catalog, `{ "tools": [\n${FRONT_DOOR_TOOLS.map((tool) => JSON.stringify(tool)).join(",\n")}\n] }\n`)
+  const { handshakeResult } = createRequire(import.meta.url)("../../../../../plugins/desk/mcp/idle-proxy.cjs")
+  const { lines, send } = serve({ serverVersion: "3.2.1" })
+  const asks = [{ id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } }, { id: 2, method: "initialize" }]
+  for (const ask of asks) send(ask)
+  send({ id: 3, method: "tools/list" })
+  await tick()
+  assert.deepEqual(lines.slice(0, 2).map((line) => line.result), asks.map((ask) => handshakeResult(ask, "3.2.1")))
+  assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")), lines[2].result, "desk-catalog.json is out of date: run this file with UPDATE_DESK_CATALOG=1")
+})
 
 test("initialize advertises configured icons only to icon-capable protocols", async () => {
   const icons = [{ src: "https://desk.example/assets/desk-logo.png" }]
