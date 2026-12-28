@@ -81,7 +81,7 @@
     "evals/worlds/asked-work-outlives-a-no/sender-told-no/desk/_meta/organization.json",
     "evals/worlds/asked-work-outlives-a-no/sender-told-no/desk/_meta/requests.md"
   ],
-  "reviewedSourceFingerprint": "b75ff7de61bc12600292310645c67b0bdd583723e3a8b40384c0b5d3f6804f27",
+  "reviewedSourceFingerprint": "af2678cfc5d9840a2072897d8a9e9b6ba7d62ced312840f4fcb9b52d4384963b",
   "requirements": [
     {
       "id": "findable",
