@@ -10,6 +10,7 @@
 import { shellQuote } from "../util/shell-quote.js"
 import { healthWord, syncDegradation } from "./health.js"
 import { blockingEntriesFor, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
+import { alsoHeldBackWords, oldCopyWords } from "./checkout-words.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { PUBLICATION_SLO_MS } from "./pr-publication.js"
 import { overdueWords } from "./overdue-words.js"
@@ -115,7 +116,10 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
+    const alsoHeldBack = alsoHeldBackWords(sync.checkout)
+    if (alsoHeldBack && !sync.checkout_warning) notes.push(alsoHeldBack)
   }
+  if (sync?.old_copies) notes.push(oldCopyWords(sync.old_copies))
   if (Array.isArray(payload.waiting_saves)) notes.push(waitingSavesNote(payload.waiting_saves))
   if (sync?.oldest_unpublished) notes.push(overdueWords(sync.oldest_unpublished))
   if (sync?.publication?.slo_exceeded === true && typeof sync.publication.duration_ms === "number") {

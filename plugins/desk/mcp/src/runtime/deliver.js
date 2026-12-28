@@ -598,11 +598,11 @@ function stageEntries(git, file) {
   return stages
 }
 
-// True when an add/add conflict's incoming `(mode, sha)` already landed in HEAD's current history for `file`
+// True when a conflict's incoming `(mode, sha)` is a version of `file` that `range` already held
 // (for example via an earlier merged publication PR, after which newer commits edited `file` on origin).
 // Scans newest-first and stops at any deletion so a file recreated after deletion never drops unpublished work.
-function alreadyAddedOnHead(git, file, theirs) {
-  const history = git(["log", "--raw", "-m", "--no-renames", "--no-abbrev", "--format=", "HEAD", "--", file])
+function alreadyHeld(git, file, theirs, range) {
+  const history = git(["log", "--raw", "-m", "--no-renames", "--no-abbrev", "--format=", ...range, "--", file])
   if (history.status !== 0) return false
   for (const line of history.stdout.split("\n")) {
     const match = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) ([ADMT])\t/u.exec(line)
@@ -612,6 +612,15 @@ function alreadyAddedOnHead(git, file, theirs) {
     if (newMode === theirs.mode && newSha === theirs.sha) return true
   }
   return false
+}
+
+// An old copy of a file main has since moved on from. When both sides changed the file, only versions main held after
+// the two parted count: an older one is a deliberate revert, and dropping it would lose the save.
+function isOldCopy({ git, file, stages, main, commit }) {
+  if (!stages[2] || !stages[3]) return false
+  if (!stages[1]) return alreadyHeld(git, file, stages[3], ["HEAD"])
+  const parted = git(["merge-base", main, commit])
+  return parted.status === 0 && alreadyHeld(git, file, stages[3], ["--first-parent", `${parted.stdout.trim()}..${main}`])
 }
 
 const stepLogPath = file => path.posix.join(path.posix.dirname(file), "log.md")
@@ -669,10 +678,11 @@ function commitOrder(git, file, onto, commit, replayed) {
   return { oursIsNewer: ours > incoming[0], at: Math.max(ours, incoming[0]) * 1000 }
 }
 
-function resolveConflict({ git, tree, scratch, file, prefix, onto, replayed, commit, archivedSlug, loadParser }) {
+function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser, oldCopies }) {
   if (!file.startsWith(prefix)) return false
   const stages = stageEntries(git, file)
-  if (stages[1] === undefined && stages[2] !== undefined && stages[3] !== undefined && alreadyAddedOnHead(git, file, stages[3])) {
+  if (isOldCopy({ git, file, stages, main, commit })) {
+    oldCopies.push({ path: file, commit })
     return git(["checkout", "--ours", "--", file]).status === 0 && git(["add", "--sparse", "--", file]).status === 0
   }
   if (!MERGEABLE.test(file)) return false
@@ -891,7 +901,7 @@ export function replay({ git, mergeHead = null, originalObjects = false, loadPar
   return built
 }
 
-function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false }) {
+function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false }) {
   const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
@@ -939,6 +949,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
   const failedPick = result => result.error || result.signal || (result.status !== 0 && result.status !== 1)
   const replayed = []
   const noops = []
+  const settled = []
   const skipped = []
   const skip = (commit, paths, failure) => skipped.push({ commit, paths, ...(failure ? { reason: failure.code, error: failure.message } : {}) })
   for (const commit of commits) {
@@ -966,13 +977,14 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
       continue
     }
     const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
+    const oldCopies = []
     let failure
     const forMerge = () => {
       const parser = loadParser()
       if (parser === null) failure = PARSER_UNAVAILABLE
       return parser
     }
-    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, replayed, commit, archivedSlug, loadParser: forMerge }))
+    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser: forMerge, oldCopies }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
@@ -992,6 +1004,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
         if (finished.status === 0) {
           if (empty) noops.push(commit)
           replayed.push(commit)
+          settled.push(...oldCopies)
           continue
         }
       }
@@ -1001,7 +1014,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
     skip(commit, unresolved, failure)
   }
   const head = wt(["rev-parse", "HEAD"]).stdout.trim()
-  const built = { head, replayed, skipped, ...(recordSource ? { empty: noops } : {}) }
+  const built = { head, replayed, skipped, ...(settled.length ? { settled } : {}), ...(recordSource ? { empty: noops } : {}) }
   if (mergeHead === null || skipped.length || head === onto || !OBJECT_ID.test(head)) return built
 
   // A parent publishes its entire history. Require one common boundary followed by exactly the picks we delivered:
@@ -1747,7 +1760,7 @@ function isolationFailed({ reason, paths, blocking, error, errorDetail, policy, 
 }
 
 function deliveredResult({ git, topGit, spawnGit, root, env, upstream, head, target, delivered, skipped, publication = null, activeQuarantine, promoted, retirePending }) {
-  const checkout = skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target }) : { state: "behind", reason: "skipped_commits" }
+  const checkout = skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target }) : behindSkipped(git, head, target)
   const mergedRetire = skipped.length === 0 ? confirmedMergedReceipts({ topGit, root, env, head, target }) : []
   const retire = [...new Set([...(promoted?.candidates ?? []), ...(retirePending ?? []), ...mergedRetire])]
   return {
@@ -2087,7 +2100,7 @@ function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, head, candidateHea
  * `{ state: "nothing" | "delivered" | "partial" | "failed", delivered, skipped, checkout, reason?, error?, ... }`:
  * `delivered` lists the local commits now on the remote (as themselves or as a resolved copy), `skipped` the ones with
  * a conflict Desk could not resolve (`{ commit, paths }`), and `checkout` whether the shared checkout now matches the
- * remote (see `catchUp`). `more` means the worker should check the remaining saves before following the remote.
+ * remote (see `catchUp`). `oldCopies` collects the files where a replayed save held an old copy and main's was kept. `more` means the worker should check the remaining saves before following the remote.
  * When an admission guard refuses specific changed paths through a structured refusal protocol,
  * Desk isolates those paths (restoring them to `onto`'s exact state), revalidates the complete resulting candidate
  * through the unchanged authoritative guard, and publishes only admissible changes while keeping refused commits/bytes
@@ -2101,7 +2114,7 @@ export function deliver(request) {
   return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadDate(unread) } } : outcome
 }
 
-function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map() }) {
+function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map() }) {
   const git = runner(spawnGit, root)
   if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
@@ -2238,7 +2251,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
       if (replayCommits.length > 0) {
         usedWorktree = true
-        built = replay({ git, spawnGit, paths, onto: seededBase, commits: replayCommits, prefix, unread })
+        built = replay({ git, spawnGit, paths, onto: seededBase, main: onto, commits: replayCommits, prefix, unread })
       } else {
         built = { head: seededBase, replayed: [], skipped: [] }
       }
@@ -2270,7 +2283,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         const direct = policy === null && !crewWorkspace && !promoted && batchSize !== Infinity
         const skipped = direct ? commits.filter(id => held.has(id)).map(id => held.get(id)) : []
         const waiting = skipped.length ? commits.filter(id => !held.has(id)) : commits
-        if (!waiting.length) return { state: "delivered", delivered: [], skipped, checkout: { state: "behind", reason: "skipped_commits" } }
+        if (!waiting.length) return { state: "delivered", delivered: [], skipped, checkout: behindSkipped(git, head, onto) }
         const batch = direct ? waiting.slice(0, batchSize) : waiting
         more = batch.length < waiting.length
         const tip = more ? batch.at(-1) : head
@@ -2295,6 +2308,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       cleanup()
       return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
     }
+    for (const copy of built.settled ?? []) oldCopies.set(`${copy.commit}:${copy.path}`, copy)
     const candidateCommits = built.replayed
     // A prefix is never a replacement for the writer's checkout, even if every pick was already present.
     const prefixResult = () => ({
@@ -2388,7 +2402,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     if (built.head === onto) {
       cleanup()
       if (more) return prefixResult()
-      const checkout = built.skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target: onto }) : { state: "behind", reason: "skipped_commits" }
+      const checkout = built.skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target: onto }) : behindSkipped(git, head, onto)
       return { state: "delivered", delivered: [...new Set([...(promoted?.delivered ?? []), ...built.replayed])], skipped: built.skipped, checkout, ...promotedMeta(activeQuarantine, promoted) }
     }
 
@@ -2931,6 +2945,12 @@ function checkoutObstacles(git, head, target, earlier = []) {
   }
   const pathsInWay = [...blocked].sort()
   return { blocked: pathsInWay, matches, staged: pathsInWay.some(file => staged.has(file)), earlier, resumed, top }
+}
+
+// A skipped save keeps the checkout behind by itself. Name any uncommitted file that would still hold it back once that save is settled.
+function behindSkipped(git, head, target) {
+  const paths = checkoutObstacles(git, head, target)?.blocked ?? []
+  return { state: "behind", ...(paths.length ? { reason: "local_changes", paths } : { reason: "skipped_commits" }) }
 }
 
 function refusedCheckout({ blocked, matches }) {
