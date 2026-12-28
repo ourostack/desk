@@ -2951,6 +2951,20 @@ test("status names merged claims and says when their pull requests couldn't be c
   assert.deepEqual([await w.at(14), await w.at(15)], [[7], []])
 })
 
+test("a poll with only enough time left to save doesn't ask about pull requests, and the next one does", async () => {
+  const w = await pullWorld({ 7: claim(71, `Pull request: ${pullUrl(43)}`) }, { pulls: { "acme/widgets#43": "OPEN" } })
+  await w.at(0)
+  w.pulls["acme/widgets#43"] = "MERGED"
+  const states = readDrainStates(w.paths.state)
+  const { triedAt } = states[owner.repo].pullCheck
+  const { asked } = w
+  await pollDrain(owner, states, { connect: w.connect, now: minutes(11), remaining: () => 10_000 })
+  assert.deepEqual([w.asked, states[owner.repo].pullCheck.triedAt], [asked, triedAt])
+  await pollDrain(owner, states, { connect: w.connect, now: minutes(12), remaining: () => 20_000 })
+  assert.equal(states[owner.repo].pullCheck.triedAt, new Date(minutes(12)).toISOString())
+  assert.ok(states[owner.repo].seen[7].pull, "it finds the merge")
+})
+
 test("a pull request check that never answers costs neither the poll's wake nor the next one's", async t => {
   const w = await pullWorld({ 7: claim(71, `Pull request: ${pullUrl(43)}`) }, { pulls: { "acme/widgets#43": "OPEN" } })
   await w.at(0)
