@@ -1378,6 +1378,13 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Sam is out, so don’t start yet",
     "Sam is out, so hold off on this",
     "don't start yet - unpause it when Sam is back",
+    "Hold off on this (just until Monday)",
+    "Hold off on this (Sam is out) until Monday",
+    "Hold off on this (waiting on Sam)",
+    "The build is broken, so stop working on this",
+    "Approved, but hold off",
+    "Go ahead with the docs, but hold off on this because Sam is out",
+    "If you can, hold off on this because Sam is out",
   ]) assert.equal(classifyPauseIntent(prompt), "pause", prompt)
 
   for (const prompt of [
@@ -1425,6 +1432,15 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Keep going.",
     "Don't start it yet - keep going on the upload",
     "Don't start it yet (keep going on the upload)",
+    "Don't start it yet (Sam is out). Keep going on the upload.",
+    "Don't start it yet because Sam is out. Keep going on the upload.",
+    "Keep going. Hold off (just the upload)",
+    "Keep going, but hold off on launching",
+    "Approved. If CI fails, pause this - I want to look",
+    "Go ahead with the carousel fix. It distracts people, so pause it while the tab is hidden",
+    "Pick this up. The API is rate limited, so pause for 5 seconds between calls",
+    "Keep going. Users can lose data, so don't continue until the save finishes",
+    "Keep going. Rename the button: Pause this (P)",
   ]) assert.equal(classifyPauseIntent(prompt), "resume", prompt)
 
   for (const prompt of [
@@ -1476,6 +1492,14 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Don't proceed (with the migration)",
     "translate this: don’t start yet - Sam is out",
     "The migration, don't start it yet because Sam is out",
+    "Hold off - on launching",
+    "Hold off (launching) until Monday",
+    "Hold off on this (only the upload)",
+    "If CI fails, pause it because I want to look",
+    "I fixed it, so pause now works",
+    "Pause this (button label) is too long",
+    "Translate this: hold off because Sam is out",
+    "Status: pause because the disk filled up",
   ]) assert.equal(classifyPauseIntent(prompt), null, prompt)
 })
 
