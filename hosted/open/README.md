@@ -47,7 +47,7 @@ What is kept goes on costing that each month until it is erased, and the next mo
 | --- | --- |
 | `SIGN_UPS`, `CALLBACKS`, `PUBLIC_URL` | Who can make a desk, the addresses a sign-in may be sent to (comma-separated), and this service's address. ChatGPT and the person's own computer are always allowed, whatever `CALLBACKS` says. |
 | `ENTRA_URL`, `ENTRA_TENANT`, `ENTRA_CLIENT` | Ouro's sign-in. The `ouro-desk-open` app in each tenant is a public client that uses PKCE, so it has no secret. It asks for `openid profile email`, and its ID tokens carry the optional claim `auth_time`: only someone who signed in just now gets in, because Microsoft lets a browser it remembers straight through. |
-| `ENTRA_NEWCOMERS` | The app Microsoft's question about a newcomer must be addressed to. Its attribute collection start event is set for `ouro-desk-open` alone, so no other Ouro app has this limit. That app must ask for version 2 tokens (`requestedAccessTokenVersion`). |
+| `ENTRA_NEWCOMERS` | The app Microsoft's question about a newcomer must be addressed to. Its attribute collection start event is set for `ouro-desk-open` alone, so no other Ouro app has this limit. [newcomers.mjs](newcomers.mjs) makes that app and sets the event. |
 | `GITHUB_URL`, `GITHUB_API`, `GITHUB_APP`, `GITHUB_CLIENT` | GitHub, and the App's address name and client ID. |
 | `NEWS_URL` | Where news is posted. |
 | `KEY` (secret) | Makes the codes for addresses and networks. It also signs our pages' one-hour sign-in and the invitations. Changing it forgets which addresses already have a desk, signs people out of our pages and cancels unused invitations. |
@@ -60,6 +60,8 @@ The Worker that deletes sign-ins has its own, in [leaving.jsonc](leaving.jsonc).
 ## Deploy
 
 With the commit to deploy checked out, `npm run deploy` puts it live at my.ouro.bot and records the commit on GitHub. The [list of released fixes to try](../../.github/workflows/see-it-working.yml) reads that record, so a plain `npx wrangler deploy` leaves its fixes off the list. After one, run `npm run postdeploy`.
+
+To start the newcomer limit in a tenant, on a Mac where `az` is signed in as its admin: run `node newcomers.mjs app`, put the id it prints in `ENTRA_NEWCOMERS`, deploy, then run `node newcomers.mjs on`. Microsoft waits 2 seconds for our answer and asks once more. `node newcomers.mjs off` stops asking, and newcomers then get in without a daily limit.
 
 ## Tests
 
