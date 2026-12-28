@@ -1587,7 +1587,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   Object.assign(result, replacedStepAnswer(replacedNextStep))
   Object.assign(result, reportResult(report, delivered === null))
   const finalSteps = readSteps(newBody)
-  const advice = stepAdvice(finalSteps.rows ?? [], refresh.derived.deliveredCards)
+  const advice = stepAdvice(finalSteps.rows ?? [], refresh.derived)
   const stillReady = (id) => advice.ready.has(id)
   if (stepResult !== null) stepResult.ready = stepResult.ready.filter(stillReady)
   refreshed.ready = refreshed.ready.filter(stillReady)

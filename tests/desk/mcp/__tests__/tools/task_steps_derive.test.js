@@ -159,13 +159,43 @@ test("both ready notices require the delegated references on the final card to h
   assert.deepEqual((await update(root, note)).next_step_gaps, { ready: ["publish", "client", "lint"] })
 })
 
-test("a URL path does not name a step, but a link label can", async () => {
+test("link destinations and hidden titles do not name a step, but labels and following text can", async () => {
   const { root } = await newCard("| build | — | widgets | pending | — |\n| test | — | widgets | pending | — |")
-  for (const next_step of ["Check [test](../build/42).", "Check [test](https://example.org/build/42).", "Run test. See https://example.org/build/42."]) {
+  for (const next_step of ["Check [test](../build/42).", "Check [test](https://example.org/build/42).", "Run test. See https://example.org/build/42.", 'Check [details](./42 "build") and test.']) {
     assert.deepEqual((await update(root, { next_step })).next_step_gaps, { ready: ["build"] })
   }
-  const covered = await update(root, { next_step: "Check [test](../build/42) and [build](/test/42)." })
+  const covered = await update(root, { next_step: 'Check [test](../build/42 "details") and [build](/test/42).' })
   assert.ok(!Object.hasOwn(covered, "next_step_gaps"))
+})
+
+test("a delivery contradicted by a closed PR cannot make dependent steps sound ready or waiting only for a merge to ship", async () => {
+  const { root, file } = await newCard([
+    `| api | — | widgets | in review | ${url(1)} |`,
+    "| docs | — | widgets | merged | awaiting release |",
+    "| client | api | widgets | pending | — |",
+    "| publish | api, docs | widgets | pending | — |",
+    "| lint | — | widgets | pending | — |",
+    "| preview | docs | widgets | pending | — |",
+  ].join("\n"))
+  const result = await update(root, { step: { id: "api", state: "delivered" }, next_step: "Wait." }, github({ 1: { state: "closed" } }))
+  assert.equal(result.status, "updated")
+  assert.match(result.steps_notes.join(), /PR closed without merge/u)
+  assert.equal((await rows(file)).api, "delivered")
+  assert.deepEqual(result.next_step_gaps, { ready: ["lint"], waiting_for_delivery: [{ step: "preview", merged: ["docs"] }] })
+  assert.equal(result.step_note, undefined)
+})
+
+test("a contradiction about an old PR does not suppress advice for replacement evidence", async () => {
+  const { root, file } = await newCard(`| api | — | widgets | delivered | ${url(1)} |\n| client | api | widgets | pending | — |`)
+  const fake = github({ 1: { state: "closed" } })
+  const fetchFn = async (address, options) => {
+    if (fake.calls.length === 0) await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(url(1), "delivered by hand"))
+    return fake.fetchFn(address, options)
+  }
+  const result = await update(root, { step: { id: "api", state: "delivered" } }, { fetchFn })
+  assert.match(result.steps_notes.join(), /PR closed without merge/u)
+  assert.match((await readFront(file)).content, /delivered by hand/u)
+  assert.deepEqual(result.next_step_gaps, { ready: ["client"] })
 })
 
 test("a PR closed without merge leaves the declared state and says so", async () => {
