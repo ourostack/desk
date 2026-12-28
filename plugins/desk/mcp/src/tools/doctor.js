@@ -7,6 +7,7 @@ import { legacyLedgerPartitions, legacyLedgerSummary } from "../protected/legacy
 import { CARD_FRONTMATTER_REPAIR, findRepeatedKeyCards, repairRepeatedKeyCards } from "../desk/card-frontmatter-repair.js"
 import { factoryStatus, factorySummary } from "./factory-context.js"
 import { recentFailures } from "../runtime/desk-failure.js"
+import { gitUpkeepFindings } from "../util/git-upkeep.js"
 import { searchRouter } from "../search/files-router.js"
 
 // Every code `organizationFindings` can return — printed in this fixed
@@ -101,6 +102,7 @@ export function doctorRuntime({ input, statusContext = {}, deskRoot, person = nu
       "Card frontmatter",
       ...repeatedCards.map((card) => `  ${card.displayPath} (handle ${card.handle}) — repeated frontmatter key; call desk_doctor with {"repair":"${CARD_FRONTMATTER_REPAIR}"} to repair safe duplicate keys`),
     ].join("\n")
+  const gitUpkeep = organizationResult === null ? [] : gitUpkeepFindings(path.resolve(deskRoot))
   // The factory section, like the organization one, needs a bound desk.
   const factory = organizationResult === null ? null : factoryStatus({ env, deskRoot })
   // The retired manual ledger's leftover private partitions, counted and never opened (M3-12).
@@ -109,13 +111,15 @@ export function doctorRuntime({ input, statusContext = {}, deskRoot, person = nu
   const sections = [
     "Desk MCP runtime dependencies are ready.",
     ...(failures.length === 0 ? [] : [["Recent Desk failures", ...failures.map(({ code, at, message }) => `  ${code} at ${at}: ${message}`)].join("\n")]),
+    ...(gitUpkeep.length === 0 ? [] : [["Git", ...gitUpkeep.map(({ problem, fix }) => `  ${problem}. ${fix}.`)].join("\n")]),
     ...(organizationResult === null ? [] : [organizationSection(organization), repeatedSection, factorySummary(factory)]),
     legacyLedgerSummary(legacyLedger),
   ].filter((section) => section !== null)
   const summary = sections.join("\n\n")
-  const remediation = repeatedCards.length === 0
-    ? []
-    : [`Call desk_doctor with {"repair":"${CARD_FRONTMATTER_REPAIR}"} to repair repeated frontmatter keys in ${repeatedCards.map((card) => card.displayPath).join(", ")}.`]
+  const remediation = [
+    ...gitUpkeep.map(({ fix }) => `${fix}.`),
+    ...(repeatedCards.length === 0 ? [] : [`Call desk_doctor with {"repair":"${CARD_FRONTMATTER_REPAIR}"} to repair repeated frontmatter keys in ${repeatedCards.map((card) => card.displayPath).join(", ")}.`]),
+  ]
 
   return {
     status: "ok",
@@ -131,6 +135,7 @@ export function doctorRuntime({ input, statusContext = {}, deskRoot, person = nu
       support_matrix_path: runtime.support_matrix_path,
     },
     organization,
+    ...(gitUpkeep.length === 0 ? {} : { git_upkeep: gitUpkeep }),
     ...(factory === null ? {} : { factory }),
     legacy_work_ledger: legacyLedger,
     remediation,
