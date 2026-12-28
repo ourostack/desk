@@ -15,7 +15,7 @@ async function scratch(run) {
   return run({ env: osEnv({ HOME: base, XDG_STATE_HOME: path.join(base, "state") }) })
 }
 
-function fakeGh({ repo, issues = [] }) {
+function fakeGh({ repo, issues = [], found, duplicateOf }) {
   const calls = []
   const runner = async (args, options = {}) => {
     calls.push({ args, input: options.input })
@@ -25,6 +25,9 @@ function fakeGh({ repo, issues = [] }) {
     if (args[0] === "api") {
       const route = args[7]
       if (route === `repos/${repo}`) return { code: 0, stdout: JSON.stringify({ full_name: repo, private: false, allow_forking: true, default_branch: "main", permissions: { push: true, pull: true } }), stderr: "" }
+      if (route === "graphql") return { code: 0, stdout: JSON.stringify({ data: { search: { nodes: duplicateOf ? [{}, { duplicateOf }] : [] } } }), stderr: "" }
+      if (duplicateOf && route === `repos/${duplicateOf.repository.nameWithOwner}/issues/${duplicateOf.number}/comments`) return { code: 0, stdout: "{}", stderr: "" }
+      if (route.startsWith("search/issues?")) return found === undefined ? { code: 1, stdout: "", stderr: "gh: API rate limit exceeded (HTTP 403)\n" } : { code: 0, stdout: JSON.stringify(found), stderr: "" }
       if (route.startsWith(`repos/${repo}/issues?`)) return { code: 0, stdout: JSON.stringify(issues), stderr: "" }
       if (args[2] === "POST" && route.startsWith(`repos/${repo}/issues/`) && route.endsWith("/comments")) return { code: 0, stdout: "{}", stderr: "" }
       if (args[2] === "POST" && route === `repos/${repo}/issues`) return { code: 0, stdout: JSON.stringify({ number: 404, html_url: `https://github.com/${repo}/issues/404` }), stderr: "" }
@@ -36,7 +39,7 @@ function fakeGh({ repo, issues = [] }) {
 
 const TITLE = "content fetch image refuses Teams channel posts"
 const BODY = "`content fetch image` admits chats only; a channel post is refused with unsupported_target."
-const created = (calls) => calls.filter((call) => call.args[2] === "POST")
+const created = (calls) => calls.filter((call) => call.args[2] === "POST" && call.args[7] !== "graphql")
 
 test("every tool Ari's agents own routes to its ourostack repo", () => {
   assert.deepEqual(Object.keys(OWNED_TOOLS).sort(), ["desk", "hackamore", "housesitter", "m365crawl", "ouroboros", "shepherd", "superpowers"])
@@ -67,6 +70,50 @@ test("the same failure again comments on the open issue instead of opening a dup
   const closed = fakeGh({ repo: "ourostack/shepherd", issues: [] })
   assert.equal((await fileToolIssue(env, { tool: "shepherd", title: TITLE, body: BODY, runner: closed.runner })).result, "filed")
 }))
+
+test("a new issue is filed and comes back with the closest open ones: GitHub's first five, then more from its own repo up to three", () => scratch(async ({ env }) => {
+  const hit = (name, number) => ({ number, html_url: `https://github.com/ourostack/${name}/issues/${number}`, title: `about ${number}`, labels: [], state: "open" })
+  const items = [hit("desk", 1), hit("shepherd", 2), hit("desk", 3), hit("desk", 4), hit("desk", 5), hit("desk", 6), hit("shepherd", 7), hit("shepherd", 8), hit("shepherd", 9)]
+  const { runner, calls } = fakeGh({ repo: "ourostack/shepherd", found: { items } })
+  const result = await fileToolIssue(env, { tool: "shepherd", title: `"Status" (of the watch) OR -x: ${"long ".repeat(40)}`, body: BODY, runner })
+  assert.equal(result.result, "filed")
+  assert.deepEqual(result.closest.map((issue) => issue.url.split("/").at(-1)), ["1", "2", "3", "4", "5", "7", "8"])
+  assert.deepEqual(result.closest[0], { title: "about 1", url: "https://github.com/ourostack/desk/issues/1" })
+  const asked = new URLSearchParams(calls.find((call) => call.args[7]?.startsWith("search/issues?")).args[7].split("?")[1])
+  assert.equal(asked.get("search_type"), "hybrid")
+  assert.match(asked.get("q"), /^Status of the watch x long [long ]+ is:issue is:open org:ourostack$/u)
+  assert.ok(asked.get("q").length < 220)
+}))
+
+test("a failure whose issue was closed as a duplicate adds to the open issue that covers it, in that issue's repo", () => scratch(async ({ env }) => {
+  const covering = (state, nameWithOwner = "ourostack/desk") => ({ number: 9, url: `https://github.com/${nameWithOwner}/issues/9`, state, repository: { nameWithOwner } })
+  const open = fakeGh({ repo: "ourostack/shepherd", duplicateOf: covering("OPEN") })
+  assert.deepEqual(await fileToolIssue(env, { tool: "shepherd", title: TITLE, body: BODY, runner: open.runner }), { result: "known", repo: "ourostack/desk", url: "https://github.com/ourostack/desk/issues/9" })
+  assert.deepEqual(created(open.calls).map((call) => call.args[7]), ["repos/ourostack/desk/issues/9/comments"])
+  assert.ok(JSON.parse(created(open.calls)[0].input).body.includes(BODY))
+  const asked = JSON.parse(open.calls.find((call) => call.args[7] === "graphql").input).variables.q
+  assert.equal(asked, `"${toolIssueFingerprint("shepherd", TITLE)}" repo:ourostack/shepherd is:issue is:closed reason:duplicate`)
+  for (const duplicateOf of [covering("CLOSED"), covering("OPEN", "someone/else")]) {
+    const { runner } = fakeGh({ repo: "ourostack/shepherd", duplicateOf })
+    assert.equal((await fileToolIssue(env, { tool: "shepherd", title: TITLE, body: BODY, runner })).result, "filed")
+  }
+}))
+
+test("a search that finds nothing, is refused or answers oddly never holds back the filing", () => scratch(async ({ env }) => {
+  for (const [title, found] of [[TITLE, { items: [] }], [TITLE, undefined], [TITLE, []], ["???", { items: [] }]]) {
+    const { runner } = fakeGh({ repo: "ourostack/shepherd", found })
+    assert.deepEqual(await fileToolIssue(env, { tool: "shepherd", title, body: BODY, runner }), { result: "filed", repo: "ourostack/shepherd", url: "https://github.com/ourostack/shepherd/issues/404" })
+  }
+}))
+
+test("friction_add shows the closest open issues and asks what is new about this one", async () => {
+  const root = await mkTempDeskRoot()
+  const closest = [{ title: "close one", url: "https://github.com/ourostack/desk/issues/9" }]
+  const fileIssue = async () => ({ result: "filed", repo: "ourostack/m365crawl", url: "https://github.com/ourostack/m365crawl/issues/404", closest })
+  const result = await friction_add({ deskRoot: root, input: { about: "system", plugin: "m365crawl", title: TITLE, body: BODY }, fileIssue })
+  assert.deepEqual(result.closest_issues, closest)
+  assert.match(result.closest_next, /What's new about it\?.*gh issue close https:\/\/github\.com\/ourostack\/m365crawl\/issues\/404 --duplicate-of/u)
+})
 
 test("every distinct failure is filed; an unowned tool is refused", () => scratch(async ({ env }) => {
   const { runner, calls } = fakeGh({ repo: "ourostack/hackamore" })

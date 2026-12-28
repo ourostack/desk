@@ -128,7 +128,10 @@ test("receipt-free recovery refuses stale confirmation, staged changes and worki
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(git(root, "show", `:${heldFile}`), "Staged")
   assert.equal(readFileSync(join(root, heldFile), "utf8"), "Working draft")
-  assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
+  assert.equal(git(root, "for-each-ref", `refs/desk/crew-recovery/${head}`), "")
+  const saved = staged.output.match(/refs\/desk\/crew-recovery\/drafts-[0-9a-f]+/u)?.[0]
+  assert.ok(saved, staged.output)
+  assert.equal(git(root, "show", `${saved}~1:${heldFile}`), "Staged")
 })
 
 test("a teammate's matching final text cannot prove the local draft after a squash (#3361 R1)", async () => {
