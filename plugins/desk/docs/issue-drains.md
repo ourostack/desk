@@ -258,6 +258,19 @@ Once the drain verifies the line, [correct all its affected notes now](../skills
 
 Before starting a review, read back the corrected note. Check that the stop is gone and the claim remains visible. Keep the claim through follow-up. Even `Claim released: no` at the start of a line hides the review from the next wake.
 
+If only publication is on hold and the current reviewer may continue locally, name what is held instead of marking the whole issue `Blocked:` or `Waiting for`. Keep the reason, time and any `Hold:` line. On your own claim, put the local review line directly above the reminder:
+
+```text
+The operator paused publication until licensing clears. Finch will check.
+Local review only. Do not publish.
+Look again by: 2026-11-13T17:00Z
+Hold: h7:publish
+<!-- ouro-claim: widget-drain -->
+<!-- ouro-drain-status -->
+```
+
+The next wake lists that review separately, without offering publication or release. The line grants no permission. Another reminder, even at the same time, keeps the claim quiet. If the review itself must wait, keep its blocker. When the local review ends, remove the local review line, not the publication hold or its reminder.
+
 If an edit times out or a record is unreadable, keep the correction and its next check in the private task record. A private date or a comment saying "pending" won't wake a quiet drain. Where permitted, use the [existing issue review](#review-a-wait) on a related, watched open issue you have confirmed is unclaimed. If you just released that issue, read back the release first. Save the reminder separately under the polling account, then read back that revision and its text. Keep the released work available for pickup. For example, if issue 19 is public:
 
 ```text

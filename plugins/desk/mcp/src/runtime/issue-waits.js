@@ -1,6 +1,7 @@
 import { withoutFences } from "../desk/card-text.js"
 
 export const REVIEW = "look-again time passed"
+export const LOCAL_REVIEW = "Local review only. Do not publish."
 const HOLD_REVIEW = "hold ended"
 export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
@@ -24,7 +25,7 @@ export function issueWaits(issue, comments, login, previous) {
   const times = new Set()
   const holds = new Map()
   const waits = {}
-  const read = (body, reply = false) => {
+  const read = (body, reply) => {
     if (!body?.includes("Look again by:")) return
     const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
     const hidden = []
@@ -44,6 +45,9 @@ export function issueWaits(issue, comments, login, previous) {
         waits.problem ??= time ? "invalid" : "missing"
         continue
       }
+      // Scope only the one reminder on the claim. Another wait counts even at the same time.
+      if (!times.size && Number.isSafeInteger(reply?.id) && lines[index - 1] === LOCAL_REVIEW) waits.localReviewComment = reply.id
+      else delete waits.localReviewComment
       times.add(time)
       const hold = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])
       if (!hold) continue
@@ -54,7 +58,7 @@ export function issueWaits(issue, comments, login, previous) {
   }
   read(issue.body)
   for (const comment of comments) {
-    if (login && comment.user?.login?.toLowerCase() === login.toLowerCase()) read(comment.body, true)
+    if (login && comment.user?.login?.toLowerCase() === login.toLowerCase()) read(comment.body, comment)
   }
   if (times.size) {
     waits.times = [...times].sort()

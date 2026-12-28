@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
+import { LOCAL_REVIEW } from "./issue-waits.js"
 
 export const CARRY = "carry on"
 export const handoffDue = marker => marker.claim?.handoff && !marker.notifiedHandoffs?.includes(marker.claim.handoff)
@@ -75,7 +76,7 @@ export function readClaim(drain, issue, everyComment, waits) {
   // A renewal says nothing about the work, so the drain's own marked record comes before it.
   const peers = new Set(claims.filter(item => item.name !== drain.claimAs).map(item => item.comment))
   const { comment, text } = standing.findLast(item => item.text.endsWith(DRAIN_STATUS_MARKER)) ?? standing.at(-1) ?? {}
-  if (!comment || waits.times || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
+  if (!comment || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
 
   if (stopped.test(text)) return assigned
   // Only legacy claim-only footers need a separate progress report. A generic status cannot replace
@@ -95,6 +96,11 @@ export function readClaim(drain, issue, everyComment, waits) {
   if (waits.problem && !waiting) return assigned
   // Keep a pointer to older work even when it cannot prove a handoff. Never copy comment prose or arbitrary URLs.
   const claim = { id: latest.id, at: latest.updated_at }
+  if (waits.times || text.split("\n").includes(LOCAL_REVIEW)) {
+    if (waits.localReviewComment !== comment.id || !text.endsWith(DRAIN_STATUS_MARKER) || waits.invalidHold ||
+        waiting || accepted.test(text) || /^Ready for review:/mu.test(text)) return assigned
+    return { ...assigned, claim: { ...claim, localReview: true } }
+  }
   if (waiting) claim.waiting = true
   else if (accepted.test(body)) claim.accepted = true
   const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").filter(line => line.trim()).at(-3))?.[1]
@@ -106,12 +112,13 @@ export function readClaim(drain, issue, everyComment, waits) {
   return { ...assigned, claim }
 }
 
-export function claimText(repo, event, span) {
-  const { number, carryOn: { id, at, commit, handoff, accepted, waiting } } = event
+export function claimText(repo, event, span, reason) {
+  const { number, carryOn: { id, at, commit, handoff, accepted, waiting, localReview } } = event
   const source = `https://github.com/${repo}/${commit ? `commit/${commit}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
-  const news = event.why === CARRY ? "" : `; ${event.why}`
-  const step = waiting ? "blocked or waiting, with no time to look again" : accepted ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
+  const news = reason ? `; ${reason}` : ""
+  const step = localReview ? "local review only; do not publish" :
+    waiting ? "blocked or waiting, with no time to look again" : accepted ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
   return `#${number} (${step}; quiet ${age}${news}) ${source}`
 }
 
@@ -206,7 +213,8 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     const event = pending.get(number)
     if (!event && !trigger && !due) continue
     // A status refresh is not a new operation. Preserve the exact original offer until delivery.
-    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff && old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting
+    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff &&
+      old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting && old.carryOn.localReview === claim.localReview
     const carryOn = same ? old.carryOn : claim
     const current = event && event.why !== "new issue" ? event : same && old
     const offer = current ? { ...current }

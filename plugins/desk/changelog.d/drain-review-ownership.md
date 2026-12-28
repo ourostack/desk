@@ -1,1 +1,1 @@
-Issue drains now [recheck who has the work](./skills/draining-issues/SKILL.md#work-the-queue) even when they won't claim it. After correcting a mistaken stop, they confirm the correction before starting a review and keep the claim visible through follow-up.
+Issue drains now [recheck who has the work](./skills/draining-issues/SKILL.md#work-the-queue) even when they won't claim it. They confirm a correction before starting a review. A [local review](./docs/issue-drains.md#correct-a-mistaken-stop) can stay visible on the next wake while publication remains on hold.
