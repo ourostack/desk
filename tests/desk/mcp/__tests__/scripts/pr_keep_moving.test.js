@@ -39,15 +39,22 @@ test("the message names the files or checks, says to merge main when behind, and
   assert.ok(!alreadySent([{ body: conflict }], "red", "abc1234567"))
 })
 
-test("a conflicting push can start the trusted job without a pull_request check or a push to main", () => {
+test("the sweep runs only trusted main code and serializes notices", () => {
   const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
-  assert.match(workflow, /^  pull_request_target:\n    branches: \[main\]\n    types: \[.*\bsynchronize\b.*\]/mu)
-  assert.match(workflow, /github\.event_name == 'pull_request_target' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/u)
-  assert.match(workflow, /PR_NUMBER: \$\{\{ github\.event\.pull_request\.number \}\}/u)
+  assert.match(workflow, /^  push:\n    branches: \[main\]/mu)
+  assert.match(workflow, /github\.event\.workflow_run\.event == 'pull_request' && github\.event\.workflow_run\.conclusion == 'failure'/u)
+  assert.doesNotMatch(workflow, /PR_NUMBER:/u)
   assert.match(workflow, /ref: refs\/heads\/main\n\s+fetch-depth: 0\n\s+persist-credentials: false/u)
   assert.doesNotMatch(workflow, /pull_request\.head\.(?:sha|ref)|github\.head_ref|^  pull_request:/mu)
   assert.deepEqual(workflow.match(/run: .+/gu), ["run: node .github/scripts/pr-keep-moving.mjs"])
   assert.match(workflow, /queue: max/u, "one pending PR must not replace another")
+})
+
+test("a scheduled sweep can find a conflicting push without a pull request event", () => {
+  const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
+  assert.match(workflow, /^  schedule:\n    - cron: "2-59\/5 \* \* \* \*"/mu)
+  assert.match(workflow, /github\.event_name == 'schedule'/u)
+  assert.doesNotMatch(workflow, /^  pull_request_target:/mu)
 })
 
 // Two heads change the same files as main. A bare object store gives merge-tree real commits but nothing to check out.
