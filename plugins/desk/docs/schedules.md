@@ -94,6 +94,10 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule confirm --occurrence 
 
 Use the original poll's `--config` and `--state` overrides. This requires a local Shepherd with check-only schedule receipts. Without that support, the command refuses and the finding stays held. A regular poll cannot confirm the finding.
 
+Desk uses the Shepherd that Housesitter installed, or else the `shepherd` command on `PATH` or in `~/.local/bin`, which is where `shepherd install --cli` puts it. To choose another, set `DESK_DRAINS_SHEPHERD` to the full path of its `bin/shepherd.mjs` or of its installed command. A refusal names the Shepherd Desk found and its version.
+
+If you lost the reply, run the same command again. A finding that offer already confirmed answers `"changed": false`.
+
 Desk matches the saved finding, destination and callback when Shepherd checks the landing. Only Shepherd can check the original session without sending and run the pinned callback on a fresh match. Desk never queues a replacement or runs the callback itself.
 
 Check both status reports again. The finding should no longer need confirmation and the landing should leave Shepherd's open offers. If either side cannot verify the offer, leave it held. Do not replay the message or run `done` yourself.
@@ -102,7 +106,7 @@ Check both status reports again. The finding should no longer need confirmation 
 
 Use this only to abandon a waiting gated run whose landing Shepherd recorded but whose old 16-character wake key cannot prove a receipt. **The message landed. Do not resend it or run its callback.** The original release must be absent. Polls and upgrades leave this decision to you.
 
-1. Use the updated Desk and local Shepherd on the runner's home. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` and `shepherd wakes status --json`. Pass the original poll's `--config` and `--state` overrides to every Desk command. Find the original `remote` entry with `phase: "landed"` and its blocked copies. Check the name, session and due time. Treat the output as private.
+1. Use the updated Desk and [local Shepherd](#confirm-one-finding-that-landed-late) on the runner's home. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` and `shepherd wakes status --json`. Pass the original poll's `--config` and `--state` overrides to every Desk command. Find the original `remote` entry with `phase: "landed"` and its blocked copies. Check the name, session and due time. Treat the output as private.
 2. For `receipt: "missing"`, run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule retire --occurrence <full-occurrence> --offer <original-offerId>` with those same overrides. If `schedule status` says the record omits `receipt`, add `--omitted-receipt` to that command and any retry. This flag requires the field to be absent; it never substitutes a receipt. Use the original UUID, never the wake key or a blocked copy's ID.
 3. Check `schedule status` again for the next gate check. Retirement gives the old run no delivery credit. It schedules a fresh check one interval later, respecting any cooldown from a newer confirmed delivery. A newer finding keeps its own receipt and is not offered again by retirement. The result says `missing-legacy-proof`. Only `schedule ack` can issue a receipt.
 
