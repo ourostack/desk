@@ -48,6 +48,7 @@ import { checkDelivery } from "./delivery-gate.js"
 import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-only.js"
 import { readCommittedCard, committedReaders, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
+import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
@@ -1826,6 +1827,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   const archiveDir = await target([track, "_archive", slug])
   const archivedFile = await target([track, "_archive", slug, "task.md"])
 
+  // An entry task_update just wrote may still wait for the push worker (#3877). Committing it can bring newer files in, so it comes before every read.
+  if (await pathExists(srcDir)) commitWaitingLogsForArchive(deskRoot, srcDir, spawnGit)
   const srcExists = await pathExists(srcDir)
   const dstExists = await pathExists(archiveDir)
   let relocated = false

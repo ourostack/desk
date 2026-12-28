@@ -8,7 +8,6 @@ import { setTimeout as delay } from "node:timers/promises"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
-import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
 import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
@@ -373,8 +372,6 @@ async function ancestry(boundary, destination) {
 export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, srcFile, trackPlan, trackFile, slug, spawnGit, relocated = false }) {
   const snapshot = await tree(relocated ? archiveDir : srcDir)
   const fence = await ancestry(effectiveRoot, archiveDir)
-  // An entry task_update just wrote may still wait for the push worker. It is committed here, before HEAD is read.
-  if (!relocated) commitWaitingLogsForArchive(deskRoot, srcDir, spawnGit)
   const git = await gitContext(effectiveRoot, spawnGit, deskRoot)
   let track = null
   let tracked = []

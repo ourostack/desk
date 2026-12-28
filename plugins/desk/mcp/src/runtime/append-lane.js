@@ -199,17 +199,22 @@ export function commitWaitingLogs(root, spawnGit = spawnSync) {
 }
 
 /**
- * Commits the waiting entries now, for an archive of the task in `taskDir` that can't wait for the worker (#3877). A checkout on another branch
- * publishes them to the default branch, which leaves its own HEAD without them, so the log is then committed here too: the version the default branch
- * holds, and only when the file is exactly that. Anything else in the log stays uncommitted, for the archive to refuse.
+ * Commits the waiting entries now, for an archive of the task in `taskDir` that can't wait for the worker (#3877). Call it before reading anything
+ * the archive relies on: it can bring newer files in. A checkout on another branch publishes the entries to the default branch, which leaves its own
+ * HEAD without them, so the log is then committed here too: the version the default branch holds, and only when the file is exactly that. Anything
+ * else in the log stays uncommitted, for the archive to refuse. Throws when this task's own entries still wait, for example with the remote offline.
  */
 export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync) {
-  commitWaitingLogs(root, spawnGit)
-  const target = defaultBranchForPublication(root, spawnGit)
-  if (target === null) return
-  const { top } = checkoutOf(root)
-  const git = logGit(top, spawnGit)
+  const top = checkoutNow(root)?.top
+  if (top === undefined) return
   const file = [...path.relative(realpathSync.native(top), realpathSync.native(taskDir)).split(path.sep), "log.md"].join("/")
+  const target = defaultBranchForPublication(root, spawnGit)
+  if (commitWaitingLogs(root, spawnGit) === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
+    const wait = target === null ? "any unfinished merge or rebase here is over" : `origin can be reached, or once the pull request that carries the entry to ${target} has merged`
+    throw Object.assign(new Error(`task_archive: Run it again once ${wait}: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}, which is safe in the file; nothing was moved`), { code: "task_archive_own_log_still_waiting" })
+  }
+  if (target === null) return
+  const git = logGit(top, spawnGit)
   const head = headOf(top, spawnGit)
   const entryIn = (commit) => entriesAt(git, commit, [file])?.get(file)
   const published = entryIn(`refs/remotes/origin/${target}`)
