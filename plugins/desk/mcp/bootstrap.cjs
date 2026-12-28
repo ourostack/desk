@@ -680,6 +680,18 @@ function bootstrapFailed(serve, stderr, what, error, initialLines) {
   ), initialLines);
 }
 
+// The versions src/package-metadata.js accepts.
+var VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?(?:\+[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
+
+// What the proxy tells the host before any server is up: Desk's version, as index.js finds it, and the tool list in desk-catalog.json. Null, which leaves both answers to the server, for a hosted Desk, whose handshake carries instructions index.js builds, and when the list cannot be read.
+function frontAnswers(env, mcpRoot) {
+  if (either(env.DESK_HOSTED, "0") !== "0") return null;
+  var catalog = readJson(path.join(mcpRoot, "desk-catalog.json"));
+  if (!catalog || !Array.isArray(catalog.tools)) return null;
+  var plugin = readJson(path.join(path.resolve(either(env.DESK_PLUGIN_ROOT, path.dirname(mcpRoot))), "plugin.json"));
+  return { version: plugin && VERSION_PATTERN.test(plugin.version) ? plugin.version : "0.0.0", tools: catalog.tools };
+}
+
 function start(o, stderr, serve) {
   var env = either(o.env, process.env);
   var platform = either(o.platform, process.platform);
@@ -688,20 +700,28 @@ function start(o, stderr, serve) {
   var indexFile = path.join(mcpRoot, "index.js");
   var args = either(o.args, process.argv.slice(2));
   var current = either(o.current, { path: process.execPath, version: process.version, abi: process.versions.modules });
-  var selection = selectNode({
-    env: env,
-    platform: platform,
-    arch: either(o.arch, process.arch),
-    homeDir: homeDir,
-    mcpRoot: mcpRoot,
-    current: current,
-    systemPrefix: o.systemPrefix !== undefined ? o.systemPrefix : either(env.DESK_NODE_SYSTEM_PREFIX, ""),
-    probe: o.probe,
-    now: o.now,
-    registryPath: o.registryPath
-  });
+  var arch = either(o.arch, process.arch);
+  function select() {
+    return selectNode({
+      env: env,
+      platform: platform,
+      arch: arch,
+      homeDir: homeDir,
+      mcpRoot: mcpRoot,
+      current: current,
+      systemPrefix: o.systemPrefix !== undefined ? o.systemPrefix : either(env.DESK_NODE_SYSTEM_PREFIX, ""),
+      probe: o.probe,
+      now: o.now,
+      registryPath: o.registryPath
+    });
+  }
+  var idle = require("./idle-proxy.cjs");
+  var idleMs = idle.idleMs(env);
+  // The selection can run other Nodes to read their versions, which takes many seconds on a busy machine. When this Node would do, the search always ends with some Node, so the host is answered first and the search waits. Otherwise the search comes first, because its result can be the "install Node" answer.
+  var front = idleMs > 0 && o.importIndex === undefined && satisfies(current.version, readPackage(mcpRoot).range) ? frontAnswers(env, mcpRoot) : null;
+  var selection = front === null ? select() : null;
 
-  if (selection.node === null) {
+  if (selection !== null && selection.node === null) {
     var major = packedMajor(selection.packAbis);
     stderr.write("[desk-mcp] bootstrap: no Node satisfies " + selection.range + " (this one is " + current.version + "); serving degraded:node_missing\n");
     return serve(degraded(
@@ -712,9 +732,6 @@ function start(o, stderr, serve) {
     ));
   }
 
-  var arch = either(o.arch, process.arch);
-  var idle = require("./idle-proxy.cjs");
-  var idleMs = idle.idleMs(env);
   function onSpawnError(error, initialLines) {
     var message = describeError(error);
     stderr.write("[desk-mcp] bootstrap: could not start Node " + selection.node.path + ": " + message + "\n");
@@ -727,19 +744,34 @@ function start(o, stderr, serve) {
   }
 
   // A host keeps one server per session for days, so this process stays small: it starts the real server on demand under the selected Node and ends it when idle (idle-proxy.cjs). An injected importIndex (for the current Node) or DESK_MCP_IDLE_MS=0 runs index.js directly instead.
-  var proxy = idleMs > 0 && (!selection.node.current || o.importIndex === undefined);
+  var proxy = front !== null || idleMs > 0 && (!selection.node.current || o.importIndex === undefined);
   // A host can delete its worktree while the proxy sleeps. Keep the launch path for admission, but don't pin the directory or let a later child inherit a deleted cwd.
   var launchCwd = process.cwd();
-  if ((proxy || !selection.node.current) && o.chdir) o.chdir(path.parse(launchCwd).root);
+  function leaveLaunchFolder() {
+    if (o.chdir) o.chdir(path.parse(launchCwd).root);
+  }
+  // With a search still to come, the proxy leaves the folder after it: PATH entries can be relative to it.
+  if (front === null && (proxy || !selection.node.current)) leaveLaunchFolder();
   if (proxy) {
     return new Promise(function (resolve) {
       // Read while this copy's folder is still there: a host may remove it later, and the copy that replaces it must be the same Desk.
       var ownCopy = readOwn(mcpRoot, platform, arch);
-      var chosen = selection.node;
-      var fallbackNode = !chosen.current && satisfies(current.version, selection.range) ? current.path : null;
+      var chosen = null;
+      function chooseNode() {
+        if (selection === null) {
+          selection = select();
+          leaveLaunchFolder();
+        }
+        chosen = selection.node;
+        return { node: chosen.path, fallbackNode: !chosen.current && satisfies(current.version, selection.range) ? current.path : null };
+      }
+      // A search that threw has chosen nothing.
+      function ownNodeFailed() {
+        return chosen === null || chosen.current;
+      }
       var proxied = idle.runIdleProxy({
-        node: chosen.path,
-        fallbackNode: fallbackNode,
+        front: front,
+        chooseNode: chooseNode,
         indexFile: indexFile,
         chooseIndex: function (skipRoots, usingFallbackNode) {
           var target = usingFallbackNode ? current : chosen;
@@ -760,14 +792,14 @@ function start(o, stderr, serve) {
         setTimer: o.setTimer,
         clearTimer: o.clearTimer,
         onSpawnError: function (error, initialLines) {
-          resolve(chosen.current ? bootstrapFailed(serve, stderr, "could not start index.js", error, initialLines) : onSpawnError(error, initialLines));
+          resolve(ownNodeFailed() ? bootstrapFailed(serve, stderr, "could not start index.js", error, initialLines) : onSpawnError(error, initialLines));
         },
         onStartupFailure: function (reason, initialLines) {
           resolve(bootstrapFailed(serve, stderr, "could not complete the MCP handshake", reason, initialLines));
         }
       });
       if (proxied.error !== null) {
-        resolve(chosen.current ? bootstrapFailed(serve, stderr, "could not start index.js", proxied.error) : onSpawnError(proxied.error));
+        resolve(ownNodeFailed() ? bootstrapFailed(serve, stderr, "could not start index.js", proxied.error) : onSpawnError(proxied.error));
       }
     });
   }
