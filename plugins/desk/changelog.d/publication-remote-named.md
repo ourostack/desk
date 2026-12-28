@@ -1,0 +1,1 @@
+Saving a card from a linked worktree whose `origin` isn't a web or SSH address, such as a plain folder path, used to fail with only "Invalid URL". The refusal now names the address and asks for a GitHub HTTPS or SSH one. An address that could hold sign-in details is left out ([#3958](https://github.com/ourostack/desk/issues/3958)).
