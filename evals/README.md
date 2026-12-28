@@ -204,7 +204,7 @@ node scripts/skill-evals.cjs run evals/<suite>.json --isolated --dry-run
 
 The workflow runs the same preview on Linux before it asks for a Mac, so a case the suite doesn't have, a missing world or an invalid suite stops the run early. A preview allows changed sources and doesn't start the Copilot CLI, so a stale fingerprint still shows only on the Mac.
 
-**The agent that has the change starts its comparison and posts the counts.** A group's full run is started by whoever puts the group together. Neither needs anyone to authorize it, and asking the evaluation owner in a comment starts nothing. When an answer on your issue sets the rounds or the base, it's telling you what to run. A run still waits if its issue says what has to be fixed or settled first.
+**The agent that has the change starts its comparison and posts the counts.** A group's full run is started by whoever puts the group together. Neither needs anyone to authorize it, and asking the evaluation owner in a comment starts nothing. That covers the cost too: the evaluation owner has already approved the spending for these runs, so don't wait to ask what one costs. When an answer on your issue sets the rounds or the base, it's telling you what to run. A run still waits if its issue says what has to be fixed or settled first.
 
 A comparison is the same command once for each side, with the same cases, the same rounds and the same suite file on both commits. For example, 12 rounds:
 
