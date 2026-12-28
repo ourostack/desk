@@ -72,6 +72,7 @@ import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
+import { alsoHeldBackWords, oldCopyWords, recentOldCopies } from "./checkout-words.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { adoptOlderEntries } from "./log-entries.js"
 import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
@@ -795,6 +796,11 @@ function crewQueue(root, env, spawnGit, status) {
   return catchUpBehind({ root, env, spawnGit, inspectOnly: true, delivered: deliveredSoFar(root, env) })
 }
 
+/** Notes the files where a save held an old copy, so desk_status and the sync command can name them. */
+export function recordOldCopies(root, env, copies) {
+  if (copies.length) updateSyncStatus(root, env, current => ({ old_copies: recentOldCopies(current?.old_copies, copies) }))
+}
+
 // The delivered list as the record holds it at write time, plus `added`, without repeats, keeping the newest DELIVERED_CAP.
 function deliveredWith(current, added) {
   const recorded = Array.isArray(current?.delivered) ? current.delivered : []
@@ -1040,7 +1046,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       }
       return { result: "blocked", reason: "publication_blocked", unpushed }
     }
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held })
+    const oldCopies = new Map()
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies })
+    // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
+    recordOldCopies(root, env, [...oldCopies.values()])
     if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
@@ -1597,10 +1606,17 @@ function sloWarning(publication) {
   return ` Warning: publication took ${seconds}s (over the ${sloSeconds}s SLO${checks}).`
 }
 
+// The old copies this sync settled, after a space, or an empty string.
+function newOldCopies(before, after) {
+  const seen = new Set((before?.old_copies ?? []).map(({ at }) => at))
+  const words = oldCopyWords((after?.old_copies ?? []).filter(({ at }) => !seen.has(at)))
+  return words && ` ${words}`
+}
+
 function describeOk(before, after) {
   const pushedNow = typeof after?.last_push_at === "string" && after.last_push_at !== before?.last_push_at
   const deliveredCommits = typeof after?.last_delivered_count === "number" ? after.last_delivered_count : 0
-  const warning = pushedNow ? sloWarning(after?.publication) : ""
+  const warning = `${pushedNow ? sloWarning(after?.publication) : ""}${newOldCopies(before, after)}`
   if (pushedNow && deliveredCommits > 0) return `sync-push.js: ok: delivered ${deliveredCommits} local commit(s) to the remote; desk is up to date.${warning}`
   if (before?.blocked === true && after?.blocked === false) return `sync-push.js: ok: reconciled local commits with the remote; earlier block cleared.${warning}`
   return `sync-push.js: ok: nothing to push (desk is up to date with the remote).${warning}`
@@ -1746,7 +1762,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             fix: reason === "index_unverified" ? INDEX_RECOVERY
               : reason === "git_timed_out" ? "call desk_doctor, follow what it says about Git, then run this again"
               : "review the differences before updating this checkout",
-          }))
+          }) + newOldCopies(before, after))
         }
         if (outcome?.result !== undefined && !["ok", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {
           throw new Error(redactCredentialLikeText(deskFailure({
@@ -1772,6 +1788,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           const blockingClause = needsBlockingClause ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}` : ""
           const countClause = typeof unpushed === "number" ? ` (${unpushed} local commit(s) remain unpushed)` : ""
           const deliveredWhat = (status?.last_delivered_paths_count ?? 0) > 0 ? `${status.last_delivered_paths_count} admissible path(s)` : "admissible changes"
+          const alsoHeldBack = alsoHeldBackWords(status?.checkout)
           const probably = partial
             ? `partially delivered ${deliveredWhat}, but withheld work remains blocked${countClause}:${blockingClause} ${detail}`.trim()
             : `${detail}${countClause}${blockingClause}`.trim()
@@ -1784,7 +1801,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             look: "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
             keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
             fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
-          }))
+          }) + (alsoHeldBack && ` ${alsoHeldBack}`) + newOldCopies(before, status))
           // These two verified Git IDs would otherwise be redacted as long tokens.
           throw new Error(message + (outcome.recover ? ` To keep unpublished saves separately and switch to the fetched files without pushing, add --recover-crew ${outcome.recover}.` : ""))
         }
@@ -2032,8 +2049,9 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       keepWorking: "Desk retries with every write and at session start, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed, and run no git for it",
       ...(publication ? {} : { fix: `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
     })
+    const alsoHeldBack = alsoHeldBackWords(recorded.checkout)
     return {
-      desk_note,
+      desk_note: `${desk_note}${alsoHeldBack && ` ${alsoHeldBack}`}`,
       ...(left === null || unreadableStatus || left === 0 ? {} : { desk_unpushed: left }),
       desk_push_blocked: recorded.reason ?? null,
       ...failedAt,
