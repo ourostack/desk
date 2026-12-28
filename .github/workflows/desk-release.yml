@@ -51,9 +51,9 @@ on:
         default: auto
         required: true
   # A merge whose pull request was tested against a main that then moved is held until main's own run passes on it (release-gate.mjs); that
-  # run finishing starts the release here. A delayed notification can still release the newest verified commit.
+  # run finishing starts the release here, whether it was a push (Main tests) or one suite dispatched by hand. A delayed notification can still release the newest verified commit.
   workflow_run:
-    workflows: ["desk MCP tests", "desk MCP tests on Windows"]
+    workflows: ["Main tests", "desk MCP tests", "desk MCP tests on Windows"]
     types: [completed]
     branches: [main]
   # A failed release leaves its fragments pending on main. The daily run releases whatever is still pending, so a fix
@@ -383,21 +383,31 @@ jobs:
             git rev-list --first-parent "$BASE..$current" > "$RUNNER_TEMP/newer-commits"
             while read -r commit; do
               passed=true
-              for workflow in desk-mcp-tests.yml desk-windows-suite.yml; do
-                for page in {1..10}; do
-                  verdict="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=main&head_sha=$commit&per_page=100&page=$page" --jq '
-                    .workflow_runs | {count: length, latest: (map(select(.head_branch == "main" and .head_sha == "'"$commit"'" and
-                      (.event == "push" or (.event == "workflow_dispatch" and (.display_title | startswith("Partial:") | not))))) |
-                      sort_by(.created_at, .id) | last)} |
-                    if .latest == null then (if .count == 100 then "next" else "pending" end)
-                    elif .latest.status != "completed" or .latest.conclusion == "cancelled" or .latest.conclusion == "skipped" then "pending"
-                    else .latest.conclusion end')"
-                  [ "$verdict" = next ] || break
+              for suite in desk-mcp-tests.yml desk-windows-suite.yml; do
+                # A push runs both suites in one main-tests.yml run; a dispatch has a run of its own. The newest of the two decides, by creation time.
+                latest=""
+                for workflow in main-tests.yml "$suite"; do
+                  for page in {1..10}; do
+                    found="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=main&head_sha=$commit&per_page=100&page=$page" --jq '
+                      .workflow_runs | {count: length, latest: (map(select(.head_branch == "main" and .head_sha == "'"$commit"'" and
+                        (.event == "push" or (.event == "workflow_dispatch" and (.display_title | startswith("Partial:") | not))))) |
+                        sort_by(.created_at, .id) | last)} |
+                      if .latest == null then (if .count == 100 then "next" else "none" end)
+                      else .latest.created_at + " " + (if .latest.status != "completed" or .latest.conclusion == "cancelled" or .latest.conclusion == "skipped" then "pending"
+                        else .latest.conclusion end) end')"
+                    [ "$found" = next ] || break
+                  done
+                  case "$found" in
+                    none) ;;
+                    20*" "*) if [[ -z "$latest" || "$found" > "$latest" ]]; then latest="$found"; fi ;;
+                    *) echo "::error::The newest $workflow run on $commit could not be read."; exit 1 ;;
+                  esac
                 done
-                case "$verdict" in
+                verdict="${latest#* }"
+                case "${verdict:-pending}" in
                   success) ;;
                   pending) passed=false ;;
-                  *) echo "::error::main failed on $commit or $workflow could not be verified."; exit 1 ;;
+                  *) echo "::error::main failed on $commit or $suite could not be verified."; exit 1 ;;
                 esac
               done
               if [ "$passed" = true ]; then break; fi

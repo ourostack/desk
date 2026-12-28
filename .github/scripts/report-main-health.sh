@@ -2,13 +2,15 @@
 # Keeps one open "main is red: <check>" issue, labelled red-main, while a check that runs on main after the merge fails there, and closes it
 # when the check passes on main again. Pull requests run the same checks (AGENTS.md, "CI tiers"), so a failure here is a merge that interacts
 # badly with another; this issue is how a red main reaches its owner, the PR clock, the next agent and the Desk release, which refuses to build while it is open. Run only on pushes to main, with GH_TOKEN allowed to write issues.
-# Usage: report-main-health.sh "<check name>" <success|failure|cancelled|skipped> <run url> <commit sha> [workflow]
+# Usage: report-main-health.sh "<check name>" <success|failure|cancelled|skipped> <run url> <commit sha> [workflow] [base sha]
+# `base` is the commit main's previous test run started on: the issue lists every merge after it, because this run tested them together.
 set -euo pipefail
 check="$1"
 result="$2"
 run_url="$3"
 sha="$4"
 workflow="${5:-}"
+base="${6:-}"
 if [ -z "$workflow" ] && [ -n "${GITHUB_WORKFLOW_REF:-}" ]; then
   ref_path="${GITHUB_WORKFLOW_REF%@*}"
   workflow="${ref_path##*/}"
@@ -59,7 +61,7 @@ if [ -n "$workflow" ]; then
         | sort_by(.created_at, .id) | reverse
         | (if $ahead == null then .[0:10] else . end)
         | .[]
-        | select((.status == "completed" and .conclusion == "success") or .status == "in_progress")
+        | select((.status == "completed" and .conclusion == "success") or .status == "in_progress" or (.status == "completed" and .conclusion == "failure"))
         | [.head_sha, (.id | tostring), .status, (.conclusion // "-"), (.html_url // "-")]
         | @tsv
       ' 2> /dev/null || true)"
@@ -71,10 +73,11 @@ if [ -n "$workflow" ]; then
           echo "Failure on ${sha:0:12} is already superseded by green run on ${cand_sha:0:12}: $cand_url"
           exit 0
         fi
-        if [ "$cand_status" = "in_progress" ]; then
+        # One run holds both suites, so a run still going, or one the other suite failed, can already have passed this check. Its jobs are named "<suite> / <check>".
+        if [ "$cand_status" = "in_progress" ] || [ "$cand_conclusion" = "failure" ]; then
           jobs_json="$(gh api --paginate "repos/$repo/actions/runs/$cand_id/jobs?per_page=100" 2> /dev/null || true)"
           if [ -n "$jobs_json" ] && printf '%s\n' "$jobs_json" | jq -se --arg check "$check" '
-            [.[].jobs[]? | select(.name == $check)] | any(.status == "completed" and .conclusion == "success")
+            [.[].jobs[]? | select(.name == $check or (.name | endswith(" / " + $check)))] | any(.status == "completed" and .conclusion == "success")
           ' > /dev/null 2>&1; then
             echo "Failure on ${sha:0:12} is already superseded by green $check job on ${cand_sha:0:12}: $cand_url"
             exit 0
@@ -85,9 +88,24 @@ if [ -n "$workflow" ]; then
   fi
 fi
 
+covered=""
+if [ -n "$base" ]; then
+  # Walks first parents, so a merge's own branch commits and the release line are left out. Without a complete list the issue links the comparison instead.
+  covered="$(gh api "repos/$repo/compare/$base...$sha" 2> /dev/null | jq -r --arg base "$base" --arg sha "$sha" '
+    (.commits | map({key: .sha, value: .}) | from_entries) as $by
+    | def walk($at): if $at == $base then empty elif $by[$at] == null then error("incomplete") else $by[$at], walk($by[$at].parents[0].sha) end;
+    [walk($sha)]
+    | "This run tested \(length) merge\(if length == 1 then "" else "s together, newest first" end):\n",
+      (.[] | "- `\(.sha[0:12])` \(.commit.message | split("\n")[0]) (by \(.author.login // .commit.author.name))")
+  ' 2> /dev/null)" || covered="This run tested every merge in https://github.com/$repo/compare/$base...$sha"
+  covered="$covered
+
+"
+fi
+
 body="\`$check\` failed on main at \`${sha:0:12}\`: $run_url
 
-Who fixes it (AGENTS.md, \"Red main\"): the author of the pull request that turned it red, within 30 minutes, by a fix or a revert. If that agent is gone, whoever reads this first reverts the commit. The Desk release ships nothing until main is green again.
+${covered}Who fixes it (AGENTS.md, \"Red main\"): the author of the pull request that turned it red, within 30 minutes, by a fix or a revert. If that agent is gone, whoever reads this first reverts the commit. The Desk release ships nothing until main is green again.
 
 <!-- red-main-sha: $sha -->"
 if [ -n "$open" ]; then

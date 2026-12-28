@@ -115,7 +115,7 @@ test("a full page of recent runs does not hide the only eligible commit", () => 
   const busy = Array.from({ length: 100 }, (_, id) => run(null, { head_sha: "3".repeat(40), id, status: "queued" }))
   const result = decide({
     event: "schedule", candidates: () => [ready],
-    api: (path) => ({ workflow_runs: path.includes(`head_sha=${SHA}`) ? [] :
+    api: (path) => ({ workflow_runs: path.includes("main-tests.yml") || path.includes(`head_sha=${SHA}`) ? [] :
       path.includes(`head_sha=${ready}`) || path.includes("page=2") ? [run("success", { head_sha: ready })] : busy }),
   })
   assert.equal(result.sha, ready)
@@ -130,7 +130,7 @@ test("a partial dispatch at the page boundary cannot hide a newer full pass or f
     const verdict = decide({
       event: "schedule", candidates: () => [newer, older],
       api: (route) => {
-        if (route.includes(`head_sha=${SHA}`)) return { workflow_runs: [] }
+        if (route.includes("main-tests.yml") || route.includes(`head_sha=${SHA}`)) return { workflow_runs: [] }
         if (!route.includes("windows")) return { workflow_runs: [full(newer), full(older)] }
         if (route.includes(`head_sha=${newer}`)) return { workflow_runs: route.includes("&page=2") ? [full(newer, conclusion)] : partial }
         return { workflow_runs: [...partial.slice(1), full(older)] }
@@ -219,12 +219,44 @@ test("while the head's CI is still running, a red-main issue it carries neither 
 })
 
 test("main's newest run counts, a partial dispatch never does, and a missing run is not green", () => {
+  const judge = (runs) => mainVerified(SHA, (workflow) => workflow === "main-tests.yml" ? [] : runs)
   const older = run("failure", { created_at: "2026-11-14T01:00:00Z" })
   const newer = run("success", { created_at: "2026-11-14T02:00:00Z" })
-  assert.equal(mainVerified(SHA, () => [older, newer]).ok, true)
-  assert.equal(mainVerified(SHA, () => [newer, run("success", { event: "workflow_dispatch", display_title: "Partial: only x", created_at: "2026-11-14T03:00:00Z" })]).ok, true)
-  assert.equal(mainVerified(SHA, () => [run("failure", { event: "workflow_dispatch", display_title: "Partial: only x", created_at: "2026-11-14T03:00:00Z" }), newer]).ok, true)
-  assert.match(mainVerified(SHA, () => []).reason, /has no run on this commit/u)
+  assert.equal(judge([older, newer]).ok, true)
+  assert.equal(judge([newer, run("success", { event: "workflow_dispatch", display_title: "Partial: only x", created_at: "2026-11-14T03:00:00Z" })]).ok, true)
+  assert.equal(judge([run("failure", { event: "workflow_dispatch", display_title: "Partial: only x", created_at: "2026-11-14T03:00:00Z" }), newer]).ok, true)
+  assert.match(judge([]).reason, /has no run on this commit/u)
+})
+
+test("main's shared run answers for both suites, a replaced one is no verdict, and a newer dispatch of one suite overrides only that suite", () => {
+  const later = "2026-11-14T03:00:00Z"
+  const judge = (shared, rest = {}) => mainVerified(SHA, (workflow) => workflow === "main-tests.yml" ? [shared] : rest[workflow] ?? [])
+  assert.equal(judge(run("success")).ok, true)
+  assert.deepEqual(judge(run("failure")), { ok: false, waiting: false, reason: "main-tests.yml finished failure" })
+  assert.equal(judge(run("cancelled")).waiting, true)
+  assert.equal(judge(run(null, { status: "in_progress" })).waiting, true)
+  assert.equal(judge(run("failure"), { "desk-windows-suite.yml": [run("success", { created_at: later })] }).ok, false, "the Linux suite has no newer pass")
+  assert.equal(judge(run("success"), { "desk-windows-suite.yml": [run("failure", { created_at: later })] }).ok, false)
+})
+
+test("the newest commit whose shared run passed is released over replaced ones, without a lookup per suite for each merge", () => {
+  const replaced = ["1", "2", "3"].map((digit) => digit.repeat(40))
+  const ready = "4".repeat(40)
+  const old = Array.from({ length: 100 }, (_, id) => run("success", { head_sha: "9".repeat(40), id }))
+  const exact = []
+  const result = decide({
+    candidates: () => [...replaced, ready],
+    api: (route) => {
+      if (route.includes("/pulls")) return []
+      const sha = /head_sha=([a-f0-9]{40})/u.exec(route)?.[1]
+      if (sha) exact.push(sha)
+      const shared = [run("cancelled"), ...replaced.map((head_sha) => run("cancelled", { head_sha })), run("success", { head_sha: ready })]
+      if (route.includes("main-tests.yml")) return { workflow_runs: sha ? shared.filter((item) => item.head_sha === sha) : shared }
+      return { workflow_runs: sha ? [] : old }
+    },
+  })
+  assert.equal(result.sha, ready)
+  assert.deepEqual([...new Set(exact)], [SHA, ready])
 })
 
 test("the gate retries a GitHub gateway timeout but fails at once on any other error", () => {

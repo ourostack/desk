@@ -12,6 +12,8 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
 export const CI_WORKFLOWS = ["desk-mcp-tests.yml", "desk-windows-suite.yml"]
+// Runs both suites for a push to main, in one run on one commit. Each suite's own file has only pull request and dispatched runs.
+export const MAIN_WORKFLOW = "main-tests.yml"
 
 function newest(runs) {
   if (runs.some((run) => !Number.isFinite(Date.parse(run.created_at)))) throw new Error("Cannot order runs without creation times")
@@ -56,19 +58,21 @@ function testedMerge(repo, head, api) {
   })
 }
 
-// Only the latest full run of each workflow on this exact main commit counts.
+// For each suite, only the latest full run on this exact main commit counts: main's shared run or one dispatched by hand.
 export function mainVerified(sha, runsFor) {
-  const missing = []
+  const missing = new Set()
   let pending = 0
   let failed = 0
-  for (const workflow of CI_WORKFLOWS) {
-    const run = newest(runsFor(workflow, sha).filter((candidate) => fullRun(candidate, sha)))
-    if (!run) { pending += 1; missing.push(`${workflow} has no run on this commit`) }
-    else if (run.status !== "completed") { pending += 1; missing.push(`${workflow} is still running`) }
-    else if (["cancelled", "skipped"].includes(run.conclusion)) { pending += 1; missing.push(`${workflow} finished ${run.conclusion}`) }
-    else if (run.conclusion !== "success") { failed += 1; missing.push(`${workflow} finished ${run.conclusion}`) }
+  const shared = runsFor(MAIN_WORKFLOW, sha).filter((candidate) => fullRun(candidate, sha))
+  for (const suite of CI_WORKFLOWS) {
+    const run = newest([...shared, ...runsFor(suite, sha).filter((candidate) => fullRun(candidate, sha))])
+    const workflow = shared.includes(run) ? MAIN_WORKFLOW : suite
+    if (!run) { pending += 1; missing.add(`${workflow} has no run on this commit`) }
+    else if (run.status !== "completed") { pending += 1; missing.add(`${workflow} is still running`) }
+    else if (["cancelled", "skipped"].includes(run.conclusion)) { pending += 1; missing.add(`${workflow} finished ${run.conclusion}`) }
+    else if (run.conclusion !== "success") { failed += 1; missing.add(`${workflow} finished ${run.conclusion}`) }
   }
-  return { ok: missing.length === 0, waiting: pending > 0 && failed === 0, reason: missing.join("; ") }
+  return { ok: missing.size === 0, waiting: pending > 0 && failed === 0, reason: [...missing].join("; ") }
 }
 
 // desk-release.yml names a run for the rc or stable release someone asked for. Past its push job, such a run only marks and reports.
@@ -133,11 +137,13 @@ export function gate({ repo, head, event, api, redMain, candidates = () => [], h
   // Batch a burst of merges into one page per workflow. A full page can hide older runs.
   const history = candidates()
   if (history.length) {
-    const recent = new Map(CI_WORKFLOWS.map((workflow) => [workflow, runs(workflow, "")]))
+    const recent = new Map([MAIN_WORKFLOW, ...CI_WORKFLOWS].map((workflow) => [workflow, runs(workflow, "")]))
+    const lists = (workflow, sha) => recent.get(workflow).some((run) => fullRun(run, sha))
     for (const sha of history) {
       const candidate = mainVerified(sha, (workflow) => {
         const page = recent.get(workflow)
-        return page.length === 100 && !page.some((run) => fullRun(run, sha)) ? runsFor(workflow, sha) : page
+        // Pushes left the suites' own lists, so those stay full of old runs: look up one commit there only when the shared run is missing too. The exact check below reads all three.
+        return page.length === 100 && !lists(workflow, sha) && !lists(MAIN_WORKFLOW, sha) ? runsFor(workflow, sha) : page
       })
       if (candidate.waiting) continue
       if (!candidate.ok) return { red, stale, release: false, reason: `${sha}: ${candidate.reason}` }

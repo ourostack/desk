@@ -5,8 +5,8 @@ name: desk MCP tests
 # Skill-manifest validation lives in validate-skills.yml and does NOT exercise
 # the MCP code, so without this job desk-core changes can merge untested.
 # Every pull request runs it, with no path filter: main requires the "CI gate" job below, and a required check from a
-# workflow that a path filter skipped would never report and would block the pull request forever. Pushes to main skip only
-# the docs no test reads.
+# workflow that a path filter skipped would never report and would block the pull request forever. On main, main-tests.yml calls
+# it, at most once every 30 minutes, for the newest merge.
 #
 # One tier (AGENTS.md, "CI tiers"). A pull request runs everything main runs: Quick checks first (every changed file parses and the
 # changed tests pass), then the coverage shards, the offline eval tests when the change touches them, unused code, the Linux, macOS and
@@ -18,23 +18,22 @@ name: desk MCP tests
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
-    # The same docs Quick checks lets a pull request skip (windows_suite_shards.test.js keeps the lists equal), so every commit that
-    # can change a test result gets the full run on main.
-    paths-ignore:
-      - "docs/**"
-      - "SETUP.md"
-      - "LICENSE"
+  # main-tests.yml calls this for a push to main, with `base` the last commit it tested before this one.
+  workflow_call:
+    inputs:
+      base:
+        type: string
+        required: false
+        default: ""
   # The scheduled Superpowers refresh dispatches this workflow on its branch, because pull request events raised by
   # the workflow token start no runs. A dispatched run has no base, so the coverage gate falls back to origin/main.
   workflow_dispatch:
 
 # A new push to a pull request supersedes the runs still going for its older commits, so they stop instead of
-# queueing behind the new run. Pushes to main and manual dispatches each get their own group and always finish.
+# queueing behind the new run. Runs on main and manual dispatches each get their own group and always finish.
+# `github.workflow` and `github.run_id` are the caller's when main-tests.yml calls this, so the suite's own word keeps the two suites of one run apart.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-linux-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -366,7 +365,7 @@ jobs:
       - name: Run desk MCP coverage shard
         working-directory: plugins/desk/mcp
         env:
-          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base }}
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           DESK_STATUS_DIAGNOSTICS: "1"
           DESK_STATUS_DIAGNOSTICS_OUTPUT: ${{ github.workspace }}/status-request-diagnostics.jsonl
@@ -735,7 +734,7 @@ jobs:
       - name: Run desk MCP coverage gate
         working-directory: plugins/desk/mcp
         env:
-          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
             echo "::error::Coverage needs the pull request merge checkout with both parents."
@@ -788,7 +787,7 @@ jobs:
           REVISION_REPOSITORY: ${{ github.repository }}
           REVISION_REF: ${{ github.ref }}
           REVISION_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          REVISION_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          REVISION_BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
           REVISION_EVENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
@@ -1035,5 +1034,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.ci-gate.result }}
+          BASE: ${{ inputs.base }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash .github/scripts/report-main-health.sh "CI gate" "$RESULT" "$RUN_URL" "$GITHUB_SHA" "desk-mcp-tests.yml"
+        run: bash .github/scripts/report-main-health.sh "CI gate" "$RESULT" "$RUN_URL" "$GITHUB_SHA" "main-tests.yml" "$BASE"

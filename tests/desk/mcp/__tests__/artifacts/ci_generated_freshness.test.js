@@ -1069,12 +1069,13 @@ test("desk MCP CI runs committed artifact and host manifest verifiers", () => {
 })
 
 test("desk MCP CI path filters include every host-facing freshness input", () => {
-  const workflow = loadText(".github", "workflows", "desk-mcp-tests.yml")
+  const workflow = loadText(".github", "workflows", "main-tests.yml")
 
   // Every pull request runs the workflow with no path filter, because main requires its "CI gate" job and a required check a
-  // filter skipped would never report (required_ci_gate.test.js). A push to main skips only the docs no test reads (paths-ignore),
+  // filter skipped would never report (required_ci_gate.test.js). A push to main starts it through
+  // main-tests.yml, which skips only the docs no test reads (paths-ignore),
   // so no freshness input may be on that list.
-  assert.match(workflow, /^on:\n  pull_request:\n  push:\n/mu, "desk MCP CI runs on every pull request")
+  assert.match(loadText(".github", "workflows", "desk-mcp-tests.yml"), /^on:\n  pull_request:\n  #/mu, "desk MCP CI runs on every pull request")
 
   const { data } = matter(`---\n${workflow}\n---\n`)
   assert.deepEqual(workflowPathFilters(workflow, "push"), [], "a push to main is not narrowed to a list of paths")
@@ -1083,7 +1084,7 @@ test("desk MCP CI path filters include every host-facing freshness input", () =>
   for (const required of [...requiredHostFreshnessPathFilters, "scripts/*.cjs", hostManifestScript]) {
     assert.ok(
       !ignored.some((filter) => pathFilterCovers(filter, required)),
-      `desk MCP CI push.paths-ignore must not skip ${required}`,
+      `main-tests.yml push.paths-ignore must not skip ${required}`,
     )
   }
 })
