@@ -8,7 +8,10 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commit, git, intercept, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
+import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
 // Catching up a checkout (#3745) when Git, the disk or another session gets in the way part way through.
@@ -487,6 +490,34 @@ for (const repair of [false, true]) test(`#3802: a timed-out ${repair ? "repair"
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
+// A Git that is killed outright leaves the lock it took on the index it was writing.
+const killed = match => (cmd, args, opts) => {
+  const result = spawnSync(cmd, args, opts)
+  if (!match(args, opts)) return result
+  writeFileSync(`${opts.env.GIT_INDEX_FILE}.lock`, "")
+  return { ...timeout, signal: "SIGKILL", error: undefined }
+}
+
+for (const repair of [false, true]) test(`#4113: a sync whose Git was killed during a ${repair ? "repair" : "checkout"} can catch up in the same process`, async () => {
+  const desk = await usual()
+  if (repair) repairable(desk)
+  let moves = 0
+  const spawnGit = killed(args => args.includes("read-tree") && ++moves === (repair ? 2 : 1))
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "behind")
+  assert.equal(moves, repair ? 2 : 1)
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#4113: a Git killed while a refused move is put back leaves no lock behind", async () => {
+  const desk = await usual()
+  const refuse = intercept(branchUpdate, () => ({ status: 128, stdout: "", stderr: "fatal: refused" }))
+  const kill = killed((args, opts) => args.includes("write-tree") && opts.env.GIT_INDEX_FILE?.endsWith("-before"))
+  catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => (branchUpdate(args) ? refuse : kill)(cmd, args, opts) })
+  assert.deepEqual((await fs.readdir(path.join(desk, ".git"))).filter(name => name.endsWith(".lock")), [])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+})
+
 for (const full of [false, true]) test(`#3802: a failed repair rollback survives an upstream revert${full ? " even if the marker write fails" : ""}`, async t => {
   const desk = await usual()
   repairable(desk)
@@ -682,4 +713,89 @@ test("#3995: only one process clears a dead lock, and a claim left by one that d
   writeFileSync(old, "")
   await fs.utimes(old, 1, 1)
   assert.deepEqual(catchUpBehind({ root: other }), { state: "caught_up" })
+})
+
+// A checkout whose move stopped after its files were written, on a machine where Git answers no question about history within `needs` milliseconds.
+async function interruptedAndSlow(needs) {
+  const desk = await usual()
+  catchUpBehind({ root: desk, spawnGit: during(has("read-tree"), () => timeout, "after") })
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  const history = args => ["merge-base", "rev-list", "log", "cherry"].some(word => args.includes(word))
+  return { desk, spawnGit: (cmd, args, opts) => (history(args) && opts.timeout < needs ? timeout : spawnSync(cmd, args, opts)) }
+}
+
+test("#4057: a sync that Git never answered names the command, replaces an older reason and leaves the rest to one worker", async () => {
+  const { desk, spawnGit } = await interruptedAndSlow(Infinity)
+  const env = process.env
+  const since = "2026-12-20T08:00:00.000Z"
+  updateSyncStatus(desk, env, { checkout: { state: "behind", reason: "local_changes", paths: ["gone.md"], since } })
+  let workers = 0
+  const sync = () => syncWorkspace({ root: desk, env, spawnGit, scheduleDelivery: () => { workers += 1 } })
+
+  const result = await sync()
+  assert.equal(result.cause, "git_timed_out")
+  assert.match(result.checkout_warning, /`git [^`]*merge-base[^`]*` did not answer within \d+ seconds/u)
+  assert.ok(result.checkout_warning.includes(since))
+  assert.doesNotMatch(JSON.stringify(result), /gone\.md|local_changes/u)
+  assert.ok(syncSummary({ sync: result }).startsWith(result.checkout_warning))
+  assert.equal(readSyncStatus({ root: desk, env }).checkout.reason, "git_timed_out")
+  await sync()
+  assert.equal(workers, 1)
+  const status = compactStatus({ status: "ok", sync: { checkout: readSyncStatus({ root: desk, env }).checkout, checkout_warning: result.checkout_warning } })
+  assert.match(status.fix, /desk_doctor/u)
+  assert.doesNotMatch(status.fix, /local edits/u)
+
+  // A later sync that Git answers says what it answered, not that Git is slow.
+  git(desk, ["reset", "-q", "--hard"])
+  await commit(desk, "mine.md", "mine\n", "a save")
+  const answered = await syncWorkspace({ root: desk, env, scheduleDelivery: () => {} })
+  assert.equal(answered.checkout_warning, undefined)
+  assert.notEqual(readSyncStatus({ root: desk, env }).checkout?.reason, "git_timed_out")
+})
+
+for (const [name, slow, command] of [
+  ["check of the files in the way", has("ls-files", "--modified"), /ls-files/u],
+  ["check of what is already staged", has("diff-index", "--cached", "--name-only"), /diff-index/u],
+  ["check before staging what the stopped move wrote", has("diff-index", "--name-only", "--no-relative"), /diff-index/u],
+]) {
+  test(`#4057: a slow ${name} blames Git, not the files`, async () => {
+    const { desk } = await interruptedAndSlow(Infinity)
+    const result = catchUpBehind({ root: desk, spawnGit: intercept(slow, () => timeout) })
+    assert.equal(result.reason, "git_timed_out")
+    assert.match(result.detail, command)
+    assert.equal(result.paths, undefined)
+  })
+}
+
+test("#4057: a history question Git never answered isn't called synced when the next one fails another way", async () => {
+  const { desk } = await interruptedAndSlow(Infinity)
+  const failed = { status: 128, stdout: "", stderr: "fatal: made-up failure", signal: null }
+  const spawnGit = (cmd, args, opts) => args.includes("merge-base") ? timeout : args.includes("rev-list") ? failed : spawnSync(cmd, args, opts)
+  const result = catchUpBehind({ root: desk, spawnGit })
+  assert.equal(result.reason, "git_timed_out")
+  assert.match(result.detail, /merge-base/u)
+})
+
+test("#4057: a checkout with nothing interrupted also names the question about history Git never answered", async () => {
+  const desk = await usual()
+  const failed = { status: 128, stdout: "", stderr: "fatal: made-up failure", signal: null }
+  const both = (cmd, args, opts) => args.includes("merge-base") ? timeout : args.includes("rev-list") ? failed : spawnSync(cmd, args, opts)
+  assert.match(catchUpBehind({ root: desk, spawnGit: both }).detail, /merge-base/u)
+
+  await commit(desk, "mine.md", "mine\n", "a save")
+  const unsent = catchUpBehind({ root: desk, spawnGit: intercept(has("rev-list"), () => timeout) })
+  assert.equal(unsent.reason, "git_timed_out")
+  assert.match(unsent.detail, /`git rev-list` did not answer in time/u)
+})
+
+test("#4057: the worker waits minutes for answers about history and finishes the interrupted move", async () => {
+  const { desk, spawnGit } = await interruptedAndSlow(300_000)
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).reason, "git_timed_out")
+  updateSyncStatus(desk, process.env, { checkout: catchUpBehind({ root: desk, spawnGit }), last_pull: { state: "unresolved", cause: "git_timed_out" } })
+  await runPushWorker({ root: desk, env: process.env, debounceMs: 0, spawnGit })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  const status = readSyncStatus({ root: desk, env: process.env })
+  assert.notEqual(status.checkout?.state, "behind")
+  assert.equal(status.last_pull ?? null, null)
 })

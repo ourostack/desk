@@ -39,6 +39,7 @@ const FAILURE_WORDS = {
   unreachable: "remote unreachable",
   auth_failed: "remote refused this host's credentials",
   deadline: "git timed out",
+  git_timed_out: "a local Git command did not answer in time, so the checkout was not moved",
   local_changes: "files the remote also changed are modified or untracked here, so the checkout was not moved",
 }
 
@@ -56,7 +57,7 @@ export function syncSummary({ sync, timedOut = false, lastSyncAt = null, checkou
   if (timedOut) return `sync pending: it did not finish within the boot's time budget; effects unknown; verify with direct Git${stale}`
   if (sync === null || sync === undefined) return failed("it did not run") + stale
   const unpushed = unpushedText(sync.unpushed)
-  if (checkoutWarning && (sync.state !== "unresolved" || sync.cause === "local_changes" || sync.cause === "index_unverified")) return `${checkoutWarning}${unpushed}`
+  if (checkoutWarning && (sync.state !== "unresolved" || sync.cause === "local_changes" || sync.cause === "index_unverified" || sync.cause === "git_timed_out")) return `${checkoutWarning}${unpushed}`
   if (sync.state === "unresolved") {
     const paths = sync.cause === "local_changes" && Array.isArray(sync.conflicted) && sync.conflicted.length > 0 ? ` (in the way: ${sync.conflicted.join(", ")})` : ""
     return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}${stale}`

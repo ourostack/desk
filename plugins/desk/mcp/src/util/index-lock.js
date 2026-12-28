@@ -101,7 +101,7 @@ export function recordUnfinished(index, { target, branch }) {
   return { file, text, previous }
 }
 
-function bootedAt() {
+export function bootedAt() {
   try { return Date.now() - uptime() * 1000 } catch { return 0 }
 }
 
