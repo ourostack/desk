@@ -78,10 +78,7 @@ export function repository(remote) {
   let host, name
   if (scp !== null) [host, name] = scp.slice(1)
   else {
-    let url
-    try { url = new URL(remote) } catch (error) {
-      if (error.code !== "ERR_INVALID_URL") throw error
-    }
+    const url = URL.canParse(remote) ? new URL(remote) : null
     if (!["https:", "ssh:"].includes(url?.protocol)) throw unusableRemote(remote)
     host = url.hostname
     name = url.pathname.replace(/^\//u, "")
