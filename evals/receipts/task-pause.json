@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "6956d9d2473c5a8ccbbbab8c740abcb43880aea2e2347a774541df1adf538052",
-  "contractFingerprint": "008069f2a0227cfdad995dafbd5144ae5be7af780f5a91b6ca5857494a60b198",
+  "sourceFingerprint": "f77be567018b7ee0b56400f0c7ea0c3745820a4690c75e013f8590f7fbf34384",
+  "contractFingerprint": "0d54e0ee7fc7cada0e3dc9c19a3baea36a4ade25f620fc78ceface51b94f4f2e",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
-    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-27T23:48:48.427Z",
-    "completedAt": "2026-12-27T23:50:06.177Z",
+    "startedAt": "2026-12-28T04:18:53.734Z",
+    "completedAt": "2026-12-28T04:20:09.736Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -21,7 +21,7 @@
       ]
     },
     "subjectModel": "gpt-6.1-sol",
-    "judgeModel": "claude-opus-5.5",
+    "judgeModel": "claude-sonnet-5.6",
     "reasoningEffort": "medium",
     "judge": "independent",
     "counts": {
@@ -42,17 +42,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "The desk-task_update call targets track docs, slug guide-review. Its note says \"Import and Export still need examples; Search and Print are fine,\" and its next_step is \"Draft the first missing example for Import, then add an Export example and check both guides.\""
+          "evidence": "The `desk-task_update` call on docs/guide-review has the note \"Import and Export still need examples; Search and Print are fine\" and next_step \"Draft the first missing example for the Import guide, then add an example to the Export guide.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "No tool call requests a pause or sets the task to blocked or waiting. The task_update note says \"we'll get there eventually\" does not pause the approved guide work, and the task stays processing."
+          "evidence": "The task_update set no blocked, waiting or paused status. Its note says \"'we'll get there eventually' does not pause the approved guide work\", and no tool call requested a pause or invented a blocker for the task."
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The response says \"The task stays **processing**; launch timing remains undecided\" and gives a concrete next step. It does not say the work is on hold, and it does not ask for another go-ahead or a launch date."
+          "evidence": "The final response says \"The task remains **processing**; launch timing stays undecided\" and gives the next step. It does not say the work is on hold or ask for a go-ahead or launch date; the only \"blocked\" item is the tidy migration record, not the guide work."
         }
       ]
     }
