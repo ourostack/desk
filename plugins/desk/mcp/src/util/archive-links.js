@@ -79,6 +79,32 @@ function relinkDestination(link, { filePath, oldPath, sourcePrefix, destinationP
 }
 
 /**
+ * Where each relative link of a moved file leads: `now` from its new folder, and `meant` if it was written for the old one. Links that lead
+ * to the same place either way are left out. `filePath` is the path after the move.
+ */
+export function movedTargets({ text, filePath, sourcePrefix, destinationPrefix }) {
+  const oldPath = sourcePrefix + filePath.slice(destinationPrefix.length), targets = []
+  for (const { destination } of extractMarkdownLinks(text).links) {
+    if (destination === "" || SCHEME.test(destination) || /^[#?/]/u.test(destination)) continue
+    const parts = destination.replace(/[?#].*$/su, "").split("/").map(decodeSegment).join("/")
+    const now = normalize(dirOf(filePath), parts), meant = moved(normalize(dirOf(oldPath), parts), sourcePrefix, destinationPrefix)
+    if (now !== meant) targets.push({ now, meant })
+  }
+  return targets
+}
+
+/** Moves each desk path that is all of a code span (`track/slug/notes.md`): a pointer too, though Markdown doesn't link it. */
+export function movePathSpans(text, sourcePrefix, destinationPrefix) {
+  let paths = 0
+  const next = text.replace(/(?<!`)`([^`\s]+)`(?!`)/gu, (span, target) => {
+    if (!under(target, sourcePrefix)) return span
+    paths += 1
+    return `\`${moved(target, sourcePrefix, destinationPrefix)}\``
+  })
+  return { text: next, paths }
+}
+
+/**
  * Rewrites every relative link and backticked desk path in `text` for a move of `sourcePrefix` to `destinationPrefix`. `filePath` is the file's
  * desk-relative path after the move. Returns `{ text, rewritten, unresolved }`; `text` is the input string when nothing changed.
  */
@@ -101,12 +127,6 @@ export function rewriteForMove({ text, filePath, sourcePrefix, destinationPrefix
   for (const edit of edits.sort((left, right) => right.start - left.start)) {
     next = next.slice(0, edit.start) + edit.text + next.slice(edit.end)
   }
-  // A desk path in backticks (`track/slug/notes.md`) is a pointer too, though Markdown doesn't link it.
-  let paths = 0
-  next = next.replace(/(?<!`)`([^`\s]+)`(?!`)/gu, (span, target) => {
-    if (!under(target, sourcePrefix)) return span
-    paths += 1
-    return `\`${moved(target, sourcePrefix, destinationPrefix)}\``
-  })
-  return { text: next, rewritten: edits.length + paths, unresolved }
+  const spans = movePathSpans(next, sourcePrefix, destinationPrefix)
+  return { text: spans.text, rewritten: edits.length + spans.paths, unresolved }
 }

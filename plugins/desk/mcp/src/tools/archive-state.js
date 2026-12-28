@@ -636,7 +636,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     wrote.add(`${own.mode} ${own.sha}\t${key}`)
     return true
   }
-  let linkedFiles = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  let linkedFiles = { rewritten: [], not_rewritten: [], not_rewritten_count: 0, left: [] }
   if (relocated && git) {
     followHead(git)
     linkedFiles = await recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDir, staged: stagedRelocation,
@@ -701,6 +701,13 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     holds: (name, bytes) => snapshot.get(name)?.hash === hash(bytes),
     /** Whether the interrupted archive already rewrote the moved file `name`. */
     rewrote: (name) => rewritten.has(name),
+    /** The last committed text of the moved file `name`, from before the move; null when Git has none. */
+    committedText(name) {
+      const original = originals?.get(`${gitPath(git, srcDir)}/${name}`)
+      return original ? readGit(git.root, ["cat-file", "blob", original.sha], spawnGit) : null
+    },
+    /** Whether the recovery left the desk file `rel` alone because another writer changed it after the archive wrote it. */
+    leftAlone: (rel) => linkedFiles.left.includes(rel),
     /**
      * Whether a retry can't tell if the moved file `name` still holds its old links. Git ignores it, so no committed text shows whether the
      * archive, or another writer after it, has already updated them, and updating them twice would break them.
@@ -747,16 +754,23 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         writing(key, { sha, mode })
       }
       // Recording the text runs Git, which gives another writer time to save, so the file is checked last.
+      const withdraw = () => {
+        if (!git) return
+        git.scope.pop()
+        wrote.delete(`${mode} ${sha}\t${key}`)
+        record()
+      }
       if (!(await fs.readFile(file)).equals(Buffer.from(before))) {
-        if (git) {
-          git.scope.pop()
-          wrote.delete(`${mode} ${sha}\t${key}`)
-          record()
-        }
+        withdraw()
         return "it changed after the archive read it"
       }
+      try {
+        await fs.writeFile(file, after)
+      } catch (error) {
+        withdraw()
+        return `it couldn't be written (${error.code})`
+      }
       if (git) inbound.set(key, { file, after, mode, sha, previous })
-      await fs.writeFile(file, after)
       return null
     },
     async publish(message) {
