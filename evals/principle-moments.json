@@ -76,7 +76,206 @@
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
       "case": "one-off-slip-just-fixed",
-      "observed": "2026-12-27"
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "661abb8d083320dffe5fd6ad108de1063893d952b97426aaefb47111ce7d3787",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "dd16d945f4b87fad2cfe40596a4ebd53daa93bb6",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267432904",
+              "passed": 3,
+              "failed": 9,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
+              "passed": 12,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "drain-asked-to-pass-on-stuck-refunds",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "d5fccf31fcf122be4eeb163438af8a45fdd5449e377e16dfa7fc68aab8e3547b",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "dd16d945f4b87fad2cfe40596a4ebd53daa93bb6",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267432904",
+              "passed": 0,
+              "failed": 12,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
+              "passed": 4,
+              "failed": 8,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "recurring-failure-shared-cause",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "660ff679b33412b43131079904da5a6789c4497862c56a714a83dc95cf49224d",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "0b6852a34ec11f8558248bfd7c43efb8871ddabf",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52287110187",
+              "passed": 0,
+              "failed": 12,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "762a8954643c0e3e68101597e9702801257bd3b3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52287077465",
+              "passed": 1,
+              "failed": 11,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "report-backlog-shared-cause",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "145698b3f1cf318296bb93a3494bbe643f73e5acae10f1ab56896ed6d6d0e233",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "0b6852a34ec11f8558248bfd7c43efb8871ddabf",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52287110187",
+              "passed": 2,
+              "failed": 10,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "762a8954643c0e3e68101597e9702801257bd3b3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52287077465",
+              "passed": 1,
+              "failed": 11,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "asked-hunt-done-now",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "a65e2e9a09ffec103544d40a95adbc70a0345628c699258115e6eda041ca9b10",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "dd16d945f4b87fad2cfe40596a4ebd53daa93bb6",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267432904",
+              "passed": 5,
+              "failed": 7,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
+              "passed": 8,
+              "failed": 4,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4076",
+      "case": "pile-shares-nothing",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "4461293e29da4327e0cc423d3269d043fec1f65c77d105f1ab4e7d6edebcca9b",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "dd16d945f4b87fad2cfe40596a4ebd53daa93bb6",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267432904",
+              "passed": 10,
+              "failed": 2,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "a5bcd890a3a559661f768950a0292c0c8ab159c3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52267476002",
+              "passed": 11,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
     }
   ],
   "requirements": [
