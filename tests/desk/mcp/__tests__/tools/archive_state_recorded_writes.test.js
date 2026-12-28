@@ -295,15 +295,19 @@ for (const [change,edit,named] of [
   assert.equal(pending.read().status,0,"the check confirms the move although the track card was left out")
 })
 
-test("#3956: a retry names another writer's uncommitted link to the task's old place",async () => {
-  const f = await taskWithLog(), file = path.join(f.root,"plan.md")
-  await fs.writeFile(file,"Plan\n")
-  git(f.root,"add","--","plan.md")
-  git(f.root,"commit","-qm","plan")
-  appendFileSync(file,"[Proof](t/mode-proof/task.md)\n")
+for (const [name,before,after] of [
+  ["plan.md","Plan\n","Plan\n[Proof](t/mode-proof/task.md)\n"],
+  ["_shared/record.json","{}\n",linkers["_shared/record.json"][0]],
+]) test(`#3956: a retry names ${name} when another writer's uncommitted edit there links to the task's old place`,async () => {
+  const f = await taskWithLog(), file = path.join(f.root,name)
+  await fs.mkdir(path.dirname(file),{recursive:true})
+  await fs.writeFile(file,before)
+  git(f.root,"add","--",name)
+  git(f.root,"commit","-qm","linking file")
+  await fs.writeFile(file,after)
   const pending = await archiveWhileLocked(f)
   const recovered = await retry(f,{input:pending.recover.arguments})
   assert.equal(recovered.status,"archived",recovered.publication?.reason)
-  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["plan.md"])
-  assert.equal(git(f.root,"status","--porcelain")," M plan.md")
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),[name])
+  assert.equal(git(f.root,"status","--porcelain"),` M ${name}`)
 })

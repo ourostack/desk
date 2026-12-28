@@ -12,8 +12,8 @@ import { defaultTablePath, SHARD_TARGET_SECONDS } from "./suite-shards.mjs"
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 // `root` is the folder a table's file names are relative to.
 export const TABLES = [
-  { workflow: "desk-windows-suite.yml", artifacts: "windows-standard-shard-*", table: defaultTablePath, root: path.join(repoRoot, "tests/desk/mcp/__tests__") },
-  { workflow: "desk-mcp-tests.yml", artifacts: "desk-coverage-shard-*", table: path.join(repoRoot, "tools/desk-build/config/coverage-shards.json"), root: repoRoot },
+  { workflow: "main-tests.yml", artifacts: "windows-standard-shard-*", table: defaultTablePath, root: path.join(repoRoot, "tests/desk/mcp/__tests__") },
+  { workflow: "main-tests.yml", artifacts: "desk-coverage-shard-*", table: path.join(repoRoot, "tools/desk-build/config/coverage-shards.json"), root: repoRoot },
 ]
 // A file counts as moved when its weight changed by at least this many seconds and this fraction: measurement noise of a second or two is not worth a pull request and a full CI run.
 export const MIN_SECONDS = 2

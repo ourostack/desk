@@ -1,1 +1,0 @@
-When Desk repaired its runtime cache, it deleted the code that sessions on other Desk versions were still running. Those sessions' saves then stayed on the machine instead of being sent, though each save reported success. A repair now keeps that code.
