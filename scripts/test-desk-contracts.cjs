@@ -555,6 +555,11 @@ requires(
 );
 requires(
   "plugins/desk/skills/evidence-discipline/SKILL.md",
+  "evidence-discipline says a process number below 2 isn't one process, where it tells agents to end processes",
+  /## Process tree, not process name[^#]+check that the number is 2 or more[^#]+`-1` as every process[^#]+Never test it by ending it/u,
+);
+requires(
+  "plugins/desk/skills/evidence-discipline/SKILL.md",
   "evidence-discipline owns evidence precedence by claim kind",
   /## Evidence precedence[\s\S]+desk[\s\S]+intent, approval[\s\S]+source systems?[\s\S]+mutable facts[\s\S]+session history[\s\S]+execution[\s\S]+never erases an approved decision/iu,
 );
