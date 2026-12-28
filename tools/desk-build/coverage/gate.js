@@ -25,6 +25,7 @@ const DEFAULT_THRESHOLDS = {
 export function evaluateCoverageReport({
   repoRoot,
   reportPath,
+  detailPath,
   requiredFiles,
   exclusions = [],
   thresholds = DEFAULT_THRESHOLDS,
@@ -46,6 +47,9 @@ export function evaluateCoverageReport({
   const report = JSON.parse(readFileSync(reportPath, "utf8"))
   const reportEntries = normalizeReportEntries(repoRoot, report)
   const exclusionMap = normalizeExclusions(exclusions)
+  const detailEntries = detailPath && existsSync(detailPath)
+    ? normalizeReportEntries(repoRoot, JSON.parse(readFileSync(detailPath, "utf8")))
+    : new Map()
 
   for (const file of normalizedRequired) {
     const exclusion = exclusionMap.get(file)
@@ -65,6 +69,7 @@ export function evaluateCoverageReport({
       continue
     }
 
+    const before = issues.length
     for (const metric of Object.keys(thresholds)) {
       const pct = entry?.[metric]?.pct
       if (typeof pct !== "number" || pct < thresholds[metric]) {
@@ -73,6 +78,8 @@ export function evaluateCoverageReport({
         )
       }
     }
+    const detail = detailEntries.get(file)
+    if (issues.length > before && detail) issues.push(...describeUncovered(file, detail))
   }
 
   return {
@@ -81,6 +88,35 @@ export function evaluateCoverageReport({
     checkedFiles,
     excludedFiles,
   }
+}
+
+// nyc's table shortens a long list of uncovered lines to "...", which can hide the very line a change left untested.
+function describeUncovered(file, { statementMap, s, branchMap, b, fnMap, f }) {
+  const hits = new Map()
+  for (const [id, { start }] of Object.entries(statementMap)) hits.set(start.line, Math.max(hits.get(start.line) ?? 0, s[id]))
+  const lines = [...hits.keys()].filter((line) => hits.get(line) === 0)
+  const unreached = [
+    ...Object.entries(statementMap).filter(([id]) => s[id] === 0).map(([, { start }]) => start.line),
+    ...Object.entries(branchMap).flatMap(([id, { loc, locations }]) => locations
+      // An `if` without an `else` has no place of its own for the missing arm.
+      .map((location) => location.start?.line ?? loc.start.line)
+      .filter((_, arm) => b[id][arm] === 0)),
+    ...Object.entries(fnMap).filter(([id]) => f[id] === 0).map(([, { decl }]) => decl.start.line),
+  ].filter((line) => hits.get(line) !== 0)
+  return [
+    ...(lines.length ? [`${file} uncovered lines: ${lineRanges(lines)}`] : []),
+    ...(unreached.length ? [`${file} statements, branches or functions never reached, on lines that partly ran: ${lineRanges(unreached)}`] : []),
+  ]
+}
+
+function lineRanges(lines) {
+  const ranges = []
+  for (const line of [...new Set(lines)].sort((left, right) => left - right)) {
+    const last = ranges.at(-1)
+    if (last?.[1] === line - 1) last[1] = line
+    else ranges.push([line, line])
+  }
+  return ranges.map(([first, last]) => first === last ? `${first}` : `${first}-${last}`).join(", ")
 }
 
 export function assertCoverageCommandParity({ packageJsonPath, workflowPath }) {
