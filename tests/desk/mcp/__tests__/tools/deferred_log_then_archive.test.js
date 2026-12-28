@@ -232,6 +232,26 @@ test("a commit hook that refuses the entry is quoted by the archive", async () =
   await assert.rejects(archive(root, "existing", ordinaryEnv), (error) => error.code === "task_archive_own_log_still_waiting" && error.message.includes("No commits today"))
 })
 
+test("an entry whose pull request hasn't been confirmed is to be looked for, not sent again", async () => {
+  const shared = await worktree()
+  await fs.mkdir(path.join(shared.root, "../policy"))
+  const clone = path.join(shared.root, "../policy/clone")
+  git(shared.origin, ["clone", "-q", shared.origin, clone])
+  await fs.mkdir(path.join(clone, ".desk"))
+  writeFileSync(path.join(clone, ".desk/publication.json"), JSON.stringify({ schema_version: 1, mode: "pull-request", required_checks: ["check"] }))
+  git(clone, ["add", "."])
+  git(clone, ["-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "-qm", "Publish through pull requests"])
+  git(clone, ["push", "-q", "origin", "main"])
+  await queue(shared.root, "Queued entry.")
+  const noGitHub = (command, args, options) => command === "git" ? spawnSync(command, args, options) : { status: 1, stdout: "", stderr: "no GitHub here" }
+  assert.throws(() => commitWaitingLogsForArchive(shared.root, path.join(shared.root, "track/existing"), noGitHub), (error) => {
+    assert.equal(error.code, "task_archive_own_log_still_waiting")
+    assert.match(error.message, /archive again only once it has[\s\S]*do not repeat the write/u)
+    assert.doesNotMatch(error.message, /run it again/iu)
+    return true
+  })
+})
+
 test("an index Git refuses to change leaves the branch as it was", async () => {
   const { root } = await worktree()
   await queue(root, "Queued entry.")
