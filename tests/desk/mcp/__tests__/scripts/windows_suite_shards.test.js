@@ -117,7 +117,8 @@ test("the shard count is the fewest that keep each shard within the target, and 
   const each = (seconds, extra = {}) => ({ defaultSeconds: seconds, files: extra })
   assert.equal(shardsNeeded(files(6), each(SHARD_TARGET_SECONDS / 2)), 3)
   assert.equal(shardsNeeded(files(7), each(SHARD_TARGET_SECONDS / 2)), 4)
-  assert.equal(shardsNeeded(files(3), each(1, { "f0.test.js": SHARD_TARGET_SECONDS + 50 })), 1)
+  assert.equal(shardsNeeded(files(3), each(1, { "f0.test.js": SHARD_TARGET_SECONDS + 50 })), 2)
+  assert.equal(shardsNeeded(files(4), each(SHARD_TARGET_SECONDS / 2 + 10, { "f0.test.js": SHARD_TARGET_SECONDS + 50 })), 4, "a long file doesn't loosen the target for the others")
   assert.equal(shardsNeeded(files(3), each(SHARD_TARGET_SECONDS, { "f0.test.js": SHARD_TARGET_SECONDS + 50 })), 3)
 })
 

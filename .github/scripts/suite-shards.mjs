@@ -35,9 +35,8 @@ export function assignShards(files, total, table = loadDurations()) {
 
 // The fewest shards that keep each one within the target; the Windows suite's first job starts this many. A file that takes longer than the target alone gets its own shard, and more shards would not help it.
 export function shardsNeeded(files, table = loadDurations()) {
-  const limit = Math.max(SHARD_TARGET_SECONDS, ...files.map((file) => weightOf(file, table)))
   let total = 1
-  while (assignShards(files, total, table).some((shard) => shard.seconds > limit)) total += 1
+  while (assignShards(files, total, table).some((shard) => shard.seconds > SHARD_TARGET_SECONDS && shard.files.length > 1)) total += 1
   return total
 }
 
