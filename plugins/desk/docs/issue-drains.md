@@ -94,7 +94,7 @@ Set `"useGhToken": true` beside `"account": "maintainer"` in **that drain’s en
 
 `poll`, `poll --pickup-receipts` and `poll --resume` use the same setting. Each time the drain polls, Desk checks the token’s login with GitHub before offering work, even a pending wake. A missing, ambiguous, refused or different user’s token stops that drain without trying a saved login. An installation token cannot identify a user. Check `errors` and retry with the configured account’s user token. If GitHub refuses that check because the token’s hourly limit is used up, only that drain pauses, until the limit resets or `GH_TOKEN` changes.
 
-**Git signs in separately for the journal.** For a GitHub HTTPS journal on a token-only runner, use the GitHub CLI’s `!gh auth git-credential` as the sole credential helper for `https://github.com` in the dedicated clone, with no competing authorization headers. Give the runner the same `GH_TOKEN` for polls and acknowledgements. It needs read access to the watched issues and read and push access to the journal. Desk does not configure Git or save the token.
+**Git signs in separately for the journal.** For a GitHub HTTPS journal on a token-only runner, use the GitHub CLI’s `!gh auth git-credential` as the sole credential helper for `https://github.com` in the dedicated clone, with no competing authorization headers. Give the runner the same `GH_TOKEN` for polls and acknowledgements. It needs read access to the watched issues and read and push access to the journal. Desk does not configure Git or save the token. If Git has no sign-in the journal accepts, the poll reports `work_journal_sign_in` and offers nothing. Fix the sign-in and poll again; the journal needs no repair.
 
 ### Deliver pickups with Shepherd
 

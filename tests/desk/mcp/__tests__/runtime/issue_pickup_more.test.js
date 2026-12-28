@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -8,7 +9,8 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { createWorkJournal } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { ackWake, parseDrainConfig, pollDrains } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
-import { readPickupReceipt } from "../../../../../plugins/desk/mcp/src/runtime/issue-pickup.js"
+import { openPickupJournal, readPickupReceipt } from "../../../../../plugins/desk/mcp/src/runtime/issue-pickup.js"
+import { journalSignIn } from "../../../../../plugins/desk/mcp/src/runtime/relay-journal.js"
 
 const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const repo = "example/widgets"
@@ -1569,6 +1571,59 @@ test("loss or corruption of the independent head record holds even a healthy clo
   }
   writeFileSync(a.heads, healthy)
   assert.equal((await a.poll(2)).pickups.length, 1)
+})
+
+test("a journal Git cannot sign in to says so, and one it cannot read for another reason stays invalid", async () => {
+  const w = await observers()
+  const [host] = w.hosts
+  await host.poll(0)
+  let status = 401
+  const server = createServer((_, response) => {
+    response.writeHead(status, { "WWW-Authenticate": 'Basic realm="GitHub"' })
+    response.end()
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}/shared.git`
+    git("-C", host.binding.clone, "remote", "set-url", "origin", origin)
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_ASKPASS: "", SSH_ASKPASS: "" }
+    const open = () => openPickupJournal({ repo, account: "maintainer", pickupJournal: { ...host.binding, origin } }, env, false, `${host.stateFile}.fresh`)
+    await assert.rejects(open(), error => {
+      assert.equal(error.code, "work_journal_sign_in")
+      assert.match(error.message, /Sign Git in to the journal's repository.*gh auth git-credential/u)
+      assert.doesNotMatch(error.message, /127\.0\.0\.1|fatal/u)
+      return true
+    })
+    status = 500
+    await assert.rejects(open(), { code: "drains_pickup_journal_invalid" })
+  } finally {
+    server.close()
+  }
+})
+
+test("a poll, a save and a pre-dispatch check each report a missing Git sign-in without offering work", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  const refused = (code, text) => Object.assign(new Error(text), { code })
+  const signIn = result => {
+    assert.deepEqual(result.pickups, [])
+    assert.deepEqual(result.errors.map(error => error.code), ["work_journal_sign_in"])
+    assert.match(result.errors[0].error, /Sign Git in to the journal's repository/u)
+    assert.doesNotMatch(JSON.stringify(result), /secret/u)
+  }
+  w.set(1)
+  const pushing = async (...args) => {
+    const opened = await w.openPickup(...args)
+    return { ...opened, journal: { ...opened.journal, swap: async () => { throw refused("work_journal_push_unconfirmed", "remote: Permission denied\nfatal: unable to access 'https://secret@github.com/example/shared.git/': The requested URL returned error: 403") } } }
+  }
+  signIn(await w.poll(1, { open: pushing }))
+  const damaged = await w.poll(2, { open: async () => { throw refused("work_journal_git_failed", "fatal: bad object secret") } })
+  assert.deepEqual(damaged.errors.map(error => error.code), ["drains_pickup_journal_invalid"])
+
+  const [pickup] = (await w.poll(3, receipts)).pickups
+  assert.deepEqual(await w.ack(pickup.pickupId), saved)
+  const reading = async () => { throw journalSignIn(refused("work_journal_git_failed", "fatal: could not read Username for 'https://secret@github.com': terminal prompts disabled")) }
+  signIn(await w.poll(4, { ...check, open: reading }))
 })
 
 test("a delayed reader cannot skip the checkpoint a concurrent local poll recorded", async () => {

@@ -2,6 +2,7 @@ import { readFileSync, realpathSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { createWorkJournal, runWorkCommand } from "../factory/work-journal.js"
+import { GIT_SIGN_IN_TEXT } from "../util/git-sign-in.js"
 import { dispatchCard, validDispatch } from "./dispatch-journal.js"
 
 export const MERGE_RECEIPT = "desk.merge-queue/1"
@@ -40,9 +41,16 @@ export function validateJournalBinding(binding, at, bad, dispatch = false) {
 
 const invalid = () => Object.assign(new Error("Check the relay journal clone, its single fetch and push origin, and the initialized record before polling"), { code: "relays_journal_invalid" })
 
+/** The journal's own failure when Git was refused at the remote, or undefined for any other. Git's words stay out: they can quote a URL with credentials. */
+export function journalSignIn(error) {
+  if (error.code === "work_journal_sign_in") return error
+  if (!["work_journal_git_failed", "work_journal_push_unconfirmed"].includes(error.code) || !GIT_SIGN_IN_TEXT.test(error.message)) return undefined
+  return Object.assign(new Error("Sign Git in to the journal's repository with an account that can read and push to it, then poll again. For GitHub, run this in the journal clone: git config credential.https://github.com.helper '!gh auth git-credential'. Git could not sign in there, or that account cannot see the repository; the journal itself was not checked."), { code: "work_journal_sign_in" })
+}
+
 /** Use the verified URL, never a mutable remote name, for subsequent transport. */
 export async function openPinnedJournal({ clone, origin, initialCommit, trustedCommit }, card, env, requireContinuation, invalid, linearHistory, signal) {
-  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" }
   const spawn = (command, args, options) => {
     signal?.throwIfAborted()
     return runWorkCommand(command, args, { ...options, signal })
@@ -67,7 +75,7 @@ export async function openPinnedJournal({ clone, origin, initialCommit, trustedC
   } catch (error) {
     if (error.code === "work_journal_history_mismatch") throw error
     // Git diagnostics may echo a misconfigured URL, including its credentials.
-    throw invalid()
+    throw journalSignIn(error) ?? invalid()
   }
 }
 
