@@ -209,12 +209,14 @@ function versionsOf(git, file, range) {
 const sameText = (...texts) => new Set(texts.map((text) => text.replace(/\n+$/u, "").replace(UPDATED, ""))).size === 1
 
 // Whether `main`, a version on the default branch, has everything that changed from `held` to `next` on this branch: that change is all
-// that made `main` out of `earlier`, the version before it, or `main` has each part in its own place.
-function hasChange({ git, scratch }, { held, earlier, main, next }) {
-  const [old, there, now] = [held, main, next].map(lineCounts)
+// that made `main` out of `earlier`, the version before it, or `main` has each part in its own place. A line `newest`, the default
+// branch's text now, has again doesn't count as taken out: this branch may have taken it out after that.
+function hasChange({ git, scratch }, { held, earlier, main, next, newest }) {
+  const [old, there, now, last] = [held, main, next, newest].map(lineCounts)
   const [added, removed] = [[now, old], [old, now]].map(([more, less]) => [...more].filter(([line, times]) => times > (less.get(line) ?? 0)).map(([line]) => line))
   // Counting is quick, and rules out most versions before Git joins anything.
   if (!added.every((line) => there.has(line)) || (removed.length > 0 && !removed.some((line) => (there.get(line) ?? 0) < old.get(line)))) return false
+  if (removed.some((line) => (last.get(line) ?? 0) >= old.get(line))) return false
   const gives = (sides) => {
     const { text } = joinEdits({ base: held, mine: next, git, scratch, ...sides })
     return text !== undefined && sameText(text, main)
@@ -224,7 +226,7 @@ function hasChange({ git, scratch }, { held, earlier, main, next }) {
 
 // The last of this branch's versions of `file` that the default branch took in: `before`, where the branch left it, when it took none. A
 // branch can be published in parts, and then change or undo what was published.
-function lastPublished({ git, file, onto, fork, scratch }, before) {
+function lastPublished({ git, file, onto, fork, scratch }, before, newest) {
   let held = before
   let earlier = before
   let later = versionsOf(git, file, ["--ancestry-path", `${fork}..HEAD`])
@@ -232,7 +234,7 @@ function lastPublished({ git, file, onto, fork, scratch }, before) {
   for (const main of versionsOf(git, file, ["--first-parent", "--ancestry-path", `${fork}..${onto}`])) {
     const left = later
     for (const [i, next] of left.entries()) {
-      if (sameText(held, next) || !hasChange({ git, scratch }, { held, earlier, main, next })) continue
+      if (sameText(held, next) || !hasChange({ git, scratch }, { held, earlier, main, next, newest })) continue
       held = next
       later = left.slice(i + 1)
     }
@@ -260,7 +262,7 @@ function undoneChange({ git, gitDir, file, onto, fork }, texts) {
   const [before, head, main, mine] = texts.map((text) => text.replaceAll("\r\n", "\n"))
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
   try {
-    const held = lastPublished({ git, file, onto, fork, scratch }, before)
+    const held = lastPublished({ git, file, onto, fork, scratch }, before, main)
     if (sameText(held, head)) return null
     // The save when those commits are this branch's edits, and when they are where the save started.
     const [edited, started] = [held, head].map((base) => joinEdits({ base, main, mine, git, scratch }).text)
