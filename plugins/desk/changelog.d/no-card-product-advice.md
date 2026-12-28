@@ -1,1 +1,1 @@
-[Desk's startup guidance](skills/using-desk/SKILL.md#alignment) asks agents to explain what the product already tells people and find out why they still ask. A possible exception alone doesn't justify another alert, status or confirmation.
+[Desk's startup guidance](skills/using-desk/SKILL.md#alignment) asks agents to show where a product reports a result and explain what it can and cannot prove. Uncertainty alone calls for clarifying that result, not adding another confirmation or status.
