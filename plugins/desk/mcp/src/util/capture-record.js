@@ -67,6 +67,18 @@ export function readCaptureRecord({ stateDir, id }) {
   return isRecord(record) && record.id === id ? { record } : { code: "capture_record_malformed", error: "Remove the malformed record of this change, then run it again: Desk's record of this change is malformed" }
 }
 
+/** Every record Desk still holds of archiving `source` to `destination` in the checkout `root`. */
+export function archiveCaptureRecords({ stateDir, root, source, destination }) {
+  let names
+  try {
+    names = readdirSync(dirOf(stateDir))
+  } catch {
+    return []
+  }
+  return names.filter((name) => name.endsWith(".json")).map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -5) }).record)
+    .filter((record) => record?.root === root && record.paths[0] === source && record.paths[1] === destination)
+}
+
 /** Removes the record for `id`, a valid id Desk issued; a missing record is already removed. */
 export function removeCaptureRecord({ stateDir, id }) {
   rmSync(fileOf(stateDir, id), { force: true })

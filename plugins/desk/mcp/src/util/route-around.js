@@ -167,7 +167,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     }
   }
   if (capture && card !== null) return captureId === null ? cardRoute({ root, paths, message, readback, card, capture }) : recordedCardRoute({ root, paths, message, readback, card, captureId, deskRoot })
-  if (capture && tooLongForArgv(capture)) {
+  if (capture && captureId === null && tooLongForArgv(capture)) {
     captureId = recordCapture({ root, paths, message, capture })
     if (captureId === null) capture = null
   }
@@ -340,7 +340,7 @@ export function withNext(answer, kind = UNFINISHED.COMMIT) {
 }
 
 /** Desk's record of a card change it could not finish, or null when the state folder cannot be written (the route is then held). */
-function recordCapture({ root, paths, message, capture }) {
+export function recordCapture({ root, paths, message, capture }) {
   try {
     return writeCaptureRecord({ stateDir: resolveDeskStateDir(), root, paths, message, capture })
   } catch {

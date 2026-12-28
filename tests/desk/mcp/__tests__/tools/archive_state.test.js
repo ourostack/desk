@@ -485,6 +485,19 @@ test(`#3956: the returned steps leave and name another writer's edit ${saved} in
   assert.deepEqual(git(f.root,"diff","HEAD","--name-only").split("\n").filter(Boolean),saved === "committed" ? [] : ["plans/plan.md"])
 })
 
+test("#3956: a retry says nothing of another writer's edit that names the task without linking to it",async () => {
+  const f = await taskWithLog(), file = path.join(f.root,"plan.md")
+  await fs.writeFile(file,"Plan\n")
+  git(f.root,"add","--","plan.md")
+  git(f.root,"commit","-qm","plan")
+  const pending = await archiveWhileLocked(f)
+  appendFileSync(file,"See mode-proof/ soon\n")
+  const recovered = await retry(f,{input:pending.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.equal(recovered.links,undefined)
+  assert.equal(git(f.root,"status","--porcelain")," M plan.md")
+})
+
 test("#3956: a retry leaves a relinked file whose staged bytes are another writer's",async () => {
   const f = await archiveWhileLocked(await putLinkers(await taskWithLog()))
   const sha = spawnSync("git",["-C",f.root,"hash-object","-w","--stdin"],{input:"Another writer\n",encoding:"utf8"}).stdout.trim()

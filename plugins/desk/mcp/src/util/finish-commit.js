@@ -76,22 +76,26 @@ const committed = head => ({ state: "committed", reason: "HEAD holds exactly the
 
 // Validate the whole move before accepting even an exact match: a capture of the log alone can match HEAD.
 function checkArchiveRetry({ root, paths, wanted, before, spawnGit }, head, now) {
-  const [source, destination, track] = paths
+  const [source, destination, ...others] = paths
   const log = `${destination}/log.md`
   const saved = wanted.find(line => line.endsWith(`\t${log}`))
   const split = source.lastIndexOf("/")
-  if (!before || !head || paths.length > 3 || split < 1 || (track !== undefined && track !== `${source.slice(0, split)}/track.md`) || destination !== `${source.slice(0, split)}/_archive${source.slice(split)}` ||
+  const track = others.find(file => file === `${source.slice(0, split)}/track.md`)
+  if (!before || !head || split < 1 || destination !== `${source.slice(0, split)}/_archive${source.slice(split)}` ||
       !saved || !wanted.some(line => line.endsWith(`\t${destination}/task.md`)))
     return held("The capture does not identify a task and log to move. Keep the files and inspect the archive.")
   const failure = {}
   const original = treeLines(spawnGit, root, before, paths, failure)
   if (original === null) return { state: "unknown", reason: `Keep the files and repeat the check. Git did not return the original entries: ${failure.stderr}` }
   const onTrack = line => track !== undefined && line.endsWith(`\t${track}`)
-  const folders = lines => lines.filter(line => !onTrack(line))
+  // Any other path is a file whose links the archive rewrote. task_archive checks each one and leaves it alone if another writer changed it.
+  const folders = lines => lines.filter(line => [source, destination].some(folder => line.includes(`\t${folder}/`)))
   const trackOf = lines => lines.filter(onTrack)
   const was = folders(original)
   const moved = was.map(line => line.replace(`\t${source}/`, () => `\t${destination}/`)).sort()
-  if (!was.every(line => line.includes(`\t${source}/`)) || !same(moved, folders(wanted)) ||
+  // The archive can rewrite the card and other Markdown it moves, so only their mode and place must match here.
+  const shape = lines => lines.map(line => line.endsWith(".md") ? line.replace(/ [0-9a-f]+\t/u, "\t") : line).sort()
+  if (!was.every(line => line.includes(`\t${source}/`)) || !same(shape(moved), shape(folders(wanted))) ||
       (track !== undefined && (trackOf(original).length !== 1 || trackOf(wanted).length !== 1)))
     return held("The captured move differs from the original files. Keep the files and inspect the archive.")
   if (same(now, wanted)) return committed(head)
