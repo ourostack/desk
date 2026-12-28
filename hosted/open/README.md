@@ -29,9 +29,9 @@ A repository on GitHub can be far bigger. When Cloudflare has stopped a desk fiv
 
 A desk or space that we keep holds 50 MB, history included, because a bigger one can't be rebuilt from its second copy. One network can make 20 new desks a day, and one person 20 new spaces a day and 20 in all, so a script can't fill storage that costs money every month.
 
-Everyone together can be 100 new people and 100 new desks a day (`NEW_A_DAY` in [src/accounts.js](src/accounts.js)), counted by the UTC day. Once either is reached, Microsoft turns newcomers away before it makes them a sign-in, with our words for when to come back. It asks [src/newcomers.js](src/newcomers.js) about each new person, and about nobody who has a sign-in, so people with a desk notice nothing. Someone who has a sign-in from another Ouro app but no desk is told on our own page. Slugger is told once a day for each limit ([src/news.js](src/news.js)).
+Everyone together can be 100 new people and 100 new desks a day (`NEW_A_DAY` in [src/accounts.js](src/accounts.js)), counted by the UTC day. Once either is reached, Microsoft turns newcomers away before it makes them a sign-in, with our words for when to come back. It asks [src/newcomers.js](src/newcomers.js) about each new person, and about nobody who has a sign-in, so people with a desk still get in. They can't add another way to sign in until there is room, and their account page says so. One network can bring 20 new people a day, so one connection can't use up everyone's places. Someone who has a sign-in from another Ouro app but no desk is told on our own page. Slugger is told once a day for each limit ([src/news.js](src/news.js)).
 
-What a month at the limit can add, 3,100 people in 31 days:
+The most that new people can add in a 31-day month, 3,100 of them:
 
 | What | At most |
 | --- | --- |
@@ -39,7 +39,7 @@ What a month at the limit can add, 3,100 people in 31 days:
 | Keeping their desks, each filled to 50 MB | about $107 a month |
 | Keeping their shared spaces too, each person's 20 filled to 50 MB | about $2,280 a month, desks included |
 
-What is kept goes on costing that each month until it is erased, and the next month at the limit adds as much again.
+What is kept goes on costing that each month until it is erased, and the next month at the limit adds as much again. Saving and searching cost extra and have no limit; Slugger hears when the month's estimate reaches $10, $25 and $50, and each doubling after that.
 
 ## Settings
 
@@ -47,7 +47,7 @@ What is kept goes on costing that each month until it is erased, and the next mo
 | --- | --- |
 | `SIGN_UPS`, `CALLBACKS`, `PUBLIC_URL` | Who can make a desk, the addresses a sign-in may be sent to (comma-separated), and this service's address. ChatGPT and the person's own computer are always allowed, whatever `CALLBACKS` says. |
 | `ENTRA_URL`, `ENTRA_TENANT`, `ENTRA_CLIENT` | Ouro's sign-in. The `ouro-desk-open` app in each tenant is a public client that uses PKCE, so it has no secret. It asks for `openid profile email`, and its ID tokens carry the optional claim `auth_time`: only someone who signed in just now gets in, because Microsoft lets a browser it remembers straight through. |
-| `ENTRA_NEWCOMERS` | The app Microsoft's question about a newcomer must be addressed to. Its attribute collection start event is set for `ouro-desk-open` alone, so no other Ouro app has this limit. |
+| `ENTRA_NEWCOMERS` | The app Microsoft's question about a newcomer must be addressed to. Its attribute collection start event is set for `ouro-desk-open` alone, so no other Ouro app has this limit. That app must ask for version 2 tokens (`requestedAccessTokenVersion`). |
 | `GITHUB_URL`, `GITHUB_API`, `GITHUB_APP`, `GITHUB_CLIENT` | GitHub, and the App's address name and client ID. |
 | `NEWS_URL` | Where news is posted. |
 | `KEY` (secret) | Makes the codes for addresses and networks. It also signs our pages' one-hour sign-in and the invitations. Changing it forgets which addresses already have a desk, signs people out of our pages and cancels unused invitations. |

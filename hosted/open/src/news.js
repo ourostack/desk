@@ -13,7 +13,7 @@ const SAID = {
   sign_in_down: (n) => `Ouro sign-in did not answer ${n} times today`,
   sign_in_old: () => "a sign-in was refused as too old, even after asking again: a browser that can't get in, or someone using another person's",
   sign_in_unfinished: (n) => `${n} sign-ins in a row were started and none finished`,
-  new_people_full: (n) => `${n} new people signed up, which is the daily limit, so other newcomers were asked to come back later. People with a desk still get in`,
+  new_people_full: (n) => `${n} new people came to sign up, which is the daily limit, so other newcomers were asked to come back later. People with a desk still get in`,
   new_desks_full: (n) => `${n} new desks were made, which is the daily limit, so other newcomers were asked to come back later. People with a desk still get in`,
   not_erased: (n) => `${n} deleted ${n === 1 ? "desk was" : "desks were"} not erased within the hour`,
   sign_ins_left: (n) => `${n} Ouro ${n === 1 ? "sign-in has" : "sign-ins have"} waited over three days to be deleted`,

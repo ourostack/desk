@@ -1,6 +1,6 @@
 // Microsoft asks here before it makes an Ouro sign-in for someone new to Desk, because it bills for each one. So a day's limit stops them before they cost anything, and never meets anyone who has a sign-in.
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { admit, finishedSignIn, placesOpen } from "./accounts.js";
+import { admit, count, finishedSignIn, placesOpen } from "./accounts.js";
 
 // The app Microsoft calls from, the same in every tenant.
 const MICROSOFT = "99045fe1-7639-4a75-9d4a-577b6ca3810f";
@@ -22,16 +22,21 @@ async function fromMicrosoft(request, env) {
 
 const say = (action) => Response.json({ data: { "@odata.type": "microsoft.graph.onAttributeCollectionStartResponseData", actions: [action] } });
 
+const refuse = (title, message) => say({ "@odata.type": "microsoft.graph.attributeCollectionStart.showBlockPage", title, message });
+const DESK = "If you already have a desk, sign in the way you did when you made it.";
+
 export async function newcomer(request, env) {
-  if (!(await fromMicrosoft(request, env))) return new Response(null, { status: 401 });
+  if (!(await fromMicrosoft(request, env))) {
+    await count(env, false, "error_newcomer");
+    return new Response(null, { status: 401 });
+  }
   const { data } = await request.json();
-  const { identities = [] } = data.userSignUpInfo ?? {};
-  if (await admit(env, identities.map(({ issuer, issuerAssignedId }) => `${issuer} ${issuerAssignedId}`).sort().join(" "))) return say({ "@odata.type": "microsoft.graph.attributeCollectionStart.continueWithDefaultBehavior" });
+  const who = (data.userSignUpInfo?.identities ?? []).map(({ issuer, issuerAssignedId }) => `${issuer} ${issuerAssignedId}`).sort().join(" ");
+  // Someone Microsoft doesn't name counts each time, so the limit still holds.
+  const may = await admit(env, who || crypto.randomUUID(), data.authenticationContext?.client?.ip ?? "unknown");
+  if (may === "yes") return say({ "@odata.type": "microsoft.graph.attributeCollectionStart.continueWithDefaultBehavior" });
   // Being turned away here shows that signing in works.
   await finishedSignIn(env);
-  return say({
-    "@odata.type": "microsoft.graph.attributeCollectionStart.showBlockPage",
-    title: "Desk is full for today",
-    message: `New places open ${placesOpen()}, so please come back then. If you already have a desk, go back and sign in the way you did when you made it.`,
-  });
+  if (may === "busy") return refuse("Too many new people from your network today", `Try again tomorrow, or from another connection. ${DESK}`);
+  return refuse("That's all the new people for today", `Desk takes a limited number each day. New places open ${placesOpen()}. Start again then from the app or link that brought you here. ${DESK}`);
 }

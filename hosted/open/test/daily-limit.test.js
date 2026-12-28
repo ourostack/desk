@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, test } from "node:test";
-import { NEW_A_DAY } from "../src/accounts.js";
+import { NEW_A_DAY, NEW_DESKS } from "../src/accounts.js";
 import { browser, client, connect, person, startService } from "./service.js";
 
 let service;
@@ -19,7 +19,8 @@ const arrive = async (who) => {
   return { web, page: await web.press(await web.visit((await client(service)).address), "Continue") };
 };
 const told = async (what) => (await service.tick(), service.ouro.news.filter((one) => one.what === what));
-const FULL = /^Desk is full for today: New places open (in about \d+ hours|within an hour), so please come back then\. If you already have a desk/;
+const WHEN = /New places open (in about \d+ hours|within an hour)\./;
+const titleOf = async (answer) => (await answer.json()).data.actions[0].title;
 
 test("once the day's new people or new desks are reached, newcomers are told when to come back and people with desks still get in", async () => {
   const sam = person();
@@ -27,12 +28,18 @@ test("once the day's new people or new desks are reached, newcomers are told whe
   for (const [name, what] of [["new_person", "new_people_full"], ["desk_made", "new_desks_full"]]) {
     await fill(name);
     const late = person();
-    assert.match((await arrive(late)).page.html, FULL);
+    const { html } = (await arrive(late)).page;
+    assert.match(html, /^That's all the new people for today/);
+    assert.match(html, WHEN);
     assert.ok(!service.ouro.signedUp.has(late.oid), "no sign-in was made for them, so Microsoft bills nothing");
     await connect(service, sam);
+    const web = browser(service);
+    service.ouro.person = sam;
+    const adding = await web.press(await web.visit(`${service.url}/account`), "Add a way to sign in");
+    assert.match(adding.html, /The way you sign in now still works/);
 
     const [first] = await told(what);
-    assert.match(first.event, /^100 new (people signed up|desks were made), which is the daily limit/);
+    assert.match(first.event, /^100 new (people came to sign up|desks were made), which is the daily limit/);
     const { length } = await told(what);
     assert.equal((await told(what)).length, length, "said once");
     await service.rows(`DELETE FROM counts WHERE name = '${name}'`);
@@ -45,7 +52,7 @@ test("someone who has a sign-in but no desk is told when to come back, and can m
   await fill("desk_made");
   const refused = await web.press(page, "Make my desk");
   assert.equal(refused.status, 429);
-  assert.match(refused.html, /New desks open again (in about \d+ hours|within an hour)[\s\S]*connect Desk again then/);
+  assert.match(refused.html, WHEN);
   await service.rows("DELETE FROM counts WHERE name = 'desk_made'");
   await connect(service, kim);
 });
@@ -67,6 +74,17 @@ test("a new person counts once however often they sign in, and many at once can'
   await fill("desk_made", 2);
   const made = await Promise.all(waiting.map(({ web, page }) => web.press(page, "Make my desk")));
   assert.equal(made.filter(({ left }) => left).length, 2);
+});
+
+test("one network can't take every place, and someone Microsoft doesn't name still counts", async () => {
+  const ip = "2001:db8:1:2::7";
+  for (let one = 0; one < NEW_DESKS; one += 1) assert.equal(await titleOf(await service.ouro.askAbout({ ...person(), ip })), undefined);
+  assert.match(await titleOf(await service.ouro.askAbout({ ...person(), ip: "2001:db8:1:2::8" })), /from your network/);
+  assert.equal(await titleOf(await service.ouro.askAbout(person())), undefined);
+  assert.equal(await counted("new_person"), NEW_DESKS + 1);
+  await service.ouro.askAbout({});
+  await service.ouro.askAbout({});
+  assert.equal(await counted("new_person"), NEW_DESKS + 3);
 });
 
 test("newcomers turned away don't look like a sign-in that stopped working", async () => {

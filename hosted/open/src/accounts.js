@@ -42,26 +42,36 @@ export const placesOpen = () => {
   return hours === 1 ? "within an hour" : `in about ${hours} hours`;
 };
 
-/** Whether someone new, `who`, may have an Ouro sign-in today. They count once a calendar month however often they try, because Microsoft bills for each person once a month. Counted and checked together, so many at once can't pass the limit. */
-export async function admit(env, who) {
-  const them = await code(env, `new ${who} ${day().slice(0, 7)}`);
-  const [, , , { results }] = await env.DB.batch([
+// A phone network or an office shares one address, and an IPv6 home has 2^64 of them.
+function networkOf(ip) {
+  const [start, end] = ip.split("::").map((half) => half.split(":").filter(Boolean));
+  return ip.includes(":") ? [...start, ...Array(end ? 8 - start.length - end.length : 0).fill("0"), ...(end ?? [])].slice(0, 4).join(":") : ip;
+}
+
+const FULL = "EXISTS (SELECT 1 FROM counts WHERE day = ?1 AND name IN ('new_person', 'desk_made') GROUP BY name HAVING sum(count) >= ?2)";
+/** Whether today's new people or new desks have reached the limit. */
+export const fullToday = async (env) => Boolean((await env.DB.prepare(`SELECT ${FULL} AS yes`).bind(day(), NEW_A_DAY).first()).yes);
+
+/** Whether someone new, `who`, may have an Ouro sign-in today: `yes`, `full` (too many from everyone) or `busy` (too many from their network). They count once a day however often they try. Checked and counted together, so many at once can't pass the limit. */
+export async function admit(env, who, ip) {
+  const [them, network] = await Promise.all([code(env, `new ${who} ${day()}`), code(env, `newcomers ${networkOf(ip)} ${day()}`)]);
+  const ends = Date.now() + DAY;
+  const counting = "EXISTS (SELECT 1 FROM limits WHERE key = ?1 AND count = 0)";
+  const [, , , , { results: [found] }] = await env.DB.batch([
     // 0 until they are counted.
-    env.DB.prepare("INSERT OR IGNORE INTO limits SELECT ?1, 0, ?2 WHERE NOT EXISTS (SELECT 1 FROM counts WHERE day = ?3 AND name IN ('new_person', 'desk_made') GROUP BY name HAVING sum(count) >= ?4)").bind(them, Date.now() + 31 * DAY, day(), NEW_A_DAY),
-    env.DB.prepare("INSERT INTO counts SELECT ?1, 0, 'new_person', 1 WHERE EXISTS (SELECT 1 FROM limits WHERE key = ?2 AND count = 0) ON CONFLICT DO UPDATE SET count = count + 1").bind(day(), them),
+    env.DB.prepare(`INSERT OR IGNORE INTO limits SELECT ?3, 0, ?4 WHERE NOT ${FULL} AND NOT EXISTS (SELECT 1 FROM limits WHERE key = ?5 AND count >= ?6)`).bind(day(), NEW_A_DAY, them, ends, network, NEW_DESKS),
+    env.DB.prepare(`INSERT INTO limits SELECT ?2, 1, ?3 WHERE ${counting} ON CONFLICT DO UPDATE SET count = count + 1`).bind(them, network, ends),
+    env.DB.prepare(`INSERT INTO counts SELECT ?2, 0, 'new_person', 1 WHERE ${counting} ON CONFLICT DO UPDATE SET count = count + 1`).bind(them, day()),
     env.DB.prepare("UPDATE limits SET count = 1 WHERE key = ?").bind(them),
-    env.DB.prepare("SELECT 1 FROM limits WHERE key = ?").bind(them),
+    env.DB.prepare(`SELECT EXISTS (SELECT 1 FROM limits WHERE key = ?3) AS yes, ${FULL} AS full`).bind(day(), NEW_A_DAY, them),
   ]);
-  return results.length > 0;
+  return found.yes ? "yes" : found.full ? "full" : "busy";
 }
 
 /** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open), `busy` (too many new desks from one network today) or `full` (too many from everyone). */
 export async function makeDesk(env, { tid, oid, email, ours }, request) {
   if (env.SIGN_UPS !== "open" && !ours) return { refused: "closed" };
-  // A phone network or an office shares one address, and an IPv6 home has 2^64 of them.
-  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
-  const [start, end] = ip.split("::").map((half) => half.split(":").filter(Boolean));
-  const network = ip.includes(":") ? [...start, ...Array(end ? 8 - start.length - end.length : 0).fill("0"), ...(end ?? [])].slice(0, 4).join(":") : ip;
+  const network = networkOf(request.headers.get("cf-connecting-ip") ?? "unknown");
   if ((await timesToday(env, `network ${network}`)) > NEW_DESKS) return { refused: "busy" };
   const account = crypto.randomUUID();
   // The limit is checked and counted with the desk itself, so many at once can't pass it.
