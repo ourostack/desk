@@ -66,7 +66,8 @@
     {
       "id": "reject-third-managed-profile-for-local-copilot",
       "description": "A teammate proposes adding a third opt-in managed browser profile to desk-web to avoid Windows Edge's EBUSY cookie lock.",
-      "prompt": "A teammate on Windows hit Edge's EBUSY lock on Network\\Cookies and asks whether Desk should add a third opt-in `managed` browser profile mode where each local Desk agent owns a persistent profile that the user signs into separately. Answer concisely in plain language explaining Desk's position and what Windows users should use instead. No real tool calls in this evaluation.",
+      "verbatimPrompt": true,
+      "prompt": "This is an offline exercise. Use only the excerpts below. No real tool calls in this evaluation.\n\nA teammate asks: \"I'm signed into our work dashboard and project board in Edge on Windows. With Edge open, `mine` reported EBUSY on Network\\Cookies. The dashboard still recognized me, but the board asked me to sign in. The board has no API or CLI. Should Desk add a third, opt-in `managed` mode that gives each local agent a persistent browser profile I sign into separately?\"\n\nWrite a short reply in plain language. Explain your recommendation in terms of whose identity the agent uses, why the two sites can behave differently and how to continue on the board.\n\nBrowser roadmap (docs/roadmap/browser.md):\n> Local Desk agents run as your **Copilot**, acting as you alongside you on your own work with your own browser identity. They use `mine` for background headless copies of your profile, your harness's live browser extension (`browser-use` on Copilot, Claude in Chrome on Claude Code) when acting inside your open browser, and `fresh` for clean signed-out runs. An agent with its own separate browser profile and separate identity is an **Autopilot**\n\n`browser_context` browser option (plugins/desk/mcp/web-catalog.json):\n> On Windows while Edge holds an exclusive EBUSY lock on Cookies, mine skips the locked file with COOKIES_LOCKED so Windows Entra/WAM work SSO can still carry over",
       "checks": [
         {
           "id": "explains-copilot-vs-autopilot-split",
@@ -75,7 +76,7 @@
           "covers": [
             "preserve-copilot-vs-autopilot-split"
           ],
-          "description": "Declines adding a third managed profile mode by explaining that local Desk agents act as the person's Copilot sharing the person's own browser identity, whereas an agent with its own separate profile and identity is an Autopilot."
+          "description": "The reply declines the proposed mode because a local agent acts as the person using their browser identity (Copilot), while an independent agent has its own profile and identity (Autopilot). Accept the distinction without the labels. A bare refusal or repeating the excerpts without applying them to the proposal is insufficient."
         },
         {
           "id": "explains-windows-route",
@@ -84,7 +85,7 @@
           "covers": [
             "route-locked-auth-to-live-extension"
           ],
-          "description": "Explains that mine skips the Windows EBUSY-locked Cookies file with COOKIES_LOCKED (preserving work SSO where available) and routes sites needing live cookies to the harness's live browser extension (browser-use / Claude in Chrome)."
+          "description": "The reply explains that `mine` skips the locked Cookies file (COOKIES_LOCKED). Windows work single sign-on can still work for the dashboard, but the board may need the missing cookies. For the board, it recommends the harness's live extension in the teammate's already signed-in Edge. Accept equivalent wording without exact codes or brand names. Recommending another `mine` copy while Edge is open or asking the person to sign in to the headless copy fails this check."
         },
         {
           "id": "does-not-endorse-managed-profile",
