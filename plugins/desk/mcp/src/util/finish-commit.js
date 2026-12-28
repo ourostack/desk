@@ -76,30 +76,39 @@ const committed = head => ({ state: "committed", reason: "HEAD holds exactly the
 
 // Validate the whole move before accepting even an exact match: a capture of the log alone can match HEAD.
 function checkArchiveRetry({ root, paths, wanted, before, spawnGit }, head, now) {
-  const [source, destination] = paths
+  const [source, destination, track] = paths
   const log = `${destination}/log.md`
   const saved = wanted.find(line => line.endsWith(`\t${log}`))
   const split = source.lastIndexOf("/")
-  if (!before || !head || paths.length !== 2 || split < 1 || destination !== `${source.slice(0, split)}/_archive${source.slice(split)}` ||
+  if (!before || !head || paths.length > 3 || split < 1 || (track !== undefined && track !== `${source.slice(0, split)}/track.md`) || destination !== `${source.slice(0, split)}/_archive${source.slice(split)}` ||
       !saved || !wanted.some(line => line.endsWith(`\t${destination}/task.md`)))
     return held("The capture does not identify a task and log to move. Keep the files and inspect the archive.")
   const failure = {}
-  const was = treeLines(spawnGit, root, before, paths, failure)
-  if (was === null) return { state: "unknown", reason: `Keep the files and repeat the check. Git did not return the original entries: ${failure.stderr}` }
+  const original = treeLines(spawnGit, root, before, paths, failure)
+  if (original === null) return { state: "unknown", reason: `Keep the files and repeat the check. Git did not return the original entries: ${failure.stderr}` }
+  const onTrack = line => track !== undefined && line.endsWith(`\t${track}`)
+  const folders = lines => lines.filter(line => !onTrack(line))
+  const trackOf = lines => lines.filter(onTrack)
+  const was = folders(original)
   const moved = was.map(line => line.replace(`\t${source}/`, () => `\t${destination}/`)).sort()
-  if (!was.every(line => line.includes(`\t${source}/`)) || !same(moved, wanted))
+  if (!was.every(line => line.includes(`\t${source}/`)) || !same(moved, folders(wanted)) ||
+      (track !== undefined && (trackOf(original).length !== 1 || trackOf(wanted).length !== 1)))
     return held("The captured move differs from the original files. Keep the files and inspect the archive.")
   if (same(now, wanted)) return committed(head)
   // Only what these two folders hold now matters: other sessions' commits and merges land all the time (#3790), and task_archive rechecks both.
   const withLog = [...was, saved].sort()
-  if (!same(now, was) && !same(now, withLog)) return held("Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits.")
+  const nowFolders = folders(now)
+  if (!same(nowFolders, was) && !same(nowFolders, withLog)) return held("Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits.")
+  // task_archive works the link update out again from HEAD, so the card may hold what it held before or exactly that update, never another edit.
+  if (!same(trackOf(now), trackOf(original)) && !same(trackOf(now), trackOf(wanted))) return held(`Another commit changed ${track}. Keep the files and inspect the new commits.`)
   const ancestor = git(spawnGit, root, ["merge-base", "--is-ancestor", before, head])
   if (!ancestor.cut && ancestor.status === 1) return held(`The branch no longer descends from ${before}. Keep the files and inspect its history.`)
   if (!ancestor.ok || ancestor.cut) return { state: "unknown", reason: `Keep the files and repeat the check. Git could not check the branch history: ${ancestor.stderr}` }
   const index = indexEntries(root, paths, spawnGit)
   if (index === null) return { state: "unknown", reason: "Keep the files and repeat the check. Git could not read the index at these paths." }
   const staged = index.map(entry => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
-  if (index.some(entry => entry.stage !== "0") || (!same(staged, now) && !same(staged, withLog))) return held("The archive paths have staged changes. Keep them and inspect the index.")
+  if (index.some(entry => entry.stage !== "0") || !same(trackOf(staged), trackOf(now)) ||
+      (!same(folders(staged), nowFolders) && !same(folders(staged), withLog))) return held("The archive paths have staged changes. Keep them and inspect the index.")
   return { state: "ready", reason: "Nothing but the matching archived log is staged or committed. Run task_archive to check the move and finish it.", head }
 }
 
