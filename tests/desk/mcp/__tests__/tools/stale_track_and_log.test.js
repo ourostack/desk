@@ -795,6 +795,12 @@ for (const [what, ours, main_] of [
   assert.equal(main(TRACK), wanted)
 })
 
+const commitOwnLog = async (root) => {
+  await fs.mkdir(path.join(root, "track/result"))
+  await fs.writeFile(path.join(root, "track/result/log.md"), HEADER + entry(2, "Own entry"))
+  git(root, "add", ".")
+  git(root, "commit", "-qm", "Own log")
+}
 const taskMoves = (root) => git(root, "mv", "track/outcome/task.md", "track/result/task.md")
 for (const [what, also] of [["the task's log on main", ""], ["the task's log on main, which it already holds", entry(1, "Their entry")]]) test(`a log this branch committed where a task moves is joined with ${what}`, async () => {
   const { mine, theirs, main } = await fixture({ log: null })
@@ -806,7 +812,7 @@ for (const [what, also] of [["the task's log on main", ""], ["the task's log on 
   taskMoves(mine)
   const answer = await saveFolder(mine, ["track"])
   assert.equal(answer.status, "committed", JSON.stringify(answer))
-  assert.match(answer.merge_note, /track\/result\/log\.md/u)
+  assert.equal(answer.merge_note, "Read track/result/log.md again before you edit it: it now also holds the entries main had in track/outcome/log.md, and what this branch had already committed in it is published too.")
   for (const text of [main("track/result/log.md"), await fs.readFile(path.join(mine, "track/result/log.md"), "utf8")]) {
     assert.equal(text.match(/Their entry/gu).length, 1)
     assert.equal(text.match(/Own entry/gu).length, 1)
@@ -874,4 +880,80 @@ for (const paths of [[LOG], ["track/outcome"]]) test(`a log this branch had edit
   assert.equal(refused.status, "commit_failed", JSON.stringify(refused))
   assert.match(refused.commit.reason, /has a newer track\/outcome\/log\.md/u)
   assert.match(later.main(LOG), /Their entry/u)
+})
+
+for (const [what, theirBack] of [["main never took in", null], ["another session put back on main", HEADER + entry(1, "Seed entry")]]) test(`a task renamed by the tool keeps main's log after this branch removed it, when that is a removal ${what}`, async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  if (theirBack === null) {
+    git(mine, "rm", "-q", LOG)
+    git(mine, "commit", "-qm", "Own removal")
+  } else {
+    await fs.rm(path.join(mine, LOG))
+    assert.equal((await saveFolder(mine, [LOG])).status, "committed")
+    await theirs(LOG, () => theirBack)
+  }
+  await moveTaskWith(task_update, { deskRoot: mine, input: { track: "track", slug: "outcome", to_slug: "result" }, schedulePush: push })
+  assert.match(main("track/result/log.md"), /Seed entry/u)
+})
+
+for (const moves of [true, false]) test(`a log another session started after this branch's removal reached main comes along ${moves ? "when its task moves" : "with its folder"}`, async () => {
+  const { mine, theirs, main } = await fixture({ diverged: true })
+  await fs.rm(path.join(mine, LOG))
+  assert.equal((await saveFolder(mine, [LOG])).status, "committed")
+  await theirs(LOG, () => HEADER + entry(6, "New their entry"))
+  await fs.mkdir(path.join(mine, "track/result"))
+  if (moves) taskMoves(mine)
+  else await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  const now = moves ? "track/result/log.md" : LOG
+  assert.match(main(now), /New their entry/u)
+  assert.match(await fs.readFile(path.join(mine, now), "utf8"), /New their entry/u)
+})
+
+for (const lines of [1, 60]) test(`a branch's own log text is shown when its task moves by hand and the session adds ${lines} lines`, async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
+  git(mine, "mv", "track/outcome", "track/result")
+  appendFileSync(path.join(mine, "track/result/log.md"), entry(4, Array.from({ length: lines }, (_, i) => `Line ${i} of what this session wrote down.`).join("\n")))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /This branch added .*Own entry/u)
+  assert.doesNotMatch(main(LOG), /Own entry/u)
+})
+
+test("a log started afresh where its task moved replaces the one this branch had edited", async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
+  await fs.mkdir(path.join(mine, "track/result"))
+  taskMoves(mine)
+  git(mine, "rm", "-q", LOG)
+  await fs.writeFile(path.join(mine, "track/result/log.md"), HEADER + entry(4, "Restarted"))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main("track/result/log.md"), HEADER + entry(4, "Restarted"))
+})
+
+test("a log whose removal is staged where the tool moves its task is not taken for one that is still there", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  await commitOwnLog(mine)
+  git(mine, "rm", "-q", "track/result/log.md")
+  await moveTaskWith(task_update, { deskRoot: mine, input: { track: "track", slug: "outcome", to_slug: "result" }, schedulePush: push })
+  assert.equal(main("track/result/log.md").includes("Their entry"), true)
+  assert.doesNotMatch(main("track/result/log.md"), /Own entry/u)
+})
+
+test("a folder save publishes nothing when Git is cut off before it says which logs this branch removed", async () => {
+  const { mine, main } = await fixture()
+  git(mine, "rm", "-q", LOG)
+  git(mine, "commit", "-qm", "Own removal")
+  await fs.mkdir(path.join(mine, "track/outcome"), { recursive: true })
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const spawnGit = (command, args, options) => args.some((arg) => arg.endsWith("...HEAD")) ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
+  const answer = await saveFolder(mine, undefined, { spawnGit })
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /track\/outcome\/log\.md is on origin\/main and not here, and Desk had no time to see/u)
+  assert.throws(() => main(PLAN))
+  assert.equal(existsSync(path.join(mine, LOG)), false)
 })
