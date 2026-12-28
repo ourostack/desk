@@ -23,7 +23,8 @@
 //   (never `closed_confirmed`); otherwise it goes back to `open`, so it is worked and not parked.
 // - A card something else closed (an agent's `wont_fix`, say) while its mirror issue was open carries the mark `issue_open`:
 //   the issue is closed as not planned and the mark becomes `issue_closed`, so a closed card is looked at until its issue is
-//   closed and never again. While a card that is not closed shares the issue, it stays open for that card.
+//   closed and never again. While a card that is not closed shares the issue, it stays open for that card, and when some
+//   card could not be read, no issue is closed this way and the run says `cards_not_all_read`.
 // - A reading that could not be made (a failed fetch, an unreadable record) decides nothing. It is never read as
 //   "clear", "not merged" or "no release yet"; it counts as a waiting check so a permanent failure still reaches the
 //   deadline.
@@ -39,14 +40,14 @@
 // closed; nothing from a card is written to the store beyond that.
 //
 // Result. `runVerifyStep(env, { deskRoot, personPrefix, runner, now, ...seams }) -> { ok, result, counts }`. `result`
-// is `verified`, `nothing_to_verify`, `cards_unreadable`, `headless_session` (nothing written, nothing recorded), a
+// is `verified`, `nothing_to_verify`, `cards_unreadable`, `cards_not_all_read`, `headless_session` (nothing written, nothing recorded), a
 // code of the store access (`route_unknown`, `store_invalid`, `not_opted_in`, `no_account`, `gh_missing`,
 // `auth_failed`) or `unexpected_error`; the last two groups have `ok: false` and change no card. `counts` is a count
 // per code. A run is recorded through `recordStep(env, "verify", ...)`.
 
 import * as path from "node:path"
 
-import { readCards, updateCard } from "../desk/improvement-cards.js"
+import { MAX_CARD_FILES, readCards, updateCard } from "../desk/improvement-cards.js"
 import { cardCommitMessage, writeCardCommitted as writeCardCommittedDefault } from "../tools/_card-commit.js"
 import { ghRunner } from "./flush.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
@@ -161,7 +162,7 @@ export async function runVerifyStep(env, {
 
   let read
   try {
-    read = await readCardsImpl({ deskRoot, personPrefix })
+    read = await readCardsImpl({ deskRoot, personPrefix, limit: MAX_CARD_FILES })
   } catch {
     return finish(false, "cards_unreadable")
   }
@@ -182,7 +183,9 @@ export async function runVerifyStep(env, {
   const waitingKinds = read.cards.filter((card) => card.state === "shipped" || card.state === "verifying")
   const due = waitingKinds.filter(isDue).sort(longestUnchecked)
   const inUse = new Set(read.cards.filter((card) => !card.state.startsWith("closed_")).map((card) => card.kaizen_url))
-  const leftOpen = read.cards
+  // A card that wasn't read may share an issue, so none is closed for a closed card until every card has been.
+  const unread = read.truncated || Object.keys(read.skipped).length > 0
+  const leftOpen = (unread ? [] : read.cards)
     .filter((card) => card.state.startsWith("closed_") && card.last_check_result === "issue_open" && card.kaizen_url !== null && !inUse.has(card.kaizen_url) && isDue(card))
     .sort(longestUnchecked)
   const recovered = read.cards
@@ -199,11 +202,11 @@ export async function runVerifyStep(env, {
   if (leftOpen.length > issueCloses.length) count("deferred", leftOpen.length - issueCloses.length)
   if (due.length > checks.length) count("deferred", due.length - checks.length)
   if (recovered.length > closes.length) count("deferred", recovered.length - closes.length)
-  if (checks.length + closes.length + closedIssueCandidates.length + issueCloses.length === 0) return finish(true, "nothing_to_verify")
+  if (checks.length + closes.length + closedIssueCandidates.length + issueCloses.length === 0) return unread ? finish(false, "cards_not_all_read") : finish(true, "nothing_to_verify")
 
   let reader = null
   let issues = null
-  let denied = null
+  let denied = unread ? "cards_not_all_read" : null
   const cardsNeedStore = checks.length > 0 || closedIssueCandidates.length > 0 || closes.some((card) => card.kaizen_url !== null)
   if (cardsNeedStore || issueCloses.length > 0) {
     let granted
@@ -445,5 +448,5 @@ export async function runVerifyStep(env, {
     if (await closeMirror(card, UNVERIFIED_COMMENT)) await store(card, { last_check_at: nowIso, last_check_result: "issue_closed" }, "issue_closed")
     else await store(card, { last_check_at: nowIso })
   }
-  return denied === null ? finish(true, "verified") : finish(false, denied)
+  return finish(denied === null, denied ?? "verified")
 }

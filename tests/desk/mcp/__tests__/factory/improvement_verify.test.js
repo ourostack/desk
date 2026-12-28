@@ -858,3 +858,34 @@ test("a store that can't be reached holds up only the closed card's issue, and t
   assert.equal((await byKey(ctx, recovered)).state, "closed_unverified")
   assert.equal((await byKey(ctx, key)).last_check_result, "issue_open")
 }))
+
+test("a card an agent closes while the check is looking at it still has its issue closed next time", () => scratch(async (ctx) => {
+  const key = await make(ctx, "friction_candidate", FR, "shipped", mirrored)
+  const issues = { 11: { body: BODY() } }
+  const shipped = async () => {
+    await updateCard({ deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, key, patch: wontFix, now: NOW })
+    return { state: "unavailable" }
+  }
+  await go(ctx, world({ issues }), { shipped })
+  assert.equal((await byKey(ctx, key)).last_check_result, "issue_open")
+  assert.deepEqual((await go(ctx, world({ issues }), { now: days(1) })).counts, { issue_closed: 1 })
+  assert.equal(issues[11].state, "closed")
+}))
+
+test("no issue is closed for a closed card until every card has been read, and the run says so", () => scratch(async (ctx) => {
+  const key = await make(ctx, "andon", ANDON, "open", mirrored)
+  await updateCard({ deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, key, patch: wontFix, now: NOW })
+  const filler = await make(ctx, "andon", "ourostack/factory#1000", "open")
+  const text = await fs.readFile(cardFile(ctx.deskRoot, ctx.personPrefix, filler), "utf8")
+  for (let n = 1001; n <= 1200; n += 1) await fs.writeFile(cardFile(ctx.deskRoot, ctx.personPrefix, cardKey("andon", `ourostack/factory#${n}`)), text.replaceAll("factory#1000", `factory#${n}`))
+  const last = await make(ctx, "store_build", "ourostack/factory#5", "open", mirrored)
+  const w = world({ issues: { 11: { body: BODY() } } })
+  assert.equal((await go(ctx, w)).result, "nothing_to_verify", "the card that shares the issue is past the 200th file")
+  await edit(ctx, last, { kaizen_url: null })
+  for (const partial of [{ truncated: true }, { skipped: { unreadable: 1 } }]) {
+    const readCardsImpl = async (input) => ({ ...(await readCards(input)), ...partial })
+    assert.deepEqual(await go(ctx, w, { readCardsImpl }), { ok: false, result: "cards_not_all_read", counts: {} })
+  }
+  assert.deepEqual(w.writes, [])
+  assert.deepEqual((await go(ctx, w)).counts, { issue_closed: 1 })
+}))
