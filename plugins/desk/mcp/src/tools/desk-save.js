@@ -420,9 +420,9 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const excluded = paths.filter((p) => EXCLUSION.test(p))
   const included = paths.filter((p) => !excluded.includes(p))
   if (included.length === 0) included.push(".")
-  const unread = (reason = "git could not list the staged changes") => ({ status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, reason) })
+  const unread = (reason = "git could not list the staged changes: its call failed or was cut off") => ({ status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, reason) })
   const prefix = repositoryPrefix(deskRoot, spawnGit)
-  if (prefix === null) return unread("git could not place the desk in its repository")
+  if (prefix === null) return unread("git could not place the desk in its repository: its `rev-parse` call failed or was cut off")
   const listing = [...included, ...excluded]
   const waiting = unstagedFiles(deskRoot, prefix, listing, spawnGit, { submodules: false })
   const stagedBefore = stagedEntries(deskRoot, listing, spawnGit)
@@ -436,7 +436,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     // `git add` refuses an exclusion that names an ignored file, so a save with exclusions stages the files they leave.
     if (excluded.length > 0) {
       const files = unstagedFiles(deskRoot, prefix, specs, spawnGit)
-      if (files === null) return unread("git could not list the files to stage")
+      if (files === null) return unread("git could not list the files to stage: its call failed or was cut off")
       const exact = files.map((file) => literalPath(fromDesk(file)))
       if (fitsCommandLine(exact)) specs = exact
     }
@@ -454,7 +454,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // A file that waited or was staged when the save began, and waits now, was unstaged by another Git process: saving the rest would read as saving it too.
   const ours = new Set([...waiting, ...stagedBefore.map((change) => change.path)])
   const left = unstagedFiles(deskRoot, prefix, listing, spawnGit, { submodules: false })
-  if (left === null) return unread("git could not list the files to stage")
+  if (left === null) return unread("git could not list the files to stage: its call failed or was cut off")
   const lost = left.filter((file) => ours.has(file) && !saved.has(file))
   if (lost.length > 0) return unread(`another Git process unstaged ${lost.map(fromDesk).join(", ")} while Desk was saving; save again`)
   // A staged move committed by one side only keeps both files (the new path listed) or deletes the file on the remote while its
@@ -648,7 +648,7 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
   }
   const listed = new Set(rels)
   const everything = stagedChanges(deskRoot, [], spawnGit)
-  if (everything === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes") }
+  if (everything === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes: its call failed or was cut off") }
   for (const change of everything) {
     const missing = change.paths.filter((p) => !listed.has(p))
     if (change.paths.length === 2 && missing.length === 1) {

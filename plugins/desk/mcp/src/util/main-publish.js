@@ -368,7 +368,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         let found = []
         if (asked) {
           const missing = probe(["diff", "--cached", "--no-relative", "--no-renames", "--diff-filter=D", "--name-only", "-z", onto, "--", ...asked.specs])
-          if (missing.status !== 0) return fail(relPaths, `Git could not compare the saved folders with ${REMOTE}/${defaultBranch}`, "git diff failed", `git -C ${root} diff --cached ${remoteRef}`, "nothing was published; retry the write")
+          if (missing.status !== 0) return fail(relPaths, `git diff gave no comparison of the saved folders with ${REMOTE}/${defaultBranch}`, "a Git call failed or was cut off while Desk compared them", `git -C ${root} diff --cached ${remoteRef}`, "nothing was published; retry the write")
           found = missing.stdout.split("\0").filter((file) => NEWER_TEXT_FILE.test(file) && !full.includes(file) && full.some((name) => name.startsWith(`${path.posix.dirname(file)}/`)))
           full.push(...found)
         }
