@@ -137,14 +137,27 @@ jobs:
           persist-credentials: false
       # Asking the git server again stalled twice in a row on one runner, so a stalled shard takes the copy the scope job kept, which comes from artifact storage.
       - name: Download the kept copy after a stalled checkout
+        id: download-copy
         if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        continue-on-error: true
         timeout-minutes: 2
         uses: actions/download-artifact@v4
         with:
           name: windows-suite-checkout-copy
           path: ${{ runner.temp }}/checkout-copy
+      - name: Clean a partial copy before retry
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' && steps.download-copy.outcome == 'failure' }}
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/checkout-copy"
+      - name: Download the kept copy after a stalled checkout (retry)
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' && steps.download-copy.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-suite-checkout-copy
+          path: ${{ runner.temp }}/checkout-copy
       - name: Check out the kept copy
-        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        if: ${{ success() && steps.checkout.outcome == 'failure' }}
         timeout-minutes: 1
         shell: bash
         env:

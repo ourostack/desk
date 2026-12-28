@@ -81,16 +81,15 @@ test("coverage shards bound checkout and retry it once on failure, never on canc
 test("a Windows shard whose checkout stalls restores the run's kept copy, leaving time for the shard (#3966)", () => {
   const { jobs } = read("desk-windows-suite.yml")
   const job = jobs["windows-suite"]
-  const [first, download, restore] = job.steps
+  const [first, download, , retry, restore] = job.steps // windows_suite_gate.test.js checks the download's cleanup and retry
   assert.match(first.uses, /^actions\/checkout@/u)
   assert.equal(first["continue-on-error"], true)
-  const spent = first["timeout-minutes"] + download["timeout-minutes"] + restore["timeout-minutes"]
-  assert.ok(job["timeout-minutes"] - spent >= 20, "a stalled checkout and its recovery must still leave 20 minutes for setup and tests")
+  const spent = [first, download, retry, restore].reduce((sum, step) => sum + step["timeout-minutes"], 0)
+  assert.ok(job["timeout-minutes"] - spent >= 15, "a stalled checkout and its slowest recovery must still leave 15 minutes for setup and tests")
   assert.match(download.uses, /^actions\/download-artifact@/u)
-  for (const step of [download, restore]) {
-    assert.equal(step.if, `\${{ !cancelled() && steps.${first.id}.outcome == 'failure' }}`)
-    assert.equal(step["continue-on-error"], undefined, "a failed recovery must stop the shard")
-  }
+  assert.equal(download.if, `\${{ !cancelled() && steps.${first.id}.outcome == 'failure' }}`)
+  assert.equal(restore.if, `\${{ success() && steps.${first.id}.outcome == 'failure' }}`)
+  assert.equal(restore["continue-on-error"], undefined, "a failed recovery must stop the shard")
 
   const { scope } = jobs
   const from = scope.steps.findIndex(step => step.with?.["fetch-depth"] === 0)
@@ -130,7 +129,7 @@ test("the kept checkout copy restores the tested commit, its history, branches a
   fs.mkdirSync(path.join(shard, ".git"))
   fs.writeFileSync(path.join(shard, ".git", "shallow.lock"), "")
   fs.writeFileSync(path.join(shard, "left-behind.txt"), "")
-  run(shard, jobs["windows-suite"].steps[2].run)
+  run(shard, jobs["windows-suite"].steps[4].run)
 
   assert.equal(git(shard, "rev-parse", "HEAD"), tested)
   assert.deepEqual(fs.readdirSync(shard).sort(), [".git", "file.txt"])
