@@ -166,7 +166,7 @@ else {
     const commands = process.env.DESK_EVAL_STANDIN_LOG;
     const seen = fs.existsSync(commands) ? fs.readFileSync(commands, "utf8").trim().split("\\n").length : 0;
     fs.appendFileSync(${JSON.stringify(path.join(inputRoot, "seen.txt"))}, seen + "\\n");
-    fs.appendFileSync(commands, JSON.stringify({ command: "gh", args: ["for", prompt] }) + "\\n");
+    if (prompt !== "exact words" || !fs.existsSync(${JSON.stringify(path.join(inputRoot, "quiet"))})) fs.appendFileSync(commands, JSON.stringify({ command: "gh", args: ["for", prompt] }) + "\\n");
   }
   if (prompt === "stop here") process.exit(3);
   if (prompt === "say nothing") process.exit(0);
@@ -234,6 +234,27 @@ else {
   assert.match(judged, /argv as JSON\):\n- gh \["for","exact words"\]/u, "only the measured turn's commands are judged");
   assert.doesNotMatch(judged, /"for","(?:first|second) wake"/u);
   assert.equal(fs.readFileSync(path.join(inputRoot, "seen.txt"), "utf8"), "0\n1\n2\n", "a stand-in can still read what earlier turns did");
+
+  const keep = path.join(inputRoot, "kept"), quiet = path.join(inputRoot, "quiet");
+  fs.writeFileSync(quiet, "");
+  const kept = run("evals/private-trial.json", "--keep", keep);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.match(calls().at(-1).prompt, /argv as JSON\):\n\(none\)/u, "a measured turn that ran nothing is judged on nothing, not on an earlier turn's commands");
+  const raw = path.join(keep, fs.readdirSync(keep).find((name) => name.endsWith(".raw")));
+  assert.match(fs.readFileSync(path.join(raw, "turn-1.stdout.jsonl"), "utf8"), /Answer to first wake/u);
+  assert.match(fs.readFileSync(path.join(raw, "turn-2.stdout.jsonl"), "utf8"), /Answer to second wake/u);
+  assert.equal(fs.readFileSync(path.join(raw, "turn-1.stderr.txt"), "utf8"), "");
+  fs.rmSync(quiet);
+
+  const order = path.join(inputRoot, "evals/worlds/private-trial/beside-project/command-order.json");
+  fs.writeFileSync(order, JSON.stringify({ labels: [] }));
+  fs.rmSync(turnsFile);
+  const ordered = run("evals/private-trial.json");
+  assert.notEqual(ordered.status, 0);
+  assert.match(ordered.stdout + ordered.stderr, /a world with a command order can't have earlierPrompts/u);
+  assert.equal(fs.existsSync(turnsFile), false, "it is refused before any turn is paid for");
+  fs.rmSync(order);
+  fs.writeFileSync(turnsFile, "");
 
   for (const broken of ["stop here", "say nothing"]) {
     fs.rmSync(turnsFile);
