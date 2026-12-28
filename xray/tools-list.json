@@ -411,7 +411,7 @@
               "migrate": {
                 "type": "object",
                 "additionalProperties": true,
-                "description": "Legacy Resources table recovery with this row write: map owner, writers, intended, evidence and terminal to existing column names (case-insensitive) or null; task-card-format has the rules. Live cards only."
+                "description": "Legacy Resources table recovery with this row write: map owner, writers, intended, evidence and terminal to existing column names (case-insensitive) or null; task-card-format has the rules."
               }
             },
             "required": [

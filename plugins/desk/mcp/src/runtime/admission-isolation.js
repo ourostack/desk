@@ -91,11 +91,23 @@ export function attributeDeskPath(rawPath) {
   return { path: filePath, desk, track, slug, task: `${track}/${slug}`, archived }
 }
 
+// Several commits can be blocked on the same path: one entry for it, with each reason once.
+function onePerPath(entries) {
+  const byPath = new Map()
+  for (const entry of entries) {
+    const { reason, ...rest } = entry
+    const kept = byPath.get(entry.path) ?? { entry: rest, reasons: new Set() }
+    if (reason) kept.reasons.add(reason)
+    byPath.set(entry.path, kept)
+  }
+  return [...byPath.values()].map(({ entry, reasons }) => ({ ...entry, ...(reasons.size > 0 ? { reason: [...reasons].join("; ") } : {}) }))
+}
+
 /**
  * Builds normalized blocking entries (`{ path, task, desk?, archived?, reason? }`) from a recorded sync status.
  * Preserves structured `recorded.blocking` entries when present; otherwise derives task attribution from
  * `recorded.paths`, returning `[]` when no entry has task/desk attribution (keeping root-level legacy
- * `paths` status records backward-compatible).
+ * `paths` status records backward-compatible). Each path is listed once.
  */
 export function blockingEntriesFor(recorded) {
   if (recorded === null || typeof recorded !== "object") return []
@@ -103,7 +115,7 @@ export function blockingEntriesFor(recorded) {
     ? recorded.blocking.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.path === "string" && entry.path.trim() !== "")
     : []
   if (explicit.length > 0) {
-    return explicit.map((entry) => {
+    return onePerPath(explicit.map((entry) => {
       const attr = attributeDeskPath(entry.path)
       const desk = entry.desk ?? attr.desk
       const reason = typeof entry.reason === "string" && entry.reason.trim() !== "" ? redactCredentialLikeText(entry.reason.trim()) : null
@@ -114,18 +126,18 @@ export function blockingEntriesFor(recorded) {
         ...(entry.archived === true || attr.archived ? { archived: true } : {}),
         ...(reason ? { reason } : {}),
       }
-    })
+    }))
   }
   const paths = Array.isArray(recorded.paths) ? recorded.paths.filter((p) => typeof p === "string" && p.trim() !== "") : []
   if (paths.length === 0) return []
   const attributed = paths.map((p) => attributeDeskPath(p))
   if (!attributed.some((entry) => entry.task !== null || entry.desk !== null)) return []
-  return attributed.map((entry) => ({
+  return onePerPath(attributed.map((entry) => ({
     path: entry.path,
     task: entry.task,
     ...(entry.desk ? { desk: entry.desk } : {}),
     ...(entry.archived ? { archived: true } : {}),
-  }))
+  })))
 }
 
 /** Formats one blocking entry with its full path (never truncated) and owning task/desk attribution. */
@@ -138,10 +150,13 @@ function formatBlockingEntry(attr, { includeReason = false }) {
   return `${attr.path}${ownerText}${reasonText}`
 }
 
-/** Formats a list of blocking entries into one readable clause. */
+/** Formats a list of blocking entries into one readable clause, each path once. */
 export function formatBlockingSummary(entries, options = {}) {
-  return entries.map((entry) => formatBlockingEntry(entry, options)).join("; ")
+  return onePerPath(entries).map((entry) => formatBlockingEntry(entry, options)).join("; ")
 }
+
+/** " at <time>" for when a blocked push was last tried, or "" when the record has no time. */
+export const failedWhen = (at) => (Number.isNaN(Date.parse(at ?? "")) ? "" : ` at ${at}`)
 
 /** Unique owning task labels for concise remediation instructions. */
 export function owningTasksOf(entries) {
