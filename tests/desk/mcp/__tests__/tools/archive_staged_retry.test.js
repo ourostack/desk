@@ -280,11 +280,13 @@ test("retry finishes the staged move after other writers commit the archived log
   assert.equal(git(f.root, "rev-parse", `HEAD:${archived}`), original)
   assert.equal(git(f.root, "show", "HEAD:t/track.md"), trackAfter.trimEnd())
   assert.equal(runArgv(pending.route_around.committed_locally_when.argv).status, 0)
-  assert.deepEqual(recovered.links?.not_rewritten.map(entry => entry.file).sort(), ["_shared/ref.json", "t/brief.md"])
-  assert.equal(recovered.links.not_rewritten_count, 2)
+  assert.deepEqual(recovered.links.rewritten, ["_shared/ref.json"])
+  assert.equal(git(f.root, "show", "HEAD:_shared/ref.json"), '"t/_archive/mode-proof/task.md"')
+  assert.deepEqual(recovered.links.not_rewritten.map(entry => entry.file), ["t/brief.md"])
+  assert.equal(recovered.links.not_rewritten_count, 1)
   assert.match(recovered.links.not_rewritten[0].reason, /git diff --cached/u)
   assert.equal(git(f.root, "ls-files", "-s"), index)
-  assert.equal(git(f.root, "status", "--porcelain"), "M  _shared/ref.json\nA  other.txt\nMM t/brief.md")
+  assert.equal(git(f.root, "status", "--porcelain"), "A  other.txt\nMM t/brief.md")
   assert.match(await fs.readFile(path.join(f.root, "t/brief.md"), "utf8"), /another writer's later edit/u)
   const head = git(f.root, "rev-parse", "HEAD")
   assert.equal((await retry(f)).status, "already_archived")
@@ -653,7 +655,7 @@ test("an archive commit that timed out before landing is finished by its route w
   assert.equal(runArgv(check).status, 0, "read back: committed")
 })
 
-test("an archive whose link metadata could not be staged carries the admitted entries in a route that is held and changes nothing", async () => {
+test("an archive whose link metadata could not be staged carries the admitted entries in a route that changes nothing until task_archive finishes it", async () => {
   const f = await archiveFixture({ symlinks: false, mode: "120000" })
   const result = await retry(f, { spawnGit(command, args, options) {
     if (args[2] === "update-index" && args.includes("--index-info")) return { status: 1, stdout: "", stderr: "update-index failed" }
@@ -667,9 +669,11 @@ test("an archive whose link metadata could not be staged carries the admitted en
   assert.equal(route.steps.some((step) => step.tool === "desk_save"), false, "never a save of what disk holds")
   const head = git(f.root, "rev-parse", "HEAD"), index = git(f.root, "ls-files", "-s"), status = git(f.root, "status", "--porcelain")
   const read = runArgv(check)
-  assert.equal(read.status, 4, `held while the shared index holds the placeholder: ${read.stdout}`)
+  assert.equal(read.status, 3, `ready for task_archive: ${read.stdout}`)
   assert.equal(runArgv([...check, "--commit"]).status, 4, "held with --commit too: nothing is committed")
   assert.deepEqual([git(f.root, "rev-parse", "HEAD"), git(f.root, "ls-files", "-s"), git(f.root, "status", "--porcelain")], [head, index, status])
+  assert.equal((await retry(f, { input: route.steps[1].arguments })).status, "archived")
+  assert.match(git(f.root, "ls-tree", "HEAD", "--", companion), new RegExp(`^120000 blob ${f.sha}\\t`), "a link kept a link")
 })
 
 test("an archive whose metadata could not be staged, on a checkout Git no longer puts on a branch, carries no capture: its route only reads", async () => {
