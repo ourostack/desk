@@ -1,1 +1,0 @@
-**A hold that gives its reason in the same sentence now pauses the task.** "Hold off on this because Sam is out", "don't start yet (Sam is out)", "Sam is out, so hold off on this" and "approved, but hold off" used to be missed. (#3923)
