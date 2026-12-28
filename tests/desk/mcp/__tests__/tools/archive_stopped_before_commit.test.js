@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { spawnSync } from "node:child_process"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { STORE, json, scratch } from "../factory/_session_helpers.js"
 import { setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
@@ -226,3 +227,85 @@ test("#4056: the same call finishes an archive that stopped before it wrote the 
   assert.deepEqual(recovered.links.not_rewritten,[])
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
+
+// Another writer saves just as Desk asks Git for the version it is about to write, the last slow step before the write.
+const savedDuringHash = (root,file) => {
+  let edited = false
+  return (command,args,options) => {
+    const answer = spawnSync(command,args,options)
+    if (!edited && args.includes("hash-object") && args.includes(file)) {
+      edited = true
+      appendFileSync(path.join(root,file),"Another writer\n")
+    }
+    return answer
+  }
+}
+for (const [file,outcome] of [[`${destination}/task.md`,"stops"],[`${destination}/notes.md`,"stops"],["plan.md","finishes"]])
+test(`#4056: an edit saved to ${file} while Desk records its own change is kept, and the archive ${outcome}`,async () => {
+  const f = await unfinishedTask(text => `${text}\n[Peer](../peer/task.md)\n`), head = () => git(f.root,"rev-parse","HEAD")
+  await fs.writeFile(path.join(f.source,"notes.md"),"[Peer](../peer/task.md)\n")
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","notes")
+  const before = head()
+  const result = await retry(f,{...cancelled,spawnGit:savedDuringHash(f.root,file)}).catch(error => error)
+  const text = readFileSync(path.join(f.root,file),"utf8")
+  assert.match(text,/Another writer\n$/u)
+  assert.doesNotMatch(text,/_archive|\.\.\/\.\.\/peer/u,"Desk did not write over the edit")
+  if (outcome === "stops") {
+    assert.ok(result instanceof Error,JSON.stringify(result))
+    assert.equal(head(),before)
+    return
+  }
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assertMoved(f)
+  assert.deepEqual(result.links.not_rewritten.map(miss => miss.file),[file])
+  assert.equal(git(f.root,"status","--porcelain"),`M ${file}`.padStart(file.length + 3))
+})
+
+test("#4056: an archive that stops just after it wrote the card has already written its next step and links",async () => {
+  const f = await unfinishedTask(text => `${text}\n**Next step:** Ship it.\n\n[Peer](../peer/task.md)\n`)
+  const search = {noteChange(file) { if (file === `${destination}/task.md`) throw new Error("stopped") }}
+  const input = {track:"t",slug:"mode-proof",evidence:{kind:"artifact",ref:"plan.md"}}
+  await assert.rejects(retry(f,{input,search}),/stopped/u)
+  const recovered = await retry(f,{input})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assertMoved(f)
+  const card = git(f.root,"show",`HEAD:${destination}/task.md`)
+  assert.match(card,/^status: done$/mu)
+  assert.doesNotMatch(card,/Ship it/u)
+  assert.match(card,/\]\(\.\.\/\.\.\/peer\/task\.md\)/u)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+// Desk's background commit lands the move an earlier run staged, after a retry has rewritten the card.
+const landedLate = check => lockedTwice(async (f,card) => {
+  git(f.root,"commit","-qm","task_archive: t/mode-proof")
+  assert.equal(git(f.root,"ls-tree","HEAD","--",source),"")
+  assert.notEqual(git(f.root,"show",`HEAD:${destination}/task.md`),readFileSync(card,"utf8").trimEnd())
+  await check(f,card)
+},{start:archiveWhileBranchHeld})
+
+test("#4056: a retry commits the card it rewrote when the move has landed without it",() => landedLate(async f => {
+  const check = f.read()
+  assert.equal(check.status,3,check.stdout || check.stderr)
+  const recovered = await retry(f,{input:f.recover.arguments})
+  assert.equal(recovered.status,"already_archived",recovered.publication?.reason)
+  assertMoved(f)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.equal(git(f.root,"diff-tree","--no-commit-id","--name-only","-r","HEAD"),`${destination}/task.md`)
+  assert.equal(f.read().status,0)
+}))
+
+for (const saved of ["on disk","staged","committed"])
+test(`#4056: when the move has landed, a retry never commits another writer's card edit ${saved}`,() => landedLate(async (f,card) => {
+  const own = readFileSync(card,"utf8")
+  appendFileSync(card,"Another writer\n")
+  if (saved !== "on disk") git(f.root,"add","--",`${destination}/task.md`)
+  if (saved === "committed") git(f.root,"commit","-qm","peer card")
+  if (saved !== "on disk") writeFileSync(card,own)
+  const head = git(f.root,"rev-parse","HEAD"), index = git(f.root,"ls-files","-s"), text = readFileSync(card,"utf8")
+  assert.equal((await retry(f)).status,"archive_pending")
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+  assert.equal(readFileSync(card,"utf8"),text)
+}))

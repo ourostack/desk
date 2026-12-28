@@ -96,6 +96,7 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   const moved = was.map(line => line.replace(`\t${source}/`, () => `\t${destination}/`)).sort()
   // The archive can rewrite the card and other Markdown it moves. Only Desk's record of doing so excuses different content.
   const pathOf = line => line.slice(line.indexOf("\t") + 1)
+  const pathsOf = lines => lines.map(pathOf).sort()
   const own = new Set(wrote.map(pathOf))
   const shape = lines => lines.map(line => own.has(pathOf(line)) ? line.replace(/ [0-9a-f]+\t/u, "\t") : line).sort()
   if (!was.every(line => line.includes(`\t${source}/`)) || !same(shape(moved), shape(folders(wanted))) ||
@@ -108,7 +109,11 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   // Only what these two folders hold now matters: other sessions' commits and merges land all the time (#3790), and task_archive rechecks both.
   const withLog = saved ? [...was, saved].sort() : was
   const nowFolders = folders(now)
-  if (!same(nowFolders, was) && !same(nowFolders, withLog)) return held("Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits.")
+  // Desk's background commit can land the move while a retry is still rewriting the card. task_archive then commits just that card.
+  const card = `${destination}/task.md`
+  const lateCard = same(pathsOf(nowFolders), pathsOf(folders(wanted))) &&
+    nowFolders.every(line => wanted.includes(line) || (pathOf(line) === card && (wrote.includes(line) || moved.includes(line))))
+  if (!lateCard && !same(nowFolders, was) && !same(nowFolders, withLog)) return held("Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits.")
   // task_archive works the link update out again from HEAD, so the card may hold what it held before or exactly that update, never another edit.
   if (!same(trackOf(now), trackOf(original)) && !same(trackOf(now), trackOf(wanted))) return held(`Another commit changed ${track}. Keep the files and inspect the new commits.`)
   const ancestor = git(spawnGit, root, ["merge-base", "--is-ancestor", before, head])
@@ -118,9 +123,10 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   if (index === null) return { state: "unknown", reason: "Keep the files and repeat the check. Git could not read the index at these paths." }
   const staged = index.map(entry => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
   // An earlier run can have staged the whole move before a retry rewrote a file in it. task_archive replaces only entries Desk recorded writing.
-  const stagedMove = same(folders(staged).map(pathOf), folders(wanted).map(pathOf)) && folders(staged).every(line => wanted.includes(line) || wrote.includes(line))
+  const stagedMove = same(pathsOf(folders(staged)), pathsOf(folders(wanted))) && folders(staged).every(line => wanted.includes(line) || wrote.includes(line))
   if (index.some(entry => entry.stage !== "0") || (!same(trackOf(staged), trackOf(now)) && !(stagedMove && same(trackOf(staged), trackOf(wanted)))) ||
       (!stagedMove && !same(folders(staged), nowFolders) && !same(folders(staged), withLog))) return held("The archive paths have staged changes. Keep them and inspect the index.")
+  if (lateCard) return { state: "ready", reason: "HEAD holds the move with an earlier version of the card. Run task_archive to commit the version it wrote last.", head }
   if (stagedMove) return { state: "ready", reason: "Only this archive's own move is staged. Run task_archive to check the move and finish it.", head }
   return { state: "ready", reason: "Nothing beyond a matching archived log is staged or committed. Run task_archive to check the move and finish it.", head }
 }

@@ -271,6 +271,11 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
       noteUnresolved(state, rel, linked.unresolved)
       if (linked.rewritten === 0) continue
       await prepared.cardWriting(linked.text, name)
+      // Recording the text runs Git, which gives another writer time to save.
+      if (!prepared.holds(name, await fs.readFile(file))) {
+        noteMiss(state, { file: rel, reason: "it changed after the archive read it" })
+        continue
+      }
       await fs.writeFile(file, linked.text)
       await prepared.cardWritten(linked.text, name)
       state.rewritten.push(rel)
@@ -297,18 +302,11 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
   }
 }
 
-/**
- * Rewrites the task card's own links for the move. `text` is the card's text as the archive will commit it. The card on disk must
- * still hold exactly `text`; otherwise nothing is written and the card's own write check reports the change. Returns the text to commit.
- */
-export async function relinkCardLinks({ plan, prepared, text, cardFile, cardRel }) {
+/** The task card's text, `text`, with its own links rewritten for the move. */
+export function relinkedCardText({ plan, text, cardRel }) {
   const linked = rewriteForMove({ text, filePath: cardRel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
   noteUnresolved(plan.state, cardRel, linked.unresolved)
   if (linked.rewritten === 0) return text
-  /* istanbul ignore next -- the card was written a moment ago; a mismatch is an outside edit, which the card's own write check reports. */
-  if (!(await fs.readFile(cardFile)).equals(Buffer.from(text))) return text
-  await prepared.cardWriting(linked.text)
-  await fs.writeFile(cardFile, linked.text)
   plan.state.rewritten.push(cardRel)
   return linked.text
 }

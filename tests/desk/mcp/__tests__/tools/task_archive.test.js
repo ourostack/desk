@@ -863,14 +863,14 @@ test("an edit that lands while an archive replaces the next step is kept, and th
   let edited = false
   const search = {
     noteChange(changed) {
-      if (edited || !changed.endsWith("_archive/raced/task.md")) return
+      if (edited || !changed.endsWith("_archive/raced")) return
       edited = true
       fsSync.appendFileSync(file, "\nSam's edit.\n")
     },
   }
   await assert.rejects(
     task_archive({ deskRoot: root, input: { track: "t", slug: "raced", evidence: DONE_EVIDENCE }, search }),
-    { code: "task_archive_card_changed_during_next_step" },
+    { code: "task_archive_card_changed_after_admission_outside" },
   )
   assert.equal(edited, true)
   const kept = await fs.readFile(file, "utf8")

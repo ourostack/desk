@@ -417,7 +417,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   let recordId = null
   // Recorded before every write, not once at the end: an archive that stops in between leaves files only this record can tell from another writer's.
   // A moved file keeps every version, because the index or an interrupted write can still hold an earlier one.
-  function record({ paths = git.scope, message = `task_archive: ${path.basename(path.dirname(srcDir))}/${slug}`, expected = [...wrote], wrote: lines = [] } = {}) {
+  function record({ paths = git?.scope, message = `task_archive: ${path.basename(path.dirname(srcDir))}/${slug}`, expected = [...wrote], wrote: lines = [] } = {}) {
     if (!git?.head || !git.branch) return null
     recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, id: recordId,
       capture: { before: git.unsavedHead ?? git.head, branch: git.branch, expected, wrote: [...new Set([...wrote, ...lines])] } })
@@ -711,14 +711,21 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         mode = gitMode({ kind: "file", mode: Number((await fs.lstat(file, { bigint: true })).mode & 0o777n) }, held[0], git)
         previous = held[0]
       }
-      /* istanbul ignore next -- the file changed between the plan's read and this write; a test cannot time that gap, and the reason is reported. */
-      if (!(await fs.readFile(file)).equals(Buffer.from(before))) return "it changed after the archive read it"
+      const sha = git ? cleanHash(git, file, Buffer.from(after)) : null
       if (git) {
-        const sha = cleanHash(git, file, Buffer.from(after))
         git.scope.push(key)
-        inbound.set(key, { file, after, mode, sha, previous })
         writing(key, { sha, mode })
       }
+      // Recording the text runs Git, which gives another writer time to save, so the file is checked last.
+      if (!(await fs.readFile(file)).equals(Buffer.from(before))) {
+        if (git) {
+          git.scope.pop()
+          wrote.delete(`${mode} ${sha}\t${key}`)
+          record()
+        }
+        return "it changed after the archive read it"
+      }
+      if (git) inbound.set(key, { file, after, mode, sha, previous })
       await fs.writeFile(file, after)
       return null
     },
@@ -762,6 +769,35 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       return failure
     },
   }
+}
+
+/**
+ * Commits the card of an archive that HEAD already holds whole, when the card on disk is exactly the last version Desk recorded writing there
+ * and HEAD holds an earlier version from the same archive. Returns `{ git, commit }`, `commit` as `publish` answers it, or null when anything
+ * else differs, so another writer's edit is never committed.
+ */
+export async function publishRecordedCard({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, spawnGit, message }) {
+  const git = await gitContext(effectiveRoot, spawnGit, deskRoot)
+  if (!git?.head || !git.branch) return null
+  const source = gitPath(git, srcDir), destination = gitPath(git, archiveDir), key = `${destination}/task.md`
+  if (headEntries(git, srcDir).length > 0 || indexEntries(git.root, [source], spawnGit)?.length !== 0) return null
+  const held = headEntries(git, archiveDir).find(entry => entry.path === key)
+  const file = path.join(archiveDir, "task.md"), stat = await present(file)
+  if (!held || !stat?.isFile()) return null
+  const changed = args => readGit(git.root, [...args, "-z", "--", destination], spawnGit).split("\0").filter(Boolean)
+  if ([["diff", "--name-only", "HEAD"], ["diff", "--cached", "--name-only", "HEAD"], ["ls-files", "--others", "--exclude-standard"]]
+    .some(args => changed(args).some(name => name !== key))) return null
+  const [line] = entryLines(byPath([held]))
+  const versions = found => found.wrote.filter(entry => entry.endsWith(`\t${key}`))
+  const original = found => entryLines(byPath(headEntries({ ...git, head: found.before }, path.join(srcDir, "task.md")).map(entry => ({ ...entry, path: key }))))
+  const record = archiveCaptureRecord({ stateDir: resolveDeskStateDir(), root: git.root, source, destination,
+    usable: found => [...original(found), ...versions(found)].includes(line) })
+  const last = record && versions(record).at(-1)
+  const mode = gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, held, git), sha = cleanHash(git, file, await fs.readFile(file))
+  if (!last || last === line || last !== `${mode} ${sha}\t${key}`) return null
+  git.scope.push(key)
+  // The record stays, because an agent may still be following the check that names it.
+  return { git, commit: await publishExpected(git, [key], new Map([[key, { sha, mode }]]), message, null, byPath([held])) }
 }
 
 export async function prepareArchivedCardPublication({ effectiveRoot, deskRoot = effectiveRoot, file, before, spawnGit }) {

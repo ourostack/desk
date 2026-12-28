@@ -48,8 +48,8 @@ import { checkDelivery } from "./delivery-gate.js"
 import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-only.js"
 import { readCommittedCard, committedReaders, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
-import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
-import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport, mergeLinkStates } from "./archive-links.js"
+import { prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
+import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, linksReport, mergeLinkStates } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
@@ -527,17 +527,6 @@ function inOrder(steps) {
     out.push(...waiting.splice(next, 1))
   }
   return out
-}
-
-// The derived cells written into a card file in place, leaving its frontmatter bytes alone; true when a cell changed.
-async function writeDerivedCells(filePath, derived, writing) {
-  const raw = await fs.readFile(filePath, "utf8")
-  const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(raw)
-  const { body, written } = setDerived(raw.slice(head.length), derived.changes)
-  if (written.length === 0) return false
-  await writing(head + body)
-  await writeFileAtomic(filePath, head + body)
-  return true
 }
 
 // What the done check sees of a card body: null (no steps to close on), `{ unreadable }` (a heading over a table Desk cannot read), or `{ rows, derived }`.
@@ -1849,8 +1838,14 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
 
   if (!srcExists && dstExists) {
     retainedStatus = await archivedTaskStatus(archivedFile)
-    const publication = await archivePublicationState({ effectiveRoot, srcDir, archiveDir, spawnGit })
+    let publication = await archivePublicationState({ effectiveRoot, srcDir, archiveDir, spawnGit })
     const finished = retainedStatus === null || TERMINAL_STATUSES.has(retainedStatus)
+    // Desk's background commit can land the move while a retry is still rewriting the card, which leaves only that card to commit.
+    const lateCard = publication.status === "pending" && finished
+      ? await publishRecordedCard({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit, message: `task_archive: ${track}/${slug}` }).catch(() => null) : null
+    if (lateCard?.commit) return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile),
+      publicationOf(lateCard.commit), lateCard.commit.route_around, lateCard.commit)))
+    if (lateCard) publication = { status: "published" }
     // An archive that stopped before it finished the card is finished by the same call again.
     const told = outcome !== undefined || evidence !== undefined
     if (publication.status === "pending" && (finished || told || ownEvidence((await readMarkdown(archivedFile)).data) !== undefined)) {
@@ -1885,6 +1880,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       return withArchiveFocus(statusContext, { track, slug }, {
         status: "already_archived",
         path: relPath(deskRoot, archivedFile),
+        ...(lateCard ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: lateCard.git.published !== undefined }) : {}),
         ...refilled,
         ...pending,
       })
@@ -2052,39 +2048,29 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       if (report === null && Object.hasOwn(existing.data, "factory_report_unavailable"))
         report = await factoryReportFor({ deskRoot, person, track, slug, env })
       if (report !== null) Object.assign(patchFields, reportFields(report))
-      let expected = raw
-      if (Object.keys(patchFields).length > 0) {
-        expected = patchedCardText(expected, existing, patchFields)
-        await prepared.cardWriting(expected)
-        await patchMarkdownFrontmatter(filePath, patchFields)
-        search?.noteChange(relPath(deskRoot, filePath))
-      }
+      // The whole card is worked out first and written once, so an archive that stops here leaves either the old card or the finished one.
+      let expected = Object.keys(patchFields).length > 0 ? patchedCardText(raw, existing, patchFields) : raw
+      const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(expected)
       if (archiveBump?.derived !== undefined) {
-        const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(expected)
         const derived = setDerived(expected.slice(head.length), archiveBump.derived.changes)
         if (derived.written.length > 0) expected = head + derived.body
-        if (await writeDerivedCells(filePath, archiveBump.derived, prepared.cardWriting))
-          search?.noteChange(relPath(deskRoot, filePath))
       }
       // Only a card this archive finishes: one that was already done is archived byte for byte, so a half-published archive can be retried.
       if (archiveBump?.status === "done") {
-        const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(expected)
-        const body = expected.slice(head.length)
-        const finished = finishNextStep(body)
+        const finished = finishNextStep(expected.slice(head.length))
         if (finished.replaced !== null) {
-          if (!(await fs.readFile(filePath)).equals(Buffer.from(expected)))
-            throw Object.assign(new Error("task_archive: Call task_archive again: card changed while its next step was being written; outside edits were retained"), { code: "task_archive_card_changed_during_next_step" })
           replacedNextStep = finished.replaced
           expected = head + finished.body
-          await prepared.cardWriting(expected)
-          await writeFileAtomic(filePath, expected)
-          search?.noteChange(relPath(deskRoot, filePath))
         }
       }
-      if (linkPlan) {
-        const linked = await relinkCardLinks({ plan: linkPlan, prepared, text: expected, cardFile: filePath, cardRel: `${track}/_archive/${slug}/task.md` })
-        if (linked !== expected) search?.noteChange(relPath(deskRoot, filePath))
-        expected = linked
+      if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/task.md` })
+      if (expected !== raw) {
+        await prepared.cardWriting(expected)
+        // Recording the text runs Git, which gives another writer time to save, so the card is checked again just before it is replaced.
+        if (!(await fs.readFile(filePath)).equals(sourceCardBytes))
+          throw Object.assign(new Error("task_archive: Call task_archive again: card changed after admission; outside edits were retained"), { code: "task_archive_card_changed_after_admission_outside" })
+        await writeFileAtomic(filePath, expected)
+        search?.noteChange(relPath(deskRoot, filePath))
       }
       await prepared.cardWritten(expected)
     }
