@@ -506,10 +506,10 @@ test("text a branch committed and this session took out again doesn't stop a sav
   await commitOwn(mine, TRACK, (text) => `${text}\nBranch paragraph\n`)
   await theirs(TRACK, (text) => text.replace("Why it exists.", "Their ruling."))
   const here = await fs.readFile(path.join(mine, TRACK), "utf8")
-  await fs.writeFile(path.join(mine, TRACK), here.replace("Branch paragraph", "Saved later"))
+  await fs.writeFile(path.join(mine, TRACK), here.replace("\nBranch paragraph\n", "").replace("garden work", "Saved later"))
   const saved = await again(mine, TRACK)
   assert.equal(saved.status, "committed", JSON.stringify(saved))
-  assert.match(main(TRACK), /Their ruling\.[\s\S]*Saved later/u)
+  assert.match(main(TRACK), /Saved later[\s\S]*Their ruling\./u)
   assert.doesNotMatch(main(TRACK), /Branch paragraph/u)
 })
 
