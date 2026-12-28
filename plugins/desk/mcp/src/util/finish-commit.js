@@ -33,6 +33,8 @@
 // an unrelated branch advance can start a new qualification. An uncertain result is never retried.
 
 import { spawnSync } from "node:child_process"
+import { lstatSync } from "node:fs"
+import * as path from "node:path"
 
 import { indexEntries, QUALIFY_AGAIN, readBackCommit } from "./git-stage.js"
 import { recordToolCommit } from "./tool-commits.js"
@@ -136,6 +138,10 @@ function qualify(capture, parent) {
   const staged = index.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
   if (!same(staged, wanted)) return held("the shared index holds something other than the captured change at these paths (another session's staged work, or a later edit); it is left exactly as it is")
   if (asOnDisk) {
+    // Git compares only files in the index, so a captured deletion is looked for by itself.
+    const captured = new Set(wanted.map((line) => detailsAndPath(line)[1]))
+    const back = paths.filter((file) => !captured.has(file) && lstatSync(path.join(root, file), { throwIfNoEntry: false })?.isDirectory() === false)
+    if (back.length > 0) return held("a file whose deletion was captured is on disk again")
     const disk = git(spawnGit, root, ["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--", ...paths])
     if (!disk.ok && disk.status !== 1) return { state: "unknown", reason: `Git could not compare the files on disk: ${disk.stderr}` }
     if (!disk.ok) return held("the files on disk are not what was captured any more")

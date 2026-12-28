@@ -55,6 +55,23 @@ function stillWaiting(record, spawnGit) {
   return { root: record.root, paths: found, expected: found.filter((file) => captured.has(file)).map((file) => captured.get(file)) }
 }
 
+/**
+ * `left` without its deletions, unless every file the same save wrote is in HEAD or about to be. The two may be one move, and publishing only the
+ * deletion would take the text off the branch altogether.
+ */
+function withoutHalfMoves(record, left, spawnGit) {
+  const written = record.expected.map((line) => line.slice(line.indexOf("\t") + 1))
+  const elsewhere = written.filter((file) => !left.paths.includes(file))
+  const kept = left.paths.filter((file) => written.includes(file))
+  if (elsewhere.length === 0 || kept.length === left.paths.length) return left
+  const asked = (...args) => {
+    const answer = spawnGit("git", ["--no-optional-locks", "--literal-pathspecs", "-C", record.root, ...args, "--", ...elsewhere], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS, maxBuffer: 64 * 1024 * 1024 })
+    return answer.error || answer.status !== 0 ? null : answer.stdout.split("\0").filter(Boolean)
+  }
+  const landed = asked("ls-tree", "-r", "-z", "--name-only", "HEAD")?.length === elsewhere.length && asked("diff-index", "--cached", "--name-only", "-z", "HEAD")?.length === 0
+  return landed ? left : { ...left, paths: kept }
+}
+
 function settle(record, env) {
   try {
     settleCapture({ stateDir: resolveDeskStateDir({ env }), record })
@@ -70,10 +87,13 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
   const { finishCommit } = await import("../util/finish-commit.js")
   let again = false
   for (const record of records) {
-    const left = stillWaiting(record, spawnGit) ?? record
+    const waiting = stillWaiting(record, spawnGit)
+    const left = waiting === null ? record : withoutHalfMoves(record, waiting, spawnGit)
     const finish = (commit) => finishCommit({ ...record, ...left, commit, recorded: true, asOnDisk: true, spawnGit, env })
     const answer = left.paths.length === 0 ? { state: "committed" } : finish(true)
-    if (["committed", "finished"].includes(answer.state)) settle(record, env)
+    if (["committed", "finished"].includes(answer.state)) {
+      if (waiting === null || left.paths.length === waiting.paths.length) settle(record, env)
+    }
     // `held` covers both a Git call cut off before the branch moved and files somebody else has changed since. Only the first still reads as ready.
     // A hook that said no gets one try from each worker.
     else if (!answer.refused && existsSync(record.root) && ["ready", "unknown"].includes(finish(false).state)) again = true

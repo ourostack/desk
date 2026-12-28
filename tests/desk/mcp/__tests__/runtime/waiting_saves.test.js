@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, instantClock, mkShared, write } from "./_sync_delivery.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -265,6 +265,34 @@ test("when one of a cut-off save's files is saved again, the others still land, 
   assert.equal(onMain(root, NEW), "new\n")
   assert.equal(onMain(root, CARD), "newer\n")
   assert.equal(onMain(root, gone), "")
+  assert.equal(hasWaitingSaves({ root }), false)
+})
+
+test("a deletion taken back after its save was cut off is never published", async () => {
+  const { root } = await desk()
+  rmSync(path.join(root, CARD))
+  await saveCutOff(root, [CARD])
+  await write(root, CARD, "card\n")
+  await worker(root, { retryDelaysMs: [1] })
+  assert.equal(onMain(root, CARD), "card\n")
+  assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path), [CARD])
+})
+
+test("a cut-off move never publishes the deletion without the new file", async () => {
+  const { root } = await desk()
+  const moved = "tasks/ship/moved.md"
+  renameSync(path.join(root, CARD), path.join(root, moved))
+  await write(root, NEW, "new\n")
+  await saveCutOff(root, [CARD, moved, NEW])
+  await write(root, moved, "edited\n")
+  git(root, ["add", moved])
+  await worker(root, { retryDelaysMs: [1] })
+  assert.equal(onMain(root, CARD), "card\n")
+  assert.equal(onMain(root, NEW), "new\n", "a file that is no part of the move still lands")
+  assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path), [CARD])
+  await desk_save({ deskRoot: root, input: { paths: [moved], message: "Again" }, schedulePush: () => {} })
+  await worker(root)
+  assert.deepEqual([CARD, moved].map((file) => onMain(root, file)), ["", "edited\n"])
   assert.equal(hasWaitingSaves({ root }), false)
 })
 
