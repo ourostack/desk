@@ -1364,6 +1364,20 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Stay paused; I'll tell you when to continue.",
     "Stand down for now.",
     "Park this for now.",
+    "Don’t start yet - Sam is out",
+    "Don’t start yet – Sam is out",
+    "Don’t start yet (Sam is out)",
+    "Don’t start yet because Sam is out",
+    "Don’t start on this yet",
+    "Hold off on this because Sam is out",
+    "Hold off on this (Sam is out)",
+    "pause this - back in March",
+    "Pause because Sam is out",
+    "Freeze this since it's release week",
+    "Don't continue due to the outage",
+    "Sam is out, so don’t start yet",
+    "Sam is out, so hold off on this",
+    "don't start yet - unpause it when Sam is back",
   ]) assert.equal(classifyPauseIntent(prompt), "pause", prompt)
 
   for (const prompt of [
@@ -1409,6 +1423,8 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "I approved it — fix the bug.",
     "Go.",
     "Keep going.",
+    "Don't start it yet - keep going on the upload",
+    "Don't start it yet (keep going on the upload)",
   ]) assert.equal(classifyPauseIntent(prompt), "resume", prompt)
 
   for (const prompt of [
@@ -1451,6 +1467,15 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Was the PR approved?",
     "Thanks, that makes sense.",
     'task_focus({ turn_end: { kind: "blocked", on: "Ari", resume: "say go" } })',
+    "The build paused because the disk filled up",
+    "Hold off on launching because Sam is out",
+    "Pause this video because it's loud",
+    "Pause - the button in the toolbar",
+    "Pause (ms): 500",
+    "Hold off (on the upload)",
+    "Don't proceed (with the migration)",
+    "translate this: don’t start yet - Sam is out",
+    "The migration, don't start it yet because Sam is out",
   ]) assert.equal(classifyPauseIntent(prompt), null, prompt)
 })
 

@@ -6,9 +6,12 @@ const QUOTED_TEXT = /(?<![\p{L}\p{N}])"[^"]*"|“[^“”]*”|`[^`]*`|(?<!\p{L}
 const UNPAUSE_PHRASE = /\b(?:unpause|off\s+hold|no\s+longer\s+(?:paused|blocked|on\s+hold)|done\s+pausing|(?:don['’]?t|do\s+not|stop|no\s+need\s+to)\s+(?:pause|pausing|hold\s+off|holding\s+off|stop\s+working|park\s+this|put\s+(?:this|it|the\s+task)\s+on\s+hold))\b/iu;
 const JOIN = "\\b(?:and|but)\\b";
 const PLEASE = "(?:please,?\\s+)?";
-const REQUEST = `(?:^|[.!?;:,\\n]\\s*|^approved\\s+${JOIN}\\s+|\\b(?:please|let['’]?s|let\\s+us|we\\s+should|i\\s+want\\s+to|go\\s+ahead\\s+and|(?:can|could|would)\\s+you)\\s+)`;
+const REQUEST = `(?:^|[.!?;:,\\n]\\s*|^approved\\s+${JOIN}\\s+|,\\s*so\\s+|\\b(?:please|let['’]?s|let\\s+us|we\\s+should|i\\s+want\\s+to|go\\s+ahead\\s+and|(?:can|could|would)\\s+you)\\s+)`;
 // A complete directive can end or give its timing. A narrower object (“on launching”, “this video”) limits the hold to that activity.
 const END_OR_TIME = "(?=\\s*(?:$|[.!?;:,—])|\\s+(?:for|until|while|again|now|yet|please)\\b)";
+// A reason can follow the directive: "because Sam is out", "- back in March" or "(Sam is out)". "(on the upload)" narrows the hold instead.
+const REASON = "\\s+(?:because|since|due\\s+to)\\b|\\s+[-–]\\s|\\s*\\((?!(?:on|with|for|in)\\b)";
+const END_TIME_OR_REASON = `(?:${END_OR_TIME}|(?=${REASON}))`;
 const SUBJECT = "(?:this|it|(?:this|the)\\s+(?:task|card|work|reminder))";
 const WORK = "(?:execution|work(?:ing)?)";
 // Keep start deferrals scoped to the current task: a track/slug can also be a file path.
@@ -18,10 +21,10 @@ const DO_NOT = "(?:don['’]?t|do\\s+not)";
 const CONTINUE = "(?:(?:keep\\s+going|continue\\s+working)\\s+on|(?:continue|carry\\s+on)\\s+with)";
 const RESTART = "(?:unpause|resume)";
 // A coordinated command ends the hold clause; a compound object ("this and that file") doesn't.
-const END_OR_RESTART = `(?:${END_OR_TIME}|(?=\\s+${JOIN}\\s+${PLEASE}(?:${RESTART}|${CONTINUE})\\b))`;
+const END_OR_RESTART = `(?:${END_TIME_OR_REASON}|(?=\\s+${JOIN}\\s+${PLEASE}(?:${RESTART}|${CONTINUE})\\b))`;
 // A comma can introduce a narrower scope ("for the upload, …") and a colon can introduce text to process ("translate this: …").
 // Match the whole opening of a start deferral, not just the words after either mark.
-const DEFERRAL_OPENING = `(?:^|[.!?;])(?:(?<lead>[^.!?;]+?)(?<separator>[:,\\n—-]|${JOIN}|\\s(?=please\\b)))??\\s*(?:${JOIN}\\s+)?${PLEASE}`;
+const DEFERRAL_OPENING = `(?:^|[.!?;])(?:(?<lead>[^.!?;]+?)(?<separator>[:,\\n—-]|${JOIN}|\\s(?=please\\b)))??\\s*(?:(?:${JOIN}|so)\\s+)?${PLEASE}`;
 const TASK_LEAD = new RegExp(`^(?:ok(?:ay)?|for\\s+(?:now|${SUBJECT}))$`, "iu");
 const NARROW_LEAD = /^(?:(?:ok(?:ay)?|and|but|so|also)\b,?\s+)?(?:(?:for|on|in)\s+(?!(?:the\s+(?:record|moment|meantime|time\s+being|other\s+hand)|now|today|once|what)\b)|(?:as\s+for|regarding|about)\s)(?!(?:that|which|this)\s+(?:case|reason|note)\b)(?:(?:the|this|that|these|those|my|our)\s)/iu;
 // "The migration, don't start it yet": the opener names what "it" is.
@@ -31,20 +34,20 @@ const SPEAKER = /^@?(?!(?:example|sample|input|output|text|title|subject|label|h
 const COME_BACK = `(?:we(?:['’]ll|\\s+will)\\s+)?come\\s+back\\s+to\\s+${SUBJECT}(?:\\s+(?:in|on|after|next|when|later)\\b|${END_OR_TIME})`;
 const START_DEFERRAL = new RegExp(
   DEFERRAL_OPENING + "(?:" + [
-    `${DO_NOT}\\s+start(?:\\s+(?<object>${CURRENT_TASK}))?\\s+yet(?:${END_OR_TIME}|(?=\\s+${JOIN}))`,
+    `${DO_NOT}\\s+start(?:\\s+(?:on\\s+)?(?<object>${CURRENT_TASK}))?\\s+yet(?:${END_TIME_OR_REASON}|(?=\\s+${JOIN}))`,
     `no\\s+need\\s+right\\s+now\\s*[,;:.—-]\\s*${COME_BACK}`,
   ].join("|") + ")",
   "giu",
 );
 const PAUSE_PHRASE = new RegExp(
   REQUEST + "(?:" + [
-    `pause(?:${END_OR_TIME}|\\s+(?:(?:on\\s+)?${TASK}|here|everything|all\\s+(?:work|execution))${END_OR_RESTART})`,
+    `pause(?:${END_OR_TIME}|(?=\\s+(?:because|since|due\\s+to)\\b)|\\s+(?:(?:on\\s+)?${TASK}|here|everything|all\\s+(?:work|execution))${END_OR_RESTART})`,
     "\\b(?:stay|keep|leave\\s+(?:this|it|the\\s+(?:task|card|work))|remain)\\s+paused\\b",
     "\\bkeep\\s+(?:execution|work|this|it)\\s+paused\\b",
     `(?:hold\\s+off|stop\\s+working)(?:\\s+on\\s+${TASK})?${END_OR_RESTART}`,
-    `(?:pausing|hold\\s+on|park|freeze)\\s+${TASK}${END_OR_TIME}`,
+    `(?:pausing|hold\\s+on|park|freeze)\\s+${TASK}${END_TIME_OR_REASON}`,
     `(?:hold\\s+(?:execution|everything)|(?:put|keep|leave)\\s+(?:${SUBJECT}|execution)\\s+on\\s+hold|on\\s+hold\\s+for\\s+now|pausing\\s+for\\s+now|stop\\s+(?:execution|for\\s+now|here)|stand\\s+down)\\b`,
-    `${DO_NOT}\\s+(?:continue|proceed|${RESTART}(?:\\s+${CURRENT_TASK})?|execute|keep\\s+going|work\\s+on\\s+${SUBJECT}|run\\s+anything\\s+yet|take\\s+action\\s+yet|do\\s+anything\\s+yet)${END_OR_TIME}`,
+    `${DO_NOT}\\s+(?:continue|proceed|${RESTART}(?:\\s+${CURRENT_TASK})?|execute|keep\\s+going|work\\s+on\\s+${SUBJECT}|run\\s+anything\\s+yet|take\\s+action\\s+yet|do\\s+anything\\s+yet)${END_TIME_OR_REASON}`,
     "\\bwait\\s+(?:for\\s+my\\s+(?:go[- ]?ahead|signal|word|ok(?:ay)?)|until\\s+i\\s+(?:say|tell\\s+you|resume|unblock|confirm))\\b",
   ].join("|") + ")",
   "iu",
@@ -98,7 +101,7 @@ function startIntent(text, deferrals) {
     if (separator !== "\n" && introducesText(before, separator)) continue;
     // A continuation can disambiguate a final pronoun ("it", "work on it"), not "execution" or "this task".
     if (/\b(?:it|this)$/iu.test(object)) {
-      const after = text.slice(match.index + match[0].length).replace(/^(?:\s*[.!?;,—]|\s+(?:and|but)\b)/iu, "").trim();
+      const after = text.slice(match.index + match[0].length).replace(/^(?:\s*[.!?;,—(]|\s+[-–]\s|\s+(?:and|but)\b)/iu, "").replace(/\)$/u, "").trim();
       if (CONTINUE_OTHER_WORK.test(before) || CONTINUE_OTHER_WORK.test(after)) {
         intent = "resume";
         continue;
