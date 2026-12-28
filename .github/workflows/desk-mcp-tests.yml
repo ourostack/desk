@@ -16,9 +16,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-        with: { ref: 7b374294b17ec5679a3a3fc288e11edd9704cd3c, path: pr, fetch-depth: 40, persist-credentials: false }
+        with: { ref: 41a595de56a2831d042c71aa2999b3b3b835d262, path: pr, fetch-depth: 40, persist-credentials: false }
       - uses: actions/checkout@v4
-        with: { ref: 8857a5913ae26fa0b4f26d8fb8ada3e636ca98dc, path: old, persist-credentials: false }
+        with: { ref: 7b374294b17ec5679a3a3fc288e11edd9704cd3c, path: old, persist-credentials: false }
       - uses: actions/checkout@v4
         with: { ref: 52b027a733ecec7e62612d639e3772eb4398d465, path: main, persist-credentials: false }
       - uses: actions/checkout@v4
@@ -26,23 +26,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: for d in pr old main; do (cd $d/plugins/desk/mcp && npm ci --no-audit --no-fund >/dev/null); done; git config --global user.email t@example.com; git config --global user.name T
-      - name: recovery
+      - name: tests with and without the fix
+        run: bash probe/_probe/mut3.sh
+      - name: recovery probes
         run: |
           W=$(pwd -W 2>/dev/null || pwd)
-          for d in pr main; do echo "######## $d"; node "$W/probe/_probe/recover.mjs" "$W/$d" "$W/r-$d" 2>&1 || true; done
-      - name: recovery wiped
-        if: runner.os == 'Linux'
-        run: |
-          W=$(pwd)
-          for d in pr old main; do echo "######## $d"; node "$W/probe/_probe/recover2.mjs" "$W/$d" "$W/s-$d" 2>&1 || true; done
-      - name: tests with and without each fix
-        run: bash probe/_probe/mut.sh
-      - name: earlier probes on the new head
-        run: |
-          W=$(pwd -W 2>/dev/null || pwd)
-          cd pr/plugins/desk/mcp; node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs "$W/probe/_probe/p.mjs" "$W/pr" "$W/pr/_w" 2>&1 || true
-      - name: sweeps
-        run: |
-          W=$(pwd -W 2>/dev/null || pwd)
-          F=.; [ "$RUNNER_OS" = Windows ] && F='^X|W1|W3'
-          for d in pr old main; do echo "######## $d"; (cd $d/plugins/desk/mcp; node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs "$W/probe/_probe/p2.mjs" "$W/$d" "$W/$d/_w2" "$F" 2>&1 || true); done
+          for d in pr old main; do echo "######## $d"; node "$W/probe/_probe/recover3.mjs" "$W/$d" "$W/t-$d" 2>&1 || true; done
+          echo "######## recover pr"; node "$W/probe/_probe/recover.mjs" "$W/pr" "$W/r-pr" 2>&1 || true
+          if [ "$RUNNER_OS" = Linux ]; then for d in pr old; do echo "######## wiped $d"; node "$W/probe/_probe/recover2.mjs" "$W/$d" "$W/s-$d" 2>&1 || true; done; fi
