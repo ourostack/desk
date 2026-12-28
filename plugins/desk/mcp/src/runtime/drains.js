@@ -1675,19 +1675,28 @@ function wakeWarning(drains, state, session, now) {
   return `, ${waitingBatch(watch, now)}; ${action}`
 }
 
+// Saved with every offer so a runner can check a prompt it did not build. The batch ID covers only the
+// events, so the text can change under the same ID and the digest must follow it.
+function saveOffer(drains, state, { id, session, events, message }, now) {
+  const messageSha256 = createHash("sha256").update(message).digest("hex")
+  const watch = state.wakeWatch
+  if (watch?.id !== id || !sameAlertTarget(drains, state, watch.session, session)) {
+    state.wakeWatch = { id, session, offeredSession: session, messageSha256, since: now, numbers: events.map(event => event.number) }
+    return true
+  }
+  Object.assign(watch, { offeredSession: session, messageSha256 })
+  if (session.length > watch.session.length) watch.session = session
+  return false
+}
+
 // A runner can keep an old reservation without calling done at all. A second offer after
 // one drain turn warrants a check, never a new batch, a receipt or a successor.
 function watchWake({ paths, drains, drain, state, wake, now, done, env, recovered }) {
   if (!state.pending.length) delete state.wakeWatch
   if (!wake) return
   const { repo, id, session, events } = wake
-  if (state.wakeWatch?.id !== id || !sameAlertTarget(drains, state, state.wakeWatch.session, session)) {
-    state.wakeWatch = { id, session, offeredSession: session, since: now, numbers: events.map(event => event.number) }
-    return
-  }
+  if (saveOffer(drains, state, wake, now)) return
   const watch = state.wakeWatch
-  watch.offeredSession = session
-  if (session.length > watch.session.length) watch.session = session
   // Throttled polls still offer a wake. Duplicate callbacks without another offer count only once.
   if (watch.refusal === "first") watch.refusal = "reoffered"
   const repeated = watch.refusal === "repeated"
@@ -1784,6 +1793,10 @@ export function drainReport(paths, drains, states, now, poll) {
   return { status: drainStatusLines(drains, states, now, causeState, poll?.observations), ...(causeState && { causeState }), ...(pickupState && { pickupState }) }
 }
 
+const CHECK_REASONS = new Set(["drains_pickup_not_saved", "drains_pickup_changed", "drains_pickup_obsolete", "drains_pickup_moved", "drains_pickup_unverified",
+  "drains_pickup_journal_invalid", "drains_pickup_snapshot_incomplete", "drains_pickup_account", "drains_rate_limited", "drains_poll_timeout",
+  "drains_sign_in_the_github_cli", "drains_check_gh_auth_status_then", "drains_github_refused", "work_journal_history_mismatch"])
+
 async function recheckPickup({ drains, paths, connect, now, env, openPickup, resume, budget }) {
   const [repo, key] = resume.split("#")
   const drain = drains.find(entry => entry.repo === repo)
@@ -1814,8 +1827,11 @@ async function recheckPickup({ drains, paths, connect, now, env, openPickup, res
     })
     return { ...result, resumed, pickupState: { [repo]: state.pickupState.filter(item => String(item.number) === key) } }
   } catch (error) {
-    result.resumeNote = `No pickup for ${resume} was verified. Keep the saved operation and recheck it before dispatch.`
-    result.errors.push({ repo, code: error.code ?? "drains_pickup_unverified", error: error instanceof GhTokenError ? error.message : result.resumeNote })
+    // Any other error may quote GitHub, Git or a local file.
+    const known = CHECK_REASONS.has(error.code) ? error
+      : Object.assign(new Error("Check it again: GitHub, Git or a local file failed during the check. Its own words are left out because they may be private."), { code: "drains_pickup_unverified" })
+    result.resumeNote = `No pickup for ${resume} was verified. ${known.message.replace(/\.?$/u, ".")} Keep the saved operation.`
+    result.errors.push({ repo, code: error.code ?? known.code, error: error instanceof GhTokenError ? error.message : result.resumeNote })
     return result
   }
 }
@@ -2010,7 +2026,32 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     for (const file of recovered) rmSync(file, { force: true })
   }
   const offered = releases.filter(batch => !moved.has(batch.repo))
-  const wakes = named.map(drain => moved.has(drain.repo) ? namedWake(drain, states[drain.repo], true) : prepared.get(drain.repo)).filter(Boolean)
+  // Another writer won these. Rebuild each wake from the state its digest is saved in, or a third writer could part them.
+  const contested = named.filter(drain => moved.has(drain.repo))
+  if (contested.length) {
+    const rebuilt = updateStates(paths.state, live => {
+      const before = JSON.stringify(live)
+      const result = contested.map(drain => {
+        const state = live[drain.repo]
+        // The other writer may be a poll that already offers this work to a newly configured session.
+        // A config that can't be read right now leaves this wake to the next poll, not every wake.
+        let current
+        try {
+          current = configured().find(entry => entry.repo === drain.repo)
+        } catch { /* current stays unset */ }
+        const wake = current?.session === drain.session ? namedWake(drain, state, true) : undefined
+        if (wake) saveOffer(drains, state, wake, now)
+        return { repo: drain.repo, state, wake }
+      })
+      return { result, write: JSON.stringify(live) !== before }
+    })
+    for (const { repo, state, wake } of rebuilt) {
+      prepared.set(repo, wake)
+      if (state) states[repo] = state
+      else delete states[repo]
+    }
+  }
+  const wakes = named.map(drain => prepared.get(drain.repo)).filter(Boolean)
   const errors = drains.filter((drain) => states[drain.repo]?.lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (observations.has(drain.repo) ? states[drain.repo]?.calls?.total ?? 0 : 0), 0)
   const report = drainReport(paths, drains, states, now, { observations, moved, stored: before, wakes: [...wakes, ...offered], configured })

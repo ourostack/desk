@@ -552,6 +552,8 @@ test("the shipped importer runs inspection and restore through the admission job
   const restoreFailed = await admitWith({ inspection: { ok: true, runtime: {} }, restoreError: { message: "disk full" } })
   assert.equal(restoreFailed.snapshot.diagnostic.reason, "runtime_restore_failed")
   assert.equal(restoreFailed.snapshot.diagnostic.restore_error, "disk full")
+  const named = await admitWith({ inspection: { ok: true, runtime: {} }, restoreError: { message: "disk full", wrong_cache_file: { path: "/cache/a.json", problem: "is empty", delete_to_repair: false } } })
+  assert.match(named.snapshot.diagnostic.fix, /^\/cache\/a\.json is empty/u)
   const offloadRejected = await admitInProcess({
     argv: ["--root", root], env: {}, cwd: root, homeDir: root,
     runtimeImporter: importRuntimeServer,
@@ -563,8 +565,12 @@ test("the shipped importer runs inspection and restore through the admission job
   })
   assert.equal(offloadRejected.snapshot.diagnostic.reason, "runtime_restore_failed")
   assert.equal(offloadRejected.snapshot.diagnostic.restore_error, "worker failed")
-  const importFailed = await admitWith({ inspection: null, prepared: { sourceMirrorPath: path.join(root, "no-mirror") } }, { runtimeInspector: null, inspect: false })
+  // The import failed on a cache whose marker is gone, so the message names the marker.
+  const importCache = path.join(root, "import-cache")
+  mkdirSync(path.join(importCache, "node_modules"), { recursive: true })
+  const importFailed = await admitWith({ inspection: null, prepared: { sourceMirrorPath: path.join(root, "no-mirror"), packDir: root, runtimeCacheDir: importCache } }, { runtimeInspector: null, inspect: false })
   assert.equal(importFailed.snapshot.diagnostic.reason, "runtime_restore_failed")
+  assert.ok(importFailed.snapshot.diagnostic.fix.startsWith(path.join(importCache, ".desk-runtime-cache.json")))
   assert.ok(jobs.includes("runtime"))
 
   const loaded = await importPreparedRuntime({
