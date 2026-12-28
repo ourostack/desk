@@ -23,7 +23,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const defaultSubjectModel = "gpt-6.1-sol";
-const defaultJudgeModel = "claude-opus-5.5";
+const defaultJudgeModel = "claude-sonnet-5.6";
 const defaultReasoningEffort = "medium";
 const subjectTimeoutSeconds = 600;
 const judgeTimeoutSeconds = 300;
@@ -1551,8 +1551,9 @@ function subjectArguments(testCase, options, pluginDirs, previewPort) {
   return args;
 }
 
+// The judge reads only its prompt. An empty tool list keeps every tool description out of the request, which was about 40% of what an Opus 5.5 judgement cost.
 function judgeArguments(options, ask) {
-  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
+  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
 }
 
 function judgePrompt(testCase, subject, evidence) {
