@@ -433,7 +433,7 @@ async function loginOf({ digest, hint, fetchFn, init, dir, now }) {
  * session id. A send that gets no answer is recorded as `unknown`. A ledger that cannot be written never stops the call: it raises a
  * process warning (DESK_SPEND_UNRECORDED) and counts in `unrecordedSends()`.
  */
-export function ledgeredFetch(fetchFn, { env, login = () => "", label = "desk", now = () => Date.now(), pid = process.pid }) {
+export function ledgeredFetch(fetchFn, { env, login = () => "", verifyUser = false, label = "desk", now = () => Date.now(), pid = process.pid }) {
   const session = env.COPILOT_AGENT_SESSION_ID || env.AGENCY_SESSION_ID || `${label}-${pid}`
   return async (url, init) => {
     const call = describeCall(url, init?.method)
@@ -443,14 +443,18 @@ export function ledgeredFetch(fetchFn, { env, login = () => "", label = "desk", 
     const at = () => Math.floor(now() / 1000)
     const digest = createHash("sha256").update(token).digest("hex")
     const { login: account, probe, transient, response: userResponse } = await loginOf({ digest, hint: login(), fetchFn, init, dir, now: at() })
+    // For an explicit identity check the expected account still sets a floor, but its pool
+    // must not inherit /rate_limit or /user readings until the token proves it belongs there.
+    const checking = verifyUser && call.route === "user"
+    const isolated = `unresolved-${digest.slice(0, 12)}`
     const kind = account === "" ? "unresolved" : kindOf(account)
-    const pool = account === "" ? `unresolved-${digest.slice(0, 12)}` : kind
+    const pool = account === "" ? isolated : kind
     const ambient = env.GH_TOKEN || env.GITHUB_TOKEN
     const rateTid = kind === "work" && ambient && token === ambient ? tokenId(digest) : ""
-    const log = (mode, route = call.route, repo = call.repo) => {
+    const log = (mode, route = call.route, repo = call.repo, charged = kind) => {
       try {
-        if (kind === "unresolved") unattributed += 1
-        appendFileSync(path.join(dir, "calls.log"), `${at()}\t${kind}\tapi ${route.slice(0, 160)}\t${session}\t${repo}\t${mode}\n`)
+        if (charged === "unresolved") unattributed += 1
+        appendFileSync(path.join(dir, "calls.log"), `${at()}\t${charged}\tapi ${route.slice(0, 160)}\t${session}\t${repo}\t${mode}\n`)
       } catch (error) {
         unrecorded += 1
         if (!warned) {
@@ -466,10 +470,12 @@ export function ledgeredFetch(fetchFn, { env, login = () => "", label = "desk", 
         log("refused")
         throw new SpendHeld("Repeat once GitHub answers `GET /user`: Desk could not tell which account this token belongs to, so its read was held back rather than counted against a guessed quota floor")
       }
-      let held = heldReason({ dir, kind, pool, session, call, env, now: at() })
+      const hold = name => heldReason({ dir, kind, pool: name, session, call, env, now: at() })
+      const floor = () => hold(pool) ?? (checking ? hold(isolated) : null)
+      let held = floor()
       if (held === null) {
-        await refreshRate({ dir, pool, tid: rateTid, fetchFn, init, now: at() })
-        held = heldReason({ dir, kind, pool, session, call, env, now: at() })
+        await refreshRate({ dir, pool: checking ? isolated : pool, tid: rateTid, fetchFn, init, now: at() })
+        held = floor()
       }
       if (held !== null) {
         log("refused")
@@ -480,11 +486,16 @@ export function ledgeredFetch(fetchFn, { env, login = () => "", label = "desk", 
     try {
       response = await fetchFn(url, init)
     } catch (error) {
-      log("unknown")
+      log("unknown", call.route, call.repo, checking ? "unresolved" : kind)
       throw error
     }
-    if (!call.graphql) noteRate(dir, pool, rateTid, response, at())
-    log(response.status === 304 ? "etag" : call.read ? "apiget" : "write")
+    let matched = true
+    if (checking) {
+      const user = response.status === 200 && Number(response.headers.get("age")) === 0 ? await response.clone().json().catch(() => null) : null
+      matched = typeof user?.login === "string" && user.login.toLowerCase() === account.toLowerCase()
+    }
+    if (!call.graphql) noteRate(dir, matched ? pool : isolated, rateTid, response, at())
+    log(response.status === 304 ? "etag" : call.read ? "apiget" : "write", call.route, call.repo, matched ? kind : "unresolved")
     return response
   }
 }

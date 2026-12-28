@@ -16,7 +16,7 @@ const repoRoot = path.resolve(here, "../../../../..")
 
 // Strings the extractor reads as errors that are not: they stay in the manifest as texts, which are still checked for
 // scripts, but are not held to "lead with the fix". A carrier wraps a message whose call sites are checked themselves.
-const NOT_ERRORS_AT_MOST = 159
+const NOT_ERRORS_AT_MOST = 158
 const NOT_ERRORS = {
   "plugins/desk/hooks/copilot-session-start.cjs#desk-memory-set-memory-false": "a hook's stderr line",
   "plugins/desk/hooks/lib/copilot-intake-context.cjs#desk-intake-context-unavailable-check": "a hook's stderr line",
@@ -63,13 +63,11 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/runtime/diagnostics.js#start-a-new-session-once": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/runtime/diagnostics.js#run-desk-first-run-bootstrap": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/runtime/diagnostics.js#run-now-the-active-overlay": "remediation text on a diagnostic record whose `code` names it",
-  "plugins/desk/mcp/src/runtime/diagnostics.js#check-write-permissions-and-free": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/runtime/diagnostics.js#refresh-or-reinstall-desk-from": "remediation text on a diagnostic record whose `code` names it",
   "plugins/desk/mcp/src/factory/desk-problem-file.js#desk-problem-run-it-again~3": "a log line the filer writes",
   "plugins/desk/mcp/src/factory/desk-problem-file.js#desk-problem-run-it-again~2": "a log line the filer writes",
   "plugins/desk/mcp/src/factory/desk-problem-file.js#desk-problem-run-it-again": "a log line the filer writes",
   "plugins/desk/mcp/src/factory/headless-flag.js#use-a-read-tool-this": "a refusal reply that carries the exported headless code",
-  "plugins/desk/mcp/src/tools/task-archived-resource.js#task-update-make-the-same": "carrier: each call site passes its own code",
   // Tool replies that report an outcome, with their stable status beside them, not failures.
   "plugins/desk/mcp/src/tools/lesson-team.js#wait-for-the-pull-request": "a status reply, not a failure",
   "plugins/desk/mcp/src/tools/lesson-team.js#fix-what-the-parentheses-name": "a status reply, not a failure",
@@ -162,7 +160,7 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/tools/move.js#track-update": "commit message",
   "plugins/desk/mcp/src/tools/note.js#left-for-merged-in-s": "success reply",
   "plugins/desk/mcp/src/tools/status.js#desk-search-is-starting": "status",
-  "plugins/desk/mcp/src/tools/task.js#task-update-set-in-status": "carrier of a checked message",
+  "plugins/desk/mcp/src/tools/task-card-file.js#task-update-set-in-status": "carrier of a checked message",
   "plugins/desk/mcp/src/desk/improvement-person.js#no-lookup-at-session-start": "internal sentinel, caught by its caller",
   "plugins/desk/mcp/src/desk/runtime-resolver.js#cannot-find-module-in-the": "mirrors Node's own failed require",
 }

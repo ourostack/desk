@@ -57,7 +57,9 @@ function commentView(raw) {
  * on the default branch, `null` when it does not exist) and `visibility() ->
  * "public" | "private" | "unknown"` (the repository's, where anything but
  * GitHub's explicit `private: true` or `private: false` is `unknown`) for
- * the store `repo`.
+ * the store `repo`. `searchOpen(words) -> issues` is GitHub's search by meaning
+ * over the open issues of the whole organization `repo` is in, best first.
+ * `coveringIssue(text) -> { repo, number, url } | undefined` is the open issue that a closed duplicate holding `text` points to.
  */
 export function issuesClient({ runner, repo, token, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   if (typeof runner !== "function") throw Object.assign(new TypeError("issuesClient: Pass runner as a function"), { code: "store_issues_issuesclient_pass_runner_as_a" })
@@ -99,6 +101,18 @@ export function issuesClient({ runner, repo, token, timeoutMs = DEFAULT_TIMEOUT_
     async listIssues({ label, state }) {
       if (typeof label !== "string" || !STATES.has(state)) throw Object.assign(new TypeError("listIssues: Pass a label and a state"), { code: "store_issues_listissues_pass_a_label_and" })
       return pages(`${base}/issues?state=${state}&labels=${encodeURIComponent(label)}`, issueView, "too_many_issues")
+    },
+    async searchOpen(words) {
+      const q = `${words} is:issue is:open org:${repo.split("/")[0]}`
+      const answer = await api("GET", `search/issues?search_type=hybrid&per_page=30&q=${encodeURIComponent(q)}`)
+      if (!isObject(answer) || !Array.isArray(answer.items)) throw failure("unexpected_answer")
+      return answer.items.map(issueView)
+    },
+    async coveringIssue(text) {
+      const query = "query($q:String!){search(type:ISSUE,query:$q,first:10){nodes{... on Issue{duplicateOf{number url state repository{nameWithOwner}}}}}}"
+      const answer = await api("POST", "graphql", { query, variables: { q: `"${text}" repo:${repo} is:issue is:closed reason:duplicate` } })
+      const found = answer?.data?.search?.nodes?.map((node) => node?.duplicateOf).find((issue) => issue?.state === "OPEN")
+      return found && { repo: found.repository.nameWithOwner, number: found.number, url: found.url }
     },
     async listComments(number) {
       return pages(`${base}/issues/${number}/comments`, commentView, "too_many_comments")

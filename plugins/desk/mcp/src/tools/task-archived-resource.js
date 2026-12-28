@@ -1,4 +1,4 @@
-// A disposition recorded on an archived card. A finished card's cleanup reminder has to be closable, but the card is history, so this is the only change Desk makes to it:
+// A disposition recorded on an archived card, which closes a finished card's cleanup reminder. Any other change to an archived card is an ordinary task_update; this one leaves the history as it is:
 // one existing `## Resources` row gets its terminal cell filled. Nothing else is touched: the frontmatter stays byte for byte (no `updated`, no record, no date reformat),
 // the factory report is not asked for again and no sync or evaluation is requested.
 
@@ -12,25 +12,22 @@ const ALLOWED = ["identity", "disposition", "details"]
 // The card's frontmatter fence and everything up to it; the rest is the body.
 const FRONT = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u
 
+/** Whether this call only fills in the disposition of rows the archived card already lists. */
+export async function onlyDispositions({ file, values, resources }) {
+  if (Object.keys(values).some((key) => !["track", "slug", "resource", "resources"].includes(key))) return false
+  const raw = await fs.readFile(file, "utf8")
+  const known = new Set((readResources(raw.slice((FRONT.exec(raw)?.[0] ?? "").length)).rows ?? []).map((row) => rowKey(row.identity)))
+  return resources.every((resource) => Object.keys(resource).every((key) => ALLOWED.includes(key))
+    && (resource.disposition !== undefined || resource.details !== undefined) && known.has(rowKey(resource.identity)))
+}
+
 /**
- * Fills the terminal cell of the archived card's existing row, and returns `{ status: "updated" | "unchanged" | "commit_failed" | "commit_unknown", path, resource }`; refuses, changing nothing, for any other call.
+ * Fills the terminal cell of the archived card's existing row, for a call `onlyDispositions` accepted, and returns `{ status: "updated" | "unchanged" | "commit_failed" | "commit_unknown", path, resource }`.
  * `helpers` are task.js's own commit and publication helpers.
  */
-export async function recordArchivedDisposition({ deskRoot, file, track, slug, values, resources, search, env, spawnGit, helpers }) {
-  // `why` says what in this call isn't a disposition; the fix, the same for every case, opens the message.
-  const needsUnarchive = (why, { code }) => { throw Object.assign(new Error(`task_update: Make the same call with \`unarchive: true\` to bring ${track}/${slug} back and change it: it is archived, and there a call only fills in the \`disposition\` and \`details\` of a resource it already lists. ${why}; nothing was changed.`), { code }) }
-  const extra = Object.keys(values).filter((key) => !["track", "slug", "resource", "resources"].includes(key))
-  if (extra.length > 0) needsUnarchive(`This call also has ${extra.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_extra_fields" })
+export async function recordArchivedDisposition({ deskRoot, file, track, slug, resources, search, env, spawnGit, helpers }) {
   const raw = await fs.readFile(file, "utf8")
   const front = FRONT.exec(raw)?.[0] ?? ""
-  const known = readResources(raw.slice(front.length)).rows ?? []
-  for (const resource of resources) {
-    const other = Object.keys(resource).filter((key) => !ALLOWED.includes(key))
-    if (other.length > 0) needsUnarchive(`The resource also has ${other.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_resource_fields" })
-    if (resource.disposition === undefined && resource.details === undefined) needsUnarchive("The resource has no `disposition` or `details`", { code: "task_update_archived_no_disposition" })
-    const identity = rowKey(resource.identity)
-    if (!known.some((row) => rowKey(row.identity) === identity)) needsUnarchive(`${JSON.stringify(resource.identity)} is not a row of its Resources table`, { code: "task_update_archived_unknown_identity" })
-  }
   let body = raw.slice(front.length)
   const rows = []
   const notes = []
