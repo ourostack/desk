@@ -1024,8 +1024,8 @@ test("a failure on the very first poll leaves the drain unseeded, so the next go
   matches(w.state(), { seeded: true, openCount: 1 })
 })
 
-test("a failure while reading one issue's comments leaves that issue's marker where it was, tells the poll's status and lets the other issues go on", async () => {
-  const w = await world([issue(1, "2026-11-13T01:00:00Z"), issue(2, "2026-11-13T01:00:00Z")])
+for (const useGhToken of [false, true]) test(`a comment failure preserves that marker and wakes the other issue (${useGhToken ? "GH_TOKEN" : "saved login"})`, async () => {
+  const w = await world([issue(1, "2026-11-13T01:00:00Z"), issue(2, "2026-11-13T01:00:00Z")], { drain: { ...DRAIN, useGhToken } })
   await w.poll()
   w.issues.splice(0, 2, issue(1, "2026-11-13T02:00:00Z"), issue(2, "2026-11-13T02:00:00Z"))
   let calls = 0
@@ -1043,6 +1043,75 @@ test("a failure while reading one issue's comments leaves that issue's marker wh
   assert.equal(w.sent.length, 2)
   assert.match(w.sent[1][1], /#1 Issue 1/u)
   assert.deepEqual(out.errors, [])
+})
+
+test("GH_TOKEN: a refused batched read cannot fall back to REST and offer a wake", async () => {
+  const w = await world([issue(1, T(0))], { drain: { ...DRAIN, useGhToken: true } })
+  await w.poll()
+  w.issues[0] = { ...issue(1, T(5)), comments: 1 }
+  w.api.newsOf = async () => { throw Object.assign(new Error("GitHub refused the token"), { code: "drains_gh_token_refused" }) }
+  w.comments = async () => [{ id: 1, body: "me too", created_at: T(5), updated_at: T(5), user: { login: "someone" } }]
+  const refused = await w.poll()
+  assert.deepEqual(refused.wakes, [])
+  assert.equal(refused.errors[0].code, "drains_gh_token_refused")
+  delete w.api.newsOf
+  assert.equal((await w.poll()).wakes[0].events[0].number, 1)
+})
+
+test("GH_TOKEN: newsOf propagates a refused GraphQL request", async () => {
+  const api = await connectGithub("maintainer", {
+    env: { GH_TOKEN: "synthetic-only" }, useGhToken: true,
+    fetchImpl: async url => new URL(url).pathname === "/user" ? Response.json({ login: "maintainer" }) : Response.json({}, { status: 401 }),
+  })
+  await assert.rejects(api.newsOf(DRAIN.repo, [{ number: 1, since: T(0) }]), { code: "drains_gh_token_refused" })
+})
+
+for (const part of ["pull", "issue comments", "source comments"]) test(`GH_TOKEN: a refusal reading ${part} cannot offer a cross-reference`, async () => {
+  const w = await world([issue(1, T(0))], { drain: { ...DRAIN, useGhToken: true } })
+  await w.poll()
+  w.issues[0] = issue(1, T(5))
+  w.timeline = async () => [crossReference(T(5), sourceIssue(2, part === "pull" ? { pull_request: {} } : {}))]
+  const refused = () => { throw Object.assign(new Error("GitHub refused the token"), { code: "drains_gh_token_refused" }) }
+  if (part === "pull") w.pull = async () => refused()
+  else w.comments = async (_repo, number, _since, stop) => {
+    if (part === "issue comments" ? number === 1 && stop : number === 2) refused()
+    return []
+  }
+  const out = await w.poll()
+  assert.deepEqual(out.wakes, [])
+  assert.equal(out.errors[0].code, "drains_gh_token_refused")
+})
+
+for (const order of ["incomplete first", "refusal first", "refusal after three incomplete reads", "incomplete only"]) test(`GH_TOKEN: ${order} keeps refused wakes back without holding verified siblings unnecessarily`, async () => {
+  const many = order === "refusal after three incomplete reads"
+  const w = await world((many ? [1, 2, 3, 5, 6] : [1, 2, 3]).map(n => issue(n, T(0))), { drain: { ...DRAIN, useGhToken: true } })
+  await w.poll()
+  w.issues.push(issue(4, T(1)))
+  const queued = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW, ackCommand: ["node", "drains.js"] })
+  assert.deepEqual(queued.wakes[0].events.map(event => event.number), [4])
+
+  const numbers = many ? [1, 5, 6, 2, 3, 4] : order === "refusal first" ? [2, 1, 3, 4] : [1, 2, 3, 4]
+  w.issues = numbers.map(n => n === 4 ? issue(4, T(1)) : { ...issue(n, T(5)), comments: 1 })
+  const reads = []
+  w.comments = async (_repo, n) => {
+    reads.push(n)
+    if (n === 1 || n === 5 || n === 6) return []
+    if (n === 2 && order !== "incomplete only") throw Object.assign(new Error("GitHub refused the token"), { code: "drains_gh_token_refused" })
+    return [{ id: n, body: "me too", created_at: T(5), updated_at: T(5), user: { login: "someone" } }]
+  }
+  const out = await w.poll(NOW + 1000)
+  assert.deepEqual(reads, numbers.filter(n => n !== 4))
+  if (order === "incomplete only") {
+    assert.deepEqual(out.wakes[0].events.map(event => event.number).sort(), [2, 3, 4])
+  } else {
+    assert.deepEqual(out.wakes, [])
+    assert.deepEqual(w.state().pending.map(event => event.number).sort(), [3, 4])
+    assert.match(out.errors[0].error, /GitHub refused the token/u)
+    w.comments = async (_repo, n) => [{ id: n, body: "me too", created_at: T(5), updated_at: T(5), user: { login: "someone" } }]
+    const retry = await w.poll(NOW + 2000)
+    assert.deepEqual(retry.wakes[0].events.map(event => event.number).sort(), numbers.toSorted((a, b) => a - b))
+  }
+  assert.equal(out.errors[0].code, order === "incomplete only" ? "drains_comments_incomplete" : "drains_gh_token_refused")
 })
 
 test("keeps recorded events when the wake is refused, then sends them with the next poll's changes in one message", async () => {
@@ -2344,10 +2413,11 @@ for (const [name, comments, id] of [
   ["a claim made after a peer's lapsed is its own", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(2.1))], 2],
   ["a takeover is its own", [claimPost(1, "peer", hoursOn(0)), ouroPrPost(2, `Taken over by ${owner.claimAs} from peer: it stopped.`, `claim: ${owner.claimAs}`, hoursOn(0.1))], 2],
   ["a peer that claimed at the same time but second doesn't hide it", [claimPost(1, owner.claimAs, hoursOn(0)), claimPost(2, "peer", hoursOn(0))], 1],
-  ["an issue it claimed again by editing its old comment is its own", [{ ...claim(1, "Working.", hoursOn(1)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5))], 1],
+  // #3810: the drain edited its old claim after the release, to ask for another worker.
+  ["a claim edited after its release stays released", [{ ...claim(1, `The saved fix needs another worker.\n\nReady for review: ${work}`, hoursOn(1)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5))]],
+  ["a new claim after its release is its own, and keeps the finished work", [savedClaim(1, hoursOn(0)), releasePost(2, owner.claimAs, hoursOn(0.5)), { ...claimPost(3, owner.claimAs, hoursOn(1)), body: `Claimed by ${owner.claimAs}: building this now. It's already built: ${work}\n\n<!-- ouro-claim: ${owner.claimAs} -->` }], 3],
   ["a release by a peer that doesn't have the issue changes nothing", [claimPost(1, owner.claimAs, hoursOn(0)), releasePost(2, "peer", hoursOn(0.1))], 1],
   ["claims whose order can't be told give it to nobody", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), created_at: undefined }, claimPost(2, "peer", hoursOn(0.1))]],
-  ["a gh ouro-pr claim edited after its release stays released", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), updated_at: hoursOn(1) }, releasePost(2, owner.claimAs, hoursOn(0.5))]],
   ["a losing peer's report doesn't stand in for its own", [claimPost(1, owner.claimAs, hoursOn(0)), { ...claim(2, "Pull request: #19", hoursOn(0.1), "peer"), created_at: hoursOn(0.1) }], 1],
   ["a peer that claimed after its release has the issue, though it edited its old comment", [{ ...savedClaim(1, hoursOn(0.6)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5)), claimPost(3, "peer", hoursOn(0.7))]],
   ["notes below its marker don't lose its claim", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), body: `${claimPost(1, owner.claimAs, hoursOn(0)).body}\nReady for review: ${work}` }], 1],
@@ -2373,15 +2443,28 @@ test("the drain's own gh ouro-pr comments don't wake it, and a peer's under the 
   w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
   const comments = [claimPost(1, owner.claimAs, T(1))]
   w.comments = async () => comments
-  w.events = async () => [lifecycle("assigned", T(1), "maintainer", { assigner: { login: "maintainer" }, assignee: { login: "maintainer" } })]
+  const self = { assigner: { login: "maintainer" }, assignee: { login: "maintainer" } }
+  const events = [lifecycle("assigned", T(1), "maintainer", self)]
+  w.events = async () => events
   w.issues[0] = { ...issue(7, T(1)), comments: 1 }
   assert.deepEqual((await w.poll()).wakes, [])
   comments.push(releasePost(2, owner.claimAs, T(2)))
+  events.push(lifecycle("unassigned", T(2), "maintainer", self))
   w.issues[0] = { ...issue(7, T(2)), comments: 2 }
   assert.deepEqual((await w.poll()).wakes, [])
   comments.push(claimPost(3, "peer", T(3)))
   w.issues[0] = { ...issue(7, T(3)), comments: 3 }
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["comment 3 by maintainer"])
+})
+
+test("an unassignment the drain's release didn't make still wakes it", async () => {
+  const w = await world([{ ...issue(7, T(0)), comments: 0 }], { drain: owner })
+  await w.poll()
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  w.comments = async () => [claimPost(1, owner.claimAs, T(1))]
+  w.events = async () => [lifecycle("unassigned", T(1), "maintainer", { assigner: { login: "maintainer" }, assignee: { login: "maintainer" } })]
+  w.issues[0] = { ...issue(7, T(1)), comments: 1 }
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["unassigned maintainer"])
 })
 
 test("an assignment to somebody else right after the drain's claim still wakes it", async () => {
@@ -2401,6 +2484,7 @@ test("a wake with new issues says how to claim them and what to do with finished
   const { message } = (await w.poll()).wakes[0]
   assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
+  assert.match(message, /If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting\./u)
 })
 
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
@@ -2411,7 +2495,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
   assert.match(wake.message, /Carry on first: #7/u)
   for (const said of [
     "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
-    "Confirm ownership. If the only copy of the work is with its worker, save it somewhere else before anything else. Do not start another writer.",
+    "If the only copy of the work is with its worker, save it somewhere else before anything else.",
     "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
@@ -2420,7 +2504,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
-    "If you give the work up, save it where another worker can reach it, then release the claim.",
+    "If you give the work up, hand it on the same way.",
   ]) assert.ok(wake.message.includes(said), said)
   assert.doesNotMatch(wake.message, /if accepted and authorized|name the blocker|another worker has it/u)
 
@@ -2429,6 +2513,32 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
   const named = wakeMessage(DRAIN.repo, fresh, owner.claimAs)
   assert.ok(named.startsWith(`${ordinaryWake("#8 New (new issue)")} Claim each issue`))
   assert.doesNotMatch(named, /you or your worker open the pull request|release owner|your brief/u)
+})
+
+test("a wake with only quiet claims has the drain check each one, and release what nobody is on", async () => {
+  const w = await world([7, 8, 9].map(n => ({ ...issue(n, T(0)), comments: 1 })), { drain: owner })
+  const notes = { 7: "", 8: `Ready for review: ${work}`, 9: "Blocked: Sam has to renew the certificate, asked in chat." }
+  w.comments = async (_repo, n) => [claim(n * 10 + 1, notes[n]),
+    ...(w.released === n ? [{ ...claim(n * 10 + 2, ""), body: "Released by widget-drain.\n\n<!-- ouro-claim-release: widget-drain -->" }] : [])]
+  w.api.claimChecks = async () => new Map([[7, false], [8, false], [9, false]])
+  const { message } = (await w.poll()).wakes[0]
+  assert.match(message, /Carry on first: .*#8/u)
+  assert.doesNotMatch(message, /Claim each issue as you start/u)
+  for (const said of [
+    "Check that a worker or reviewer is on each claim now. This wake does not mean one is, and is no reason on its own to claim again.",
+    "If somebody is on it, do not start another writer. Run `gh ouro-pr claim <issue link> --as <the claim's name>`, which renews a lapsed claim and leaves a live one alone.",
+    "If nobody is, start one for the step that is left, and run the same command as it starts. If that says someone else has the issue, leave it to them.",
+    "If you will not start one now, hand it on: push the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
+    "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
+    "Keep a claim that is really blocked or waiting.",
+  ]) assert.ok(message.includes(said), said)
+
+  w.released = 8
+  Object.assign(w.issues[1], { comments: 2, updated_at: T(1) })
+  w.issues.push(issue(10, T(1)))
+  const later = (await w.poll()).wakes[0]
+  assert.match(later.message, /Carry on first: .*#7/u)
+  assert.doesNotMatch(later.message, /Carry on first:[^.]*#8/u)
 })
 
 // Each `wake` files a new issue, so the poll always has other news to deliver.
@@ -4426,6 +4536,260 @@ test("the default CLI asks for sign-in only for a missing token and retries a ti
   })
   assert.equal(read.mock.callCount(), 3)
   assert.equal(network.mock.callCount(), 0)
+})
+
+test("poll with useGhToken checks the account even before repeating a pending wake, without a saved login", async t => {
+  const dir = await mkTempRoot("desk-drains-")
+  const config = path.join(dir, "config.json")
+  const state = path.join(dir, "state.json")
+  const drain = { ...DRAIN, useGhToken: true }
+  const configure = entry => writeFileSync(config, JSON.stringify({ drains: [entry] }))
+  configure(drain)
+  const env = { XDG_STATE_HOME: dir, GH_CONFIG_DIR: dir, GH_TOKEN: "synthetic-only", MS_DESK_QUOTA_DIR: dir }
+  const saved = t.mock.method(childProcess, "spawnSync", () => ({ status: 1, stderr: "no oauth token" }))
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const routes = []
+  const issues = []
+  let user = () => Response.json({ login: "Maintainer" })
+  let listing = () => Response.json(issues)
+  const now = Math.floor(Date.now() / 1000)
+  const rate = remaining => writeFileSync(path.join(dir, "personal.rate"), `${remaining} ${now + 3600} 5000 ${now}\n`)
+  rate(4000)
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const { pathname } = new URL(url)
+    assert.equal(init.headers.Authorization, "Bearer synthetic-only")
+    if (pathname === "/rate_limit") return Response.json({ resources: { core: { remaining: 4000, limit: 5000, reset: now + 3600 } } })
+    routes.push(pathname)
+    if (pathname === "/user") {
+      assert.equal(init.headers["Cache-Control"], "no-cache")
+      return user()
+    }
+    assert.equal(pathname, `/repos/${DRAIN.repo}/issues`)
+    return listing()
+  })
+  const poll = async (at = NOW) => {
+    routes.length = 0
+    const { code, out, err } = await cli(["poll", "--config", config, "--state", state], { env, now: () => at })
+    assert.equal(code, 0, err)
+    assert.equal(err, "")
+    assert.doesNotMatch(out + readFileSync(state), /synthetic-only/u)
+    return JSON.parse(out)
+  }
+  assert.deepEqual((await poll()).errors, [])
+  assert.deepEqual(routes, ["/user", `/repos/${DRAIN.repo}/issues`])
+  issues.push(issue(7, T(1)))
+  const offered = await poll()
+  assert.equal(offered.wakes[0].events[0].number, 7)
+  assert.equal(offered.calls, 2)
+  assert.deepEqual(routes, ["/user", `/repos/${DRAIN.repo}/issues`])
+  t.diagnostic(offered.wakes[0].message)
+  listing = () => { throw new Error("synthetic-only") }
+  const interrupted = await poll()
+  assert.deepEqual(interrupted.wakes, [])
+  assert.equal(interrupted.errors[0].code, "drains_gh_token_unverified")
+  listing = () => {
+    configure({ ...drain, account: "another" })
+    return Response.json(issues)
+  }
+  assert.deepEqual((await poll()).wakes, [])
+  configure(drain)
+  listing = () => Response.json(issues)
+  for (const [reply, code] of [
+    [() => Response.json({ login: "synthetic-only" }), "drains_gh_token_account"],
+    [() => Response.json({}), "drains_gh_token_account"],
+    [() => Response.json({ login: "maintainer" }, { headers: { age: "60" } }), "drains_gh_token_unverified"],
+    [() => Response.json({ message: "synthetic-only" }, { status: 401 }), "drains_gh_token_refused"],
+    [() => Response.json({}, { status: 403 }), "drains_gh_token_refused"],
+    [() => { throw new Error("synthetic-only") }, "drains_gh_token_unverified"],
+    [() => new Response("synthetic-only"), "drains_gh_token_unverified"],
+    [() => Response.json({}, { status: 429 }), "drains_rate_limited"],
+  ]) {
+    user = reply
+    const failed = await poll()
+    assert.deepEqual(failed.wakes, [])
+    assert.equal(failed.errors[0].code, code)
+    assert.deepEqual(routes, ["/user"])
+    if (code === "drains_gh_token_refused") t.diagnostic(failed.errors[0].error)
+  }
+  delete env.GH_TOKEN
+  const missing = await poll()
+  assert.deepEqual(missing.wakes, [])
+  assert.equal(missing.errors[0].code, "drains_gh_token_missing")
+  t.diagnostic(missing.errors[0].error)
+  assert.deepEqual(routes, [])
+  env.GH_TOKEN = "synthetic-only"
+  rate(100)
+  const held = await poll()
+  assert.deepEqual(held.wakes, [])
+  assert.equal(held.errors[0].code, "drains_rate_limited")
+  assert.deepEqual(routes, [])
+  rate(4000)
+  user = () => Response.json({ login: "Maintainer" })
+  configure({ ...drain, everySeconds: 180 })
+  assert.deepEqual((await poll()).wakes, [])
+  assert.deepEqual(routes, [])
+  assert.equal((await poll(NOW + 180_000)).wakes[0].id, offered.wakes[0].id)
+  const log = readFileSync(path.join(dir, "calls.log"), "utf8")
+  assert.match(log, /api user\t.*\trefused/u)
+  assert.doesNotMatch(log, /synthetic-only/u)
+  assert.equal(saved.mock.callCount(), 0)
+  configure(DRAIN)
+  assert.equal((await poll()).errors[0].code, "drains_sign_in_the_github_cli")
+  assert.equal(saved.mock.callCount(), 1)
+  assert.equal(Object.hasOwn(saved.mock.calls[0].arguments[2].env, "GH_TOKEN"), false)
+})
+
+test("a GH_TOKEN identity check that reaches the reserve holds this poll and the next without reading issues", async () => {
+  const w = await world([], { drain: { ...DRAIN, useGhToken: true } })
+  const headers = { "x-ratelimit-remaining": "25", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String((NOW + HOUR) / 1000) }
+  const calls = []
+  w.connect = (account, options) => connectGithub(account, {
+    ...options, clock: () => NOW, env: { GH_TOKEN: "synthetic-only" }, spawn: () => assert.fail("no saved login"),
+    fetchImpl: async url => { calls.push(url); return Response.json({ login: account }, { headers }) },
+  })
+  const result = await w.poll()
+  assert.equal(result.calls, 1)
+  assert.equal(result.errors[0].code, "drains_rate_limited")
+  assert.equal(w.state().quota.remaining, 25)
+  assert.equal((await w.poll(NOW + 60_000)).calls, 0)
+  assert.deepEqual(calls, ["https://api.github.com/user"])
+})
+
+for (const exhausted of ["/user", "/rate_limit"]) test(`unverified GH_TOKEN quota from ${exhausted} cannot hold a sibling using the configured account's saved login`, async () => {
+  const w = await world([])
+  const sibling = { ...DRAIN, repo: "acme/sibling" }
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ ...DRAIN, useGhToken: true }, sibling] }))
+  const now = Math.floor(Date.now() / 1000)
+  const dir = path.dirname(w.paths.config)
+  const env = { GH_TOKEN: "synthetic-only", MS_DESK_QUOTA_DIR: dir }
+  const headers = { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(now + 3600) }
+  const lists = []
+  w.connect = (account, options) => connectGithub(account, { ...options, env,
+    spawn: () => ({ status: 0, stdout: "saved" }),
+    fetchImpl: async (url, { headers: request }) => {
+      const { pathname } = new URL(url)
+      if (pathname === "/rate_limit") {
+        const core = { remaining: 0, limit: 5000, reset: now + 3600 }
+        return Response.json(exhausted === pathname && request.Authorization === "Bearer synthetic-only" ? { resources: { core } } : {})
+      }
+      if (request.Authorization === "Bearer synthetic-only") {
+        assert.equal(pathname, "/user")
+        return Response.json({ login: "different" }, { headers })
+      }
+      if (pathname === "/user") return Response.json({ login: account })
+      lists.push(pathname)
+      return Response.json([])
+    },
+  })
+  const result = await w.poll()
+  assert.deepEqual(result.errors.map(error => error.code), [exhausted === "/user" ? "drains_gh_token_account" : "drains_rate_limited"])
+  assert.deepEqual(lists, ["/repos/acme/sibling/issues"])
+  assert.equal(w.state().quota, undefined)
+  assert.equal(w.state().tokenPause, undefined)
+  assert.equal(w.state().calls.total, exhausted === "/user" ? 1 : 0)
+  const rows = readFileSync(path.join(dir, "calls.log"), "utf8")
+  if (exhausted === "/user") assert.match(rows, /\tunresolved\tapi user\t/u)
+  assert.doesNotMatch(rows, /synthetic-only/u)
+})
+
+// One drain reads with GH_TOKEN, whose hourly limit is used up before GitHub says whose it is. Its sibling uses the same account's saved login.
+async function exhaustedToken({ reset = (NOW + HOUR) / 1000 } = {}) {
+  const token = { ...DRAIN, useGhToken: true }
+  const sibling = { ...DRAIN, repo: "acme/sibling" }
+  const w = await world([])
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [token, sibling] }))
+  const env = { GH_TOKEN: "synthetic-only", MS_DESK_QUOTA: "off" }
+  Object.assign(w, { env, limited: ["synthetic-only"], issues: [issue(1, T(0))] })
+  w.poll = async at => {
+    const asked = { token: [], saved: [] }
+    const connect = (account, options) => connectGithub(account, { ...options, env, clock: () => at,
+      spawn: () => ({ status: 0, stdout: "saved" }),
+      fetchImpl: async (url, { headers }) => {
+        const { pathname } = new URL(url)
+        const used = headers.Authorization.split(" ")[1]
+        asked[used === "saved" ? "saved" : "token"].push(pathname)
+        if (w.limited.includes(used)) return Response.json({ message: "API rate limit exceeded" }, { status: 403,
+          headers: { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", ...(reset && { "x-ratelimit-reset": String(reset) }) } })
+        return Response.json(pathname === "/user" ? { login: account } : w.issues)
+      } })
+    const out = await pollDrains({ paths: w.paths, connect, now: at, ackCommand: ["node", "drains.js"], env })
+    return { ...out, asked, line: out.status.find(line => line.startsWith(`issue drain ${DRAIN.repo} `)) }
+  }
+  return w
+}
+
+test("a GH_TOKEN whose hourly limit is used up pauses its own drain until the reset, and no other", async () => {
+  const w = await exhaustedToken()
+  const first = await w.poll(NOW)
+  assert.deepEqual(first.asked.token, ["/user"])
+  assert.equal(first.errors[0].code, "drains_rate_limited")
+  for (const minute of [1, 2, 59]) {
+    const paused = await w.poll(NOW + minute * 60_000)
+    assert.deepEqual(paused.asked.token, [], `minute ${minute}`)
+    assert.deepEqual(paused.asked.saved, ["/repos/acme/sibling/issues"], `minute ${minute}`)
+    assert.match(paused.line, /held: GH_TOKEN's hourly GitHub limit is used up, paused until 2026-11-13T07:00:00\.000Z/u)
+  }
+  assert.equal(w.state().quota, undefined)
+  assert.equal(readDrainStates(w.paths.state)["acme/sibling"].hold, undefined)
+  assert.doesNotMatch(readFileSync(w.paths.state, "utf8"), /synthetic-only/u)
+  w.limited = []
+  const back = await w.poll(NOW + HOUR)
+  assert.deepEqual(back.asked.token, ["/user", `/repos/${DRAIN.repo}/issues`])
+  assert.deepEqual(back.errors, [])
+  assert.doesNotMatch(back.line, /held|last error/u)
+  assert.equal(w.state().tokenPause, undefined)
+})
+
+test("a paused GH_TOKEN drain polls again at once with another token, and says so when the token is gone", async () => {
+  const w = await exhaustedToken()
+  await w.poll(NOW)
+  delete w.env.GH_TOKEN
+  const missing = await w.poll(NOW + 60_000)
+  assert.equal(missing.errors[0].code, "drains_gh_token_missing")
+  w.env.GH_TOKEN = "synthetic-only"
+  await w.poll(NOW + 120_000)
+  assert.deepEqual((await w.poll(NOW + 180_000)).asked.token, [])
+  w.env.GH_TOKEN = "synthetic-second"
+  const changed = await w.poll(NOW + 240_000)
+  assert.deepEqual(changed.asked.token, ["/user", `/repos/${DRAIN.repo}/issues`])
+  assert.deepEqual(changed.errors, [])
+})
+
+test("a paused drain that goes back to its saved login polls at once", async () => {
+  const w = await exhaustedToken()
+  await w.poll(NOW)
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN] }))
+  const saved = await w.poll(NOW + 60_000)
+  assert.deepEqual(saved.asked.saved.at(-1), `/repos/${DRAIN.repo}/issues`)
+  assert.deepEqual(saved.errors, [])
+})
+
+test("a used-up GH_TOKEN limit without a reset time doesn't pause its drain", async () => {
+  const w = await exhaustedToken({ reset: null })
+  await w.poll(NOW)
+  assert.deepEqual((await w.poll(NOW + 60_000)).asked.token, ["/user"])
+})
+
+test("useGhToken requires an explicit account and one unambiguous GH_TOKEN, including on Windows", async () => {
+  const config = entry => parseDrainConfig(JSON.stringify({ drains: [entry] }))
+  assert.throws(() => config({ ...DRAIN, useGhToken: "true" }), /useGhToken/u)
+  assert.throws(() => config({ ...DRAIN, useGhToken: true, account: undefined }), /account/u)
+  assert.deepEqual(config({ ...DRAIN, useGhToken: false }), [DRAIN])
+  const spawn = () => assert.fail("no saved login")
+  const connect = (env, platform = "win32") => connectGithub("maintainer", { env, platform, useGhToken: true, login: "maintainer", spawn,
+    fetchImpl: async (url, init) => {
+      assert.equal(url, "https://api.github.com/user")
+      assert.equal(init.headers.Authorization, "Bearer synthetic-only")
+      return Response.json({ login: "MAINTAINER" })
+    } })
+  const mixed = { Gh_ToKeN: "synthetic-only" }
+  assert.equal((await connect(mixed)).login, "MAINTAINER")
+  await assert.rejects(connect(mixed, "linux"), { code: "drains_gh_token_missing" })
+  await assert.rejects(connect({ GH_TOKEN: " " }), { code: "drains_gh_token_missing" })
+  await assert.rejects(connect({ GITHUB_TOKEN: "unselected" }), { code: "drains_gh_token_missing" })
+  await assert.rejects(connect({ ...mixed, GH_TOKEN: "second" }), { code: "drains_gh_token_ambiguous" })
+  await assert.rejects(connect({ ...mixed, Github_Token: "second" }), { code: "drains_gh_token_ambiguous" })
 })
 
 test("a state file that is not an object reads as no state", async () => {

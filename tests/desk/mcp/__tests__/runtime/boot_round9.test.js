@@ -361,7 +361,7 @@ test("formatBootText leads with the work: one status line, then the tasks by sta
   assert.doesNotMatch(text, /Desk synced|Desk could not sync/u, "a failed sync is never worded as a sync")
   assert.doesNotMatch(text, /Push routes:|Desk: \/work\/desk|\nHost: /u, "the push routes sit on their tasks, and desk and host are on the status line")
   assert.match(text, /\nprocessing \(1\)\n- ops\/flash-valves "Flash valves" \(updated 2026-09-28\)\n  next: Wire the relay, then run the suite\.\n  push: acme\/x: no signed-in account can push\. Do not push; ask the operator which account to use, or fork\. Say this route in one line when you report on the task\.\n  push: acme\/slow: push route not checked in time/u)
-  assert.match(text, /  push: acme\/odd: push access could not be checked \(gh_failed\); verify with `gh auth status` before pushing\.\n/u)
+  assert.match(text, /  push: acme\/odd: push access is unknown \(gh_failed\)\. Only if you come to push there, call task_focus again: it checks every account\.\n/u)
   assert.doesNotMatch(text, /no GitHub remote/u, "a repo with no GitHub remote has no route to print")
   assert.doesNotMatch(text, /acme\/valves|acme\/plain/u, "a plain direct push by the active account has no line")
   assert.match(text, /\nno status \(1\)\n- ops\/same\n  next: no next step recorded\n/u)
@@ -608,10 +608,10 @@ test("a sync call that threw keeps its error on the status line, and a thrown re
 
 test("the headline names what failed, caps itself, and lists a long entry below; an auth warning prints as a warning", () => {
   const long = `auth: ${"x".repeat(90)}`
-  const text = formatBootText({ status: "degraded", degraded: ["a: 1", "b: 2", "c: 3", "d: 4", long], pending: ["auth: Could not verify GitHub sign-in (rate limited); continuing; pushes may fail until it clears"] })
+  const text = formatBootText({ status: "degraded", degraded: ["a: 1", "b: 2", "c: 3", "d: 4", long], pending: ["auth: Could not verify GitHub sign-in (rate limited); only steps that need GitHub are affected, so check it then"] })
   assert.match(text, /^Desk boot: degraded \(a: 1 and b: 2 and c: 3 and 2 more\)\n/u)
   assert.match(text, /\n- degraded: d: 4\n- degraded: auth: x{90}\n/u)
-  assert.match(text, /\n- warning: Could not verify GitHub sign-in \(rate limited\); continuing; pushes may fail until it clears\n/u)
+  assert.match(text, /\n- warning: Could not verify GitHub sign-in \(rate limited\); only steps that need GitHub are affected, so check it then\n/u)
   assert.match(formatBootText({ status: "degraded", sync_summary: "sync: the pull succeeded, but local changes conflict" }), /^Desk boot: degraded \| Desk pulled from origin, but local changes conflict\n/u)
   assert.match(formatBootText({ status: "ready", sync_summary: "sync ok" }), /^Desk boot: ready \| Desk synced with origin\n/u)
 })

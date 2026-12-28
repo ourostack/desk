@@ -80,19 +80,33 @@ For an ordinary `when` check, print one finding per line and keep its text stabl
 
 If the old report is missing, the first check establishes a baseline. The follow-up record lives under ` held: <name>` (with a leading space) in the same state file. It keeps each finding's identity across restarts and quiet checks. Retirement moves that record to ` retired: <name>`. Late receipts still belong to their own findings. They cannot move the last confirmed send backwards or settle a later held alert, which gets its own owner notice.
 
-A refused receipt is not proof the send failed. For an uncertain **follow-up**, check the recipient's history. Only if you confirm it never arrived, run that follow-up's exact `done` command with `--error "not delivered"` to release just its findings for another check. Never use the original held alert's command.
+A refused receipt is not proof the send failed. For an uncertain **follow-up**, check the recipient's history. If Shepherd recorded a late landing, [authorize its receipt](#confirm-one-finding-that-landed-late). Only if you confirm it never arrived, run that follow-up's exact `done` command with `--error "not delivered"` to release just its findings for another check. Never use the original held alert's command.
 
 If the [launcher](issue-drains.md#a-runner-that-needs-no-checkout) discards a poll before printing it, Desk can recover the unsent findings and notices. It checks the owner again before sending. If the destination changed, the old message stays withdrawn and the next check can offer the finding to the new destination. A missing reply alone never permits another send.
 
+### Confirm one finding that landed late
+
+Use `schedule status` on the runner's home, even if the original alert was retired. Match the finding's occurrence to the original `remote` entry in `shepherd wakes status --json`. It must be `landed` with `no current offer authorizes this receipt`. Use its full `offerId`, not the finding's wake ID. Keep the output private.
+
+```sh
+node <state>/ouroboros-skills/desk/drains/run.mjs schedule confirm --occurrence <full-occurrence> --offer <original-offerId>
+```
+
+Use the original poll's `--config` and `--state` overrides. This requires a local Shepherd with check-only schedule receipts. Without that support, the command refuses and the finding stays held. A regular poll cannot confirm the finding.
+
+Desk matches the saved finding, destination and callback when Shepherd checks the landing. Only Shepherd can check the original session without sending and run the pinned callback on a fresh match. Desk never queues a replacement or runs the callback itself.
+
+Check both status reports again. The finding should no longer need confirmation and the landing should leave Shepherd's open offers. If either side cannot verify the offer, leave it held. Do not replay the message or run `done` yourself.
+
 ### Give up one legacy run without delivery credit
 
-Use this only to abandon a waiting gated run whose landing Shepherd recorded but whose old 16-character wake key cannot prove a receipt. **The message landed. Do not resend it or run its callback.** The original release must be absent and Desk must explicitly record `receipt: "missing"`. Earlier records that omit `receipt` stay held. Polls and upgrades leave this decision to you.
+Use this only to abandon a waiting gated run whose landing Shepherd recorded but whose old 16-character wake key cannot prove a receipt. **The message landed. Do not resend it or run its callback.** The original release must be absent. Polls and upgrades leave this decision to you.
 
 1. Use the updated Desk and local Shepherd on the runner's home. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` and `shepherd wakes status --json`. Pass the original poll's `--config` and `--state` overrides to every Desk command. Find the original `remote` entry with `phase: "landed"` and its blocked copies. Check the name, session and due time. Treat the output as private.
-2. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule retire --occurrence <full-occurrence> --offer <original-offerId>` with those same overrides. Use the original UUID, never the wake key or a blocked copy's ID.
+2. For `receipt: "missing"`, run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule retire --occurrence <full-occurrence> --offer <original-offerId>` with those same overrides. If `schedule status` says the record omits `receipt`, add `--omitted-receipt` to that command and any retry. This flag requires the field to be absent; it never substitutes a receipt. Use the original UUID, never the wake key or a blocked copy's ID.
 3. Check `schedule status` again for the next gate check. Retirement gives the old run no delivery credit. It schedules a fresh check one interval later, respecting any cooldown from a newer confirmed delivery. A newer finding keeps its own receipt and is not offered again by retirement. The result says `missing-legacy-proof`. Only `schedule ack` can issue a receipt.
 
-Desk and Shepherd check the exact outstanding debt, destination, cached message and release callbacks. The old key cannot establish the history of earlier edits. A receipt, a changed offer or an attempted replacement stops the operation. If interrupted, repeat the same retirement command. Shepherd's `retirements` shows `prepared` until both sides finish. A retry cannot spend a later run or move the check a second time.
+Desk and Shepherd check the exact outstanding debt, destination, cached message and release callbacks. The old key cannot establish the history of earlier edits. A receipt, a changed offer or an attempted replacement stops the operation. If a follow-up record exists, Desk must be able to verify it before retiring the run, so an earlier finding cannot go out twice. If interrupted, repeat the same retirement command. Shepherd's `retirements` shows `prepared` until both sides finish. A retry cannot spend a later run or move the check a second time.
 
 ## When the session is archived or deleted
 

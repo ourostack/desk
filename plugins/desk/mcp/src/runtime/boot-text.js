@@ -198,8 +198,8 @@ function pushNote(entry) {
     return `${store}: no signed-in account can push${reasons}. Do not push; ask the operator which account to use, or fork. ${SAY_ROUTE}`
   }
   if (entry.result === "not_a_github_repo") return null
-  if (entry.result === "pending") return `${store}: push route not checked in time; run \`gh auth status\` and check before pushing.`
-  return `${store}: push access could not be checked (${entry.result}); verify with \`gh auth status\` before pushing.`
+  if (entry.result === "pending") return `${store}: push route not checked in time. Only if you come to push there, call task_focus again: it checks every account.`
+  return `${store}: push access is unknown (${entry.result}). Only if you come to push there, call task_focus again: it checks every account.`
 }
 
 // A `--task-only` run has no task list to print the routes on, so they get their own section: every route, even a direct push by the active account.
@@ -367,6 +367,16 @@ function cleanupLines(result) {
   return ["", `Cleanup due: ${plural(cleanup.items, "item")} on ${plural(cleanup.cards, "card")} (see the task lines)`, ...cleanup.finished.map((entry) => `- ${entry.card} (finished): ${entry.due} due`), ...(cleanup.more > 0 ? [`- and ${cleanup.more} more finished ${cleanup.more === 1 ? "card" : "cards"}`] : [])]
 }
 
+// Every card that waits for a hold, over all the cards boot read: the task list shows only a few, and a parked card is seldom among them.
+function holdLines(result) {
+  const waiting = result.active_tasks?.waiting_for_hold
+  if (waiting === undefined) return []
+  // A named task leads; the rest is one line, as in taskSection.
+  if (result.task?.status === "resolved") return ["", `Cards waiting for a hold: ${waiting.count} (desk_status lists them)`]
+  const more = waiting.count - waiting.cards.length
+  return ["", `Cards waiting for a hold (${waiting.count}): ${waiting.fix}`, ...waiting.cards.map(({ card, waits }) => `- ${card}: "${waits}"`), ...(more > 0 ? [`- and ${more} more, listed as these are dealt with`] : [])]
+}
+
 /** The one instruction about the open notes teammates left (`result.notes`, from runtime/inbox.js). */
 export function notesInstruction(notes) {
   const one = notes.count === 1
@@ -453,6 +463,7 @@ export function formatBootText(result) {
   const middle = [...namedTaskLines(result.task)]
   if (result.task_only === true) middle.push(...routeSection(result.push_accounts))
   else taskSection(result, middle)
+  if (result.task_only !== true) middle.push(...holdLines(result))
   middle.push(...cleanupLines(result))
   middle.push(...unsignedLines(result.unsigned_deliveries))
   if ((result.open_prs ?? []).length > 0) middle.push("", "Open pull requests:", ...result.open_prs.map(prLine))
