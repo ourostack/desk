@@ -49,13 +49,17 @@ const OWN_TEXT = "refs/worktree/desk-own-text/"
 
 const holdsOwnText = (git, file) => git(["rev-parse", "--verify", "--quiet", refFor(file, OWN_TEXT)]).status === 0
 
+const forgetOwnText = (git, file) => {
+  if (holdsOwnText(git, file)) git(["update-ref", "-d", refFor(file, OWN_TEXT)])
+}
+
 /** Remembers that the text in `files` here is, or was made from, the version in `commit`. */
 export function rememberVersion({ top, files, commit, own = false, spawnGit }) {
   const git = gitIn(spawnGit, top)
   for (const file of files) {
     if (own) git(["update-ref", refFor(file, OWN_TEXT), commit])
     git(["update-ref", refFor(file), commit])
-    if (!own && holdsOwnText(git, file)) git(["update-ref", "-d", refFor(file, OWN_TEXT)])
+    if (!own) forgetOwnText(git, file)
   }
 }
 
@@ -119,6 +123,7 @@ export function beforeWrite(file, { spawnGit = spawnSync, rewrite = false }) {
   if (now === "") {
     // Nothing is there, so the new text is made from no version: the ref names an empty folder.
     if (commit !== "") remember(git(["hash-object", "-t", "tree", "-w", "--stdin"], "").out.trim())
+    forgetOwnText(git, rel)
     return true
   }
   if (now !== at.made) {
@@ -138,6 +143,8 @@ export function beforeWrite(file, { spawnGit = spawnSync, rewrite = false }) {
       remember(`${published}^{tree}`)
     }
   }
+  // The file is a published version, so the branch's own text is out of it: what is written now was chosen.
+  forgetOwnText(git, rel)
   if (rewrite) rewritten.add(keyOf(top, rel))
   return true
 }
@@ -166,15 +173,23 @@ function lineCounts(text) {
  * The lines this branch's own commits added to `file`, still in `mine` and not in `main`, which is `onto`'s text; `head` is HEAD's.
  * Such a line was never published, or was published and taken out again, and Git can't say which. So
  * HEAD's version can't stand for what the default branch had, or those lines would read as removed there (#3961).
+ * When the text here was made from `commit`, a published version, the lines are this session's additions to it, unless one was
+ * published since then and taken out, or the file is marked as holding the branch's own text. `lines` is empty for additions.
  */
-function onlyOnBranch({ git, spawnGit, top, file, onto, head, main, mine }) {
+function onlyOnBranch({ git, spawnGit, top, file, onto, commit, head, main, mine }) {
   const fork = git(["merge-base", "HEAD", onto]).out.trim()
   const left = fork === "" ? null : filesAt(spawnGit, top, fork, [file])?.get(file)
   const [before, published, here] = [left ? git(["cat-file", "blob", left.sha]).out : "", main, mine].map(lineCounts)
-  return {
-    left,
-    lines: [...lineCounts(head)].filter(([line, times]) => times > (before.get(line) ?? 0) && (published.get(line) ?? 0) < Math.min(times, here.get(line) ?? 0)).map(([line]) => line),
-  }
+  const lines = [...lineCounts(head)].filter(([line, times]) => times > (before.get(line) ?? 0) && (published.get(line) ?? 0) < Math.min(times, here.get(line) ?? 0)).map(([line]) => line)
+  const shown = commit === "" || holdsOwnText(git, file) || (lines.length > 0 && publishedSince({ git, file, commit, onto }, lines))
+  return { left, lines: shown ? lines : [] }
+}
+
+// Whether the default branch gained one of `lines` in `file` at any point after `commit`.
+function publishedSince({ git, file, commit, onto }, lines) {
+  const log = git(["--literal-pathspecs", "log", "--first-parent", "-m", "-p", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--format=", `${commit}..${onto}`, "--", file])
+  const added = new Set(log.out.split(/\r?\n/u).filter((line) => line.startsWith("+")).map((line) => line.slice(1)))
+  return lines.some((line) => added.has(line))
 }
 
 const withNewline = (text) => (text === "" || text.endsWith("\n") ? text : `${text}\n`)
@@ -378,8 +393,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const from = remembered(git, file)
       const base = (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
       const lost = from !== "" && mine && !rewritten.has(keyOf(top, file)) && wasPutBack({ git, head, made: base, mine })
-      const marked = holdsOwnText(git, file)
-      if (main.sha === base?.sha && !lost && !marked) continue
+      if (main.sha === base?.sha && !lost && !holdsOwnText(git, file)) continue
       if (!mine && !base) {
         // New on main, and never here to remove: it stays with its folder, or goes where its task's card goes.
         const folder = `${path.posix.dirname(file)}/`
@@ -396,8 +410,8 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const texts = [base, main, mine].map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: null }))
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
-      if (head && (from === "" || marked)) {
-        const own = onlyOnBranch({ git, spawnGit, top, file, onto, head: from === "" ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out }).lines
+      if (head) {
+        const own = onlyOnBranch({ git, spawnGit, top, file, onto, commit: from, head: from === "" ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out }).lines
         if (own.length > 0) return { clash: { ...clash, own: true, mine: own.join("\n") } }
       }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
@@ -464,7 +478,7 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   const plain = (text) => (converts ? text.replaceAll("\r\n", "\n") : text)
   const now = readFileSync(live, "latin1")
   const [main, mine] = [there.out, now].map(plain)
-  const { left, lines } = commit === "" || holdsOwnText(git, file) ? onlyOnBranch({ git, spawnGit, top, file, onto, head: plain(held.out), main, mine }) : { lines: [] }
+  const { left, lines } = onlyOnBranch({ git, spawnGit, top, file, onto, commit, head: plain(held.out), main, mine })
   const own = lines.length > 0
   // The branch's own text is then an addition here, and stays.
   const start = commit === "" && own ? (left ? read(left) : { status: 0, out: "" }) : made
