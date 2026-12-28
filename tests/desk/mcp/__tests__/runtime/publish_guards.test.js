@@ -331,3 +331,38 @@ test("a publisher moving the shared tracking ref during the fetch does not fail 
   assert.equal(git(origin, ["show", "main:remote-later.md"]), "later")
   assert.notEqual(seed, moved)
 })
+
+// #3460: remote publication takes a card's own path literally and keeps an awkward-but-valid name whole. A card folder literally
+// named `[ab]` must publish only itself, never its sibling `a`; a card or checkout folder whose name has a leading space (a name
+// Windows and POSIX both allow) must reach its own path, not one `git rev-parse --show-prefix`'s `.trim()` would corrupt, nor a
+// name the first-tab `detailsAndPath` would cut. Without `:(literal)` the ls-files read globbed `[ab]` onto `a`; with `.trim()` the
+// leading space was eaten off the prefix.
+test("#3460: publication is literal for [ab], keeps a leading-space card path, and does not trim the prefix", async (t) => {
+  const { lane, origin } = await fixture(t)
+  await fs.mkdir(path.join(lane, "[ab]"), { recursive: true })
+  await fs.mkdir(path.join(lane, "a"), { recursive: true })
+  await fs.mkdir(path.join(lane, " space"), { recursive: true })
+  await fs.mkdir(path.join(lane, " sub", "card"), { recursive: true })
+  await fs.writeFile(path.join(lane, "[ab]/task.md"), "bracket card\n")
+  await fs.writeFile(path.join(lane, "a/task.md"), "sibling\n")
+  await fs.writeFile(path.join(lane, " space/task.md"), "leading space card\n")
+  await fs.writeFile(path.join(lane, " sub/card/task.md"), "card under a leading-space folder\n")
+  git(lane, ["add", "-A"])
+
+  // Publish only the bracket card: the glob sibling `a` must not come along.
+  let before = git(origin, ["rev-parse", "main"])
+  const bracket = publishCardCommit({ root: lane, relPaths: ["[ab]/task.md"], message: "publish [ab]", defaultBranch: "main", spawnGit: spawnSync })
+  assert.equal(bracket.ok, true, JSON.stringify(bracket))
+  const changedByBracket = git(origin, ["diff", "--name-only", before, "main"]).split("\n").filter(Boolean)
+  assert.deepEqual(changedByBracket, ["[ab]/task.md"], `the bracket publish globbed onto a sibling: ${JSON.stringify(changedByBracket)}`)
+
+  // A leading-space card publishes under its own path, untrimmed.
+  const spaced = publishCardCommit({ root: lane, relPaths: [" space/task.md"], message: "publish space", defaultBranch: "main", spawnGit: spawnSync })
+  assert.equal(spaced.ok, true, JSON.stringify(spaced))
+  assert.equal(git(origin, ["show", "main: space/task.md"]), "leading space card", "the leading-space card was not published at its own path")
+
+  // A checkout whose prefix has a leading space must not have it trimmed away (rev-parse --show-prefix).
+  const prefixed = publishCardCommit({ root: path.join(lane, " sub"), relPaths: ["card/task.md"], message: "publish under space prefix", defaultBranch: "main", spawnGit: spawnSync })
+  assert.equal(prefixed.ok, true, JSON.stringify(prefixed))
+  assert.equal(git(origin, ["show", "main: sub/card/task.md"]), "card under a leading-space folder", "the leading-space prefix was trimmed, so the card published at the wrong path")
+})

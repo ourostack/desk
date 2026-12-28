@@ -439,3 +439,5 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   git(["update-index", "-q", "--refresh"])
   return { path: file, sha: version.sha, was: staged === "" ? { mode: "0", sha: "0".repeat(onto.length) } : inHead }
 }
+
+export { filesAt }

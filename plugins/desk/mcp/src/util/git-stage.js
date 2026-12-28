@@ -561,3 +561,6 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   }
   return afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch)
 }
+
+export const refreshIndexEntry = undefined
+export const commitFileContent = undefined

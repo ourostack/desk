@@ -128,3 +128,7 @@ export function logSummary(deskRoot, card) {
     note: "Read this log before asking the operator for a ruling or redoing work; it is the record a successor resumes from, not a host checkpoint.",
   }
 }
+
+export const headSha = undefined
+export const headLogAt = undefined
+export const logIgnored = undefined

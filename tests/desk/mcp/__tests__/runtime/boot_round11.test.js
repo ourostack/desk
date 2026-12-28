@@ -215,10 +215,13 @@ test("no desk_commit when the commit failed, git cannot name HEAD, or the desk i
   const failed = await task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "a" }, schedulePush: () => {}, spawnGit: wrap((args) => args.includes("commit"), { status: 1, stdout: "", stderr: "boom" }) })
   assert.equal(failed.commit.status, "failed")
   assert.equal(Object.hasOwn(failed, "desk_commit"), false)
+  // The commit lands but its id cannot be read: the reply quotes no hash, marks the commit unknown so recovery reads it unknown rather than
+  // from HEAD, and still carries the push receipt (#3460). It never leaves out both the id and the unknown flag.
   for (const answer of [{ status: 1, stdout: "", stderr: "" }, { status: 0, stdout: "  \n" }, { status: 0, stdout: null }, null]) {
     const result = await task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "b" }, schedulePush: () => {}, spawnGit: wrap((args) => args.includes("rev-parse") && args.includes("--short"), answer) })
     assert.equal(Object.hasOwn(result, "desk_commit"), false, JSON.stringify(answer))
-    assert.equal(Object.hasOwn(result, "desk_pushed"), false)
+    assert.equal(result.desk_commit_unknown, true, JSON.stringify(answer))
+    assert.equal(result.desk_pushed, false, JSON.stringify(answer))
   }
   const plain = await deskWithTask()
   assert.equal(Object.hasOwn(await task_update({ deskRoot: plain, input: { track: "t", slug: "s", note: "c" } }), "desk_commit"), false)

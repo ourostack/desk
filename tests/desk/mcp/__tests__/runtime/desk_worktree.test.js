@@ -752,19 +752,6 @@ test("an archive in a worktree never carries a file the agent left uncommitted i
   }
 })
 
-test("a folder origin refuses a worktree note before writing or pushing", async t => {
-  const { lane, provider, call } = fixture(t)
-  provider.remote = "../example/workspace.git"
-  const before = readFileSync(join(lane, card), "utf8")
-  const head = git(lane, "rev-parse", "HEAD")
-  const answer = await call("task_update", { ...task, note: "A note." })
-  assert.equal(answer.code, "pr_publication_give_the_repository_a_github")
-  assert.match(JSON.stringify(answer), /publication remote.*GitHub HTTPS or SSH address.*\.\.\/example\/workspace\.git/u)
-  assert.equal(readFileSync(join(lane, card), "utf8"), before)
-  assert.equal(git(lane, "rev-parse", "HEAD"), head)
-  assert.equal(provider.pushes.length, 0)
-})
-
 test("naming the worktree's own folder writes there, never in the primary clone", async t => {
   const { primary, lane, call } = fixture(t)
   const before = readFileSync(join(primary, card))

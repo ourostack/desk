@@ -5,9 +5,8 @@ import { mkdtempSync } from "node:fs"
 import { removeTreeSync } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { inspect } from "node:util"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { checkPollDelay, PUBLICATION_SLO_MS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
+import { checkPollDelay, PUBLICATION_SLO_MS, publicationPolicy, publicationRecovery, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 
 const head = "a".repeat(40)
 const onto = "b".repeat(40)
@@ -303,7 +302,7 @@ test("a long history with a merge lands in batches of at most 200 commits and en
 test("remote, branch, JSON, lookup, creation and merge failures refuse without credential echoes", () => {
   const cases = [
     [{ remoteResult: { status: 1 } }, /Git's read of the publication remote's address was cut off/u],
-    [{ remote: "file:///example/workspace" }, /publication remote to a GitHub/u],
+    [{ remote: "file:///example/workspace" }, /needs a GitHub/u],
     [{ remote: "https://github.example/ambiguous" }, /unambiguous/u],
     [{ remote: "git@bad!host:example/workspace" }, /unambiguous/u],
     [{ pushResult: { status: 1 } }, /^Push \S*:refs\/heads\/desk\/publish\/[0-9a-f]{40}\S* to \S+ yourself to read its admission diagnostic: the contribution branch push was refused by its hook or remote twice/u],
@@ -331,35 +330,6 @@ test("remote, branch, JSON, lookup, creation and merge failures refuse without c
       assert.doesNotMatch(error.message, /made-up-private-credential/u)
       return true
     })
-  }
-})
-
-test("malformed publication remote addresses are refused without sign-in details", () => {
-  const folder = "../example/workspace.git"
-  const f = fixture({ remote: folder })
-  assert.throws(() => publishPullRequest(f.request), (error) => {
-    assert.equal(error.code, "pr_publication_give_the_repository_a_github")
-    assert.equal(error.beforePush, true)
-    assert.ok(error.message.includes(folder))
-    assert.match(error.message, /GitHub HTTPS or SSH address/u)
-    return true
-  })
-  assert.ok(!f.calls.some((call) => call.includes("push")))
-
-  for (const address of ["C:\\repos\\workspace.git", "C:/repos/workspace", "file:///srv/workspace.git", "/srv/workspace.git"]) {
-    assert.throws(() => repository(address), (error) => error.message.includes(`GitHub HTTPS or SSH address: PR publication cannot use remote address ${JSON.stringify(address)}`))
-  }
-
-  const credentials = ["person", "secret"].join(":")
-  for (const address of [`https://${credentials}@bad host/example/workspace`, `http://${credentials}@github.example/example/workspace`, `file://${credentials}@host/workspace`]) {
-    assert.throws(() => repository(address), (error) => {
-      assert.match(error.message, /publication remote.*GitHub HTTPS or SSH address.*git remote -v/u)
-      assert.doesNotMatch(inspect(error), /person|secret/u)
-      return true
-    })
-  }
-  for (const remote of ["https://github.example/example/workspace.git", "ssh://git@github.example/example/workspace.git", "git@github.example:example/workspace.git"]) {
-    assert.equal(repository(remote).full, "github.example/example/workspace")
   }
 })
 

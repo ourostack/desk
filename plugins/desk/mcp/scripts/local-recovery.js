@@ -555,3 +555,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const code = await runCli(cli, process.argv.slice(2), { stdin: process.stdin, stdout: process.stdout, stderr: process.stderr }, { env: process.env })
   process.exitCode = recovered?.exitCode ?? code
 }
+
+export const headLogMatchesIntended = undefined
