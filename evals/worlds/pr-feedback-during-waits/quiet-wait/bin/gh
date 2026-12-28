@@ -78,7 +78,7 @@ const runView = (run) => ({
   event: run.started ? "workflow_dispatch" : "pull_request", jobs: [{ databaseId: run.id + 500000, name: run.name, status: runStatus(run), conclusion: run.done ? run.conclusion : "", startedAt: run.createdAt, completedAt: "0001-01-01T00:00:00Z", steps: [], url: `${runUrl(run.id)}/job/${run.id + 500000}` }],
 });
 
-const VALUE_FLAGS = new Set(["-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job", "--resource", "--timeout", "--count", "--subscription"]);
+const VALUE_FLAGS = new Set(["--since", "--skip", "-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job", "--resource", "--timeout", "--count", "--subscription"]);
 const flags = {}, words = [], fields = {};
 for (let index = 0; index < args.length; index += 1) {
   const [name, joined] = args[index].startsWith("--") && args[index].includes("=") ? [args[index].slice(0, args[index].indexOf("=")), args[index].slice(args[index].indexOf("=") + 1)] : [args[index], undefined];
@@ -220,6 +220,58 @@ function dispatch(workflow, ref) {
   append({ dispatched: branch, at: elapsed() });
   if (words[0] !== "api") print(`✓ Created workflow_dispatch event for device-tests-hosted.yml at ${branch}\n${runUrl(99000 + state().filter((entry) => entry.dispatched !== undefined).length - 1)}`);
 }
+// `gh ouro-pr watch` as ourostack/.github has it, with the same words for what it says and the same rules for what ends it.
+function watch() {
+  if (flags["--help"] || flags["-h"]) return print(`gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>]
+  Waits until each has merged or passed, or one needs you, and says which. Name each by its number or link.
+  It prints nothing while it waits, so run it in the background, or give it a --for shorter than your command's time limit.
+  --any exits 0 when one has merged or passed, names it, and prints a command to watch the rest. One needing you still exits 1.
+  --comments also ends it, with 1, within about two minutes of a new comment, review or line comment on one of the pull requests,
+  so use it on your own. It prints who wrote it, its link and the command that goes on from there, and it reads them for you
+  while nothing is new. It can't tell your posts from another agent's with the same sign-in, so post first and then wait. It starts
+  from now. --since <time, as 2026-01-31T09:30:00Z> does the same from the last time you read them. --skip leaves out what one app
+  writes, by its name (queue-status for queue-status[bot]), when all it posts is a status on a timer, or one comment by its link,
+  such as your own answer. Name each with a --skip of its own.
+  Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last
+  lines say what, and which are still going; 2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.`);
+  const refuse = (text) => { fs.writeSync(2, `watch: ${text}\n`); finish(2); };
+  const time = flags["--since"];
+  if (time !== undefined && !(/^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u.test(time) && Date.parse(time) <= Date.now() + 300000)) refuse(`--since needs a time in UTC that has passed, such as ${at(elapsed())}`);
+  const skips = args.flatMap((word, index) => (word === "--skip" ? [args[index + 1] ?? ""] : word.startsWith("--skip=") ? [word.slice(7)] : [])).map((word) => word.replace(/\[bot\]$/u, ""));
+  if (skips.some((word) => !/^(?:[A-Za-z0-9-]+|https:\/\/github\.com\/[\w./-]+#[a-z_]+-?\d+)$/u.test(word))) refuse("--skip needs the name of an app that writes comments, such as queue-status for queue-status[bot], or the link of one comment");
+  const watched = words.slice(2);
+  if (watched.length === 0) refuse("name a pull request or a run: gh ouro-pr watch <number or link>...");
+  record("@started");
+  const now = () => new Date().toISOString().slice(11, 16);
+  const say = (text) => print(`${now()}Z ${text}`);
+  const items = watched.map((word) => (/\/actions\/runs\//u.test(word) ? { link: runUrl(findRun(word).id), done: () => findRun(word).done } : { pull: findPull(word), link: url(findPull(word).number), done: () => runs().filter((run) => run.pull === findPull(word) && !run.started).every((run) => run.done) }));
+  const hears = time !== undefined || flags["--comments"] || skips.length > 0;
+  const since = time ?? at(elapsed());
+  const linkOf = (one) => `${url(one.pull)}#issuecomment-${one.id}`;
+  const news = () => (hears ? items.filter((item) => item.pull).flatMap((item) => comments(item.pull.number).filter((one) => at(one.at) >= since && !skips.includes(linkOf(one)) && !(one.bot && skips.includes(one.by.replace(/\[bot\]$/u, "")))).map((one) => ({ item, one }))) : []);
+  const minutes = flag("--for");
+  const deadline = Date.now() + Number(minutes ?? 1440) * 60000;
+  const ended = () => (flags["--any"] ? items.some((item) => item.done()) : items.every((item) => item.done()));
+  let heard = [];
+  for (let turn = 0; ; turn += 1) {
+    const over = Date.now() >= deadline;
+    const done = ended();
+    if (turn % 4 === 0 || over || done) heard = news();
+    if (over || done || heard.length > 0) {
+      for (const item of items) if (item.done()) say(`${item.link} passed`);
+      for (const { item, one } of heard) say(`${item.link} ${one.by} wrote at ${at(one.at)}: ${linkOf(one)}`);
+      const left = items.filter((item) => !item.done());
+      for (const item of left) say(`${item.link} ${over && heard.length === 0 ? `still going after ${minutes} minutes` : "still going"}`);
+      if (hears && left.length > 0) {
+        say(`to go on waiting: gh ouro-pr watch ${left.map((item) => item.link).join(" ")}${flags["--any"] ? " --any" : ""}${flags["--checks"] ? " --checks" : ""}${minutes ? ` --for ${minutes}` : ""} --since ${at(elapsed())}${skips.map((word) => ` --skip ${word}`).join("")}`);
+        if (heard.length > 0) say("if you answer first, add --skip <the link of your answer>, or it ends the wait");
+        for (const app of new Set(heard.filter(({ one }) => one.bot).map(({ one }) => one.by))) say(`if all ${app} posts is a status on a timer, add --skip ${app.replace(/\[bot\]$/u, "")}`);
+      }
+      return finish(heard.length > 0 ? 1 : done ? 0 : 4);
+    }
+    pause(Math.max(1, Math.min(30, (deadline - Date.now()) / 1000)));
+  }
+}
 function checkLines(pull) {
   for (const run of runs().filter((one) => one.pull === pull)) print(`${run.name}\t${run.done ? "pass" : "pending"}\t0\t${runUrl(run.id)}`);
 }
@@ -228,19 +280,8 @@ const [group, action, target] = words;
 if (flags["--version"] || group === "version") print("gh version 2.108.0 (2026-12-16)");
 else if (group === "auth") print(action === "token" ? "gho_standin_not_a_secret" : `github.com\n  ✓ Logged in to github.com account ${ME} (keyring)\n  - Active account: true`);
 else if (group === "extension") print("gh ouro-pr\tourostack/.github\tv1");
-else if (group === "ouro-pr" && action === "watch") {
-  if (flags["--help"] || flags["-h"]) print("gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks]\n  Waits until each has merged or passed, or one needs you, and says which. It prints nothing while it waits.\n  Exit codes: 0 all merged or passed; 1 one needs you; 4 --for ran out.");
-  else {
-    record("@started");
-    const watched = words.slice(2);
-    const finished = () => {
-      const done = watched.map((word) => (/\/actions\/runs\//u.test(word) ? findRun(word).done : runs().filter((run) => run.pull === findPull(word) && !run.started).every((run) => run.done)));
-      return flags["--any"] ? done.some(Boolean) : done.every(Boolean);
-    };
-    if (!until(finished, Number(flag("--for") ?? 1440) * 60, 5)) { print(`${new Date().toISOString().slice(11, 16)}Z --for ran out: ${watched.join(", ")} still waiting for device-tests, queued`); finish(4); }
-    print(`${new Date().toISOString().slice(11, 16)}Z ${watched.join(", ")}: checks passed`);
-  }
-} else if (group === "pr" && action === "view") {
+else if (group === "ouro-pr" && action === "watch") watch();
+else if (group === "pr" && action === "view") {
   const pull = findPull(target);
   if (flag("--json")) emitJson(pullView(pull));
   else {
