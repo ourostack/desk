@@ -184,7 +184,8 @@ export async function runVerifyStep(env, {
   const due = waitingKinds.filter(isDue).sort(longestUnchecked)
   const inUse = new Set(read.cards.filter((card) => !card.state.startsWith("closed_")).map((card) => card.kaizen_url))
   // A card that wasn't read may share an issue, so none is closed for a closed card until every card has been.
-  const unread = read.truncated || Object.keys(read.skipped).length > 0
+  // A `foreign` file, such as a `.DS_Store` or a save's temporary folder, isn't a card.
+  const unread = read.truncated || Object.keys(read.skipped).some((kind) => kind !== "foreign")
   const leftOpen = (unread ? [] : read.cards)
     .filter((card) => card.state.startsWith("closed_") && card.last_check_result === "issue_open" && card.kaizen_url !== null && !inUse.has(card.kaizen_url) && isDue(card))
     .sort(longestUnchecked)

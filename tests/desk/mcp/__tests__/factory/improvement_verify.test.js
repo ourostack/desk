@@ -887,5 +887,9 @@ test("no issue is closed for a closed card until every card has been read, and t
     assert.deepEqual(await go(ctx, w, { readCardsImpl }), { ok: false, result: "cards_not_all_read", counts: {} })
   }
   assert.deepEqual(w.writes, [])
-  assert.deepEqual((await go(ctx, w)).counts, { issue_closed: 1 })
+  // Files that aren't cards hold nothing up.
+  const folder = path.dirname(cardFile(ctx.deskRoot, ctx.personPrefix, key))
+  await fs.writeFile(path.join(folder, ".DS_Store"), "")
+  await fs.mkdir(`${cardFile(ctx.deskRoot, ctx.personPrefix, key)}.0123.tmp`)
+  assert.deepEqual(await go(ctx, w), { ok: true, result: "verified", counts: { issue_closed: 1 } })
 }))
