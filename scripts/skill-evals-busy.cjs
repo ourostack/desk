@@ -29,7 +29,7 @@ function busyNumbers() {
 }
 
 const hosted = () => process.env.GITHUB_ACTIONS === "true";
-const elsewhere = "another Mac, or GitHub's Macs (evals/README.md, \"Running hosted on GitHub's macOS runners\")";
+const elsewhere = "another Mac, or GitHub's machines (evals/README.md, \"Running hosted on GitHub's runners\")";
 // What to do after a timeout on a busy computer. A hosted run gets a different runner each time.
 const advice = () => hosted() ? "Dispatch it again for a different runner." : `Run it on ${elsewhere}, or here once this computer is quieter.`;
 // A local run that starts on a busy computer says so. A hosted one has nowhere else to go.
