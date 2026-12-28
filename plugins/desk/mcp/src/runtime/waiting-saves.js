@@ -56,8 +56,8 @@ function stillWaiting(record, spawnGit) {
 }
 
 /**
- * `left` without its deletions, unless every file the same save wrote is in HEAD or about to be. The two may be one move, and publishing only the
- * deletion would take the text off the branch altogether.
+ * `left` without its deletions, unless every file the same save wrote is about to be committed or was: HEAD and the index then hold the save's
+ * version of it, or one that came after the save. The two may be one move, and publishing only the deletion would take the text off the branch altogether.
  */
 function withoutHalfMoves(record, left, spawnGit) {
   const written = record.expected.map((line) => line.slice(line.indexOf("\t") + 1))
@@ -68,7 +68,9 @@ function withoutHalfMoves(record, left, spawnGit) {
     const answer = spawnGit("git", ["--no-optional-locks", "--literal-pathspecs", "-C", record.root, ...args, "--", ...elsewhere], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS, maxBuffer: 64 * 1024 * 1024 })
     return answer.error || answer.status !== 0 ? null : answer.stdout.split("\0").filter(Boolean)
   }
-  const landed = asked("ls-tree", "-r", "-z", "--name-only", "HEAD")?.length === elsewhere.length && asked("diff-index", "--cached", "--name-only", "-z", "HEAD")?.length === 0
+  const [now, before, staged] = [asked("ls-tree", "-r", "-z", "HEAD"), asked("ls-tree", "-r", "-z", record.before), asked("diff-index", "--cached", "--name-only", "-z", "HEAD")]
+  const landed = now?.length === elsewhere.length && before !== null && staged?.length === 0 &&
+    now.every((line) => record.expected.includes(line.replace(" blob ", " ")) || !before.includes(line))
   return landed ? left : { ...left, paths: kept }
 }
 
@@ -85,18 +87,29 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
   const records = recordsFor(root, env)
   if (records.length === 0) return false
   const { finishCommit } = await import("../util/finish-commit.js")
-  let again = false
-  for (const record of records) {
-    const waiting = stillWaiting(record, spawnGit)
-    const left = waiting === null ? record : withoutHalfMoves(record, waiting, spawnGit)
+  const tried = (record) => {
+    // Before a repository's first commit there is no HEAD to compare with, and nothing that could have been deleted.
+    const waiting = stillWaiting(record, spawnGit) ?? (record.before === "" ? record : null)
+    if (waiting === null) return true
+    const left = withoutHalfMoves(record, waiting, spawnGit)
     const finish = (commit) => finishCommit({ ...record, ...left, commit, recorded: true, asOnDisk: true, spawnGit, env })
     const answer = left.paths.length === 0 ? { state: "committed" } : finish(true)
     if (["committed", "finished"].includes(answer.state)) {
-      if (waiting === null || left.paths.length === waiting.paths.length) settle(record, env)
+      if (left.paths.length === waiting.paths.length) settle(record, env)
+      return false
     }
     // `held` covers both a Git call cut off before the branch moved and files somebody else has changed since. Only the first still reads as ready.
     // A hook that said no gets one try from each worker.
-    else if (!answer.refused && existsSync(record.root) && ["ready", "unknown"].includes(finish(false).state)) again = true
+    return !answer.refused && existsSync(record.root) && ["ready", "unknown"].includes(finish(false).state)
+  }
+  let again = false
+  for (const record of records) {
+    try {
+      again = tried(record) || again
+    } catch {
+      // One save that can't be looked at stops neither the others nor the push. It stays named by desk_status.
+      again = true
+    }
   }
   return again
 }

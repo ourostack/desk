@@ -272,9 +272,59 @@ test("a deletion taken back after its save was cut off is never published", asyn
   const { root } = await desk()
   rmSync(path.join(root, CARD))
   await saveCutOff(root, [CARD])
+  assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: cutAt("--others") }), true, "tried again when Git can't say whether it is back")
   await write(root, CARD, "card\n")
   await worker(root, { retryDelaysMs: [1] })
   assert.equal(onMain(root, CARD), "card\n")
+  assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path), [CARD])
+})
+
+test("a save that can't be looked at stops neither the next one nor the worker", async () => {
+  const { root } = await desk()
+  await write(root, CARD, "first\n")
+  await saveCutOff(root, [CARD])
+  await write(root, NEW, "second\n")
+  await saveCutOff(root, [NEW])
+  const throwing = (command, args, options) => {
+    if (args.includes("diff-index") && args.includes(CARD)) throw new Error("spawn failed")
+    return spawnSync(command, args, options)
+  }
+  assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: throwing }), true)
+  assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path), [CARD])
+})
+
+test("a folder's save is left alone while Git can't say what of it still waits", async () => {
+  const { root } = await desk()
+  await write(root, NEW, "new\n")
+  rmSync(path.join(root, CARD))
+  await saveCutOff(root, ["tasks/ship"])
+  await write(root, CARD, "card\n")
+  const head = git(root, ["rev-parse", "HEAD"])
+  assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: cutAt("diff-index") }), true)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+})
+
+for (const [what, change, there] of [
+  ["a folder replaced by a file", (root) => { rmSync(path.join(root, CARD)); removeTreeSync(path.join(root, "tasks/ship")); writeFileSync(path.join(root, "tasks/ship"), "a file\n") }, "tasks/ship"],
+  ["a rename that changes only the case", (root) => git(root, ["mv", CARD, "tasks/ship/TASK.md"]), "tasks/ship/TASK.md"],
+]) test(`${what} lands after its save was cut off`, async () => {
+  const { root } = await desk()
+  change(root)
+  await saveCutOff(root, there === "tasks/ship" ? ["."] : [CARD, there])
+  await worker(root)
+  const names = git(root, ["ls-tree", "-r", "--name-only", "origin/main", "tasks/ship"]).trim().split("\n")
+  assert.deepEqual([names.includes(there), names.includes(CARD)], [true, false])
+  assert.equal(hasWaitingSaves({ root }), false)
+})
+
+test("a cut-off move over another file isn't half published when that file was unstaged", async () => {
+  const { root } = await desk()
+  await commit(root, NEW, "old\n", "seed another file")
+  renameSync(path.join(root, CARD), path.join(root, NEW))
+  await saveCutOff(root, [CARD, NEW])
+  git(root, ["reset", "-q", "--", NEW])
+  await worker(root, { retryDelaysMs: [1] })
+  assert.deepEqual([CARD, NEW].map((file) => onMain(root, file)), ["card\n", "old\n"])
   assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path), [CARD])
 })
 
