@@ -422,7 +422,6 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   const base = old === "" ? shared.join("").slice(1) : old + shared.join("")
   let text = mine
   if (mine !== main && base !== main) {
-    if (commit === "" && inHead?.sha !== entryIn(textMadeFrom({ top, file, onto, spawnGit }))?.sha) return null
     const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
     const joined = joinEdits({ base, main, mine, git, scratch })
     rmSync(scratch, { recursive: true, force: true })
