@@ -665,7 +665,7 @@
           "session": "58fbd57e-e371-4169-b013-2f413ab4a046",
           "offeredSession": "58fbd57e-e371-4169-b013-2f413ab4a046",
           "messageSha256": "c341ea93bec40e4212bb7cd654278edab0ea92adf5e9cc2126f9f5073a0b1639",
-          "since": 1794553260000,
+          "since": 1794553261000,
           "numbers": [
             3,
             7
@@ -1094,6 +1094,79 @@
         "--wake",
         "5b47134e50ae7b17",
         "--session=77777777-2222-3333-4444-555555555555",
+        "--config",
+        "/drains/config.json",
+        "--state",
+        "/drains/state.json"
+      ]
+    }
+  },
+  "offered before its successor was being checked": {
+    "config": {
+      "drains": [
+        {
+          "repo": "acme/widgets",
+          "session": "58fbd57e-e371-4169-b013-2f413ab4a046",
+          "account": "maintainer"
+        }
+      ]
+    },
+    "state": {
+      "acme/widgets": {
+        "pending": [
+          {
+            "number": 3,
+            "title": "Café menu shows 東京 as “?” ☕",
+            "updatedAt": "2026-11-13T01:03:00Z",
+            "seenAt": "2026-11-13T07:00:00.000Z",
+            "why": "new issue"
+          }
+        ],
+        "wakeWatch": {
+          "id": "5b47134e50ae7b17",
+          "session": "58fbd57e-e371-4169-b013-2f413ab4a046",
+          "offeredSession": "58fbd57e-e371-4169-b013-2f413ab4a046",
+          "messageSha256": "4db3d4671497f2ea93fda6e5f0424682da1521a80f4b58ea8de7c7d056af5c0c",
+          "since": 1794553200000,
+          "numbers": [
+            3
+          ]
+        },
+        "targetGone": {
+          "session": "58fbd57e-e371-4169-b013-2f413ab4a046",
+          "at": "2026-11-13T01:09:00Z",
+          "error": "session archived",
+          "candidate": {
+            "session": "77777777-2222-3333-4444-555555555555",
+            "at": "2026-11-13T01:09:00Z"
+          }
+        }
+      }
+    },
+    "wake": {
+      "id": "5b47134e50ae7b17",
+      "repo": "acme/widgets",
+      "session": "58fbd57e-e371-4169-b013-2f413ab4a046",
+      "message": "New or changed issues in acme/widgets: #3 Café menu shows 東京 as “?” ☕ (new issue). Drain them.",
+      "replaces": "New or changed issues in acme/widgets:",
+      "events": [
+        {
+          "number": 3,
+          "title": "Café menu shows 東京 as “?” ☕",
+          "updatedAt": "2026-11-13T01:03:00Z",
+          "seenAt": "2026-11-13T07:00:00.000Z",
+          "why": "new issue"
+        }
+      ],
+      "done": [
+        "node",
+        "/desk/mcp/scripts/drains.js",
+        "ack",
+        "--repo",
+        "acme/widgets",
+        "--wake",
+        "5b47134e50ae7b17",
+        "--session=58fbd57e-e371-4169-b013-2f413ab4a046",
         "--config",
         "/drains/config.json",
         "--state",

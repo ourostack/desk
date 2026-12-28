@@ -8067,6 +8067,7 @@ const offers = {
       w.api.openIssues = read
       w.issues.push(issue(7, T(7), "Só no outro"))
       await w.run("poll", 3660)
+      edit(w, state => { delete state.wakeWatch })
       w.issues = w.issues.filter(item => item.number !== 7)
       return w.issues
     }
@@ -8091,6 +8092,14 @@ const offers = {
     const { w } = await ordinaryOffer()
     edit(w, state => { state.successor = { from: DRAIN.session, to: SUCCESSOR, predecessor: DRAIN.session, at: T(9) } })
     return offerOf(w, 3660)
+  },
+  "offered before its successor was being checked": async () => {
+    const { w, offer } = await ordinaryOffer()
+    const targetGone = { session: DRAIN.session, at: T(9), error: "session archived", candidate: { session: SUCCESSOR, at: T(9) } }
+    edit(w, state => { state.targetGone = targetGone })
+    assert.deepEqual((await w.run("poll", 3660)).wakes, [])
+    offer.state[DRAIN.repo].targetGone = targetGone
+    return offer
   },
 }
 
@@ -8149,4 +8158,22 @@ for (const [saved, change] of [
   const { messageSha256, ...watch } = wakeWatch
   if (before?.id === wakeWatch.id) assert.deepEqual(watch, before)
   else assert.equal(watch.since, NOW + 3_660_000)
+})
+
+test("a poll that began before the drain moved to another session leaves that session's offer alone", async () => {
+  const { w } = await ordinaryOffer()
+  const read = w.api.openIssues
+  let offered
+  w.api.openIssues = async () => {
+    w.api.openIssues = read
+    w.configure({ ...DRAIN, session: SUCCESSOR })
+    const [wake] = (await w.run("poll", 3660)).wakes
+    assert.equal(wake.session, SUCCESSOR)
+    assert.equal((await cli([...wake.done.slice(2), "--error", claimed])).code, 0)
+    offered = w.state().wakeWatch
+    return read()
+  }
+  assert.deepEqual((await w.run("poll", 3661)).wakes, [])
+  assert.equal(offered.refusal, "first")
+  assert.deepEqual(w.state().wakeWatch, offered)
 })

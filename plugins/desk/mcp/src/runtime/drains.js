@@ -2026,7 +2026,9 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       const before = JSON.stringify(live)
       const result = contested.map(drain => {
         const state = live[drain.repo]
-        const wake = namedWake(drain, state, true)
+        // The other writer may be a poll that already offers this work to a newly configured session.
+        const current = configured().find(entry => entry.repo === drain.repo)
+        const wake = current?.session === drain.session ? namedWake(drain, state, true) : undefined
         if (wake) saveOffer(drains, state, wake, now)
         return { repo: drain.repo, state, wake }
       })

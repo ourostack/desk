@@ -340,7 +340,7 @@ Before `poll` prints a wake for a named session, it saves what it is about to of
 | `numbers` | The issue numbers in `events`, in order |
 | `messageSha256` | The SHA-256 of `message` in UTF-8, as lowercase hex |
 
-**Read it again just before sending.** The next offer replaces it, and the message can change while `id` stays the same. A match proves only that Desk wrote this message for this session. It doesn't show that the session is right, that nobody has replaced it or that the issues are still waiting, so keep those checks. `wakeWatch.session` can be a longer spelling of the ID, kept for owner alerts; never send to it. A state written by an older Desk has no `messageSha256`. Owner alerts (`alert-…`) aren't recorded here.
+**Read it again just before sending.** The next offer replaces it, and the message can change while `id` stays the same. If anything differs, or `wakeWatch` is gone because the batch was acknowledged, don't send the wake or run its `done` command as delivered: the next poll offers whatever is still waiting. A match proves only that Desk wrote this message for this session. It doesn't show that the session is right, that nobody has replaced it or that the issues are still waiting, so keep those checks. `wakeWatch.session` can be a longer spelling of the ID, kept for owner alerts; never send to it. A state written by an older Desk has no `messageSha256`. Owner alerts (`alert-…`) aren't recorded here.
 
 ### When a batch stays unconfirmed
 
