@@ -65,8 +65,9 @@ function main() {
   const localDelivery = skill.split("\n").find((line) => line.startsWith("When someone wants a fix committed locally"));
   assert.ok(localDelivery, "git-hygiene must say where a local-only fix ends up");
   for (const phrase of [
-    "the commit on the branch they have checked out",
-    "`git merge --ff-only` once their checkout is clean and nobody else is writing in it",
+    "in the checkout they gave you, on the branch it was on when you started",
+    "`git merge --ff-only --no-overwrite-ignore` once that checkout is clean, still on that branch, in no unfinished Git operation and nobody else is writing in it",
+    "start it from the commit their checkout is on, so that only your fix moves across",
     "leave their checkout as it is and keep your commit",
     "open your reply by saying that their checkout doesn't have the fix yet",
   ]) {

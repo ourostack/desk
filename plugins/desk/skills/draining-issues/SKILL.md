@@ -98,7 +98,7 @@ Whenever a required check or proof remains unresolved—including unknown capabi
 | Was left for a person earlier, by a label or only a comment | Look again each time you work the queue. An answer, an ended pause, new evidence or something you can still measure or try first puts the work back without waiting for a new user message, unless the newest instruction says no or keeps the pause active. Follow any scope change and resume only within current scope and permissions. |
 | Needs a passkey, password or MFA code only the person holds, or an irreversible destructive step | Record the blocker and the person; do everything else. |
 
-When the answer is on a card, archived or not, put the quote in the issue comment itself and name the card and its date beside it, so readers can tell where the words come from. A quote or source that is only in your task note never reaches them. The card's name is enough: leave out its path, and anything the issue's readers may not see.
+Whenever you answer an issue with someone's earlier words and its readers may see them, put the quote in the issue comment itself and name its source and date beside it, such as the card (archived or not) without its path, so readers can tell where the words come from. A quote or source that is only in your task note never reaches them. If they may not see the quote, the source's name or the date, say on the issue only what they may see, and keep the rest in your task note.
 
 ## Watch without idle model turns
 
