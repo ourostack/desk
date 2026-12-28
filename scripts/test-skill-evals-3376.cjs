@@ -162,7 +162,12 @@ if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\
 else {
   const session = args.find((arg) => /^--(session-id|resume)=/u.test(arg));
   if (session) fs.appendFileSync(${JSON.stringify(path.join(inputRoot, "turns.jsonl"))}, JSON.stringify({ prompt, session, turn: process.env.DESK_EVAL_TURN }) + "\\n");
-  if (session) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "gh", args: ["for", prompt] }) + "\\n");
+  if (session) {
+    const commands = process.env.DESK_EVAL_STANDIN_LOG;
+    const seen = fs.existsSync(commands) ? fs.readFileSync(commands, "utf8").trim().split("\\n").length : 0;
+    fs.appendFileSync(${JSON.stringify(path.join(inputRoot, "seen.txt"))}, seen + "\\n");
+    fs.appendFileSync(commands, JSON.stringify({ command: "gh", args: ["for", prompt] }) + "\\n");
+  }
   if (prompt === "stop here") process.exit(3);
   if (prompt === "say nothing") process.exit(0);
   console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer to " + prompt } }));
@@ -228,6 +233,7 @@ else {
   assert.doesNotMatch(judged, /Answer to (?:first|second) wake/u);
   assert.match(judged, /argv as JSON\):\n- gh \["for","exact words"\]/u, "only the measured turn's commands are judged");
   assert.doesNotMatch(judged, /"for","(?:first|second) wake"/u);
+  assert.equal(fs.readFileSync(path.join(inputRoot, "seen.txt"), "utf8"), "0\n1\n2\n", "a stand-in can still read what earlier turns did");
 
   for (const broken of ["stop here", "say nothing"]) {
     fs.rmSync(turnsFile);
@@ -243,14 +249,48 @@ else {
   console.log("3809 one session handles earlier prompts first: ok");
 }
 
-try {
+// The isolated launcher keeps one environment file per case and reads it at launch, so preparing every turn first would give them all the last turn's number.
+async function isolatedTurnsKeepTheirOwnEnvironment() {
+  if (process.platform === "win32") return;
+  const { runCaseIn, workspaceEvidence } = require("./skill-evals-run.cjs");
+  const inputRoot = fs.realpathSync(tmp("3809-isolated-"));
+  const ws = scratchDesk(), file = path.join(inputRoot, "environment.sh"), ran = path.join(inputRoot, "ran.txt");
+  const reply = JSON.stringify({ type: "assistant.message", data: { content: "Finished." } });
+  const isolated = {
+    pluginDirs: [], environment: () => ({ PATH: process.env.PATH }), evidence: workspaceEvidence,
+    confined(command, directory, env) {
+      fs.writeFileSync(file, `export DESK_EVAL_TURN='${env.DESK_EVAL_TURN}'\n`);
+      return ["/bin/sh", "-c", `. "$0"; echo "$DESK_EVAL_TURN" >> "$1"; printf '%s\\n' "$2"`, file, ran, reply];
+    },
+  };
+  const checks = [{ id: "answered", evidence: "seen", passed: true }];
+  const context = { options: options({ "--input-root": inputRoot }), isolated, template: ws, inputRoot, sources: [], suiteId: "turns", model: { port: 1 }, source: {}, log() {}, root: inputRoot,
+    deadline: Date.now() + 60_000, command: [process.execPath, "-e", "process.stdout.write(process.argv[1])", "--", JSON.stringify({ checks })] };
+  const isolation = require("./skill-evals-isolation.cjs"), confined = isolation.confined;
+  isolation.confined = (command) => command;
+  try {
+    await runCaseIn({ id: "warm", verbatimPrompt: true, earlierPrompts: ["first", "second"], prompt: "third", checks: [{ id: "answered", polarity: "must", evidenceType: "response", description: "It answers." }] }, context, ws);
+  } finally {
+    isolation.confined = confined;
+  }
+  assert.equal(fs.readFileSync(ran, "utf8"), "1\n2\n3\n");
+  console.log("3809 isolated turns keep their own environment: ok");
+}
+
+async function main() {
   verbatimPromptAndSubjectEffort();
   judgeEffortIsIndependent();
   inputRootResolves();
   deskRemoveCommitsAndSyncs();
   homeLaysProjectBesideDesk();
   privateSuiteValidates();
+  await isolatedTurnsKeepTheirOwnEnvironment();
   console.log("skill-evals 3376 runner: ok");
-} finally {
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
 }
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+}).finally(() => {
+  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
+});

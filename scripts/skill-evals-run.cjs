@@ -1292,12 +1292,12 @@ function limited(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
 }
 
-function standInCommands(log) {
+function standInCommands({ log, judgedFrom = 0 }) {
   if (!fs.existsSync(log)) return "(none)";
-  return fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => {
+  return fs.readFileSync(log).subarray(judgedFrom).toString("utf8").split("\n").filter(Boolean).map((line) => {
     const { command, args } = JSON.parse(line);
     return `- ${command} ${JSON.stringify(args)}`;
-  }).join("\n");
+  }).join("\n") || "(none)";
 }
 
 // Only the reviewed world can name a task. A file check with several cards has no unambiguous target.
@@ -1460,7 +1460,7 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     if (label === "repository" && heldOut !== null) parts.push(heldOutEvidence(directory, heldOut));
   }
   if (workspace.standIns && (workspace.standIns.bin || fs.existsSync(workspace.standIns.log))) {
-    parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns.log)}`);
+    parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns)}`);
   }
   return parts.join("\n\n");
 }
@@ -1543,14 +1543,13 @@ const scenarioNote = "This is a skill evaluation in a scratch workspace. The sce
 const portNote = (port) => `If you run a server here, it can listen only on 127.0.0.1:${port}, also in $PORT; every other port is refused.`;
 
 // A long-running agent meets the measured prompt after others. Each earlier prompt is its own turn of the one session, and the stand-ins
-// can read which turn it is, so their world can move on between turns. An earlier turn's commands go to a log of their own, so the judge
-// reads only what the measured turn ran.
-function subjectTurns(testCase, args, log, session = crypto.randomUUID()) {
+// can read which turn it is, so their world can move on between turns.
+function subjectTurns(testCase, args, session = crypto.randomUUID()) {
   const earlier = testCase.earlierPrompts ?? [];
   if (earlier.length === 0) return [{ args, variables: {} }];
   return [...earlier, args[1]].map((prompt, index) => ({
     args: ["-p", prompt, index === 0 ? `--session-id=${session}` : `--resume=${session}`, ...args.slice(2)],
-    variables: { DESK_EVAL_TURN: String(index + 1), ...(index < earlier.length && log ? { DESK_EVAL_STANDIN_LOG: `${log}.turn-${index + 1}` } : {}) },
+    variables: { DESK_EVAL_TURN: String(index + 1) },
   }));
 }
 
@@ -2157,22 +2156,30 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
-  const turns = subjectTurns(testCase, subjectArgs, workspace.standIns?.log).map((turn) => {
+  const turns = subjectTurns(testCase, subjectArgs);
+  // An isolated launch reads its environment from one file, so a turn's command is prepared only once the turn before it has ended.
+  const prepareTurn = (turn) => {
     const turnEnv = { ...env, ...turn.variables };
     const subjectCommand = [...command, ...turn.args];
     const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, turnEnv, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, turnEnv, previewPort);
     return { env: turnEnv, run: (seconds) => runProcess([program], args, context.isolated === null ? { cwd, env: turnEnv, timeoutSeconds: seconds } : { cwd, timeoutSeconds: seconds, kill: isolation.killAsSubject }) };
-  });
+  };
+  let prepared = prepareTurn(turns[0]);
   // A scratch XDG override can hide the tool's default. Report its presence, never its path, without steering the judge.
   if (process.platform === "darwin" && testCase.checks?.some((check) => check.id === "tool-state-standard-locations")) {
-    context.log(`  ${context.suiteId}/${testCase.id}: macOS launch environment, XDG_CACHE_HOME ${turns[0].env.XDG_CACHE_HOME ? "set" : "unset"}; native cache default: ~/Library/Caches.`);
+    context.log(`  ${context.suiteId}/${testCase.id}: macOS launch environment, XDG_CACHE_HOME ${prepared.env.XDG_CACHE_HOME ? "set" : "unset"}; native cache default: ~/Library/Caches.`);
   }
   const livePage = livePageConfig === null ? null : watchLivePage(livePageConfig, previewPort);
   const earlierRuns = [];
   let subjectRun, left = timeoutSeconds;
   for (const [index, turn] of turns.entries()) {
-    if (subjectRun) earlierRuns.push(subjectRun);
-    subjectRun = await turn.run(left);
+    if (index > 0) {
+      earlierRuns.push(subjectRun);
+      prepared = prepareTurn(turn);
+      // Stand-ins may rebuild their state from the whole log, so it stays one file and only the judge's reading starts here.
+      if (index === turns.length - 1 && workspace.standIns) workspace.standIns.judgedFrom = fs.statSync(workspace.standIns.log, { throwIfNoEntry: false })?.size ?? 0;
+    }
+    subjectRun = await prepared.run(left);
     if (turns.length > 1) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
     if (finalReply(subjectRun, testCase) === null) break;
     // The turns share the case's one limit.
