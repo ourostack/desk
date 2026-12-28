@@ -28,9 +28,6 @@ var QUICK_CRASH_MS = 10000;
 var MAX_QUICK_CRASHES = 3;
 var PARENT_CHECK_MS = 5000;
 var RESUME_ID = "desk-idle-proxy-resume";
-var LIST_ID = "desk-idle-proxy-list";
-// A host that was answered normally asks for the tools at once, and the first server starts after that. One that does not ask gets its server started after this long, or on its first call.
-var LIST_WAIT_MS = 10000;
 // Focus handoff. A Desk server remembers the task in focus only in its own memory, so an idle stop would lose it. A server started by this proxy has a private IPC channel to it (never the host's stdio): at an idle stop the proxy asks for the focus and keeps it in its own memory only, and the next server, once it has said hello, is asked to restore it after checking the desk and the card. Each step waits at most FOCUS_WAIT_MS, counted from the answer to the replayed initialize; a server that may have committed a restore it did not answer in time is ended, and the whole retirement is over by RETIRE_TOTAL_MS from the same start. What cannot be restored becomes a visible "unknown" note, never a silent "no task in focus".
 var FOCUS_WAIT_MS = 2000;
 var RETIRE_TOTAL_MS = 5000;
@@ -44,6 +41,10 @@ function idleMs(env) {
   var value = Number(text);
   return isFinite(value) && value >= 0 ? Math.floor(value) : DEFAULT_IDLE_MS;
 }
+
+var LIST_ID = "desk-idle-proxy-list";
+// A host that was answered normally asks for the tools at once, and the first server starts after that. One that does not ask gets its server started after this long, or on its first call.
+var LIST_WAIT_MS = 10000;
 
 function parse(line) {
   try {
