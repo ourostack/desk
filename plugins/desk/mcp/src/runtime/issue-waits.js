@@ -105,6 +105,16 @@ export const validWaits = waits => waits && typeof waits === "object" && !Array.
 
 export const reviewReason = why => why === REVIEW || why === HOLD_REVIEW
 export const hasReview = event => Boolean(event.lookAgain || event.endedHolds)
+
+// A claim and a reminder can share a delivery, but losing the claim does not settle the reminder.
+export function remainingReview(event) {
+  if (!hasReview(event)) return
+  const review = { ...event, why: event.lookAgain ? REVIEW : HOLD_REVIEW }
+  delete review.firstClaim
+  delete review.carryOn
+  return review
+}
+
 export const reviewKeys = event => [...(event?.lookAgain ?? []), ...(event?.endedHolds ?? [])]
 export const liveReviews = (keys, waits) => keys.filter(key => waits?.times?.includes(key) || waits?.holds?.some(item => item.key === key))
 

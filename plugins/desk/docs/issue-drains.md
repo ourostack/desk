@@ -269,7 +269,9 @@ Hold: h7:publish
 <!-- ouro-drain-status -->
 ```
 
-The next wake lists that review separately, without offering publication or release. The line grants no permission. Another reminder, even at the same time, keeps the claim quiet. If the review itself must wait, keep its blocker. When the local review ends, remove the local review line, not the publication hold or its reminder.
+The next wake lists that review separately, without offering publication or release. The line grants no permission. Another reminder, even at the same time, keeps the claim quiet. If the review itself must wait, keep its blocker.
+
+The review and the hold can end in either order. When the local review finishes, remove its line, not the publication hold or its reminder. If you confirm the hold ended first, remove only its time and `Hold:` line. Keep `Local review only. Do not publish.` on the claim through follow-up. Neither a deadline nor a hold ending authorizes publication.
 
 If an edit times out or a record is unreadable, keep the correction and its next check in the private task record. A private date or a comment saying "pending" won't wake a quiet drain. Where permitted, use the [existing issue review](#review-a-wait) on a related, watched open issue you have confirmed is unclaimed. If you just released that issue, read back the release first. Save the reminder separately under the polling account, then read back that revision and its text. Keep the released work available for pickup. For example, if issue 19 is public:
 
@@ -301,7 +303,7 @@ When you confirm that building can resume, add `"endedHolds": ["h7:build"]` alon
 
 **The time is a reminder, not an answer.** If what the issue waited for has happened, or the wait names no issue, event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)), link what shows it if public, remove the time and its matching `Hold:` line if present, and carry on. Otherwise write what you found and edit that time in place. A later comment leaves every older line active. Quotes and code blocks do not count.
 
-`ack` confirms delivery. If the same time remains on the open issue 90 minutes after delivery, the next successful poll offers it again. Each delivery starts a new 90-minute turn for just the times it included. A failed send keeps the original wake pending. Multiple times due together share an event (`lookAgain` lists them). Ordinary issue changes can still wake the drain independently.
+`ack` confirms delivery. If the same time remains on the open issue 90 minutes after delivery, the next successful poll offers it again. Each delivery starts a new 90-minute turn for just the times it included. A failed send keeps live reminders pending even if the review finishes, the claim is released or a pull request takes over. A retry drops withdrawn times and hold keys. Multiple times due together share an event (`lookAgain` lists them). Ordinary issue changes can still wake the drain independently.
 
 `status` lists unanswered hold reviews by issue number and time, even when no wake is waiting for delivery. It also names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time.
 

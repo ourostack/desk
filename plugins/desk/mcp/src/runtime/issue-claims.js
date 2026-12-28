@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
-import { LOCAL_REVIEW } from "./issue-waits.js"
+import { hasReview, LOCAL_REVIEW, remainingReview } from "./issue-waits.js"
 
 export const CARRY = "carry on"
 export const handoffDue = marker => marker.claim?.handoff && !marker.notifiedHandoffs?.includes(marker.claim.handoff)
@@ -97,7 +97,7 @@ export function readClaim(drain, issue, everyComment, waits) {
   // Keep a pointer to older work even when it cannot prove a handoff. Never copy comment prose or arbitrary URLs.
   const claim = { id: latest.id, at: latest.updated_at }
   if (waits.times || text.split("\n").includes(LOCAL_REVIEW)) {
-    if (waits.localReviewComment !== comment.id || !text.endsWith(DRAIN_STATUS_MARKER) || waits.invalidHold ||
+    if ((waits.times && waits.localReviewComment !== comment.id) || !text.endsWith(DRAIN_STATUS_MARKER) || waits.invalidHold ||
         waiting || accepted.test(text) || /^Ready for review:/mu.test(text)) return assigned
     return { ...assigned, claim: { ...claim, localReview: true } }
   }
@@ -198,7 +198,12 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
   }
   for (const { number } of claims) {
     if (!linked?.get(number)) continue
-    if ([CARRY, "new issue"].includes(pending.get(number)?.why)) pending.delete(number)
+    const event = pending.get(number)
+    if ([CARRY, "new issue"].includes(event?.why)) {
+      const review = remainingReview(event)
+      if (review) pending.set(number, review)
+      else pending.delete(number)
+    }
     delete state.seen[number].claim
   }
   // A lost delivery does not turn accompanying context into independent work. Rebuild the batch
@@ -216,9 +221,11 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff &&
       old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting && old.carryOn.localReview === claim.localReview
     const carryOn = same ? old.carryOn : claim
-    const current = event && event.why !== "new issue" ? event : same && old
+    // Only the current poll knows which reminders survived. Never restore one from a failed delivery.
+    const current = event ?? (same && !hasReview(old) && old)
     const offer = current ? { ...current }
       : { number, title: state.seen[number].title, updatedAt, seenAt: new Date(now).toISOString(), why: CARRY }
+    if (offer.why === "new issue") offer.why = CARRY
     if (!claim.handoff && [CARRY, "new issue"].includes(event?.why)) offer.firstClaim = true
     offer.carryOn = carryOn
     if (hasPull !== false) offer.waitForRead = true
