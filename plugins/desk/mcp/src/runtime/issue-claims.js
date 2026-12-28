@@ -20,8 +20,40 @@ const held = /^drain:\s*needs /iu
 const paused = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu
 const stopped = /^(?:(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)|claim released)(?:[:. ]|$)/imu
 const accepted = /^review accepted\b/imu
-const footer = /^<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->$/gmu
+const claimed = /^\s*<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
+
+const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
+const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
+const LAPSE_MS = 2 * 3_600_000
+
+// `gh ouro-pr` adds a comment for every claim, renewal, takeover and release, so an issue can hold several claims.
+// Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
+// its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
+// has made since taking the issue. Only a new claim takes a released issue back: an edit to the old one is a note.
+function standingClaims(claims, comments) {
+  const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
+    .map(([, name]) => ({ comment, name, release: true })))
+  if (claims.length === 1 && !releases.length) return claims
+  const at = ({ comment }) => Date.parse(comment.created_at)
+  const events = [...claims, ...releases]
+  if (events.some(event => Number.isNaN(at(event)))) return []
+  let held = []
+  for (const event of events.sort((a, b) => at(a) - at(b) || a.comment.id - b.comment.id)) {
+    const last = held.at(-1)
+    if (event.release) {
+      if (last?.name === event.name) held = []
+    } else if (last?.name === event.name) held.push(event)
+    else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) held = [event]
+  }
+  return held
+}
+
+// The comment `gh ouro-pr` posts when this drain claims, takes over or releases an issue is the drain's own doing.
+export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
+  comment.user?.login?.toLowerCase() === login.toLowerCase() &&
+  /^(?:Claimed|Taken over|Released) by /u.test(comment.body) &&
+  new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.
 export function readClaim(drain, issue, comments, waits) {
@@ -30,15 +62,16 @@ export function readClaim(drain, issue, comments, waits) {
   for (const comment of comments) {
     if (!comment.body?.includes("<!-- ouro-claim:")) continue
     const text = withoutFences(comment.body).trimEnd()
-    for (const [tag, name] of text.matchAll(footer)) {
-      if (text.endsWith(tag) || text.endsWith(`${tag}\n${DRAIN_STATUS_MARKER}`)) claims.push({ comment, text, name })
-    }
+    for (const [, name] of text.matchAll(claimed)) claims.push({ comment, text, name })
   }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
   const assigned = { claimed: true }
-  const { comment, text, name } = claims[0]
-  if (claims.length !== 1 || name !== drain.claimAs || waits.times || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
+  const standing = standingClaims(claims, comments).filter(item => item.name === drain.claimAs && owned(item.comment))
+  // A renewal says nothing about the work, so the drain's own marked record comes before it.
+  const peers = new Set(claims.filter(item => item.name !== drain.claimAs).map(item => item.comment))
+  const { comment, text } = standing.findLast(item => item.text.endsWith(DRAIN_STATUS_MARKER)) ?? standing.at(-1) ?? {}
+  if (!comment || waits.times || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
 
   if (stopped.test(text)) return assigned
   // Only legacy claim-only footers need a separate progress report. A generic status cannot replace
@@ -46,7 +79,7 @@ export function readClaim(drain, issue, comments, waits) {
   let latest = comment
   if (!text.endsWith(DRAIN_STATUS_MARKER)) {
     for (const reply of comments) {
-      if (owned(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
+      if (owned(reply) && !peers.has(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
     }
   }
   const body = withoutFences(latest.body)
@@ -59,7 +92,7 @@ export function readClaim(drain, issue, comments, waits) {
   const claim = { id: latest.id, at: latest.updated_at }
   if (waiting) claim.waiting = true
   else if (accepted.test(body)) claim.accepted = true
-  const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").at(-3))?.[1]
+  const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").filter(line => line.trim()).at(-3))?.[1]
   const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || body)
   if (link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]
   if (ready && ((claim.commit && ready === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(ready))) {

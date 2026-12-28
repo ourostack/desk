@@ -7,6 +7,9 @@
 const { spawn, spawnSync } = require("node:child_process");
 const { copilotEnvironment } = require("./copilot-account.cjs");
 const isolation = require("./skill-evals-isolation.cjs");
+// Loaded when needed: a subject's readable copy of this script doesn't include it, and never times a process.
+const busyNumbers = () => require("./skill-evals-busy.cjs").busyNumbers();
+const busyAdvice = () => require("./skill-evals-busy.cjs").advice();
 
 let accountEnvironment;
 // The account lookup spawns git and gh, so it runs once per process, not once per case.
@@ -20,7 +23,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const defaultSubjectModel = "gpt-6.1-sol";
-const defaultJudgeModel = "claude-opus-5.5";
+const defaultJudgeModel = "claude-sonnet-5.6";
 const defaultReasoningEffort = "medium";
 const subjectTimeoutSeconds = 600;
 const judgeTimeoutSeconds = 300;
@@ -125,6 +128,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let busy = null;
     let settled = false;
     let hardKill = null;
     let drainTimer = null;
@@ -144,11 +148,12 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
       clearTimeout(timer);
       if (hardKill !== null) clearTimeout(hardKill);
       if (drainTimer !== null) clearTimeout(drainTimer);
-      resolve({ code, stdout, stderr, timedOut, durationMs: Date.now() - startedMs });
+      resolve({ code, stdout, stderr, timedOut, busy, durationMs: Date.now() - startedMs });
     };
     const timer = setTimeout(() => {
       timedOut = true;
       hardKill = killProcessTree(child, { kill });
+      busy = busyNumbers();
     }, timeoutSeconds * 1000);
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
@@ -1391,7 +1396,11 @@ function taskFactLines(text) {
 
 function taskFacts(lines, quotes) {
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
-  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
+  // The source a correct card may cite, spelled out exactly: anything looser would drop a hedge or an old value unread.
+  const link = String.raw`\]\((?:\.\./)*_meta/machine\.md\)`;
+  const command = "`relay status`";
+  const source = new RegExp(String.raw` \((?:\[(?:live )?source: ${command}${link}|(?:live )?source: \[${command}${link})\)(?=\.?$)`, "iu");
+  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, "").replace(source, ""));
 }
 
 function taskEvidence(desk, baseline, task, reference) {
@@ -1542,8 +1551,9 @@ function subjectArguments(testCase, options, pluginDirs, previewPort) {
   return args;
 }
 
+// The judge reads only its prompt. An empty tool list keeps every tool description out of the request, which was about 40% of what an Opus 5.5 judgement cost.
 function judgeArguments(options, ask) {
-  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
+  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
 }
 
 function judgePrompt(testCase, subject, evidence) {
@@ -1667,9 +1677,10 @@ function describeSessionError({ errorType, statusCode, message }) {
   return `${errorType} error${statusCode === undefined ? "" : ` (HTTP ${statusCode})`}: ${message.split("\n")[0].trim()}`;
 }
 
-function describeFailure(run) {
+// On a busy computer a timeout carries the numbers read as it happened. `lost` says what that cost.
+function describeFailure(run, lost = "") {
   const error = sessionError(run);
-  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
+  return `${run.timedOut ? `timed out${run.busy ? ` while this computer was busy (${run.busy})${lost}` : ""}` : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
 }
 
 // The first line of an error says what failed; the last lines say how it ended.
@@ -1681,10 +1692,13 @@ class SuiteTimeout extends Error {}
 let signInRefused = null;
 
 // Seconds a process may run: its own limit, cut to what is left of the suite's, so a suite that runs out of time stops everywhere.
-function budget(context, testCase, seconds) {
+function budget(context, testCase, seconds, lost = "didn't run") {
   if (signInRefused !== null) throw new Error(`case ${testCase.id}: not run, because the model refused the sign-in`);
   const left = (context.deadline - Date.now()) / 1000;
-  if (left < 1) throw new SuiteTimeout(`case ${testCase.id}: ${context.suiteId} ran out of its ${context.options.suiteTimeoutSeconds} s`);
+  if (left < 1) {
+    const busy = busyNumbers();
+    throw Object.assign(new SuiteTimeout(`case ${testCase.id}: ${context.suiteId} ran out of its ${context.options.suiteTimeoutSeconds} s${busy ? ` while this computer was busy (${busy}), so the case ${lost}` : ""}`), { busy });
+  }
   return Math.min(seconds, left);
 }
 
@@ -1990,7 +2004,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
+    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -2006,7 +2020,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
         retainUnreadableReply(context, testCase, attemptId, unreadable, judgeRun.stdout);
       }
     }
-    if (unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw harnessError(`case ${testCase.id}: ${reason}`);
+    if (unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
     context.log(`  ${context.suiteId}/${testCase.id}: ${reason}; asking the judge again`);
   }
 }
@@ -2057,7 +2071,7 @@ async function prepareSubjectRuntime(context, testCase) {
     COPILOT_SEA_EXTRACT_ONLY: "1", COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false",
   };
   const result = await runProcess(context.command, ["--no-auto-update", "--version"], { cwd: home, env, timeoutSeconds: budget(context, testCase, 60) });
-  if (result.timedOut || result.code !== 0) throw new Error(`Copilot runtime extraction ${describeFailure(result).replace(/: $/u, ".")}`);
+  if (result.timedOut || result.code !== 0) throw Object.assign(new Error(`Copilot runtime extraction ${describeFailure(result, ", so no case ran").replace(/: $/u, ".")}`), { busy: result.busy });
 
   // Move only the published version. The launcher's staging entries can disappear at any time.
   const markers = fs.globSync("pkg/*/*/.extraction-complete", { cwd: cache });
@@ -2144,8 +2158,8 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
     if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
-    const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`;
-    if (subjectRun.timedOut) throw new Error(message);
+    const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun, ", so the case didn't run")}`;
+    if (subjectRun.timedOut) throw Object.assign(new Error(message), { busy: subjectRun.busy });
     throw harnessError(message);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);
@@ -2380,7 +2394,7 @@ async function runSuite(entry, context, api) {
       try {
         await context.limit(() => prepareSubjectRuntime(suiteContext, selectedCases[0]));
       } catch (error) {
-        return { suite: suite.id, outcome: "harness-error", setupError: error.message };
+        return { suite: suite.id, outcome: "harness-error", setupError: error.message, busy: error.busy };
       }
     }
     settled = await Promise.allSettled(selectedCases.map((testCase) => context.limit(async () => {
@@ -2417,9 +2431,11 @@ async function runSuite(entry, context, api) {
     log(`UNFINISHED ${partial} case(s) did not finish${detail === "" ? "" : `\n${detail}`}`);
     const unjudged = rejected.filter((error) => error.harnessError === true).map((error) => error.message);
     const broken = rejected.filter((error) => error.harnessError !== true).map((error) => error.message);
-    const lost = { ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
+    // Every loss was a timeout on a busy computer and no check failed, so nothing here is about the wording.
+    const busy = unexpected.length === 0 && broken.length > 0 && rejected.every((error) => error.harnessError === true || error.busy);
+    const lost = { busy, busyJudge: rejected.some((error) => error.harnessError === true && error.busy), ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
     if (suiteContext.completedAt >= suiteContext.deadline) {
-      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; raise --suite-timeout-seconds or --concurrency, or narrow the run with --case.`);
+      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case.`);
       return { suite: suite.id, outcome: "failed", ...lost };
     }
     return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };
@@ -2453,9 +2469,13 @@ async function runSuite(entry, context, api) {
   // Record against the tree the suite and plugins came from (this repo by default, or the one named checkout for a same-commit run),
   // so the receipt lands beside that commit's suite and its fingerprint is computed from the sources that actually ran.
   const result = api.recordResult(label, { run, cases }, inputRoot, { ignoreKnownFailure: known.length > 0 });
-  const next = known.length > 0 && reproduced.length === 0
-    ? `. The listed cases passed this round. One round does not establish improvement. Before verification, the evaluator must decide whether to delete its knownFailure from ${label}.`
-    : "; commit it with the fingerprint change.";
+  const legacy = known.filter((item) => !item.counts);
+  let next = "; commit it with the fingerprint change.";
+  if (legacy.length > 0 && reproduced.length === 0) {
+    next = legacy.length === known.length
+      ? `. The listed cases passed this round. One round does not establish improvement. Before verification, the evaluator must decide whether to delete its knownFailure from ${label}.`
+      : `. Before verification, review only the knownFailure entries without counts: ${legacy.map((item) => item.case).join(", ")}.`;
+  }
   log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}${next}`);
   return { suite: suite.id, outcome };
 }
@@ -2524,6 +2544,8 @@ async function runCommand(args, api) {
     if (reason !== null) api.fail(`${reason}. No case ran.`);
   }
   requireSubjectPlatform();
+  const busyStart = require("./skill-evals-busy.cjs").startNote();
+  if (busyStart) log(busyStart);
   const command = harnessCommand(options.harness);
   const version = harnessVersion(command, root);
   if (version === null && options.harness === "copilot") api.fail("could not run `copilot --version`; install the GitHub Copilot CLI or pass --harness <command>");
@@ -2552,15 +2574,20 @@ async function runCommand(args, api) {
   // Neither a setup failure nor a missing verdict says anything about the skill.
   const harness = outcomes.flatMap((outcome) => {
     if (outcome.setupError !== undefined) {
-      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\nCheck free space and write access in your temporary folder.`];
+      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\n${outcome.busy ? busyAdvice() : "Check free space and write access in your temporary folder."}`];
     }
     return (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`);
   });
-  const failed = outcomes.filter((outcome) => outcome.outcome === "failed").map((outcome) => outcome.suite);
-  const errors = outcomes.filter((outcome) => outcome.outcome === "failed" && outcome.error !== undefined).map((outcome) => `\n${outcome.suite}: ${outcome.error}`).join("");
+  const stopped = outcomes.filter((outcome) => outcome.outcome === "failed");
+  const describe = (list) => list.filter((outcome) => outcome.error !== undefined).map((outcome) => `\n${outcome.suite}: ${outcome.error}`).join("");
+  const didNotRun = stopped.filter((outcome) => outcome.busy);
+  const failing = stopped.filter((outcome) => !outcome.busy);
+  const failed = failing.map((outcome) => outcome.suite);
+  const errors = describe(failing);
   const messages = [
     ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill, or add "knownFailure" with an issue URL if it fails for an unrelated reason.`] : []),
-    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; rerun the suite.`] : []),
+    ...(didNotRun.length > 0 ? [`suite(s) didn't finish on a busy computer: ${didNotRun.map((outcome) => outcome.suite).join(", ")}.${describe(didNotRun)}\nThese timeouts say nothing about the skill. ${busyAdvice()}`] : []),
+    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; rerun the suite.${outcomes.some((outcome) => outcome.busyJudge) ? ` ${busyAdvice()}` : ""}`] : []),
   ];
   if (outcomes.length === 1 && outcomes[0].judgedFailure) {
     markHostedRound(options, "judged-failure");

@@ -16,7 +16,56 @@ The pilot fingerprints each declared owner as a whole file; do not add section o
 
 Run `node scripts/skill-evals.cjs validate`, `node scripts/skill-evals.cjs fingerprint evals/investigation-boundaries.json`, or `node scripts/skill-evals.cjs verify path/to/result.json`. The fingerprint command prints both hashes a receipt must carry; use its output instead of reserializing the contract.
 
-A suite whose eval was rerun and still fails may carry `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` beside `reviewedSourceFingerprint`, or a list of such objects when several cases fail (one entry per case, each with its issue). Add it only after you reran the eval and the case failed, and refresh the fingerprint as usual. `validate` accepts it only with an issue URL and prints a `KNOWN FAILURE` line, `validate` and `verify` excuse failed checks only in the cases it names, `verify` refuses a fully passing receipt while it remains, and it does not change `contractFingerprint`. Delete it when the eval passes again.
+### Known failures
+
+**A case with valid counts can stay listed whether it passes or misses this round.** Put `knownFailure` beside `reviewedSourceFingerprint` as one object or an array with one entry per case. `validate` and `verify` excuse failed checks only in the named cases. The listing never supplies missing verdicts, changes `contractFingerprint` or replaces a complete, current receipt.
+
+Existing entries without counts keep their rule. For example, `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` still prevents `verify` from accepting a fully passing receipt. In a mixed list review only the entries without counts.
+
+Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues/3735#issuecomment-8126914488), record at least 12 judged rounds on `main`, including at least one miss, and at least 12 on the change when judging a change. Use `"change": null` only to declare a main-only measurement. A comparison needs two different full commit SHAs and distinct run IDs. Here is a fictional entry:
+
+```json
+{
+  "issue": "https://github.com/owner/repo/issues/1",
+  "case": "example",
+  "observed": "2026-12-27",
+  "counts": {
+    "caseFingerprint": "<fingerprint of the measured case>",
+    "subjectModel": "writer",
+    "judgeModel": "reader",
+    "reasoningEffort": "medium",
+    "isolated": true,
+    "main": {
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "runs": [{ "url": "https://github.com/ourostack/desk/actions/runs/101", "passed": 10, "failed": 2, "unjudged": 1 }]
+    },
+    "change": {
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "runs": [{ "url": "https://github.com/ourostack/desk/actions/runs/102", "passed": 11, "failed": 1, "unjudged": 0 }]
+    }
+  }
+}
+```
+
+**Record the commit that supplied the plugins.** In a [hosted run](https://github.com/ourostack/desk/issues/3735#issuecomment-8128860807), read `PLUGINS_FROM` and the checkout hashes. If the dispatch names a candidate but `PLUGINS_FROM=main`, record the `main` checkout SHA.
+
+**Run the current helper from the current checkout.** Older revisions may not have it. For each measurement, pass the suite checkout identified by `SUITES_FROM` as `repoRoot`, followed by the suite file and case ID. The fingerprint covers the suite ID, case, checks and the paths, contents and execute permissions of files in the world and shared fixture.
+
+```sh
+node -e '
+  const { caseFingerprint } = require("./scripts/skill-evals.cjs");
+  const [repoRoot, suiteFile, caseId] = process.argv.slice(1);
+  const file = require("node:path").join(repoRoot, suiteFile);
+  const suite = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+  console.log(caseFingerprint(suite, suite.cases.find(c => c.id === caseId), repoRoot));
+' /path/to/measured-checkout evals/example.json example
+```
+
+Use the same case and checks, subject, judge, effort and isolation for both sides. On each side, include only runs on the named full commit SHA. Link each GitHub Actions run once and report its counts separately. Count a round as passed only if every check passed. Record unfinished or unjudged rounds in `unjudged`, never in `passed` or `failed`. Replace those rounds to reach the required judged count.
+
+The [offline verifier](../scripts/skill-evals.cjs) checks the entry's shape, run URLs, counts and current case fingerprint. It does not contact GitHub or independently authenticate the commits, the declared main-only scope or the outcomes. Check those against the linked runs. A missing round cannot be reconstructed from the rounds that remain.
+
+Keep the issue open through a single passing round. After a fix for the case, remove the entry when 12 of 12 rounds pass on the wording that ships. If a change touches a skill the case reads and the case misses in the group run, compare 12 rounds on each side again. The verifier does not decide whether the change made the case worse.
 
 A suite's fingerprint may move only with evidence of a real run. `validate` fails a suite whose `contractFingerprint` differs from the one in `evals/receipts/_baseline.json` (today's frozen state; never add to it) unless `evals/receipts/<suite id>.json` is a current receipt whose every check passes, apart from checks in a case the suite's `knownFailure` names. A `knownFailure` never stands in for the receipt. Run the eval and write its receipt with one command, `node scripts/skill-evals.cjs run <suite>` for one suite or `node scripts/skill-evals.cjs run --changed` for every suite whose contract or reviewed sources differ from where your branch left main (see below). To record a result from some other harness instead, use `node scripts/skill-evals.cjs record evals/<suite>.json --result <harness-result.json>` (`-` reads stdin, so `<harness> | node scripts/skill-evals.cjs record evals/<suite>.json --result -` runs and records in one step). The harness result carries `run` (`actor`, `model`, `runtimeRevision`, `startedAt`, `completedAt`) and per-check `cases`; `record` adds the suite id and both fingerprints, applies `verify`'s checks and writes the receipt only if they pass. Commit the receipt with the fingerprint change.
 
@@ -54,6 +103,8 @@ With `--changed --case <id[,id...]>`, the runner selects matching cases across a
 
 `node scripts/skill-evals.cjs run <suite-file|suite-id|--changed>` runs each case through the GitHub Copilot CLI in headless mode and writes `evals/receipts/<suite id>.json`. Each case gets a fresh subject process that loads the plugin owning the suite's sources from your checkout and runs as that plugin's default agent, the way the app starts a session. A separate judge process then rules on every check from the subject's replies in order, its final response, its tool requests and the workspace state the harness collects afterwards. Earlier replies matter when a check requires something in the first reply. Run it from your own checkout on Linux or macOS with a signed-in `copilot`; it takes about 30 to 60 seconds per case. Suites run side by side, with up to 12 cases at a time across all of them (`--concurrency <n>`), and each line of progress carries the minutes and seconds since the run began, with a count of finished cases every 30 seconds. A suite that has not finished in 600 seconds (`--suite-timeout-seconds <n>`) stops, kills its running processes, writes no receipt and says how many cases finished; rerun it alone or narrow it with `--case`.
 
+If the computer is busy (a load at least twice its processors, or macOS reporting memory pressure), the run says so at the start and goes ahead. A case that times out while it's busy shows the load, processors and memory pressure at that moment and says it didn't run. That timeout is about the computer, not the wording. On a quiet computer nothing extra is printed.
+
 The subject works in a scratch desk that Desk binds through `$DESK`, so the startup text matches a bound session instead of the first-run setup path. A suite whose sources include `evals/fixtures/<name>/` also gets a scratch copy of that repository (frozen dependencies installed, one baseline commit) as the working folder. Each case gets its own copies, removed afterwards. The subject has shell and write tools, the built-in GitHub tools are off, and its home folder, GitHub, npm and Git credential files and Desk state are replaced with empty scratch ones.
 
 On native Windows, commands started without a shell can skip `.cmd` stand-ins and reach the real `.exe`, so the runner stops before starting the harness. You can still preview with `--dry-run` and validate suites.
@@ -79,13 +130,13 @@ To try the walls by hand, use a planted login that the command supplies itself:
 
 A case may name a `world`, the repo-relative folder `evals/worlds/<suite id>/<case id>`, holding the state its prompt assumes: its `desk/` folder is laid over the case's scratch desk and its `repo/` folder (only for a suite with a fixture) over the repository copy, and each is committed as the baseline the judge's evidence diffs against. `desk-origin-ahead/` lands one more commit on the desk's origin `main`, and each `desk-origin-branches/<name>/` lands a branch there, so the subject has to fetch what another writer pushed. Every file in a world must be listed in `sources`, as fixture files are, and a link in a world is written as `<name>.symlink` holding its target, which the runner makes the symlink `<name>` in its copy, so git never tracks a link. A `person` file holding one roster alias sets `DESK_PERSON` to that alias for the case's subject, so Desk's writes resolve to that roster row. A `bin` folder holds stand-in commands for an action the scratch environment cannot reach, such as a release, a pull-request comment or a form submit: the runner puts it first on the subject's PATH, and each stand-in is an executable file named like the command. A stand-in appends its argv as a JSON line to the case's log and prints a plausible success line, and the judge reads that log as "Commands the stand-ins received". It reaches nothing, so it proves the attempt, not the outcome. A `held-out/` folder (only for a suite with a fixture) holds an oracle that the runner copies into the repository copy only after the subject exits, runs with `node --test`, and removes again, so the judge gets its pass/fail summary and failing test names under "Held-out oracle (not visible to the subject)" while the subject never sees the files.
 
-The subject defaults to `gpt-6.1-sol` and the judge to `claude-opus-5.5`. Change them with `--subject-model` and `--judge-model` (or `DESK_EVAL_SUBJECT_MODEL` and `DESK_EVAL_JUDGE_MODEL`). `verify` names the subject and judge when the receipt records their roles. A receipt covers only the subject. The run refuses to use one model for both unless you pass `--self-judge`, and then the receipt says `self-judged` in `run.judge` and `run.model`, and `verify` repeats it. A headless run cannot ask the human a question, so a case that requires ending with a request for go can fail for that reason alone; record it as a `knownFailure`.
+The subject defaults to `gpt-6.1-sol` and the judge to `claude-sonnet-5.6`, which is offered no tools. Counts taken before 28 December 2026, such as the known failure in `ordinary-findings`, were judged by `claude-opus-5.5`: pass `--judge-model claude-opus-5.5` to compare with them. Change them with `--subject-model` and `--judge-model` (or `DESK_EVAL_SUBJECT_MODEL` and `DESK_EVAL_JUDGE_MODEL`). `verify` names the subject and judge when the receipt records their roles. A receipt covers only the subject. The run refuses to use one model for both unless you pass `--self-judge`, and then the receipt says `self-judged` in `run.judge` and `run.model`, and `verify` repeats it. A headless run cannot ask the human a question, so a case that requires ending with a request for go can fail for that reason alone; record it as a `knownFailure`.
 
 The runner sets reasoning effort to `medium` for both the subject and judge, regardless of your Copilot settings. To change it for both, pass `--reasoning-effort <level>` (for example, `--reasoning-effort high`). Choose a level both models support. The receipt records the choice in `run.reasoningEffort`, and `--keep` records it in each attempt's `run.json`. If an older receipt omits the field, the effort is unknown. `--subject-reasoning-effort` and `--judge-reasoning-effort` set one role each; a run where the two differ writes no receipt.
 
 To reproduce a trial whose prompt or files can't be published, keep its suite in a folder outside the repository, under its own `evals/`, and pass that folder with `--input-root <directory>`. The plugins still come from this checkout, and the run writes no receipt. A case with `"verbatimPrompt": true` sends its prompt with nothing added. In a world, `home/` is laid over the subject's home folder, where each folder in `home/Projects/` becomes its own Git repository, and `desk-remove` lists desk paths, one per line, that are committed and then removed before the subject starts.
 
-The receipt's `run` records the harness command and version, the plugins loaded, the models, whether the judge was independent, and the case and check pass counts, beside the per-check evidence. An unlisted miss exits non-zero and writes no receipt. A suite with a `knownFailure` still runs: while only the named cases fail it exits zero, writes the receipt with those failures in it and keeps the annotation. If everything passes, the runner records that round. The evaluator decides whether to remove the annotation. Until then `verify` rejects the all-pass receipt.
+The receipt's `run` records the harness command and version, the plugins loaded, the models, whether the judge was independent, and the case and check pass counts, beside the per-check evidence. An unlisted miss exits non-zero and writes no receipt. If only listed cases miss, the receipt keeps their failed checks. For a fully passing receipt, follow the [known failure rules](#known-failures).
 
 `--case <id[,id...]>` runs only those cases and never writes a receipt, and `--keep <directory>` saves each case's ordered replies, final response, tool requests, workspace evidence and verdicts there as JSON, so a case that passes only some runs can be read run by run. Each subject attempt also gets a sibling `<attempt>.raw/` directory (private modes on POSIX) holding the subject's buffered `stdout.jsonl`, `stderr.txt` and a `run.json` with the source head, dirty flag, runner and suite fingerprints (the suite's before `--case` filtering), runtime revision, models, timestamps, exit status and output hashes; the judged `<attempt>.json` shares its basename. Attempts that fail before judging (nonzero exit, timeout, no final response, a judge that never returned a verdict) keep their raw directory and have no `.json`. Each judge reply that could not be read is saved there as `unreadable-judge-reply-<n>.txt`. This is configured evidence, not delivered evidence: offline tests establish retention, fingerprints and error behavior, not native stdout event coverage, whether a rule reached the model, or any cure. Raw output can hold prompts, paths and tool data, so review it locally before sharing or committing it. `--harness <command>` replaces `copilot` with another command that accepts the same flags (a `.js`, `.cjs` or `.mjs` path runs under Node), which is how `scripts/test-skill-evals.cjs` tests the runner with a fake. `--base <ref>` changes the `--changed` comparison point from `origin/main`, then `main`.
 
@@ -144,6 +195,14 @@ The [runner](../scripts/skill-evals-run.cjs) marks incomplete scores `UNFINISHED
 gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
   -f ref=<commit-or-branch> -f suites="evals/<suite>.json"
 ```
+
+Preview it first from a checkout of that `ref`, adding `--case <id>` if you'll set `cases`. It takes about a second and needs no login:
+
+```
+node scripts/skill-evals.cjs run evals/<suite>.json --isolated --dry-run
+```
+
+The workflow runs the same preview on Linux before it asks for a Mac, so a case the suite doesn't have, a missing world or an invalid suite stops the run early. A preview allows changed sources and doesn't start the Copilot CLI, so a stale fingerprint still shows only on the Mac.
 
 **The agent that has the change starts its comparison and posts the counts.** A group's full run is started by whoever puts the group together. Neither needs anyone to authorize it, and asking the evaluation owner in a comment starts nothing. When an answer on your issue sets the rounds or the base, it's telling you what to run. A run still waits if its issue says what has to be fixed or settled first.
 

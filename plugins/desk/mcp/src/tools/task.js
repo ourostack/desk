@@ -62,12 +62,13 @@ import { isHosted } from "../runtime/hosted.js"
 import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
 import { tableNotes } from "../desk/table-notes.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
-import { recordArchivedDisposition } from "./task-archived-resource.js"
+import { onlyDispositions, recordArchivedDisposition } from "./task-archived-resource.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer, archivedReadersAnswer, archiveMessage, archiveReaders, validLiveReaders } from "./task-archive-due.js"
 import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
 import { prepareCardLog } from "./task-log.js"
+import { archivedAnswer, assertKnownStatus, assertOneStatus, assertStaysFinished, findCard, noSuchTask, trackCardOf } from "./task-card-file.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
@@ -249,7 +250,7 @@ function gapsAnswer(gaps, { track, slug, archived = false }) {
   if (gaps.length === 0) return {}
   const call = `task_update ${JSON.stringify(archived ? { track, slug, unarchive: true } : { track, slug, status: "processing", return_reason: "<reason>" })}`
   const add = archived
-    ? `To add it or carry on, bring the task back first with ${call}.`
+    ? `To add it, call task_update again with \`evidence\`. To carry the work on, bring the task back with ${call}.`
     : `To add it, call task_update again with \`status: "done"\` and \`evidence\`. If the work isn't finished, move it back with ${call}, or to \`validating\` when only the review, merge or release is left.`
   return {
     done_gaps: gaps.map(({ gap, fix }) => `${gap}. ${fix}`),
@@ -1062,8 +1063,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
 // Sets the task's `State` in the track card's Tasks table when the card has one in the documented format and no one has
 // unstaged edits in it; returns the card's path when it wrote it, else null. A track card that is missing, unreadable,
 // or has no such row is left alone.
-async function updateTrackRow({ filePath, slug, status, spawnGit }) {
-  const trackFile = path.join(path.dirname(path.dirname(filePath)), "track.md")
+async function updateTrackRow({ trackFile, slug, status, spawnGit }) {
   try {
     if (isGitRepository(path.dirname(trackFile), spawnGit) && hasUnstagedWork(path.dirname(trackFile), ["track.md"], spawnGit)) return null
     const next = setTaskState(await fs.readFile(trackFile, "utf8"), slug, String(status))
@@ -1246,9 +1246,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error("task_update: Pass `frontmatter.live_readers` as a list of nonempty, single-line names, such as [\"nightly importer\"]. Use [] only after verifying no reader needs the old path."), { code: "task_update_invalid_live_readers" })
   }
   // Top-level `status` is an alias for `frontmatter.status`, the field an agent reaches for first.
-  if (values.status !== undefined && givenFrontmatter != null && Object.hasOwn(givenFrontmatter, "status") && givenFrontmatter.status !== values.status) {
-    throw Object.assign(new Error("task_update: Pass the status once, as `status`: `status` and `frontmatter.status` disagree; pass the status once, as `status`"), { code: "task_update_status_and_frontmatter_status_disagree" })
-  }
+  assertOneStatus(values.status, givenFrontmatter)
   const statusMerged = values.status === undefined ? givenFrontmatter : { ...(givenFrontmatter ?? {}), status: values.status }
   // Desk reads a card's next step and blocker from its body, so a frontmatter key of that name would be written and never read. The next step takes the same path as top-level `next_step`.
   const aliasKeys = statusMerged == null ? [] : Object.keys(statusMerged).filter((key) => NEXT_STEP_KEYS.has(looseKey(key)))
@@ -1287,33 +1285,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     example: DONE_EVIDENCE_EXAMPLE,
   })
 
-  if (frontmatter != null && Object.hasOwn(frontmatter, "status") && !LIFECYCLE_STATES.includes(frontmatter.status)) {
-    throw Object.assign(new Error(`task_update: ${invalidStatusMessage(frontmatter.status)} (set in \`status\` or \`frontmatter.status\`)`), { code: "task_update_set_in_status_or_frontmatter" })
-  }
+  if (frontmatter != null && Object.hasOwn(frontmatter, "status")) assertKnownStatus(frontmatter.status)
 
-  let filePath = await resolveWriteTarget({
-    deskRoot,
-    person,
-    segments: [track, slug, "task.md"],
-  })
-  // An archived card takes one thing: a disposition on one of its existing resource rows, so a cleanup reminder left on a finished card can be closed (task-archived-resource.js).
-  if (!(await pathExists(filePath)) && resourceRows !== undefined) {
-    const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] })
-    if (await pathExists(archived)) {
-      assertCleanContentTarget(deskRoot, relPath(deskRoot, archived), contentAdmission, "task_update")
-      const archivedValues = Object.fromEntries(Object.entries(values).filter(([key]) => key !== "content_home"))
-      const result = await recordArchivedDisposition({ deskRoot, file: archived, track, slug, values: archivedValues, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush } })
-      if (contentAdmission !== null) result.content_admission = contentAdmission
-      return result
-    }
-  }
-  if (!(await pathExists(filePath))) {
-    if (await pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] }))) {
-      throw Object.assign(new Error(`task_update: Make the same call with \`unarchive: true\` to bring the task back and change it: ${relPath(deskRoot, filePath)} is in the archive`), { code: "task_update_task_is_archived" })
-    }
-    throw Object.assign(new Error(
-      `task_update: Check the track and slug, then try again: task does not exist at ${relPath(deskRoot, filePath)}`), { code: "task_update_task_does_not_exist_at" })
-  }
+  // An archived card is changed where it is and stays archived.
+  const found = await findCard({ deskRoot, person, track, slug })
+  if (found === null) throw noSuchTask({ deskRoot, person, track, slug })
+  const { file: filePath, archived } = found
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (frontmatter && Object.hasOwn(frontmatter, "pause_reason")) {
     throw Object.assign(new Error("task_update: Pass `pause_reason` at the top level with `status: \"paused\"`, not in `frontmatter`. Nothing was written."), { code: "task_update_pause_reason_in_frontmatter" })
@@ -1327,9 +1304,21 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     })
   }
 
+  // A disposition on one of its existing resource rows leaves the rest of the archived card byte for byte (task-archived-resource.js).
+  if (archived && resourceRows !== undefined) {
+    const about = ["content_home", "display_label", "expected_hash", "expected_mtime"]
+    if (await onlyDispositions({ file: filePath, values: Object.fromEntries(Object.entries(values).filter(([key]) => !about.includes(key))), resources: resourceRows })) {
+      const result = await recordArchivedDisposition({ deskRoot, file: filePath, track, slug, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush } })
+      if (contentAdmission !== null) result.content_admission = contentAdmission
+      return { ...result, ...archivedAnswer({ deskRoot, found, track, slug }) }
+    }
+  }
+
+  const trackFile = trackCardOf(filePath)
   // The steps are refreshed from GitHub first, from this read of the card. The card is then read again, whole, and everything this call writes
   // (its frontmatter, its step, the refreshed cells, the done check) is built from that second read, so nothing another session wrote during the wait is overwritten.
   const seen = await readMarkdown(filePath)
+  assertStaysFinished({ deskRoot, found, track, slug, status: frontmatter?.status, current: seen.data.status, code: "task_update_task_is_archived" })
   const pauseGiven = values.pause_reason !== undefined && values.pause_reason !== null
   const pausing = (frontmatter?.status ?? seen.data.status) === "paused" && (frontmatter?.status === "paused" || pauseGiven)
   // A card already paused keeps the reason it has when this call brings none.
@@ -1517,7 +1506,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const tablesNow = tableNotes(existing.content, newBody)
   if (nextStep !== undefined) newBody = replaceNextStep(newBody, nextStep)
   else if (delivered !== null) {
-    // Finished cards kept saying they waited for someone, and an archived card can't be updated. The answer hands back the old step, in case it held a follow-up.
+    // Finished cards kept saying they waited for someone, and nobody updates a card once it is archived. The answer hands back the old step, in case it held a follow-up.
     const finished = finishNextStep(newBody)
     newBody = finished.body
     replacedNextStep = finished.replaced
@@ -1539,7 +1528,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   assertPublishedContentBase(deskRoot, contentAdmission, "task_update")
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (statusChanged) {
-    assertCleanContentTarget(deskRoot, relPath(deskRoot, path.join(path.dirname(path.dirname(filePath)), "track.md")), contentAdmission, "task_update")
+    assertCleanContentTarget(deskRoot, relPath(deskRoot, trackFile), contentAdmission, "task_update")
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
   const appendLog = logText === undefined ? null : await prepareLog()
@@ -1556,8 +1545,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     }
   }
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
-  const trackRow = statusChanged ? await updateTrackRow({ filePath, slug, status: merged.status, spawnGit }) : null
-  const companions = trackRow === null ? [] : ["../track.md"]
+  const trackRow = statusChanged ? await updateTrackRow({ trackFile, slug, status: merged.status, spawnGit }) : null
+  const companions = trackRow === null ? [] : [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")]
   if (lane && logged) companions.push("log.md")
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
@@ -1568,10 +1557,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   search?.noteChange(relPath(deskRoot, filePath))
   if (trackRow !== null) search?.noteChange(relPath(deskRoot, trackRow))
   if (lane && commit) return withNext({ status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: relPath(deskRoot, filePath), commit })
-  if (TERMINAL_STATUSES.has(merged.status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: merged.status })
+  // A note on an archived card doesn't start its job's evaluation again.
+  const finishedNow = !archived || statusChanged || given !== undefined
+  if (finishedNow && TERMINAL_STATUSES.has(merged.status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: merged.status })
   // A return asks the factory to re-derive the job's sessions, as a terminal move does; a return to a terminal status was asked for just above.
   else if (returnReason !== undefined) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
-  const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath) }
+  const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath), ...archivedAnswer({ deskRoot, found, track, slug }) }
   if (pause || keptPause) result.pause_reason = shownPauseReason(merged.pause_reason)
   else if (pauseGiven && !pausing) result.pause_note = PAUSE_NOT_USED
   if (pauseMissing !== undefined) result.pause_note = pauseNote(pauseMissing, { track, slug, resume: resumeStatus(existing.data, committed) })
@@ -1587,7 +1578,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (commit) result.commit = commit
   const cardBytes = (await fs.stat(filePath)).size
   if (cardBytes > CARD_WARN_BYTES) result.card_size_warning = `This card is ${Math.round(cardBytes / 1024)} KB. Boot reads only the first 64 KB of a card, so move older history into the task's iteration folder and shorten the card (task_update with replace_section).`
-  Object.assign(result, gapsAnswer(doneGaps, { track, slug }))
+  Object.assign(result, gapsAnswer(doneGaps, { track, slug, archived }))
   if (delivered !== null || amended !== null) Object.assign(result, delivered ?? amended)
   if (reposRemoved && removedReason === "") result.repos_note = `Say why this task needs none of its code repos: they were removed with no reason. Call task_update ${JSON.stringify({ track, slug, repos_removed_reason: "<reason>" })}.`
   Object.assign(result, replacedStepAnswer(replacedNextStep))
@@ -1647,7 +1638,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     if (proposal.code !== "missing_safe_label") result.session_label = proposal
   }
   // A card with gaps is archived once they are filled or told to the person, so the answer has one next step.
-  if (asList(merged.evidence_gaps).length === 0) Object.assign(result, archiveDueAnswer({ track, slug, data: merged, committedReaders: () => committedReaders(filePath, spawnGit) }))
+  if (asList(merged.evidence_gaps).length === 0) Object.assign(result, archiveDueAnswer({ track, slug, data: merged, archived, committedReaders: () => committedReaders(filePath, spawnGit) }))
   if (frontmatter?.live_readers === undefined && !commit) {
     // A worktree publishes to the default branch, so the card this update replaced is the one there; the branch's own HEAD can stay behind for good.
     const target = published && !lane ? defaultBranchForPublication(path.dirname(filePath), spawnGit) : null
@@ -1697,7 +1688,7 @@ async function archivedTaskStatus(archivedFile) {
 }
 
 // A card already in `_archive/` that records why it has no report link (`factory_report_unavailable`) is asked again whenever task_archive is
-// called for it, which is the one tool path that reaches an archived card; `factory reconcile` counts such cards (`report_link_unavailable`).
+// called for it; `factory reconcile` counts such cards (`report_link_unavailable`).
 // Returns the result fields: the filled link or the current reason, `commit` when committing the card failed, and
 // `factory_report_unchanged: true` when the answer is the one the card already records, so nothing was written or committed.
 async function refillArchivedReport({ deskRoot, person, track, slug, env, archivedFile, search, spawnGit, schedulePush }) {

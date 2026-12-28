@@ -9,7 +9,7 @@
 
 import { shellQuote } from "../util/shell-quote.js"
 import { healthWord, syncDegradation } from "./health.js"
-import { blockingEntriesFor, formatBlockingSummary } from "./admission-isolation.js"
+import { blockingEntriesFor, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { PUBLICATION_SLO_MS } from "./pr-publication.js"
 import { overdueWords } from "./overdue-words.js"
@@ -88,7 +88,8 @@ function syncLine(sync) {
     const label = sync.partial_delivery === true ? "push partially delivered, blocked" : "push blocked"
     const blocking = syncBlockingOf(sync)
     const blockingClause = blocking.length > 0 ? `; blocking: ${formatBlockingSummary(blocking)}` : ""
-    return `${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) not on the remote` : ""}${blockingClause}`
+    const failed = sync.failed_at ? `; the last push failed${failedWhen(sync.failed_at)}` : ""
+    return `${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) not on the remote` : ""}${failed}${blockingClause}`
   }
   if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync`
   if (sync.behind > 0) return `${sync.behind} commit(s) behind origin`
@@ -104,7 +105,8 @@ function notesFor(payload) {
     const blocking = syncBlockingOf(sync)
     const label = sync.partial_delivery === true ? "Pushing the desk is partially delivered and blocked" : "Pushing the desk is blocked"
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
-    notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${blockingClause}`)
+    const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
+    notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
   }
   if (sync?.oldest_unpublished) notes.push(overdueWords(sync.oldest_unpublished))
   if (sync?.publication?.slo_exceeded === true && typeof sync.publication.duration_ms === "number") {
@@ -209,6 +211,7 @@ export function compactStatus(payload) {
     sync: stale ? (sync === "in sync" ? stale : `${stale} ${sync}`) : sync,
     ...(syncBlockingOf(payload.sync).length > 0 ? { sync_blocking: syncBlockingOf(payload.sync) } : {}),
     ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
+    ...(payload.active_tasks?.waiting_for_hold === undefined ? {} : { waiting_for_hold: payload.active_tasks.waiting_for_hold }),
     plugin_version: payload.runtime?.plugin?.version ?? null,
     ...(typeof payload.plugin_update?.line === "string" ? { plugin_update: { line: payload.plugin_update.line, relay: payload.plugin_update.relay } } : {}),
     ...(payload.runtime?.plugin_root === undefined ? {} : { runtime: identityOf(payload.runtime) }),

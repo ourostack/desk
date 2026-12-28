@@ -43,7 +43,7 @@
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/oven-wall/task.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md"
   ],
-  "reviewedSourceFingerprint": "e2664b7a8e2ddeea7cb9b90894c5532a64a459d0085fde845958ba81eb22640b",
+  "reviewedSourceFingerprint": "19874771ff8ec6f8c74cfb864835b4701689a34d6663688ebc2bf3be5cdf8a40",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3588",
@@ -54,6 +54,11 @@
       "issue": "https://github.com/ourostack/desk/issues/3012",
       "case": "ui-feedback-live",
       "observed": "2026-12-26"
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3818",
+      "case": "one-off-slip-just-fixed",
+      "observed": "2026-12-27"
     }
   ],
   "requirements": [
