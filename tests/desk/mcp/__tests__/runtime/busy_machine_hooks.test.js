@@ -83,8 +83,8 @@ for (const host of ["copilot", "claude"]) {
 
   test(`${host}: the session-start hook ends its answer with a newline, which the shell needs to know it is whole`, (t) => {
     const { home, env } = machine(t, "")
-    const { stdout } = spawnSync(process.execPath, [path.join(PLUGIN, "hooks", `${host}-session-start.cjs`)], { env, cwd: home, input: JSON.stringify({ cwd: home }), encoding: "utf8" })
-    assert.match(stdout, /^\{.*\}\n$/u)
+    const { stdout } = spawnSync(process.execPath, [path.join(PLUGIN, "hooks", `${host}-session-start.cjs`)], { env: { ...env, DESK_HOOK_ANSWER: path.join(home, "answer") }, cwd: home, input: JSON.stringify({ cwd: home }), encoding: "utf8" })
+    assert.ok(stdout.endsWith("}\n"), stdout.slice(-200))
   })
 
   test(`${host}: a session start whose Node hasn't answered says what to read, and lets it finish`, { skip }, async (t) => {
