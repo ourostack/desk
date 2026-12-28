@@ -542,7 +542,7 @@ test("the release workflow runs on main and daily, checks the release, pushes it
   const gate = stepNamed(mainCi, "Decide whether main may be released now").run
   assert.match(gate, /node \.github\/scripts\/release-gate\.mjs --repo "\$GITHUB_REPOSITORY" --head "\$judged"/u)
   assert.doesNotMatch(gate, /sleep|poll/iu, "the release never waits for main's CI")
-  assert.deepEqual(workflow.on.workflow_run, { workflows: ["desk MCP tests", "desk MCP tests on Windows"], types: ["completed"], branches: ["main"] })
+  assert.deepEqual(workflow.on.workflow_run, { workflows: ["main-tests.yml", "desk-mcp-tests.yml", "desk-windows-suite.yml"].map((file) => require("js-yaml").load(readRepo(`.github/workflows/${file}`)).name), types: ["completed"], branches: ["main"] })
   assert.equal(workflow.jobs.build.needs, "main-ci")
   assert.equal(workflow.jobs.build.if, "needs.main-ci.outputs.release == 'true'", "a held release builds nothing")
   assert.match(stepNamed(workflow.jobs.build, "Release the commit main-ci checked").run, /git checkout --quiet -B main "\$CHECKED"/u)
@@ -731,7 +731,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     const tip = git(build, "rev-parse", "HEAD")
     const decision = gate({
       repo: "fixture/desk", head: tip, event: "push",
-      api: (route) => route.includes("/pulls") ? [] : ({ workflow_runs: [{ head_branch: "main", head_sha: passed, created_at: "2026-12-01T01:00:00Z", event: "push", status: "completed", conclusion: "success" }] }),
+      api: (route) => route.includes("/pulls") ? [] : ({ workflow_runs: !route.includes("main-tests.yml") ? [] : [{ id: 1, head_branch: "main", head_sha: passed, created_at: "2026-12-01T01:00:00Z", event: "push", status: "completed", conclusion: "success" }] }),
       redMain: () => [], candidates: () => releaseCandidates(tip, build),
     })
     assert.equal(decision.sha, passed)
@@ -765,7 +765,10 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     }`
     const reads = `gh() {
       [ "$1" = api ] || exit 91
-      if [[ -n "\${FAILED:-}" && "$2" == *"head_sha=$FAILED"* ]]; then echo failure; else echo pending; fi
+      [[ -n "\${FAILED:-}" && "$2" == *"head_sha=$FAILED"* ]] || { echo none; return; }
+      if [[ "$2" == */main-tests.yml/* ]]; then echo "2026-12-01T01:00:00Z failure"
+      elif [ -n "\${DISPATCHED:-}" ]; then echo "$DISPATCHED success"
+      else echo none; fi
     }`
     const args = [pushScript(extra.RUNNER_TEMP, `${reads}\n${name === "first" ? race : ""}\n${verify}`)]
     const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: bashPath(root), ORIGIN: bashPath(origin), CONFIRMED: tip }
@@ -783,6 +786,9 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
       const failed = git(push, "rev-parse", "HEAD")
       assert.throws(() => run(push, "bash", args, { ...inputs, FAILED: failed, CONFIRMED: failed }), (error) => error.stdout.includes(`main failed on ${failed}`))
       assert.equal(git(origin, "rev-parse", "release"), extra.LAST, "a failure visible on the second attempt holds both refs")
+      const earlier = { ...inputs, FAILED: failed, CONFIRMED: failed, DISPATCHED: "2026-12-01T00:00:00Z" }
+      assert.throws(() => run(push, "bash", args, earlier), (error) => error.stdout.includes(`main failed on ${failed}`), "a dispatched pass older than main's failure does not clear it")
+      Object.assign(inputs, { FAILED: failed, DISPATCHED: "2026-12-01T02:00:00Z" })
     }
     run(push, "bash", args, inputs)
     assert.equal(git(origin, "rev-parse", "release"), output.sha)
@@ -922,7 +928,7 @@ test("CI dry-runs auto, RC and stable on every pull request and on main through 
     assert.deepEqual(result.stdout.trim().split("\n"), ["--dry-run", "--stage", stage])
   }
   assert.deepEqual(tests.jobs["ci-gate"].needs, [
-    "quick-checks", "blackbox", "browser", "crew-member-binding", "paired-shepherd", "desk-mcp-coverage-shards",
+    "checkout-copy", "quick-checks", "blackbox", "browser", "crew-member-binding", "paired-shepherd", "desk-mcp-coverage-shards",
     "offline-eval-tests", "eval-walls", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs",
     "desk-native-windows", "macos-checks", "unused-code",
   ])

@@ -3221,6 +3221,14 @@ test("a missing card, an unreadable lookup, an old runtime and a hung lookup lea
   assert.equal(second.session.focusSnapshot().declared, false, "a lookup answering after the deadline commits nothing")
 })
 
+test("a restore the proxy gives more than 2 s still restores the focus when the lookup takes longer than that (#4071)", async (t) => {
+  const { first, snapshot } = await declaredSnapshot(t, harbor, { runtime: fakeRuntime({
+    callTool: async ({ statusContext }) => { statusContext.focus.set(harbor); return { content: [{ type: "text", text: "{}" }] } },
+  }) })
+  const second = await secondSession(t, first, { checkFocusCard: () => new Promise((resolve) => setTimeout(resolve, 2200, { found: true })) })
+  assert.equal((await second.session.restoreFocus({ snapshot }, { budgetMs: 10000 })).outcome, "restored")
+})
+
 test("an abort during the lookup, or a declaration made meanwhile, wins over the lookup's answer", async (t) => {
   const first = await makeSession(t, { runtime: fakeRuntime({ callTool: async ({ statusContext }) => { statusContext.focus.set(harbor); return { content: [{ type: "text", text: "{}" }] } } }) })
   await first.session.admission.refresh()

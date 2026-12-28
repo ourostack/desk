@@ -2,7 +2,7 @@
 // parses the arguments, writes the help and prints a usage error as one line on stderr with its fix (exit 2). Output is one JSON value
 // on stdout; a failure is the Desk failure line its code built on stderr (exit 1).
 import { spawnSync } from "node:child_process"
-import { realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -83,25 +83,79 @@ const pathsOf = (defaults, flags) => ({
   ...(flags.state ? { state: path.resolve(flags.state) } : {}),
 })
 
+// `shepherd install --cli` writes this script. Read where it leads; never run it.
+const SHEPHERD_SHIM = /^#!\/bin\/sh\n# shepherd-cli-shim\nexec '(?:[^']|'\\'')*' '((?:[^']|'\\'')+)' "\$@"\n?$/u
+
+/** The real `bin/shepherd.mjs` behind a file that is one, links to one or is the installed command; undefined for anything else. */
+function shepherdBin(file) {
+  const isBin = (target) => path.basename(target) === "shepherd.mjs" && path.basename(path.dirname(target)) === "bin"
+  try {
+    const target = realpathSync(file)
+    if (isBin(target)) return target
+    const { size } = statSync(target)
+    const shim = size < 16_384 ? SHEPHERD_SHIM.exec(readFileSync(target, "utf8")) : null
+    const bin = shim && realpathSync(shim[1].replaceAll("'\\''", "'"))
+    return bin && isBin(bin) ? bin : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function findShepherd(env, homeDir) {
+  const script = shepherdCommand({ env, homeDir }).at(-1)
+  if (path.basename(script) !== script) return path.isAbsolute(script) ? shepherdBin(script) : undefined
+  const folders = [...(env.PATH ?? env.Path ?? "").split(path.delimiter).filter(path.isAbsolute), path.join(homeDir, ".local", "bin")]
+  for (const folder of folders) {
+    const bin = shepherdBin(path.join(folder, script))
+    if (bin) return bin
+  }
+  return undefined
+}
+
+function shepherdVersion(bin) {
+  try {
+    const { version } = JSON.parse(readFileSync(path.resolve(path.dirname(bin), "../package.json"), "utf8"))
+    return typeof version === "string" ? version : "(version unknown)"
+  } catch {
+    return "(version unknown)"
+  }
+}
+
 // Use the installed Shepherd library in this process. Never load code from the offer or run its old callback.
 async function localShepherd(env, action) {
+  const retiring = action === "retire"
+  const code = retiring ? "schedule-retire-unavailable" : "schedule-confirm-unavailable"
+  const thing = `schedule ${action}`
+  const hold = `Leave the ${retiring ? "run" : "finding"} held.`
   const homeDir = os.homedir()
-  const script = shepherdCommand({ env, homeDir }).at(-1)
-  try {
-    if (path.isAbsolute(script) && (!env.SHEPHERD_HOME || env.SHEPHERD_HOME === homeDir)) {
-      const bin = realpathSync(script)
-      if (path.basename(bin) === "shepherd.mjs" && path.basename(path.dirname(bin)) === "bin") {
-        const module = action === "retire" ? "schedule-retirement.mjs" : "index.mjs"
-        const partner = await import(pathToFileURL(path.resolve(path.dirname(bin), "../src", module)))
-        const check = action === "retire" ? partner.retireLegacySchedule : partner.confirmScheduleReceipt
-        if (typeof check === "function") return check
-      }
+  if (env.SHEPHERD_HOME && env.SHEPHERD_HOME !== homeDir) {
+    throw new AxError({ code, exit: 1, thing, problem: `SHEPHERD_HOME is ${env.SHEPHERD_HOME}, so Shepherd's records there are not this home's`,
+      fix: `${hold} Unset SHEPHERD_HOME, or sign in as the user whose home it is, then retry the same command.` })
+  }
+  const bin = findShepherd(env, homeDir)
+  if (!bin && env.DESK_DRAINS_SHEPHERD) {
+    throw new AxError({ code, exit: 1, thing, problem: `DESK_DRAINS_SHEPHERD is ${env.DESK_DRAINS_SHEPHERD}, which does not lead to a Shepherd`,
+      fix: `${hold} Set it to the full path of Shepherd's bin/shepherd.mjs or of the command that shepherd install --cli made, or unset it, then retry the same command.` })
+  }
+  if (!bin) {
+    throw new AxError({ code, exit: 1, thing, problem: "Desk found no Shepherd it recognizes on PATH or in ~/.local/bin",
+      fix: `${hold} Install Shepherd's command on this home with shepherd install --cli, or set DESK_DRAINS_SHEPHERD to the full path of its bin/shepherd.mjs, then retry the same command.` })
+  }
+  const found = `Shepherd ${shepherdVersion(bin)} at ${bin}`
+  const module = path.resolve(path.dirname(bin), "../src", retiring ? "schedule-retirement.mjs" : "index.mjs")
+  let check
+  if (existsSync(module)) {
+    try {
+      const partner = await import(pathToFileURL(module))
+      check = retiring ? partner.retireLegacySchedule : partner.confirmScheduleReceipt
+    } catch (error) {
+      throw new AxError({ code, exit: 1, thing, problem: `Desk found ${found}, but its ${path.basename(module)} fails to load with ${error.code ?? error.name}`,
+        fix: `${hold} Reinstall that Shepherd, or set DESK_DRAINS_SHEPHERD to one that works, then retry the same command.` })
     }
-  } catch { /* A missing or incompatible local library cannot fence this landing. */ }
-  const code = action === "retire" ? "schedule-retire-unavailable" : "schedule-confirm-unavailable"
-  throw new AxError({ code, exit: 1, thing: `schedule ${action}`, problem: "the local Shepherd cannot check this occurrence", fix: action === "retire"
-    ? "Use the updated Shepherd on this home and retry the same command."
-    : "Leave the finding held. Use Shepherd with check-only schedule receipts on this home and retry the same command." })
+  }
+  if (typeof check === "function") return check
+  throw new AxError({ code, exit: 1, thing, problem: `Desk found ${found}, which is too old: it has no ${retiring ? "way to retire a legacy run" : "check-only schedule receipts"}`,
+    fix: `${hold} Update that Shepherd, or set DESK_DRAINS_SHEPHERD to a newer one, then retry the same command.` })
 }
 
 /** A poll or status result with the Desk it ran from, its status line first and the refreshed launcher. */
