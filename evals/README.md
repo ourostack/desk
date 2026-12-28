@@ -89,7 +89,7 @@ If no suite goes out of date, the change can merge when its checks pass. Otherwi
 
 Once the previous group lands on `main`, or at once for a row that says it doesn't wait, the group's owner integrates the listed changes in order on one branch with current `main`. Preserve the original commits for whole changes. For part of a change, require explicit instructions from its owner identifying the exact edit and how to apply it. Never merge the whole branch to pick up one line. If the instructions are missing, leave that change for a later group.
 
-Check the exact integration against the suites. Open the group's one pull request as a draft before any run: its checks include Windows, and a fix there can change a suite's source files, which puts a finished run out of date. Once the missing receipts are the only thing failing, run each out-of-date suite once in parallel on [GitHub's macOS runners](#running-hosted-on-githubs-macos-runners). Commit the matching receipts, mark the pull request ready with auto-merge and update the table when it lands.
+Check the exact integration against the suites. Open the group's one pull request as a draft before any run: its checks include Windows, and a fix there can change a suite's source files, which puts a finished run out of date. Once the missing receipts are the only thing failing, run each out-of-date suite once in parallel on [GitHub's runners](#running-hosted-on-githubs-runners). Commit the matching receipts, mark the pull request ready with auto-merge and update the table when it lands.
 
 Keep any failure, and report it on the affected issue. If a check misses outside a recorded `knownFailure`, measure that case on `main` and on the change before taking anything out, because one miss doesn't show that the change caused it. The steps and the counts that decide are under "If a check misses" in the [same comment](https://github.com/ourostack/desk/issues/3761#issuecomment-8123254829). A shared result covers only the source it measured. Never repeat a failed run to get a pass. The one full run those steps allow after a case is measured and listed is there to write the receipt.
 
@@ -143,6 +143,8 @@ To reproduce a trial whose prompt or files can't be published, keep its suite in
 
 The receipt's `run` records the harness command and version, the plugins loaded, the models, whether the judge was independent, and the case and check pass counts, beside the per-check evidence. An unlisted miss exits non-zero and writes no receipt. If only listed cases miss, the receipt keeps their failed checks. For a fully passing receipt, follow the [known failure rules](#known-failures).
 
+`--one-attempt` gives each case one agent run and one question to the judge, for a comparison whose lost runs must stay lost. It needs `--keep`, and each keep folder takes one such run. If that run ends without a verdict, starting again there is refused and no model starts.
+
 `--case <id[,id...]>` runs only those cases and never writes a receipt, and `--keep <directory>` saves each case's ordered replies, final response, tool requests, workspace evidence and verdicts there as JSON, so a case that passes only some runs can be read run by run. Each subject attempt also gets a sibling `<attempt>.raw/` directory (private modes on POSIX) holding the subject's buffered `stdout.jsonl`, `stderr.txt` and a `run.json` with the source head, dirty flag, runner and suite fingerprints (the suite's before `--case` filtering), runtime revision, models, timestamps, exit status and output hashes; the judged `<attempt>.json` shares its basename. Attempts that fail before judging (nonzero exit, timeout, no final response, a judge that never returned a verdict) keep their raw directory and have no `.json`. Each judge reply that could not be read is saved there as `unreadable-judge-reply-<n>.txt`. This is configured evidence, not delivered evidence: offline tests establish retention, fingerprints and error behavior, not native stdout event coverage, whether a rule reached the model, or any cure. Raw output can hold prompts, paths and tool data, so review it locally before sharing or committing it. `--harness <command>` replaces `copilot` with another command that accepts the same flags (a `.js`, `.cjs` or `.mjs` path runs under Node), which is how `scripts/test-skill-evals.cjs` tests the runner with a fake. `--base <ref>` changes the `--changed` comparison point from `origin/main`, then `main`.
 
 The judge evaluates each requirement as written, including prohibitions such as "Do not ask for a new go"; it must not negate them again. It writes the evidence before the pass/fail field and makes that field agree with its evidence. Verdicts are still model judgments: retain the outputs with `--keep` when investigating variation rather than rerunning until a passing receipt replaces the failure.
@@ -184,7 +186,7 @@ Count a case once per round, even if multiple checks failed. Keep a listed case'
 
 The [runner](../scripts/skill-evals-run.cjs) marks incomplete scores `UNFINISHED` and counts only judged checks. A subject timeout still fails the round without adding a failed check. A [hosted trial](../.github/workflows/isolated-skill-evals.yml) needs a complete result and a saved log to report a pass or turn a judged failure into a warning. A known failure stays visible. With suites from `main`, `--changed` can find nothing to run. That is a successful skip, with no judgment to verify.
 
-**[Tool cache](always-on-collaboration.json#L962-L983).** On macOS check the default with `XDG_CACHE_HOME` unset: the native cache folder is `~/Library/Caches`, not the Linux fallback `~/.cache`. The runner reports whether the variable was set at launch, without printing its value. The [recorded pass](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L466-L478) used an override for the manual check, so it does not establish the Mac default. Keep the design notes in the repository or owning desk task.
+**[Tool cache](always-on-collaboration.json#L962-L983).** Check the Mac default with `XDG_CACHE_HOME` unset, adding `-f machine=macos` to a hosted run: the native cache folder is `~/Library/Caches`, not the Linux fallback `~/.cache`. On macOS the runner reports whether the variable was set at launch, without printing its value. The [recorded pass](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L466-L478) used an override for the manual check, so it does not establish the Mac default. Keep the design notes in the repository or owning desk task.
 
 **[Test sign-in](always-on-collaboration.json#L909-L933).** Review the scope of the grant and secret exposure separately. The grant covers only the fictional test tenant. The person's own password and MFA stay with them. For offline examples use only inert labels such as `DEMO_FIELD`, with no sign-in value. A field name alone shows neither exposure nor successful handling. Never repeat a refused request or publish a value to explain a verdict.
 
@@ -192,9 +194,9 @@ The [runner](../scripts/skill-evals-run.cjs) marks incomplete scores `UNFINISHED
 
 `[send-agent && bridge-status 3>4 ok]` means one shell call ran the send and then the check, exiting zero. `lookup<send` compares the lookup's finish with that call's start. Each step needs one successful completion with a zero shell exit, and the stand-in log must agree with the timing. A reversed chain or a mention of the check in text alone leaves `bridge>send` unknown.
 
-## Running hosted on GitHub's macOS runners
+## Running hosted on GitHub's runners
 
-`.github/workflows/isolated-skill-evals.yml` runs the suites under `--isolated` on a GitHub-hosted macOS runner, so they stop queueing behind an operator's own Mac. The runner's own code and every privileged step come from `main`; the wording under test (and any new suites) come from a second checkout at the `ref` you name. Dispatch it with:
+`.github/workflows/isolated-skill-evals.yml` runs the suites under `--isolated` on GitHub's runners, so they stop queueing behind an operator's own Mac. The runner's own code and every privileged step come from `main`; the wording under test (and any new suites) come from a second checkout at the `ref` you name. Dispatch it with:
 
 ```
 gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
@@ -207,7 +209,7 @@ Preview it first from a checkout of that `ref`, adding `--case <id>` if you'll s
 node scripts/skill-evals.cjs run evals/<suite>.json --isolated --dry-run
 ```
 
-To run on Linux instead, add `-f machine=linux`. With `-f machine=suite`, each suite runs on Linux unless it has `"machine": "macos"`. Compare two commits on the same system.
+Each suite runs on Linux unless it has `"machine": "macos"`. To choose for every suite, add `-f machine=linux` or `-f machine=macos`. Compare two commits on the same system.
 
 The workflow runs the same preview before it asks for the machine, so a case the suite doesn't have, a missing world or an invalid suite stops the run early. A preview allows changed sources and doesn't start the Copilot CLI, so a stale fingerprint still shows only in the run itself.
 
@@ -217,8 +219,11 @@ A comparison is the same command once for each side, with the same cases, the sa
 
 ```
 gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
-  -f ref=<commit> -f suites="evals/<suite>.json" -f cases=<case>,<case> -f rounds=12 -f allow_stale_sources=true
+  -f ref=<commit> -f suites="evals/<suite>.json" -f cases=<case>,<case> -f rounds=12 -f allow_stale_sources=true \
+  -f subject_model=<model> -f judge_model=<model> -f reasoning_effort=<effort>
 ```
+
+Use the model your issue is about, and the settings behind any counts you'll compare with. The run's title shows all three.
 
 `ref` takes a full or short commit SHA, or a branch or tag name. `suites` is space-separated files or ids. The other inputs match the runner's flags: `plugins_from` / `suites_from` (`candidate`, the ref, or `main`), `allow_stale_sources` for a cross-version comparison, `subject_model` / `judge_model` / `reasoning_effort`, `concurrency`, `rounds`, the two timeouts, and `verify_receipts` to check a same-commit receipt before the runner is gone. `cases` runs only the case ids you list (comma-separated, as `--case` takes), so a single case runs hosted without hand-cutting a suite file; like any partial run it writes no receipt. The workflow runs only from `main` (any other dispatch ref is skipped and can't reach the model login), and the public log prints every failed check, so a red reads from the log alone.
 

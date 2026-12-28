@@ -2,6 +2,7 @@ import { readFileSync, realpathSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { createWorkJournal, runWorkCommand } from "../factory/work-journal.js"
+import { GIT_SIGN_IN_TEXT } from "../util/git-sign-in.js"
 import { dispatchCard, validDispatch } from "./dispatch-journal.js"
 
 export const MERGE_RECEIPT = "desk.merge-queue/1"
@@ -40,9 +41,16 @@ export function validateJournalBinding(binding, at, bad, dispatch = false) {
 
 const invalid = () => Object.assign(new Error("Check the relay journal clone, its single fetch and push origin, and the initialized record before polling"), { code: "relays_journal_invalid" })
 
+/** The journal's own failure when Git was refused at the remote, or undefined for any other. Git's words stay out: they can quote a URL with credentials. */
+export function journalSignIn(error) {
+  if (error.code === "work_journal_sign_in") return error
+  if (!["work_journal_git_failed", "work_journal_push_unconfirmed"].includes(error.code) || !GIT_SIGN_IN_TEXT.test(error.message)) return undefined
+  return Object.assign(new Error("Sign Git in to the journal's repository with an account that can read and push to it, then poll again. For GitHub, run these in the journal clone: git config --replace-all credential.https://github.com.helper '' && git config --add credential.https://github.com.helper '!gh auth git-credential'. The remote refused this machine's Git sign-in, that account has no access to the repository, or the clone's origin names the wrong one."), { code: "work_journal_sign_in" })
+}
+
 /** Use the verified URL, never a mutable remote name, for subsequent transport. */
 export async function openPinnedJournal({ clone, origin, initialCommit, trustedCommit }, card, env, requireContinuation, invalid, linearHistory, signal) {
-  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" }
   const spawn = (command, args, options) => {
     signal?.throwIfAborted()
     return runWorkCommand(command, args, { ...options, signal })
@@ -60,14 +68,16 @@ export async function openPinnedJournal({ clone, origin, initialCommit, trustedC
         await read("config", "--get-regexp", "^remote\\.origin\\.(url|pushurl|mirror|receivepack|uploadpack)$") !== `remote.origin.url ${origin}` ||
         await read("remote", "get-url", "--all", "origin") !== origin ||
         await read("remote", "get-url", "--push", "--all", "origin") !== origin) throw invalid()
-    const journal = createWorkJournal({ repo: clone, card, env: gitEnv, spawn, destination: origin, initialCommit, trustedCommit, requireContinuation, linearHistory })
+    const shared = createWorkJournal({ repo: clone, card, env: gitEnv, spawn, destination: origin, initialCommit, trustedCommit, requireContinuation, linearHistory })
+    const signedIn = call => (...args) => call(...args).catch(error => { throw journalSignIn(error) ?? error })
+    const journal = { ...shared, read: signedIn(shared.read), swap: signedIn(shared.swap) }
     const current = await journal.read()
     const seed = JSON.parse(await read("show", `${initialCommit}:record.json`))
     return { journal, current, seed }
   } catch (error) {
     if (error.code === "work_journal_history_mismatch") throw error
     // Git diagnostics may echo a misconfigured URL, including its credentials.
-    throw invalid()
+    throw journalSignIn(error) ?? invalid()
   }
 }
 

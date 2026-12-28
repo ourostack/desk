@@ -22,6 +22,7 @@ const stopped = /^(?:(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]
 const accepted = /^review accepted\b/imu
 const claimed = /^\s*<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
+export const statusNames = body => [...withoutFences(body).matchAll(/^[ \t]*<!-- ouro-(?:drain-status|claim): ([\w.-]+) -->[ \t]*\r?$/gmu)].map(match => match[1])
 
 const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
@@ -56,8 +57,11 @@ export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.
-export function readClaim(drain, issue, comments, waits) {
+export function readClaim(drain, issue, everyComment, waits) {
   const owned = reply => reply.user?.login?.toLowerCase() === drain.account.toLowerCase()
+  // Anybody can comment on a public issue, so a claim or release counts only from the repository's own people, as in `gh ouro-pr`.
+  // The drain's own account always counts: GitHub can call it NONE. `gh ouro-pr` makes that exception for one fixed account.
+  const comments = everyComment.filter(comment => owned(comment) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association))
   const claims = []
   for (const comment of comments) {
     if (!comment.body?.includes("<!-- ouro-claim:")) continue
@@ -79,7 +83,8 @@ export function readClaim(drain, issue, comments, waits) {
   let latest = comment
   if (!text.endsWith(DRAIN_STATUS_MARKER)) {
     for (const reply of comments) {
-      if (owned(reply) && !peers.has(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
+      if (owned(reply) && !peers.has(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) &&
+          statusNames(reply.body).every(name => name === drain.claimAs) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
     }
   }
   const body = withoutFences(latest.body)

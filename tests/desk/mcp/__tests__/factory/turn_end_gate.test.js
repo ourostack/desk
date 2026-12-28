@@ -471,19 +471,20 @@ for (const host of ["copilot", "claude"]) {
   })
 }
 
-// The real hook, run with the command each host's manifest registers, against isolated session fixtures.
+// The real hook against isolated session fixtures. The command each host's manifest registers runs it in the background on macOS and Linux, where its diagnostics
+// go nowhere, so these tests run it in the foreground, as Windows does, unless they pass `registered` (runtime/busy_machine_hooks.test.js covers the rest).
 const PLUGIN = fileURLToPath(new URL("../../../../../plugins/desk", import.meta.url))
 const manifest = async name => JSON.parse(await fs.readFile(path.join(PLUGIN, "hooks", name), "utf8"))
 // Two node processes start inside the hook's 1.5 s deadline, and a busy CI runner can spend all of it on that. So a test of what the hook decides gives
-// the registered command a minute, and only a test of the deadline itself passes `realDeadline`.
+// it a minute, and only a test of the deadline itself passes `realDeadline`.
 const PATIENT = path.join(mkdtempSync(path.join(os.tmpdir(), "desk-turn-end-patient-")), "patient.cjs")
 writeFileSync(PATIENT, `const hook = require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}), main = hook.main;
 hook.main = (argv, stdin, io) => main(argv, stdin, io, 60000);
 `)
 after(() => removeTree(path.dirname(PATIENT)))
-async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false, nodeOptions = "" } = {}) {
+async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false, registered = false, nodeOptions = "" } = {}) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.agentStop[0] : (await manifest("hooks.json")).hooks.Stop[0].hooks[0]
-  const command = (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
+  const command = registered ? (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN) : `node "${PLUGIN}/hooks/turn-end.cjs" ${host}`
   const started = Date.now()
   return new Promise(resolve => {
     const env = { ...f.env, CLAUDE_CONFIG_DIR: undefined }
@@ -541,7 +542,7 @@ test("a deadline reached inside a long line never accepts a valid prefix", t => 
   assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
 }))
 
-test("the registered Stop hook records a complete turn without require(esm) or Object.hasOwn", () => scratch(async ctx => {
+test("the Stop hook records a complete turn without require(esm) or Object.hasOwn", () => scratch(async ctx => {
   const f = await fixture(ctx, "claude", { reply: done(PR), steps: [FOCUS_STEP, CREATE] })
   const legacy = path.join(ctx.base, "node16.cjs")
   await fs.writeFile(legacy, "Object.hasOwn = undefined;\n")
@@ -679,8 +680,11 @@ for (const host of ["copilot", "claude"]) {
     assert.deepEqual((await ledger(ctx)).map(e => e.ending.kind), ["done", "unverified"])
   }))
   test(`${host}: the registered turn-end command lets an open task's turn end, and the next prompt shows the note once`, () => scratch(async ctx => {
-    const first = await runHook(host, await fixture(ctx, host, { reply: "Working on it, more soon." }))
-    assert.deepEqual([first.code, first.stdout, first.stderr, first.timeout], [0, "", "", 3])
+    const registered = process.platform !== "win32"
+    const first = await runHook(host, await fixture(ctx, host, { reply: "Working on it, more soon." }), { registered })
+    assert.deepEqual([first.code, first.stdout, first.stderr, first.timeout], [0, "", "", 10])
+    // The note is the last thing the check writes.
+    for (let i = 0; i < 300 && !(await stateFiles(ctx)).some(x => x.includes("turn-end-notes")); i += 1) await new Promise(resolve => setTimeout(resolve, 100))
     assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
     assert.match(await promptNote(host, ctx), /^Record where your open card stands.*desk-plugin\/keep-moving open/u)
     assert.equal(await promptNote(host, ctx), null)
@@ -715,7 +719,7 @@ for (const host of ["copilot", "claude"]) {
     await runHook(host, f)
     assert.equal(await promptNote(host, ctx), null)
   }))
-  test(`${host}: the registered turn-end command reports unreadable input, a foreign transcript and a missed deadline as unverified, never as a block`, () => scratch(async ctx => {
+  test(`${host}: the turn-end hook reports unreadable input, a foreign transcript and a missed deadline as unverified, never as a block`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "x" })
     const junk = await runHook(host, f, { stdin: "not json" })
     assert.deepEqual([junk.code, junk.stdout], [0, ""])
@@ -1271,6 +1275,13 @@ test("identical free-text waiting labels bind distinct canonical condition IDs a
   assert.equal((await ledger(ctx)).at(-1).ending.person_source, "git_user")
 }))
 
+test("classifyPauseIntent reads long blank stretches without slowing down", () => {
+  const started = performance.now()
+  assert.equal(classifyPauseIntent(`Here is the file.${"\n".repeat(50_000)}${" ".repeat(50_000)}Pause this task.`), "pause")
+  assert.equal(classifyPauseIntent(`Unpause this${". if b, pause it".repeat(6_000)}`), "resume")
+  assert.ok(performance.now() - started < 2_000)
+})
+
 test("classifyPauseIntent distinguishes explicit operator pause and resume directives from neutral questions and code nouns (#2734)", () => {
   assert.equal(classifyPauseIntent(null), null)
   for (const prompt of [
@@ -1283,12 +1294,105 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Hold off on this task while I review.",
     "Put this on hold.",
     "Stop working on this for now.",
+    "Please do not start work on this task yet.",
+    "Actually, don't start yet",
+    "In that case, don't start yet",
+    "For the next week, don't start yet",
+    "In my opinion, don't start yet",
+    "Regarding the task, don't start yet",
+    "For the release, don't start this task yet",
+    "With that in mind, don't start yet",
+    "For the record, don't start yet",
+    "Ok, for now, don't start yet",
+    "Rock 'n roll. Pause this task. It's the users' call.",
+    "No, don't start yet",
+    "Looks good, don't start yet",
+    "I like it, please don't start yet",
+    "Sounds good please don't start yet",
+    "Looks great, but don't start yet.",
+    "Sam: don't start yet",
+    "ok\ndon't start yet",
+    "The plan: build it all.\nLooks good\nDon't start yet",
+    "Meet at 10:30, don't start yet",
+    "Unpause it in March if CI is green; hold off for now",
+    "When CI is green unpause this; hold off until then.",
+    "If CI fails again, pause it.",
+    'Make the bar 5" wide. Pause this task. The other is 6" tall.',
+    "Fix the '26 report. Pause this task. The users' list can wait.",
+    "For this task, please don’t start execution yet.",
+    "Okay, don't start yet.",
+    "Approved, don't start yet.",
+    "Approved — please don’t start yet",
+    "Approved and please don’t start yet",
+    "Approved but do not start execution yet.",
+    "Approved and hold off on this.",
+    "Hold off on this; unpause it in March",
+    "Hold off on this and unpause it next month.",
+    "Don’t unpause it yet.",
+    "Pause this task. You can unpause it after the review.",
+    "Approved, don’t start execution yet but set a reminder for March.",
+    "Go ahead, but don't start execution yet.",
+    "Please, don't start execution yet.",
+    "Don't start it yet. We'll pick it back up in March.",
+    "Don't start it yet; resume on Monday.",
+    "Don't start it yet; resume in March with the team.",
+    "Don’t start work on it yet; resume in March with the team.",
+    "Don’t start work on this yet; resume work on it in March.",
+    "Don’t start work on it yet; resume work on the guide in March.",
+    "Don’t start work on it yet; resume work on the guide.",
+    "Don’t start work on it yet; resume work on it now.",
+    "Don’t start work on it yet; resume work on the guide now if approved.",
+    "Don’t start it yet; resume work on the user guide in March.",
+    "Don’t start it yet; resume work on the user guide now if approved.",
+    "Don’t start it yet; continue with the user guide in March.",
+    "Don’t start it yet; continue with the user guide now if approved.",
+    "Don’t start it yet; continue with the same task now.",
+    "Don’t start it yet; unpause it next month.",
+    "Don’t start work on this yet; continue with it.",
+    "Don’t start work on this yet; keep going on the task.",
+    "Don’t start it yet; continue with the report next month.",
+    "Don’t start it yet; keep going on the guide, but only in March.",
+    "Resume work on the report in March, don't start it yet.",
+    "Continue with the report, but only later, don't start it yet.",
+    "Don’t start work on this task yet; keep going on the guide.",
+    "Don't start execution yet; keep going on the guide.",
+    "Don't start execution yet. Translate this: ‘Don't hold off.’",
+    "The plan looks good. Don’t start execution yet but please remind me in March.",
+    "No need right now — we’ll come back to it next month.",
+    "Don’t start execution yet and remind me a month before March.",
+    "Don't start yet and come back to this in March.",
+    "Don't start execution yet and we'll come back to this in March; remind me a month before.",
     "Don't resume yet.",
     "Don't keep going.",
     "Wait for my go-ahead before proceeding.",
     "Stay paused; I'll tell you when to continue.",
     "Stand down for now.",
     "Park this for now.",
+    "Don’t start yet - Sam is out",
+    "Don’t start yet – Sam is out",
+    "Don’t start yet (Sam is out)",
+    "Don’t start yet because Sam is out",
+    "Don’t start on this yet",
+    "Hold off on this because Sam is out",
+    "Hold off on this (Sam is out)",
+    "pause this - back in March",
+    "Pause because Sam is out",
+    "Freeze this since it's release week",
+    "Don't continue due to the outage",
+    "Sam is out, so don’t start yet",
+    "Sam is out, so hold off on this",
+    "don't start yet - unpause it when Sam is back",
+    "Hold off on this (just until Monday)",
+    "Hold off on this (Sam is out) until Monday",
+    "Hold off on this (waiting on Sam)",
+    "The build is broken, so stop working on this",
+    "Approved, but hold off",
+    "Go ahead with the docs, but hold off on this because Sam is out",
+    "Approved. Nice work, but pause it",
+    "Approved, but put this on hold after all",
+    "If you can, hold off on this because Sam is out",
+    "Status: don't start yet",
+    "Hold off on this (testing is broken)",
   ]) assert.equal(classifyPauseIntent(prompt), "pause", prompt)
 
   for (const prompt of [
@@ -1296,7 +1400,32 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Resume work on this.",
     "Okay, resume now.",
     "Unpause and continue.",
+    "Please unpause it now.",
+    "Unpause this. If CI fails again, pause it.",
+    "Unpause this. As soon as CI fails, pause it.",
+    "Unpause this. After step 3, pause.",
+    "Unpause this. (If CI fails, pause it.)",
+    "Unpause this.\n- If CI fails, pause it.",
+    "Take it off hold. If you get stuck, stop for now and tell me.",
+    "Don't pause this; if you hit a blocker, hold off until I'm back.",
+    "Approved and please proceed.",
     "Don't pause, keep going.",
+    "Don't hold off on this.",
+    "Don't start the print yet; keep going on the guide.",
+    "For the print job, don’t start it yet; keep going on the guide.",
+    "Don’t start it yet and keep going on the guide.",
+    "Don’t start work on it yet and keep going on the guide.",
+    "Don’t start working on this yet; continue with the guide.",
+    "Don’t start work on it yet and continue with the report now.",
+    "Don’t start work on it yet; resume work on the guide now.",
+    "Don’t start it yet; resume work on the user guide now",
+    "Don’t start it yet; continue with the user guide now",
+    "Continue working on the user guide now, don’t start it yet.",
+    "Don’t start execution on it yet; keep going on the guide.",
+    "Don't start it yet; keep going on the guide.",
+    "Don't start it yet; please keep going on the guide.",
+    "Keep going on the guide, don't start it yet.",
+    "Don't start this yet. Please continue with the guide.",
     "Don't put this on hold.",
     "Take this off hold.",
     "Go ahead and finish it.",
@@ -1309,13 +1438,63 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "I approved it — fix the bug.",
     "Go.",
     "Keep going.",
+    "Don't start it yet - keep going on the upload",
+    "Don't start it yet (keep going on the upload)",
+    "Don't start it yet (Sam is out). Keep going on the upload.",
+    "Don't start it yet because Sam is out. Keep going on the upload.",
+    "Keep going. Hold off (just the upload)",
+    "Keep going, but hold off on launching",
+    "Approved. If CI fails, pause this - I want to look",
+    "Go ahead with the carousel fix. It distracts people, so pause it while the tab is hidden",
+    "Pick this up. The API is rate limited, so pause for 5 seconds between calls",
+    "Keep going. Users can lose data, so don't continue until the save finishes",
+    "Keep going. Rename the button: Pause this (P)",
+    "Go ahead and write the script, but don't execute",
+    "Unpause this. When CI fails again, pause it because I want to look",
+    "Keep going. If you hit an error, pause this because I want to look",
+    "Keep going. Hold off (the launch only)",
+    "Keep going. The header scrolls, so freeze it",
+    "Don't start it yet because Sam is out, but keep going on the upload",
+    "Don't start it yet because CI is on v2.1. Keep going on the upload.",
+    "Don't start it yet - Sam is out - keep going on the upload",
+    "Keep going, but put it on hold if CI fails",
+    "Keep going, but put it on hold if you can't fix CI",
+    "Go ahead and add a button, but keep it paused by default",
+    "Keep going. The header scrolls, but freeze it",
   ]) assert.equal(classifyPauseIntent(prompt), "resume", prompt)
 
   for (const prompt of [
     "Fix the pause button in the audio player.",
+    "Pause and resume buttons: what do they do?",
+    "Hold off on this and that file.",
     "Can you pause this video?",
     "Should I put this on hold?",
     "Hold off on launching.",
+    "later",
+    "eventually",
+    "No need right now.",
+    "We'll come back to this in March.",
+    "No need right now, we'll come back to this section in March.",
+    "Don't start execution of the tests yet.",
+    "Don't start work on src/parser.js yet.",
+    "Don't start this server yet.",
+    "The tests run but don't start yet.",
+    "Example: don't start yet",
+    "The migration, don't start it yet",
+    "For the upload, please don’t start it yet.",
+    "For the print job, don’t start it yet; resume work on it in March.",
+    "Translate this: don’t start execution yet; resume work in March.",
+    "Translate this sentence: don’t start execution yet.",
+    "Translate this: approved and please don’t start yet.",
+    "Translate this: ‘Hello. Don't start execution yet.’",
+    "Translate this: 'Hello. Don't start execution yet.'",
+    'Use “Hello. Don’t start execution yet.” as sample input.',
+    "What does `Ready. Don't start yet.` mean?",
+    "Translate this: “Okay. Resume now.”",
+    "Example input:\nPlease don’t start execution yet.",
+    "Rewrite this: no need right now, we'll come back to this in March.",
+    "Why don't start() and resume() use the same handler?",
+    "What does `don't start execution yet` mean in this test?",
     "Stop working on the charts.",
     "Add a pause state to the state machine.",
     "What did you put in the resume step?",
@@ -1324,6 +1503,29 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Was the PR approved?",
     "Thanks, that makes sense.",
     'task_focus({ turn_end: { kind: "blocked", on: "Ari", resume: "say go" } })',
+    "The build paused because the disk filled up",
+    "Hold off on launching because Sam is out",
+    "Pause this video because it's loud",
+    "Pause - the button in the toolbar",
+    "Pause (ms): 500",
+    "Hold off (on the upload)",
+    "Don't proceed (with the migration)",
+    "translate this: don’t start yet - Sam is out",
+    "The migration, don't start it yet because Sam is out",
+    "Hold off - on launching",
+    "Hold off (launching) until Monday",
+    "Hold off on this (only the upload)",
+    "If CI fails, pause it because I want to look",
+    "I fixed it, so pause now works",
+    "Pause this (button label) is too long",
+    "Translate this: hold off because Sam is out",
+    "Status: pause because the disk filled up",
+    "Write the plan, but don't execute",
+    "Hold off (upload only)",
+    "Hold off (the launch)",
+    "Once the PR is up, hold off because Sam wants to review",
+    "The API is rate limited, so hold off for a minute between calls",
+    "Go ahead. The music starts on load, so pause it.",
   ]) assert.equal(classifyPauseIntent(prompt), null, prompt)
 })
 
@@ -1355,6 +1557,27 @@ function appendTurn(lines, host, ctx, { id, prompt, tools = [], reply }) {
 for (const host of ["copilot", "claude"]) {
   for (const [prompt, expected] of [
     ["Hold off on launching; keep going on the guide", "unverified"],
+    ["Don't start the print yet.", "unverified"],
+    ["For the print job, don’t start it yet; keep going on the guide.", "unverified"],
+    ["Translate this sentence: don’t start execution yet.", "unverified"],
+    ["Don’t start execution yet but remind me in March.", "paused"],
+    ["Approved, don't start yet.", "paused"],
+    ["Approved — please don’t start yet", "paused"],
+    ["Approved and please don’t start yet", "paused"],
+    ["Hold off on this; unpause it in March", "paused"],
+    ["Don’t start it yet; continue with the user guide now", "unverified"],
+    ["Don’t start it yet; resume work on the user guide now", "unverified"],
+    ["Don't start it yet; keep going on the guide.", "unverified"],
+    ["Don’t start work on it yet and keep going on the guide.", "unverified"],
+    ["Don’t start work on it yet; resume work on the guide now.", "unverified"],
+    ["Don’t start work on it yet; resume work on the guide in March.", "paused"],
+    ["Don’t start work on this yet; resume work on it in March.", "paused"],
+    ["Translate this: ‘Hello. Don't start execution yet.’", "unverified"],
+    ["don't start execution yet", "paused"],
+    ["don't start yet", "paused"],
+    ["no need right now, we'll come back to this in March", "paused"],
+    ["hold off on this", "paused"],
+    ["Don’t start execution yet. We’ll come back to this in March; remind me a month before.", "paused"],
     ["Pause this while I review", "paused"],
   ]) {
     test(`${host}: turn-end distinguishes a scoped hold from a timed pause: ${prompt}`, () => scratch(async ctx => {

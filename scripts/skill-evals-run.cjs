@@ -36,14 +36,15 @@ const heartbeatSeconds = 30;
 const maxResponseCharacters = 30000;
 const maxToolTraceEntries = 60;
 
-const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated]
+const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated] [--one-attempt]
 --dry-run lists suites, case counts and models without starting a model or writing files.
 --no-receipt runs the models and skips the receipt. --case, --allow-stale-sources, different reasoning efforts, and reading the plugins and the suite from different trees (one of --input-root/--plugins-root, or the two pointing at different checkouts) also skip the receipt; the same checkout for both still earns one.
 --allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
+--one-attempt gives each case one agent run and one question to the judge, for a comparison whose lost runs must stay lost. It needs --keep, and each keep folder takes one such run: starting again there is refused, whether or not the first run reached a verdict.
 --reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository. --plugins-root reads the plugins under test from a second checkout, while the runner code and all privileged work stay in this one.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null, printReplies: false };
+  const options = { target: null, changed: false, selfJudge: false, isolated: false, oneAttempt: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null, printReplies: false };
   const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot", "--plugins-root": "pluginsRoot" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
@@ -53,6 +54,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     if (arg === "--changed") options.changed = true;
     else if (arg === "--self-judge") options.selfJudge = true;
     else if (arg === "--isolated") options.isolated = true;
+    else if (arg === "--one-attempt") options.oneAttempt = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--no-receipt") options.noReceipt = true;
     else if (arg === "--allow-stale-sources") options.allowStaleSources = true;
@@ -68,6 +70,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   }
   if (options.changed === (options.target !== null)) fail(`give either one suite or --changed\n${usage}`);
   if (options.dryRun && options.noReceipt) fail(`give either --dry-run or --no-receipt\n${usage}`);
+  if (options.oneAttempt && options.keep === null) fail(`--one-attempt needs --keep, which records that the run started\n${usage}`);
   validateReasoningEffort(options.reasoningEffort, "--reasoning-effort");
   // One effort covers both roles unless a role is given its own, so a baseline can run the subject and judge at different efforts.
   options.subjectReasoningEffort ??= options.reasoningEffort;
@@ -971,6 +974,7 @@ function environmentWithoutLoginTokens(env) {
 
 function prepareTemplate(suite, root, log, isolated) {
   const directory = isolated ? isolation.sharedFolder() : fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-"));
+  require("./skill-evals-scratch.cjs").markScratch(directory, Boolean(isolated));
   const desk = path.join(directory, "desk");
   for (const folder of ["_meta", "_archive"]) {
     fs.mkdirSync(path.join(desk, folder), { recursive: true });
@@ -1978,13 +1982,41 @@ async function runCaseOnce(testCase, context, attempt = 1) {
   }
 }
 
+// A `<attempt>.json` means a judged case, to this runner and to scripts that drive it, so a save that is cut off must not leave one.
+function saveWhole(file, text) {
+  const partial = `${file}.partial`;
+  try {
+    fs.writeFileSync(partial, text);
+    fs.renameSync(partial, file);
+  } catch (error) {
+    try { fs.rmSync(partial, { force: true }); } catch { /* the save's own error is the one to report */ }
+    throw error;
+  }
+}
+
+// Written before any model starts, so a run that is killed still counts as started. It names the cases, so a restart can say which are lost.
+function claimSingleAttempt(keep, entries, fail) {
+  const marker = path.join(keep, "one-attempt.started");
+  const cases = entries.flatMap((entry) => entry.selectedCases.map((testCase) => testCase.id));
+  try {
+    fs.writeFileSync(marker, `${JSON.stringify({ startedAt: new Date().toISOString(), cases })}\n`, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    const judged = fs.readdirSync(keep).filter((name) => name.endsWith(".json"));
+    let started = null;
+    try { started = JSON.parse(fs.readFileSync(marker, "utf8")); } catch { /* killed while writing it: started, and nothing more is known */ }
+    const lost = (started?.cases ?? cases).filter((id) => !judged.some((name) => /^(.+)-\d+-[0-9a-f]+\.json$/u.exec(name)?.[1] === id));
+    fail(`--one-attempt already ran in ${keep}${started === null ? "" : ` (started ${started.startedAt})`}. ${lost.length === 0 ? "Every case was judged." : `Lost, with no verdict: ${lost.join(", ")}.`} No model started. Give a different run its own --keep folder.`);
+  }
+}
+
 // A subject that exits without a final message is the harness dropping the run, not behavior; one fresh attempt keeps it from
 // aborting the whole suite. A timeout is behavior and is not retried.
 async function runCase(testCase, context) {
   try {
     return await runCaseOnce(testCase, context);
   } catch (error) {
-    if (error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
+    if (context.options.oneAttempt || error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
     context.log(`  ${context.suiteId}/${testCase.id}: the subject produced no final response; running the case once more`);
     return runCaseOnce(testCase, context, 2);
   }
@@ -2021,7 +2053,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
         retainUnreadableReply(context, testCase, attemptId, unreadable, judgeRun.stdout);
       }
     }
-    if (unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
+    if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
     context.log(`  ${context.suiteId}/${testCase.id}: ${reason}; asking the judge again`);
   }
 }
@@ -2201,7 +2233,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
   try {
     if (options.keep !== null) {
-      fs.writeFileSync(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks: verdictChecks }, null, 2)}\n`);
+      saveWhole(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks: verdictChecks }, null, 2)}\n`);
     }
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
@@ -2438,7 +2470,7 @@ async function runSuite(entry, context, api) {
     const busy = unexpected.length === 0 && broken.length > 0 && rejected.every((error) => error.harnessError === true || error.busy);
     const lost = { busy, busyJudge: rejected.some((error) => error.harnessError === true && error.busy), ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
     if (suiteContext.completedAt >= suiteContext.deadline) {
-      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case.`);
+      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written${options.oneAttempt ? "" : `; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case`}.`);
       return { suite: suite.id, outcome: "failed", ...lost };
     }
     return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };
@@ -2488,6 +2520,12 @@ function markHostedRound(options, result) {
   if (process.env.DESK_EVAL_HOSTED_ROUND === "1" && options.keep !== null && !options.dryRun) {
     fs.writeFileSync(path.join(options.keep, `.${result}`), "", { flag: "wx" });
   }
+}
+
+async function stopAbandoned(directory, isolated) {
+  await stopScratchProcesses(directory, {});
+  /* istanbul ignore if -- macOS only: the macOS checks job runs the walls. */
+  if (isolated) await stopScratchProcesses(directory, { kill: isolation.killAsSubject });
 }
 
 async function runCommand(args, api) {
@@ -2562,10 +2600,20 @@ async function runCommand(args, api) {
       api.fail(`--keep ${options.keep} is not a writable directory: ${error.message}`);
     }
   }
+  const scratch = require("./skill-evals-scratch.cjs");
+  const scratchRoots = new Set([os.tmpdir(), ...(process.platform === "darwin" ? ["/private/tmp"] : [])]);
+  for (const scratchRoot of scratchRoots) {
+    await scratch.removeAbandoned(scratchRoot, {
+      keep: options.keep,
+      stop: stopAbandoned,
+      removeIsolated: isolation.removeShared,
+    });
+  }
   const status = options.keep === null ? null : git(root, ["status", "--porcelain"]);
   const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
+  if (options.oneAttempt) claimSingleAttempt(options.keep, entries, api.fail);
   const model = token === null ? null : await isolation.startModel(token);
   const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
   signInRefused = null;
@@ -2575,11 +2623,12 @@ async function runCommand(args, api) {
   model?.stop();
   // Whole-tree retries wait synchronously. No other suite's subject or judge may still be on the clock.
   for (const removeSuite of context.cleanup) removeSuite();
-  if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
+  const lostNote = `--one-attempt: a case without a verdict is lost and is not repeated. What was kept is in ${options.keep}.`;
+  if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*)${options.oneAttempt ? `.\n${lostNote}` : " and rerun."}`);
   // Neither a setup failure nor a missing verdict says anything about the skill.
   const harness = outcomes.flatMap((outcome) => {
     if (outcome.setupError !== undefined) {
-      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\n${outcome.busy ? busyAdvice() : "Check free space and write access in your temporary folder."}`];
+      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\n${outcome.busy ? (options.oneAttempt ? "" : busyAdvice()) : "Check free space and write access in your temporary folder."}`.trimEnd()];
     }
     return (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`);
   });
@@ -2591,8 +2640,9 @@ async function runCommand(args, api) {
   const errors = describe(failing);
   const messages = [
     ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill, or add "knownFailure" with an issue URL if it fails for an unrelated reason.`] : []),
-    ...(didNotRun.length > 0 ? [`suite(s) didn't finish on a busy computer: ${didNotRun.map((outcome) => outcome.suite).join(", ")}.${describe(didNotRun)}\nThese timeouts say nothing about the skill. ${busyAdvice()}`] : []),
-    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; rerun the suite.${outcomes.some((outcome) => outcome.busyJudge) ? ` ${busyAdvice()}` : ""}`] : []),
+    ...(didNotRun.length > 0 ? [`suite(s) didn't finish on a busy computer: ${didNotRun.map((outcome) => outcome.suite).join(", ")}.${describe(didNotRun)}\nThese timeouts say nothing about the skill.${options.oneAttempt ? "" : ` ${busyAdvice()}`}`] : []),
+    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written${options.oneAttempt ? "." : `; rerun the suite.${outcomes.some((outcome) => outcome.busyJudge) ? ` ${busyAdvice()}` : ""}`}`] : []),
+    ...(options.oneAttempt && (harness.length > 0 || stopped.some((outcome) => outcome.error !== undefined)) ? [lostNote] : []),
   ];
   if (outcomes.length === 1 && outcomes[0].judgedFailure) {
     markHostedRound(options, "judged-failure");
@@ -2603,7 +2653,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

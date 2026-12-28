@@ -175,7 +175,8 @@ function delegate(file) {
     const hookFile = path.basename(file);
     const current = currentDesk({ pluginRoot, hookFile });
     if (current === null) return false;
-    const env = { ...process.env, DESK_HOOK_DELEGATED: "1" };
+    // The host took its tool descriptions from this copy, so the newer hook needs to know which one it was.
+    const env = { ...process.env, DESK_HOOK_DELEGATED: "1", DESK_HOOK_LOADED_ROOT: pluginRoot };
     for (const name of ["PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "COPILOT_PLUGIN_ROOT", "DESK_PLUGIN_ROOT"]) if (typeof env[name] === "string" && env[name] !== "") env[name] = current.dir;
     const ran = childProcess.spawnSync(process.execPath, [path.join(current.dir, "hooks", hookFile), ...process.argv.slice(2)], { stdio: "inherit", env, windowsHide: true });
     if (ran.error) return false;

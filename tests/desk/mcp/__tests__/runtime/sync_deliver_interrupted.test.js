@@ -8,6 +8,11 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commit, git, intercept, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
+import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
 // Catching up a checkout (#3745) when Git, the disk or another session gets in the way part way through.
 
@@ -561,4 +566,186 @@ test("#3745: a disk without links, a Git folder nobody can write and a host that
   writeFileSync(lockOf(desk), held(DEAD, head))
   assert.equal(with_(osModule, "uptime", "EPERM", () => with_(fsModule, "linkSync", "EPERM", () => catchUpBehind({ root: desk }))).state, "caught_up")
   assert.equal(existsSync(lockOf(desk)), false)
+})
+
+// A sync in a process of its own, killed once the checkout's files are written and before its index is installed.
+function killSync(desk) {
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
+  spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { spawnSync } from "node:child_process"
+    import { catchUpBehind } from ${JSON.stringify(module.href)}
+    catchUpBehind({ root: ${JSON.stringify(desk)}, spawnGit: (cmd, args, opts) => {
+      const result = spawnSync(cmd, args, opts)
+      if (args.includes("read-tree") && args.includes("-u")) process.kill(process.pid, "SIGKILL")
+      return result
+    } })
+  `], { timeout: 60_000, windowsHide: true })
+  assert.match(readFileSync(lockOf(desk), "utf8"), /^Desk process \d+ is moving this checkout/u)
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+}
+const saveTo = (desk, input) => desk_save({ deskRoot: desk, input: { message: "save after a killed sync", ...input }, schedulePush: () => {} })
+const headFiles = desk => git(desk, ["show", "--format=%s", "--name-only", "HEAD"]).split("\n").filter(Boolean)
+
+test("#3995: a save right after a killed sync commits only its own file, and the next sync delivers it with the files that sync had written", async () => {
+  const desk = await usual()
+  killSync(desk)
+  const saved = await saveTo(desk, { files: [{ path: "saved.md", content: "saved\n" }] })
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.deepEqual(headFiles(desk), ["save after a killed sync", "saved.md"])
+  assert.equal(existsSync(lockOf(desk)), false)
+
+  assert.equal((await runPushWorker({ root: desk, clock: { sleep: async () => {} } })).result, "ok")
+  git(desk, ["fetch", "-q"])
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.equal(git(desk, ["show", "HEAD:saved.md"]), "saved\n")
+  assert.equal(git(desk, ["show", "HEAD:z.txt"]), "two\n")
+})
+
+for (const kind of ["moving", "repairing"]) test(`#3995: a deletion staged before a sync was killed ${kind} the checkout is still saved`, async () => {
+  const desk = await usual()
+  await commit(desk, "gone.md", "going\n", "a file to delete")
+  git(desk, ["rm", "-q", "gone.md"])
+  writeFileSync(lockOf(desk), held(DEAD, git(desk, ["rev-parse", "@{u}"]), kind))
+  const saved = await saveTo(desk, { paths: ["gone.md"] })
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.deepEqual(headFiles(desk), ["save after a killed sync", "gone.md"])
+  assert.equal(existsSync(lockOf(desk)), false)
+})
+
+test("#3995: a save never removes the lock of a running Desk or of anyone else's Git", async () => {
+  const desk = await usual()
+  const head = git(desk, ["rev-parse", "HEAD"])
+  for (const lock of [held(process.ppid, head, "moving"), ""]) {
+    writeFileSync(lockOf(desk), lock)
+    const saved = await saveTo(desk, { files: [{ path: "saved.md", content: "saved\n" }] })
+    assert.match(saved.commit.reason, /index\.lock': File exists/u)
+    assert.equal(readFileSync(lockOf(desk), "utf8"), lock)
+    assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
+  }
+})
+
+test("#3995: while a killed sync's Git may still be writing, the save's reply says when to save again, and that save commits", async () => {
+  const desk = await usual()
+  killSync(desk)
+  const pid = /^Desk process (\d+)/u.exec(readFileSync(lockOf(desk), "utf8"))[1]
+  const writing = path.join(desk, ".git", `index.desk-${pid}.lock`)
+  writeFileSync(writing, "")
+  const refused = await saveTo(desk, { files: [{ path: "saved.md", content: "saved\n" }] })
+  assert.equal(refused.status, "nothing_to_commit")
+  const [, at, paths] = /After (\S+Z), call desk_save again with `paths`: (\[.*?\])/u.exec(refused.next)
+  assert.ok(Date.parse(at) > Date.now() && Date.parse(at) <= Date.now() + 600_000, at)
+  assert.ok(existsSync(lockOf(desk)))
+
+  const old = (Date.now() - 601_000) / 1000
+  await fs.utimes(writing, old, old)
+  assert.equal((await saveTo(desk, { paths: JSON.parse(paths) })).status, "committed")
+  assert.deepEqual(headFiles(desk), ["save after a killed sync", "saved.md"])
+})
+
+test("#3995: only one process clears a dead lock, and a claim left by one that died lapses", async () => {
+  const desk = await usual()
+  const lock = held(DEAD, git(desk, ["rev-parse", "@{u}"]), "moving")
+  const claim = path.join(desk, ".git", `index.desk-${DEAD}-clearing`)
+  writeFileSync(lockOf(desk), lock)
+  writeFileSync(claim, "")
+  await saveTo(desk, { files: [{ path: "saved.md", content: "saved\n" }] })
+  assert.equal(readFileSync(lockOf(desk), "utf8"), lock)
+
+  await fs.utimes(claim, 1, 1)
+  assert.equal((await saveTo(desk, { paths: ["saved.md"] })).status, "committed")
+  assert.equal(existsSync(lockOf(desk)), false)
+  assert.equal(existsSync(claim), false)
+
+  const other = await usual()
+  writeFileSync(lockOf(other), held(DEAD, git(other, ["rev-parse", "@{u}"]), "moving"))
+  const old = path.join(other, ".git", `index.desk-${DEAD}-clearing`)
+  writeFileSync(old, "")
+  await fs.utimes(old, 1, 1)
+  assert.deepEqual(catchUpBehind({ root: other }), { state: "caught_up" })
+})
+
+// A checkout whose move stopped after its files were written, on a machine where Git answers no question about history within `needs` milliseconds.
+async function interruptedAndSlow(needs) {
+  const desk = await usual()
+  catchUpBehind({ root: desk, spawnGit: during(has("read-tree"), () => timeout, "after") })
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  const history = args => ["merge-base", "rev-list", "log", "cherry"].some(word => args.includes(word))
+  return { desk, spawnGit: (cmd, args, opts) => (history(args) && opts.timeout < needs ? timeout : spawnSync(cmd, args, opts)) }
+}
+
+test("#4057: a sync that Git never answered names the command, replaces an older reason and leaves the rest to one worker", async () => {
+  const { desk, spawnGit } = await interruptedAndSlow(Infinity)
+  const env = process.env
+  const since = "2026-12-20T08:00:00.000Z"
+  updateSyncStatus(desk, env, { checkout: { state: "behind", reason: "local_changes", paths: ["gone.md"], since } })
+  let workers = 0
+  const sync = () => syncWorkspace({ root: desk, env, spawnGit, scheduleDelivery: () => { workers += 1 } })
+
+  const result = await sync()
+  assert.equal(result.cause, "git_timed_out")
+  assert.match(result.checkout_warning, /`git [^`]*merge-base[^`]*` did not answer within \d+ seconds/u)
+  assert.ok(result.checkout_warning.includes(since))
+  assert.doesNotMatch(JSON.stringify(result), /gone\.md|local_changes/u)
+  assert.ok(syncSummary({ sync: result }).startsWith(result.checkout_warning))
+  assert.equal(readSyncStatus({ root: desk, env }).checkout.reason, "git_timed_out")
+  await sync()
+  assert.equal(workers, 1)
+  const status = compactStatus({ status: "ok", sync: { checkout: readSyncStatus({ root: desk, env }).checkout, checkout_warning: result.checkout_warning } })
+  assert.match(status.fix, /desk_doctor/u)
+  assert.doesNotMatch(status.fix, /local edits/u)
+
+  // A later sync that Git answers says what it answered, not that Git is slow.
+  git(desk, ["reset", "-q", "--hard"])
+  await commit(desk, "mine.md", "mine\n", "a save")
+  const answered = await syncWorkspace({ root: desk, env, scheduleDelivery: () => {} })
+  assert.equal(answered.checkout_warning, undefined)
+  assert.notEqual(readSyncStatus({ root: desk, env }).checkout?.reason, "git_timed_out")
+})
+
+for (const [name, slow, command] of [
+  ["check of the files in the way", has("ls-files", "--modified"), /ls-files/u],
+  ["check of what is already staged", has("diff-index", "--cached", "--name-only"), /diff-index/u],
+  ["check before staging what the stopped move wrote", has("diff-index", "--name-only", "--no-relative"), /diff-index/u],
+]) {
+  test(`#4057: a slow ${name} blames Git, not the files`, async () => {
+    const { desk } = await interruptedAndSlow(Infinity)
+    const result = catchUpBehind({ root: desk, spawnGit: intercept(slow, () => timeout) })
+    assert.equal(result.reason, "git_timed_out")
+    assert.match(result.detail, command)
+    assert.equal(result.paths, undefined)
+  })
+}
+
+test("#4057: a history question Git never answered isn't called synced when the next one fails another way", async () => {
+  const { desk } = await interruptedAndSlow(Infinity)
+  const failed = { status: 128, stdout: "", stderr: "fatal: made-up failure", signal: null }
+  const spawnGit = (cmd, args, opts) => args.includes("merge-base") ? timeout : args.includes("rev-list") ? failed : spawnSync(cmd, args, opts)
+  const result = catchUpBehind({ root: desk, spawnGit })
+  assert.equal(result.reason, "git_timed_out")
+  assert.match(result.detail, /merge-base/u)
+})
+
+test("#4057: a checkout with nothing interrupted also names the question about history Git never answered", async () => {
+  const desk = await usual()
+  const failed = { status: 128, stdout: "", stderr: "fatal: made-up failure", signal: null }
+  const both = (cmd, args, opts) => args.includes("merge-base") ? timeout : args.includes("rev-list") ? failed : spawnSync(cmd, args, opts)
+  assert.match(catchUpBehind({ root: desk, spawnGit: both }).detail, /merge-base/u)
+
+  await commit(desk, "mine.md", "mine\n", "a save")
+  const unsent = catchUpBehind({ root: desk, spawnGit: intercept(has("rev-list"), () => timeout) })
+  assert.equal(unsent.reason, "git_timed_out")
+  assert.match(unsent.detail, /`git rev-list` did not answer in time/u)
+})
+
+test("#4057: the worker waits minutes for answers about history and finishes the interrupted move", async () => {
+  const { desk, spawnGit } = await interruptedAndSlow(300_000)
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).reason, "git_timed_out")
+  updateSyncStatus(desk, process.env, { checkout: catchUpBehind({ root: desk, spawnGit }), last_pull: { state: "unresolved", cause: "git_timed_out" } })
+  await runPushWorker({ root: desk, env: process.env, debounceMs: 0, spawnGit })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  const status = readSyncStatus({ root: desk, env: process.env })
+  assert.notEqual(status.checkout?.state, "behind")
+  assert.equal(status.last_pull ?? null, null)
 })

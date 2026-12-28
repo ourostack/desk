@@ -349,6 +349,8 @@ test("an entry Desk could not record is still written, and the reply says to sav
   const answer = await log(root, "Ruling: keep it.")
   assert.match(answer.uncommitted_text, /^Save this log with desk_save `paths`: the entry is in the file/u)
   assert.match(await read(root), /Ruling: keep it\./u)
+  const both = await task_update({ deskRoot: root, input: { track: "track", slug: "work", log: "Ruling: again.", note: "Noted." }, schedulePush() {} })
+  assert.ok(both.log.uncommitted_text)
 })
 
 test("the index is written again once another Git lets go of its lock, and not when Git refuses for another reason", async (t) => {
