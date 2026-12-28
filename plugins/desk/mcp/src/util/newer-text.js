@@ -155,13 +155,32 @@ function lineCounts(text) {
 }
 
 /**
- * The lines this branch's own commits added to a file, still here and not on the default branch: `left` is the version where the
- * branch left it. Such a line was never published, or was published and taken out again, and Git can't say which. So
+ * The lines this branch's own commits added to `file`, still in `mine` and not in `main`, which is `onto`'s text; `head` is HEAD's.
+ * Such a line was never published, or was published and taken out again, and Git can't say which. So
  * HEAD's version can't stand for what the default branch had, or those lines would read as removed there (#3961).
+ * Returns each line with how many of its copies in `head` only this branch has.
  */
-function onlyOnBranch({ left, head, main, mine }) {
-  const [before, published, here] = [left, main, mine].map(lineCounts)
-  return [...lineCounts(head)].filter(([line, times]) => times > (before.get(line) ?? 0) && (published.get(line) ?? 0) < Math.min(times, here.get(line) ?? 0)).map(([line]) => line)
+function onlyOnBranch({ git, spawnGit, top, file, onto, head, main, mine }) {
+  const fork = git(["merge-base", "HEAD", onto]).out.trim()
+  const left = fork === "" ? null : filesAt(spawnGit, top, fork, [file])?.get(file)
+  const [before, published, here] = [left ? git(["cat-file", "blob", left.sha]).out : "", main, mine].map(lineCounts)
+  const own = new Map()
+  for (const [line, times] of lineCounts(head)) {
+    const [had, has] = [before.get(line) ?? 0, published.get(line) ?? 0]
+    if (times > had && has < Math.min(times, here.get(line) ?? 0)) own.set(line, times - Math.max(had, has))
+  }
+  return own
+}
+
+// `text` without its last copies of the lines in `own`, as many of each as it says.
+function withoutLines(text, own) {
+  const left = new Map(own)
+  return text.split(/(?<=\n)/u).reverse().filter((part) => {
+    const line = part.replace(/\r?\n$/u, "")
+    const times = left.get(line) ?? 0
+    left.set(line, times - 1)
+    return times <= 0
+  }).reverse().join("")
 }
 
 const withNewline = (text) => (text === "" || text.endsWith("\n") ? text : `${text}\n`)
@@ -372,10 +391,8 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
       if (from === "" && head) {
-        const fork = git(["merge-base", "HEAD", onto]).out.trim()
-        const left = fork === "" ? null : filesAt(spawnGit, top, fork, [file])?.get(file)
-        const own = onlyOnBranch({ left: left ? git(["cat-file", "blob", left.sha]).out : "", head: texts[0].out, main: texts[1].out, mine: texts[2].out })
-        if (own.length > 0) return { clash: { ...clash, own: true, mine: own.join("\n") } }
+        const own = onlyOnBranch({ git, spawnGit, top, file, onto, head: texts[0].out, main: texts[1].out, mine: texts[2].out })
+        if (own.size > 0) return { clash: { ...clash, own: true, mine: [...own.keys()].join("\n") } }
       }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
       const answer = path.posix.basename(file) === "log.md" ? joinLog(sides) : joinEdits(sides)
@@ -441,7 +458,8 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   const plain = (text) => (converts ? text.replaceAll("\r\n", "\n") : text)
   const now = readFileSync(live, "latin1")
   const [main, mine] = [there.out, now].map(plain)
-  const old = plain(made.out)
+  const own = commit === "" && inHead ? onlyOnBranch({ git, spawnGit, top, file, onto, head: plain(made.out), main, mine }) : new Map()
+  const old = withoutLines(plain(made.out), own)
   // What both sides have added is no change of either, wherever each of them put it.
   const times = (text, part) => `\n${text}`.replaceAll("\n", "\n\n").split(part.replaceAll("\n", "\n\n")).length - 1
   const met = new Map()
@@ -461,6 +479,8 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   const same = text === main
   const out = same ? there.out : converts ? text.replaceAll("\n", "\r\n") : text
   if (text !== mine && writeOver({ git, gitDir, live, file, was: now, text: out }) !== null) return null
+  // Remembering `onto` here would make a later save publish the branch's own text without anybody seeing it.
+  if (own.size > 0) return null
   rememberVersion({ top, files: [file], commit: onto, spawnGit })
   // The log may also be missing from the index: its removal is staged, or the index was lost. The file is here, so it goes back in.
   const staged = git(["ls-files", "-s", "-z", "--", file]).out

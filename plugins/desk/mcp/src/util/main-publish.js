@@ -250,14 +250,14 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
   // Once this branch has the newer text, leaving it out is plainly this session's choice.
   const take = `Copy what you need from the file, run git -C ${inTop} checkout ${branch} -- ${named}, and`
   const again = own && target === file
-    ? `${take} save the file again with desk_save (\`files\`), putting back the text ${branch} should have`
+    ? `${take} save the whole file with desk_save (\`files\`), putting back only the text ${branch} should have: it may hold a newer version of a line. Text put back by hand and saved with \`paths\` is stopped again`
     : target === file && known
     ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
     : target === file ? `${take} make the change again with track_update or desk_save (\`files\`)`
-    : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it`
+    : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it${own ? `, putting back only the text ${branch} should have` : ""}`
   return {
     ...fail(relPaths, what, own ? "the text was committed on this branch with Git" : "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
-    newer: { top, files: [file], remoteRef, again },
+    newer: { top, files: [file], remoteRef, again, own },
     clashed: relPaths[full.indexOf(target)],
   }
 }
