@@ -720,7 +720,9 @@ function cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) {
 // is meant to be repeated to the operator), and cut at a word once it passes the cap, pointing at the card for the rest.
 const REPORT_STEP_CAP = 300
 function reportStep(step, runs) {
-  if (runs) return runs.some((run) => run.status === "completed") ? "a GitHub Actions check has finished." : "GitHub Actions status is unavailable."
+  const finished = runs?.filter((run) => run.status === "completed")
+  if (finished?.length > 0) return finished.some((run) => !run.seen_at) ? "a GitHub Actions check has finished." : `a GitHub Actions check had finished at ${finished[0].seen_at}. GitHub hasn't answered since.`
+  if (runs) return "GitHub Actions status is unavailable."
   if (step === null) return "no next step recorded"
   const text = redactCredentialLikeText(step)
   if (text.length <= REPORT_STEP_CAP) return text
