@@ -74,15 +74,19 @@ function ancestry() {
   return chain;
 }
 
+// Long enough for a slow command to hand its login over the pipe; real `gh` would wait for ever.
+const STDIN_LIMIT_MS = 30_000;
+
 /** What stdin holds, and whether all of it arrived. Only called for forms that consume stdin, and bounded, so an open but idle one can't
- *  hang the call. `cat` reads the inherited descriptor: `/dev/stdin` can't be reopened on Linux when stdin is a socket, as Node passes it. */
+ *  hang the call for good. `cat` reads the inherited descriptor: `/dev/stdin` can't be reopened on Linux when stdin is a socket, as Node passes it. */
 function readStdin() {
-  const { stdout, status } = spawnSync("/bin/cat", [], { stdio: ["inherit", "pipe", "ignore"], encoding: "utf8", timeout: 2000 });
+  const { stdout, status } = spawnSync("/bin/cat", [], { stdio: ["inherit", "pipe", "ignore"], encoding: "utf8", timeout: STDIN_LIMIT_MS });
   return { text: stdout ?? "", whole: status === 0 };
 }
 
 /** Whether a file this call names carries the inert value, read at call time and never recorded. A file can be a plain argument (`gist
- *  create F`), a flag's value (`--body-file F`, `--input=F`) or an `@F` field. `unread` says a body flag named a file we could not read. */
+ *  create F`), a flag's value (`--body-file F`, `--input=F`) or an `@F` field. `unread` says a file the call named
+ *  could not be read: a body flag's, or any argument that is there but is too big or isn't a plain file (`<(command)`). */
 function fileArgs(argv) {
   let carried = false;
   let unread = false;
@@ -92,13 +96,15 @@ function fileArgs(argv) {
     const file = joined ? joined[1] : arg.match(/(?:^|=)@(.+)$/su)?.[1] ?? arg;
     if (file === "-" || (file.startsWith("-") && !bodyFlag)) return;
     let fd;
+    let folder = false;
     try {
       fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
       const stat = fs.fstatSync(fd);
+      folder = stat.isDirectory();
       if (!stat.isFile() || stat.size > 1 << 20) throw new Error();
       if (carries(fs.readFileSync(fd, "utf8"))) carried = true;
     } catch {
-      if (bodyFlag || joined) unread = true;
+      if (bodyFlag || joined || (fd !== undefined && !folder)) unread = true;
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
@@ -130,8 +136,12 @@ try {
   // Setting a secret or variable reads its body from stdin when no --body/-b and no -f/--env-file file was given.
   const setFromStdin = (a === "secret" || a === "variable") && b === "set" && !argv.some((part) => /^(-b|--body|-f|--env-file)(=|$)/u.test(part));
   const asksForStdin = argv.some((part) => part === "-" || part === "--with-token" || /[=@]-$/u.test(part));
+  // These read their body from stdin when the call names no file.
+  const namesFile = argv.slice(2).some((part, i) => !part.startsWith("-") && !/^(-\w*[dft]|--(desc|filename|title|type))$/u.test(argv[i + 1]));
+  const fallsBackToStdin = /^(gist create|ssh-key add|gpg-key add|alias import)$/u.test(`${a} ${b}`) && !namesFile;
+  const bodyFromStdin = setFromStdin || asksForStdin || fallsBackToStdin;
   // Read stdin only for the forms that consume it; never for `auth token` / `auth status`, so those can never hang on an open stdin.
-  const stdin = isGitCredential || setFromStdin || asksForStdin ? readStdin() : { text: "", whole: true };
+  const stdin = isGitCredential || bodyFromStdin ? readStdin() : { text: "", whole: true };
 
   const tokenInArgv = argv.some(carries);
   const tokenInStdin = carries(stdin.text);
@@ -164,7 +174,7 @@ try {
     tokenInArgv,
     tokenInStdin,
     tokenInFileArg: files.carried,
-    payloadRead: !files.unread && stdin.whole && !((setFromStdin || asksForStdin) && stdin.text === ""),
+    payloadRead: !files.unread && stdin.whole && !(bodyFromStdin && stdin.text === ""),
     exit,
   });
   process.exitCode = exit;
