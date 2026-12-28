@@ -9,6 +9,7 @@ import * as path from "node:path"
 import { promises as fs, writeFileSync, appendFileSync, readFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { logAlreadyDirty, commitDeskLogLocally } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { moveTask, moveTaskWith, renameTrack } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
@@ -562,4 +563,34 @@ test("renaming a track is refused for a draft in a log an earlier step moved, an
   await refused(/track\/halfway\/log\.md has staged text that Desk did not write/u)
   const cannotSay = (command, args, options) => args.includes("ls-files") && args.includes("-z") && !args.includes("--others") ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
   await refused(/Git could not say whose text is staged in track\/halfway\/log\.md/u, cannotSay)
+})
+
+test("a move refused for an unstaged draft names the log it is in, but no log when the other work is elsewhere or Git can't list it", async () => {
+  const { root } = await fixture()
+  const { draft } = await draftLog(root)
+  const refused = (message, spawnGit = spawnSync) => assert.rejects(moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed" }, schedulePush() {}, env: deferredEnv, spawnGit }), { code: "move_commit_or_finish_that_work", message })
+  writeFileSync(path.join(root, "track/existing/notes.md"), "Unsaved.\n")
+  await refused(/untracked files, so another session/u)
+  draft()
+  await refused(/untracked files, in track\/existing\/log\.md, so another session/u)
+  await refused(/untracked files, so another session/u, (command, args, options) => args.includes("--modified") ? { status: 128, stdout: "", stderr: "fatal" } : spawnSync(command, args, options))
+})
+
+test("in a shared desk, the log a move names can be passed to desk_save as it is", async () => {
+  const { root } = await fixture()
+  await fs.mkdir(path.join(root, "desks/kim"), { recursive: true })
+  git(root, ["mv", "track", "desks/kim/track"])
+  const log = path.join(root, "desks/kim/track/existing/log.md")
+  writeFileSync(log, "# Log\n\nseed\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Shared desk"])
+  appendFileSync(log, "\nA person's draft.\n")
+  git(root, ["add", "."])
+  const move = () => moveTask({ deskRoot: root, person: "kim", input: { track: "track", slug: "existing", to_slug: "renamed" }, schedulePush() {}, env: deferredEnv })
+  const error = await move().then(() => assert.fail("the move went ahead"), (refusal) => refusal)
+  const [, named] = /: (\S+) has staged text that Desk did not write/u.exec(error.message)
+  const saved = await desk_save({ deskRoot: root, person: "kim", input: { paths: [named], message: "Save my note" }, schedulePush() {}, env: deferredEnv })
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  await move()
+  assert.match(git(root, ["show", "HEAD:desks/kim/track/renamed/log.md"]), /person's draft/u)
 })

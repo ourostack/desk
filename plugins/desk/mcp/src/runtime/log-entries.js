@@ -76,12 +76,19 @@ function publishesTo(top, spawnGit) {
 
 /**
  * The versions of a log its text here can have come from, as a checkout would write them, or "" for one that isn't there: HEAD's, and on a
- * branch that publishes to the default branch also the version of that branch it was made from and the newest one.
+ * branch that publishes to the default branch also the version of that branch it was made from and the newest one. `sure` throws when Git could not read one, instead of taking it for one that isn't there.
  */
-function knownVersions(top, file, spawnGit) {
+function knownVersions(top, file, spawnGit, { sure = false } = {}) {
   const onto = publishesTo(top, spawnGit)
   const commits = onto === null ? ["HEAD"] : ["HEAD", textMadeFrom({ top, file, onto, spawnGit }), onto]
-  return commits.map((commit) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]))
+  return commits.map((commit) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]) ?? (sure ? missingFrom(top, commit, file, spawnGit) : null))
+}
+
+// Null when `commit` has no `file`. Throws when Git doesn't say so: the text it holds could then not be read.
+function missingFrom(top, commit, file, spawnGit) {
+  const found = spawnGit("git", ["-C", top, "rev-parse", "--verify", "--quiet", `${commit}:${file}`], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
+  if (found.status !== 1) throw new Error(`Git could not read ${file}`)
+  return null
 }
 
 const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
@@ -272,13 +279,13 @@ function otherTextIn(checkout, place, spawnGit) {
   const file = spell(place)
   const disk = logOnDisk(checkout.top, file)
   if (disk === null) return false
-  const versions = knownVersions(checkout.top, file, spawnGit)
+  const versions = knownVersions(checkout.top, file, spawnGit, { sure: true })
   const own = (...places) => records.filter((record) => places.includes(spell(record.path))).flatMap((record) => record.texts)
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
   if (!addsOtherText(versions, disk, own(file))) return false
   // A log an earlier step moved without committing is compared with the one it was.
   const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
-  return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit), disk, own(file, was)))
+  return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), disk, own(file, was)))
 }
 
 // Where the staged file at `file` may have been in HEAD. The whole index is compared, because Git sees a move only with both places. A wrong match hides nothing: the text would still differ from it.
@@ -287,7 +294,9 @@ function movedFrom(top, file, recorded, spawnGit) {
   const fields = utf8Paths(git(["diff", "--cached", "-M10%", "--diff-filter=R", "--name-status", "-z"]) ?? "")
   for (let at = 0; at + 2 < fields.length; at += 3) if (fields[at + 2] === file) return [fields[at + 1]]
   // Git sees no move when Desk's entry is much longer than the log was. Desk's record of the entry still names the old place.
-  const gone = new Set(utf8Paths(git(["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z"]) ?? ""))
+  const removed = git(["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z"])
+  if (removed === null) throw new Error("Git could not list the staged removals")
+  const gone = new Set(utf8Paths(removed))
   return [...new Set(recorded)].filter((was) => gone.has(was))
 }
 

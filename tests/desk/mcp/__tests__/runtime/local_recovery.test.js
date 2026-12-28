@@ -1021,7 +1021,7 @@ for (const [name, options, value, { text = logOnly.log, answer = { path: "work/o
   if (expected === "unknown") assert.match(report.readback, answer === null ? /^The entry at the task's log\.md was/u : /^The entry at work\/one\/log\.md was/u)
 })
 
-test("an old entry isn't taken for the new one when only the read of the commit before the call is cut off", needsShell, async () => {
+for (const [read, failing] of [["finding the log", (before) => ({ [`*--quiet*${before}:./*`]: "kill -9 $$" })], ["reading its text", (before) => ({ [`*cat-file*${before}:./*`]: "exit 1" })]]) test(`an old entry isn't taken for the new one when only ${read} in the commit before the call fails`, needsShell, async () => {
   const root = fixture()
   writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## 2026-12-28 12:00\n\n${logOnly.log}\n`)
   git(root, "add", "work")
@@ -1030,7 +1030,7 @@ test("an old entry isn't taken for the new one when only the read of the commit 
   const reply = { status: "logged", path: "work/one/log.md", desk_root: root, desk_pushed: true }
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const { report, exitCode } = await runRecovery({
-    argv: args(root), env: gitThat(root, { [`*--quiet*${before}:./*`]: "kill -9 $$" }), cwd: root, input: input(logOnly),
+    argv: args(root), env: gitThat(root, failing(before)), cwd: root, input: input(logOnly),
     launch: fakeServer(root, { onDispatch: () => {
       git(root, "commit", "--allow-empty", "-m", "nothing of the entry")
       const head = git(root, "rev-parse", "HEAD")

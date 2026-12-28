@@ -723,11 +723,11 @@ test("an entry in a log that belongs to another repository is not remembered as 
   assert.equal(otherTextState(root, OTHER, spawnSync), true)
 })
 
-test("a moved log's text still counts as Desk's when Git can't say what moved, and as somebody else's when it can't say what is gone either", async (t) => {
+test("a moved log's text still counts as Desk's when Git can't say what moved, and nobody can tell when it can't say what is gone or read the text", async (t) => {
   const { root } = await desk(t)
   await deskWrites(root, entry("Ruling: keep it."))
   git(root, ["add", "."])
   git(root, ["mv", "track/work", "track/moved"])
   const state = (spawnGit) => otherTextState(root, "track/moved/log.md", spawnGit)
-  assert.deepEqual([state(spawnSync), state(failing("-M10%")), state(failing("--cached"))], [false, false, true])
+  assert.deepEqual([state(spawnSync), state(failing("-M10%")), state(failing("--cached")), state(failing("cat-file"))], [false, false, null, null])
 })
