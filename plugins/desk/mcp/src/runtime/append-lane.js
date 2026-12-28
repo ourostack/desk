@@ -18,7 +18,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEn
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { takeInLog } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
-import { checkoutOf, compareLog, entriesAt, logGit, logText, readLogRecords, readWaitingLogs, recordsOf, writeLogBlob } from "./log-entries.js"
+import { checkoutOf, compareLog, entriesAt, logGit, logText, readLogRecords, readWaitingLogs, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -146,16 +146,15 @@ function publishLogs({ top, dir }, logs, message, target, spawnGit) {
   return { ...published, sent }
 }
 
-/** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". `budgetMs` is how long the commit itself may take, and `only` a log, relative to `root`, that leaves every other one waiting. Never throws. */
-export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMIT_RETRY_TIMEOUT_MS, only } = {}) {
+/** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". `budgetMs` is how long the commit itself may take. Never throws. */
+export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMIT_RETRY_TIMEOUT_MS } = {}) {
   try {
     const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
     const { top } = checkout
-    const wanted = only === undefined ? null : recordsOf(checkout, root, only)
     for (let again = 0; ; again += 1) {
       const head = headOf(top, spawnGit)
-      const waiting = head === null ? null : readWaitingLogs(checkout, head, spawnGit)?.filter((log) => log.missing.length > 0 && (wanted === null || log.records.some((record) => wanted.has(record.file))))
+      const waiting = head === null ? null : readWaitingLogs(checkout, head, spawnGit)?.filter((log) => log.missing.length > 0)
       if (!waiting) return "commit_failed"
       if (waiting.length === 0) return "empty"
       const index = indexEntries(top, waiting.map((log) => log.path), spawnGit)

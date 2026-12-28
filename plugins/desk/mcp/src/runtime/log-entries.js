@@ -180,12 +180,6 @@ export function readLogRecords({ dir }) {
   })
 }
 
-/** The files of the records for the log at `rel` (relative to `root`). A record names its log as this function finds it, before Git's spelling is applied. */
-export function recordsOf(checkout, root, rel) {
-  const log = placeInCheckout(checkout, root, rel)
-  return new Set(readLogRecords(checkout).filter((record) => record.path === log).map((record) => record.file))
-}
-
 // Git may store or check out a log with other line endings than Desk wrote.
 const lf = (text) => text.replaceAll("\r\n", "\n")
 
