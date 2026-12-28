@@ -2,6 +2,7 @@ import { after, before, mock, test } from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { removeTree } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -10,6 +11,7 @@ import { NO_POSIX_MODES } from "../_platform.js"
 const require = createRequire(import.meta.url)
 const childProcess = require("node:child_process")
 const account = require("../../../../../scripts/copilot-account.cjs")
+const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 let runCommand, active
 
 // Keep the runner in the instrumented test process. Only the external Copilot commands run as stand-ins.
@@ -64,7 +66,10 @@ before(async () => {
       if (program === "unversioned") return { status: 0, stdout: "" }
       return { status: 0, stdout: "GitHub Copilot CLI 1.0.0" }
     }
-    if (program === "ps") return { status: 1 }
+    if (program === "ps") {
+      if (active?.mode === "abandoned-isolated") active.trace.psScans++
+      return active?.mode === "abandoned-isolated" ? { status: 0, stdout: "" } : { status: 1 }
+    }
     assert.equal(program, "git")
     if (args[0] === "merge-base") return { status: 0, stdout: "synthetic-base\n" }
     if (active?.mode === "unchanged" && args[0] === "show") return { status: 0, stdout: "{}" }
@@ -101,7 +106,7 @@ before(async () => {
 after(() => mock.reset())
 
 function exercise(t, mode, platform = "linux", keep = null) {
-  const trace = { extractions: [], subjects: [], judges: 0 }
+  const trace = { extractions: [], subjects: [], judges: 0, psScans: 0, killProbes: [] }
   active = { mode, trace }
   t.after(() => {
     if (!trace.suiteRoot) return
@@ -172,6 +177,35 @@ test("Linux subjects share a read-only package but never profiles, log paths or 
   for (const key of ["HOME", "COPILOT_HOME", "XDG_CACHE_HOME", "COPILOT_CACHE_HOME"]) assert.notEqual(a.env[key], b.env[key])
   assert.equal(a.env.COPILOT_EVENTS_LOG_DIRECTORY, undefined)
   assert.equal(a.env.COPILOT_PROCESS_LOG_FILE, undefined)
+})
+
+test("a later run stops and removes an abandoned isolated scratch folder", async t => {
+  const scratchRoot = await mkTempRoot("abandoned-isolated-")
+  t.mock.method(os, "tmpdir", () => scratchRoot)
+  const directory = fs.mkdtempSync(path.join(scratchRoot, "skill-eval-isolated-"))
+  fs.writeFileSync(path.join(directory, ".skill-eval-runner.json"), JSON.stringify({
+    pid: 2147483647,
+    start: "darwin:2026-01-01T00:00:00.000Z",
+    isolated: true,
+  }))
+  const removed = []
+  t.mock.method(isolation, "removeShared", target => {
+    removed.push(target)
+    fs.rmSync(target, { recursive: true, force: true })
+  })
+  const kill = process.kill.bind(process)
+  t.mock.method(process, "kill", (pid, signal) => {
+    if (active.mode === "abandoned-isolated") active.trace.killProbes.push([pid, signal])
+    if (pid === 2147483647) throw Object.assign(new Error("gone"), { code: "ESRCH" })
+    return kill(pid, signal)
+  })
+  const { run, trace } = exercise(t, "abandoned-isolated", "darwin")
+  await run
+  assert.equal(trace.psScans, 4, "both the ordinary and isolated process-stop paths ran for the stale and live suites")
+  assert.ok(trace.killProbes.some(([pid, signal]) => pid === 2147483647 && signal === 0))
+  assert.ok(trace.suiteRoot.startsWith(scratchRoot))
+  assert.deepEqual(removed, [directory])
+  assert.equal(fs.existsSync(directory), false)
 })
 
 test("macOS confines every subject to read-only access to the published package", async t => {
