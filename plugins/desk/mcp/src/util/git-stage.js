@@ -106,7 +106,7 @@ const indexOf = (lock) => lock.slice(0, -".lock".length)
 export function indexLockHeld(root, spawnGit) {
   const lock = indexLockPath(root, spawnGit)
   if (lock === null || !existsSync(lock)) return false
-  clearDeadLock((args, timeout = GIT_TIMEOUT_MS, env = {}) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env: { ...process.env, ...env } }), indexOf(lock))
+  clearDeadLock((args, _timeout, env) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env: { ...process.env, ...env } }), indexOf(lock))
   return existsSync(lock)
 }
 

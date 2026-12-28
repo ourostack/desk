@@ -599,11 +599,11 @@ test("#3995: a save right after a killed sync commits only its own file, and the
   assert.equal(git(desk, ["show", "HEAD:z.txt"]), "two\n")
 })
 
-test("#3995: a deletion staged before a killed sync is still saved", async () => {
+for (const kind of ["moving", "repairing"]) test(`#3995: a deletion staged before a sync was killed ${kind} the checkout is still saved`, async () => {
   const desk = await usual()
   await commit(desk, "gone.md", "going\n", "a file to delete")
   git(desk, ["rm", "-q", "gone.md"])
-  writeFileSync(lockOf(desk), held(DEAD, git(desk, ["rev-parse", "@{u}"]), "moving"))
+  writeFileSync(lockOf(desk), held(DEAD, git(desk, ["rev-parse", "@{u}"]), kind))
   const saved = await saveTo(desk, { paths: ["gone.md"] })
   assert.equal(saved.status, "committed", JSON.stringify(saved))
   assert.deepEqual(headFiles(desk), ["save after a killed sync", "gone.md"])
