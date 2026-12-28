@@ -49,7 +49,7 @@ async function profile(folder = "profile") {
       if (entry.matcher && !new RegExp(entry.matcher, "u").test(fields.tool_name ?? fields.source)) continue
       const result = await runHook(entry, { cwd: home, payload, env: { ...env, CLAUDE_PLUGIN_ROOT: root, ...extraEnv } })
       assert.equal(result.code, 0, result.stderr)
-      assert.equal(result.overBudget, false, entry.command)
+      assert.equal(result.overBudget, false, `${Math.round(result.ms)} ms: ${entry.command}`)
       if (!result.stdout.trim()) continue
       const output = JSON.parse(result.stdout)
       assert.deepEqual(Object.keys(output), ["hookSpecificOutput"])
