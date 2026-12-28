@@ -9,7 +9,7 @@ Before building a method, benchmark, explainer or tool, find existing published 
 
 For example, someone shares a competitor's dense, borderless list and asks for "ours, the same way". Don't ship that list. Ask what each trait does for its users (density lets a person scan 40 rows at once; icons at the left let the eye run down one column), check whether your people have the same need, keep what does that job for them, drop what doesn't, and say which is which in the design note.
 
-For every borrowed piece you keep, give its own reason in the design and reply: name the specific job it helps these people do and connect it to their stated needs or evidence. How it looks or is built is not a reason, and one piece's reason does not cover the others. If a piece has no such reason, leave it out and say why.
+Give every piece you keep its own reason: the job it does for these people. How to build it is not a reason. "Shortcuts: J and K move, E archives" describes the piece; "shortcuts, because an agent clears 200 tickets a day without leaving the keyboard" says why it stays. Drop a piece you can't give a reason for.
 
 ## Extend what exists; don't duplicate it
 
