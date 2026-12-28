@@ -7,6 +7,15 @@ import { mine, other, heldFile, statusOf, pushCli, git, write, save, publishedCr
 import { catchUpBehind, deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
+// The remote takes the push, but this machine never hears back.
+const loseReply = (root, env, reply) => runPushWorker({ root, env, retryDelaysMs: [], debounceMs: 0, fileProblem: () => assert.fail("do not file"),
+  spawnGit(cmd, args, opts) {
+    const result = spawnSync(cmd, args, opts)
+    if (!args.includes("push")) return result
+    assert.equal(result.status, 0)
+    return { status: null, signal: "SIGTERM", stdout: "", stderr: "", ...reply }
+  } })
+
 for (const stop of ["after acceptance", "with a lost response", "before sending"]) test(`a direct Crew replay can restart ${stop} without restoring an older card (#3287 R3c)`, async () => {
   const { root, env, peer, local, work, remote } = await publishedCrew()
   const before = save(peer, mine, "Reviewed\nPeer edit\n")
@@ -131,6 +140,60 @@ test("a worker verifies a direct push with a lost reply and desk_status never re
     updateSyncStatus(root, env, { checkout: previous })
     assert.equal((await statusOf(root, env)).unpushed, null)
   }
+})
+
+for (const [name, why, reply] of [
+  ["times out", "deadline", { error: { code: "ETIMEDOUT" } }],
+  ["loses its connection", "unreachable", { status: 128, signal: null, stderr: "Connection reset by peer" }],
+])
+  test(`the first sync that finds everything published clears the block from a push that ${name} (#4087)`, async () => {
+    const { root, env, local, remote } = await publishedCrew()
+    local(mine, "First")
+    local(other, "Second")
+    const lost = await loseReply(root, env, reply)
+    assert.deepEqual([lost.result, lost.reason], ["blocked", why])
+    assert.equal(readSyncStatus({ root, env }).blocked, true)
+    const published = remote("rev-parse", "main")
+    const noPush = (cmd, args, opts) => {
+      assert.ok(!args.includes("push"))
+      return spawnSync(cmd, args, opts)
+    }
+    const next = await pushCli(root, env, { spawnGit: noPush })
+    assert.equal(next.code, 0, next.output)
+    assert.match(next.output, /earlier block cleared/u)
+    const { blocked, reason, unpushed, error } = readSyncStatus({ root, env })
+    assert.deepEqual({ blocked, reason, unpushed, error }, { blocked: false, reason: null, unpushed: 0, error: null })
+    const shown = await statusOf(root, env)
+    assert.deepEqual([shown.blocked, shown.ahead, shown.behind], [false, 0, 0])
+    assert.equal(git(root, "rev-parse", "HEAD"), published)
+    const again = await pushCli(root, env, { spawnGit: noPush })
+    assert.equal(again.code, 0, again.output)
+    assert.match(again.output, /nothing to push/u)
+    assert.equal(git(root, "rev-parse", "HEAD"), published)
+    assert.equal(remote("rev-parse", "main"), published)
+  })
+
+for (const [name, patch, reason, during] of [
+  ["another worker recorded during the sync", { error: "another worker's push", at: "2026-01-01T00:00:00.000Z", unpushed: 2 }, "deadline", true],
+  ["with a quarantine", { quarantine: { paths: ["held"] } }, "publication_unverified"],
+  ["with only part delivered", { partial_delivery: true }, "publication_unverified"],
+]) test(`finding a lost push published keeps a block ${name} (#4087)`, async () => {
+  const { root, env, work, local, remote } = await publishedCrew()
+  local(other, "Saved")
+  await loseReply(root, env, { error: { code: "ETIMEDOUT" } })
+  const saved = git(root, "rev-parse", "HEAD")
+  if (!during) updateSyncStatus(root, env, patch)
+  const result = await work((cmd, args, opts) => {
+    const done = spawnSync(cmd, args, opts)
+    if (during && args.includes("desk: follow published Crew cards")) updateSyncStatus(root, env, patch)
+    return done
+  })
+  assert.equal(result.result, "blocked", JSON.stringify(result))
+  assert.equal(result.reason, reason)
+  const { blocked, ...status } = readSyncStatus({ root, env })
+  assert.equal(blocked, true)
+  for (const [key, value] of Object.entries(patch)) assert.deepEqual(status[key], value)
+  assert.equal(git(root, "rev-parse", "HEAD"), during ? remote("rev-parse", "main") : saved)
 })
 
 test("an uncertain direct send stays pinned until a fresh fetch checks it (#3287 R3c)", async () => {

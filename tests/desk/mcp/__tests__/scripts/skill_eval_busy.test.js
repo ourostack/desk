@@ -2,7 +2,10 @@ import { after, before, mock, test } from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { createRequire } from "node:module"
+import fs from "node:fs"
 import os from "node:os"
+import path from "node:path"
+import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
 const childProcess = require("node:child_process")
@@ -135,6 +138,49 @@ test("runtime extraction that times out on a busy computer says no case ran", { 
   assert.ok(error.includes(`Copilot runtime extraction timed out while this computer was busy (${numbers}), so no case ran.`), error)
   assert.match(error, elsewhere)
   assert.doesNotMatch(error, /Check free space/u)
+})
+
+function slot(t) {
+  const keep = fs.mkdtempSync(path.join(os.tmpdir(), "one-attempt-"))
+  t.after(() => removeTreeSync(keep))
+  return { keep, once: ["--one-attempt", "--keep", keep] }
+}
+
+for (const [name, step, args, expected] of [
+  ["a case that times out", "subject", ["--timeout-seconds", "1"], /These timeouts say nothing about the skill/u],
+  ["a suite that runs out of time", "subject", ["--concurrency", "1", "--suite-timeout-seconds", "3"], /case two: fixture ran out of its 3 s/u],
+  ["runtime extraction that times out", "extraction", ["--suite-timeout-seconds", "2"], /so no case ran/u],
+]) {
+  test(`with --one-attempt on a busy computer, ${name} is lost and nothing says to run it again`, { skip }, async t => {
+    computer(t, loaded)
+    const { error, output } = await run(t, step, { args: [...slot(t).once, ...args] })
+    assert.match(error, expected)
+    assert.match(error, /--one-attempt: a case without a verdict is lost and is not repeated/u)
+    assert.doesNotMatch(error, elsewhere)
+    assert.doesNotMatch(error + output, /rerun|raise --|narrow the run/u)
+  })
+}
+
+test("a started mark cut off while it was written still counts as started", { skip }, async t => {
+  computer(t, { load: [4, 5, 6] })
+  const { keep, once } = slot(t)
+  fs.writeFileSync(path.join(keep, "one-attempt.started"), "")
+  const { error } = await run(t, "nothing", { args: once })
+  assert.match(error, /already ran in .*\. Lost, with no verdict: one, two\. No model started/u)
+  assert.deepEqual(fs.readdirSync(keep), ["one-attempt.started"])
+})
+
+test("no case starts when the started mark can't be written", { skip }, async t => {
+  computer(t, { load: [4, 5, 6] })
+  const { keep, once } = slot(t)
+  const { writeFileSync } = fs
+  t.mock.method(fs, "writeFileSync", (file, ...rest) => {
+    if (path.basename(String(file)) === "one-attempt.started") throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" })
+    return writeFileSync(file, ...rest)
+  })
+  const { error } = await run(t, "nothing", { args: once })
+  assert.match(error, /ENOSPC/u)
+  assert.deepEqual(fs.readdirSync(keep), [])
 })
 
 for (const [name, state, expected] of [

@@ -22,8 +22,7 @@
 // headless session, which writes nothing.
 //
 // Card writes go through `writeCardCommitted` (injected, so tests never touch Git) wrapping `updateCard` with a system
-// patch. A card that is claimed is patched with its own recorded claim id read from the card file (the patch touches
-// only `kaizen_url`, never the claim), because the library refuses any patch to a live claim without it.
+// patch without a claim id, so the link is recorded even when the card was claimed or closed while its issue was filed.
 
 import * as path from "node:path"
 
@@ -134,7 +133,7 @@ export async function runMirrorStep(env, {
       const written = await writeCardCommitted({
         deskRoot,
         personPrefix,
-        write: () => updateCard({ deskRoot, personPrefix, key: card.key, claim_id: card.state === "claimed" ? card.claim.claim_id : undefined, patch: { kaizen_url: url }, now }),
+        write: () => updateCard({ deskRoot, personPrefix, key: card.key, patch: { kaizen_url: url }, now }),
         message: (outcome) => cardCommitMessage("mirror", outcome.file_name ?? "card"),
       })
       return written.result.result === "updated"
