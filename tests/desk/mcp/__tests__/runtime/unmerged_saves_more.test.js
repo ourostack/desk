@@ -405,16 +405,17 @@ test("a conflicting log append nobody recorded is found, rebuilt on main and its
 })
 
 test("#3908: a saved pull request that only holds an old copy is closed naming the file and the commit that keeps it", async () => {
-  const put = async (root, text) => {
+  // Each side names itself: the same text committed with the same message in the same second would be one commit on both.
+  const put = async (root, text, by) => {
     await fs.writeFile(path.join(root, "app.json"), text)
     git(root, ["add", "."])
-    git(root, ["commit", "-q", "-m", text.trim()])
+    git(root, ["commit", "-q", "-m", `${by} ${text.trim()}`])
     return git(root, ["rev-parse", "HEAD"])
   }
   let saved
   const { origin, desk, env, gh, url } = await unrecordedConflict("sweep-old-copy", {
-    mine: async (desk) => (saved = await put(desk, "2\n")),
-    theirs: async (seed) => { for (const text of ["2\n", "3\n"]) await put(seed, text) },
+    mine: async (desk) => (saved = await put(desk, "2\n", "mine")),
+    theirs: async (seed) => { for (const text of ["2\n", "3\n"]) await put(seed, text, "theirs") },
     files: { "app.json": "1\n" },
   })
   const outcome = settleSaves({ root: desk, env, spawnGit: gh, clock: clockOf() })
