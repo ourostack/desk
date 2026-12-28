@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url)
 const scratchPath = require.resolve("../../../../../scripts/skill-evals-scratch.cjs")
 const runnerPath = require.resolve("../../../../../scripts/skill-evals-run.cjs")
 const { markScratch, removeAbandoned } = require(scratchPath)
+const { stopAbandoned } = require(runnerPath)
 
 test("only complete records of confirmed-dead runners are removed", { skip: process.platform === "win32" }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-check-"))
@@ -42,7 +43,10 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
     const removedIsolated = []
     await removeAbandoned(root, {
       keep,
-      stop: async (directory, isIsolated) => stopped.push([directory, isIsolated]),
+      stop: async (directory, isIsolated) => {
+        stopped.push([directory, isIsolated])
+        await stopAbandoned(directory, false)
+      },
       removeIsolated: directory => {
         assert.ok(stopped.some(([stoppedDirectory, isIsolated]) => stoppedDirectory === directory && isIsolated))
         removedIsolated.push(directory)
@@ -63,16 +67,51 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
   }
 })
 
+test("a runner that can't say when it started leaves no marker", t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-mark-"))
+  t.after(() => removeTreeSync(directory))
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")
+  Object.defineProperty(process, "platform", { ...platform, value: "unsupported" })
+  try {
+    markScratch(directory, false)
+  } finally {
+    Object.defineProperty(process, "platform", platform)
+  }
+  assert.deepEqual(fs.readdirSync(directory), [])
+})
+
+test("cleanup leaves a folder replaced while its processes stopped, and passes on a real fault", { skip: process.platform === "win32" }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-swap-"))
+  try {
+    const directory = path.join(root, "skill-eval-swap")
+    fs.mkdirSync(directory)
+    markScratch(directory, false)
+    const gone = () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }) }
+    await assert.rejects(removeAbandoned(root, { kill: gone, stop: async () => { throw new Error("stop is broken") } }), /stop is broken/u)
+    await removeAbandoned(root, {
+      kill: gone,
+      stop: async () => {
+        fs.renameSync(directory, path.join(root, "moved"))
+        fs.mkdirSync(directory)
+      },
+    })
+    assert.equal(fs.existsSync(directory), true)
+    await removeAbandoned(path.join(root, "missing"))
+  } finally {
+    removeTreeSync(root)
+  }
+})
+
 test("a later start removes a killed run while a concurrent run stays", { skip: process.platform === "win32", timeout: 120000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-runs-"))
   const children = []
   const program = `
     const fs = require("node:fs"), path = require("node:path")
     const { markScratch, removeAbandoned } = require(${JSON.stringify(scratchPath)})
-    const { stopScratchProcesses } = require(${JSON.stringify(runnerPath)})
+    const { stopAbandoned } = require(${JSON.stringify(runnerPath)})
     ;(async () => {
       const root = process.argv[1]
-      await removeAbandoned(root, { stop: (dir) => stopScratchProcesses(dir, { delayMs: 20 }), removeIsolated: () => {} })
+      await removeAbandoned(root, { stop: stopAbandoned, removeIsolated: () => {} })
       const dir = fs.mkdtempSync(path.join(root, "skill-eval-"))
       markScratch(dir, false)
       process.send(dir)

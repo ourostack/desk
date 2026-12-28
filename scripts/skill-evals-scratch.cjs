@@ -7,11 +7,10 @@ const { readProcessStartSync } = require("../plugins/desk/mcp/src/readiness/proc
 
 const marker = ".skill-eval-runner.json";
 
+const knownStart = /^(?:linux:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+|darwin:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z)$/u;
+
 function validStart(start) {
-  if (typeof start !== "string") return false;
-  if (process.platform === "linux") return /^linux:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+$/u.test(start);
-  if (process.platform === "darwin") return /^darwin:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$/u.test(start);
-  return false;
+  return typeof start === "string" && knownStart.test(start);
 }
 
 function processStart(pid) {
@@ -23,14 +22,13 @@ function markScratch(directory, isolated) {
   const start = processStart(process.pid);
   if (start === null) return;
   const pending = path.join(directory, `${marker}.tmp`);
-  let published = false;
   try {
     fs.writeFileSync(pending, JSON.stringify({ pid: process.pid, start, isolated }), { flag: "wx", mode: 0o600 });
+    /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
     if (isolated && process.platform === "darwin" && require("node:child_process").spawnSync("/bin/chmod", ["-N", pending]).status !== 0) return;
     fs.renameSync(pending, path.join(directory, marker));
-    published = true;
   } finally {
-    if (!published) try { fs.unlinkSync(pending); } catch (error) { if (error.code !== "ENOENT") throw error; }
+    fs.rmSync(pending, { force: true });
   }
 }
 

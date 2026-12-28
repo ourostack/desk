@@ -2488,6 +2488,12 @@ function markHostedRound(options, result) {
   }
 }
 
+async function stopAbandoned(directory, isolated) {
+  await stopScratchProcesses(directory, {});
+  /* istanbul ignore if -- macOS only: the macOS checks job runs the walls. */
+  if (isolated) await stopScratchProcesses(directory, { kill: isolation.killAsSubject });
+}
+
 async function runCommand(args, api) {
   const options = parseOptions(args, api);
   const root = path.resolve(process.cwd());
@@ -2563,10 +2569,7 @@ async function runCommand(args, api) {
   for (const scratchRoot of scratchRoots) {
     await scratch.removeAbandoned(scratchRoot, {
       keep: options.keep,
-      stop: async (directory, isolated) => {
-        await stopScratchProcesses(directory, {});
-        if (isolated) await stopScratchProcesses(directory, { kill: isolation.killAsSubject });
-      },
+      stop: stopAbandoned,
       removeIsolated: isolation.removeShared,
     });
   }
@@ -2611,7 +2614,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
