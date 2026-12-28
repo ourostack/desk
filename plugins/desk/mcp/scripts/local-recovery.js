@@ -555,7 +555,7 @@ export async function runRecovery({
     const commitExpected = ["updated", "created", "archived", "committed"].includes(result.status) || (logOnly && logState === "committed")
     const logPending = report.effects.log === "queued"
     if (report.effects.log === "unknown") {
-      report.readback = `The entry at ${queuedPath ?? publishedPath} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
+      report.readback = `The entry at ${queuedPath ?? publishedPath ?? "the task's log.md"} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
     }
     if (logPending) {
       // --publication deferred schedules no background worker, so nothing in this run will commit the entry.

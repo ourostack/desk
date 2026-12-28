@@ -279,7 +279,7 @@ test("state-branch options cannot override undeclared branch policy", async () =
 
 // A fake server that answers every request, after `statusDelayMs` for desk_status, and answers task_update after `updateDelayMs`
 // (never, when it is null). It records each task_update it receives and applies an effect before answering.
-function fakeServer(root, { statusDelayMs = 0, updateDelayMs = null, onDispatch, onStatus, result = { status: "nothing_to_commit" } }) {
+function fakeServer(root, { statusDelayMs = 0, updateDelayMs = null, onDispatch, onStatus, tool = "task_update", result = { status: "nothing_to_commit" } }) {
   return async () => {
     const toServer = new PassThrough()
     const fromServer = new PassThrough()
@@ -287,7 +287,7 @@ function fakeServer(root, { statusDelayMs = 0, updateDelayMs = null, onDispatch,
     toServer.on("data", (chunk) => {
       const request = JSON.parse(chunk.toString())
       if (!request.id) return
-      if (request.method === "tools/list") return reply(request.id, { tools: [{ name: "task_update" }] }, 0)
+      if (request.method === "tools/list") return reply(request.id, { tools: [{ name: tool }] }, 0)
       if (request.params?.name === "desk_status") {
         onStatus?.()
         return reply(request.id, { content: [{ type: "text", text: JSON.stringify({
@@ -295,7 +295,7 @@ function fakeServer(root, { statusDelayMs = 0, updateDelayMs = null, onDispatch,
         sync: "no remote configured",
         }) }] }, statusDelayMs)
       }
-      if (request.params?.name === "task_update") {
+      if (request.params?.name === tool) {
         onDispatch()
         writeFileSync(path.join(root, "applied.txt"), "effect before answer")
         if (updateDelayMs !== null) reply(request.id, { content: [{ type: "text", text: JSON.stringify(result) }] }, updateDelayMs)
@@ -958,6 +958,67 @@ for (const [name, value, text, answer] of [
     assert.equal(report.code, "log_evidence_unknown")
     assert.match(report.readback, /entry at work\/one\/log\.md .*Do not resend/u)
   }
+})
+
+// `git` for the recovery's own reads: `failing` maps a shell pattern of its arguments to what happens instead.
+function gitThat(root, failing) {
+  if (Object.keys(failing).length === 0) return env()
+  const bin = path.join(root, ".git", "shim")
+  mkdirSync(bin)
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
+  const cases = Object.entries(failing).map(([pattern, answer]) => `  ${pattern}) ${answer} ;;`).join("\n")
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in\n${cases}\nesac\nexec "${real}" "$@"\n`, { mode: 0o755 })
+  return { ...env(), PATH: `${bin}${path.delimiter}${process.env.PATH}` }
+}
+const needsShell = { skip: process.platform === "win32" && "The stand-in git is a shell script" }
+
+for (const [name, options, result, failing] of [
+  ["an archive whose answer names no path", {}, {}, {}],
+  ["an archive whose answer names a live path", {}, { path: "work/one/task.md" }, {}],
+  ["an archive that no commit shows", {}, { path: "work/_archive/two/task.md" }, {}],
+  ["an archive when Git can't read the history", needsShell, { path: "work/_archive/one/task.md" }, { "*full-history*": "exit 1" }],
+  ["an archive when Git is cut off reading what a commit holds", needsShell, { path: "work/_archive/one/task.md" }, { "*--quiet*:./*": "kill -9 $$" }],
+]) test(`${name} reads unknown`, options, async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root, "task_archive"), env: gitThat(root, failing), cwd: root, input: input({ track: "work", slug: "one", outcome: "cancelled" }),
+    launch: fakeServer(root, { tool: "task_archive", onDispatch: () => {
+      mkdirSync(path.join(root, "work/_archive"))
+      git(root, "mv", "work/one", "work/_archive/one")
+      git(root, "commit", "-m", "archive")
+    }, updateDelayMs: 0, result: { status: "archived", ...result } }),
+  })
+  assert.equal(report.effects.commit, "unknown", JSON.stringify(report))
+  assert.equal(report.code, "commit_not_observed")
+  assert.equal(exitCode, 2)
+})
+
+const corrected = "- Was: The API listens on 4410.\n- Now: It listens on 4700. (checked: config)"
+for (const [name, options, value, { text = logOnly.log, answer = { path: "work/one/log.md" }, failing = {}, expected = "unknown" }] of [
+  ["a correction sent as JSON text", {}, { ...correction, correct: JSON.stringify(correction.correct) }, { text: corrected, expected: "observed" }],
+  ["an entry beside a correction that isn't JSON", {}, { ...logOnly, correct: "not JSON" }, { expected: "observed" }],
+  ["an entry beside a correction with a part missing", {}, { ...logOnly, correct: [{ wrong: "Old." }] }, { expected: "observed" }],
+  ["an entry whose answer names no log", {}, logOnly, { answer: null }],
+  ["an entry when Git can't read the log's text", needsShell, logOnly, { failing: { "*cat-file*": "exit 1" } }],
+  ["an entry when Git is cut off finding the log", needsShell, logOnly, { failing: { "*--quiet*:./*": "kill -9 $$" } }],
+]) test(`${name}, published from a worktree, reads ${expected}`, options, async () => {
+  const root = fixture()
+  const reply = { status: "updated", desk_root: root, desk_pushed: true, ...(answer && { log: answer }) }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root), env: gitThat(root, failing), cwd: root, input: input(value),
+    launch: fakeServer(root, { onDispatch: () => {
+      writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## 2026-12-28 12:00\n\n${text}\n`)
+      git(root, "add", "work")
+      git(root, "commit", "-m", "log")
+      const head = git(root, "rev-parse", "HEAD")
+      Object.assign(reply, { desk_commit: head, desk_pr: { url: "https://github.example/example/desk/pull/1", head } })
+    }, updateDelayMs: 0, result: reply }),
+  })
+  assert.equal(report.effects.log, expected, JSON.stringify(report))
+  assert.equal(exitCode, expected === "observed" ? 0 : 2)
+  if (expected === "unknown") assert.match(report.readback, answer === null ? /^The entry at the task's log\.md was/u : /^The entry at work\/one\/log\.md was/u)
 })
 
 test("mixed update, log still pending after the card commit: card observed, log queued, exit 2", async () => {
