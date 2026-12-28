@@ -4,9 +4,9 @@
 // Runs the newest Desk release on disk when this session started on an older one (lib/current-release.cjs).
 if (require("./lib/current-release.cjs").delegate(__filename)) return;
 
-// desk worker: the SessionStart hook Claude Code runs (hooks.json). It is Node, never a shell script: on Windows
-// a bare `bash` resolves through PATH, and a standard user can have the WSL relay bash.exe first with no distro installed,
-// where it exits 1. Foundation plus bounded local boot checks; repairs run detached. MUST always exit 0, because a nonzero
+// desk worker: what Claude Code's SessionStart hook runs. The host's own shell starts it through session-start.sh (hooks.json), never
+// a bare `bash`: on Windows that resolves through PATH, and a standard user can have the WSL relay bash.exe first with no distro
+// installed, where it exits 1. Foundation plus bounded local boot checks; repairs run detached. MUST always exit 0, because a nonzero
 // SessionStart hook blocks the session from starting. It keeps to Node 16 syntax, and loads Desk's modules with dynamic
 // import() inside try/catch, so an older Node still prints the fallback line and exits 0.
 
@@ -46,6 +46,10 @@ function plainLanguagePointer() {
   try { return `${require("./lib/child-agent.cjs").PLAIN_LANGUAGE_POINTER}\n\n`; } catch { return ""; }
 }
 
+function contextJson(additionalContext) {
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
+}
+
 async function sessionInput() {
   try { return await require("./lib/claude-tool-updates.cjs").sessionInput(); } catch { return {}; }
 }
@@ -60,12 +64,12 @@ function emit(additionalContext) {
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
   // first; the timer does not itself keep the process alive. Every repair and delivery it started is detached.
-  process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } })}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
+  process.stdout.write(`${contextJson(additionalContext)}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
 }
 
 // Claude Code saves a hook's additionalContext to a file and shows the agent only a 2 KB preview once it passes 10,000 characters, and the foundation alone is most of that budget; so the hook carries only the head of the boot (its status, what needs the operator, the notes) and the rest comes with the first Desk tool reply.
 const BOOT_HEAD_CHARS = 1500;
-// The hook's limit is 10 s (hooks.json). The wait ends this long after the hook's process started, so a slow Node start shortens the wait instead of overrunning the limit.
+// The wait for the boot ends this long after the hook's process started, or sooner when the machine was slow to start it (lib/staged-answer.cjs).
 const BOOT_WAIT_UNTIL_MS = 7000;
 
 // Starts the session's boot (a new session in this folder, so afresh) and waits for it within the hook's budget. The boot runs
@@ -82,10 +86,10 @@ async function bootSection() {
     if (key === null) return "";
     const { paths } = boot.startBoot({ key, folder, env: process.env, fresh: true });
     if (paths === null) return "";
-    const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, BOOT_WAIT_UNTIL_MS - performance.now()) });
+    const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, require("./lib/staged-answer.cjs").readyWithin(BOOT_WAIT_UNTIL_MS) - performance.now()) });
     if (result.boot !== null) {
       const context = boot.bootContext({ boot: result.boot, maxChars: BOOT_HEAD_CHARS });
-      return context.whole && !boot.claimDelivery(paths) ? "" : context.text;
+      return context.whole && !(require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths)) ? "" : context.text;
     }
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
@@ -111,19 +115,25 @@ async function bootSection() {
       emit(`desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}`);
       return;
     }
+    // The foundation points at the RFC through this line: the installed copy, which the agent can open from any repository.
+    // A Windows plugin root keeps its backslash separators, so the separator follows the root's own spelling.
+    const sep = pluginRoot.includes("\\") ? "\\" : "/";
+    const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
+    // When the rest is late, the agent gets this much (session-start.sh).
+    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${rfc}\n`));
+    soFar("");
     // Read the input first: the work below can hold up this process for longer than the read waits.
     const input = await sessionInput();
     const bootResult = bootSection();
-    const updates = toolUpdateSection(input);
+    const updates = toolUpdateSection(input).then((text) => {
+      if (text) soFar(text);
+      return text;
+    });
     let direction = await startupDirection();
     if (!direction) {
       direction = `Desk startup: Desk could not resolve its root in this hook, so the hook did not start the boot. Desk starts it with your first Desk tool reply; desk_status reports the root Desk actually bound. ${BOOT_STAND_DOWN}`;
     }
     const bootText = await bootResult;
-    // The foundation points at the RFC through this line: the installed copy, which the agent can open from any repository.
-    // A Windows plugin root keeps its backslash separators, so the separator follows the root's own spelling.
-    const sep = pluginRoot.includes("\\") ? "\\" : "/";
-    const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
     // Keep any changed inputs in the preview, ahead of the boot and the foundation.
     emit(`${await updates}${direction}\n\n${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
   } catch {
