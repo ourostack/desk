@@ -66,6 +66,13 @@ export function publicationPolicy(git, commit) {
   return policy
 }
 
+// A folder path or file address is named. Anything else could hold sign-in details, so it is left out.
+function unusableRemote(remote) {
+  const folder = /^(?:file:\/\/\/|[A-Za-z]:(?=[\\/]))?[\w./\\ ~+-]+$/u.test(remote)
+  const address = folder ? JSON.stringify(redactCredentialLikeText(remote)) : "(left out because it could hold sign-in details; `git remote -v` shows it)"
+  return Object.assign(new Error(`Set the publication remote to a GitHub HTTPS or SSH address: PR publication cannot use remote address ${address}`), { code: "pr_publication_give_the_repository_a_github" })
+}
+
 export function repository(remote) {
   const scp = /^git@([^:]+):(.+)$/u.exec(remote)
   let host, name
@@ -74,10 +81,8 @@ export function repository(remote) {
     let url
     try { url = new URL(remote) } catch (error) {
       if (error.code !== "ERR_INVALID_URL") throw error
-      const address = /^[\w./\\ -]+$/u.test(remote) ? JSON.stringify(redactCredentialLikeText(remote)) : "(address omitted)"
-      throw Object.assign(new Error(`Set the publication remote to a GitHub HTTPS or SSH address: PR publication cannot use remote address ${address}`), { code: "pr_publication_give_the_repository_a_github" })
     }
-    if (!["https:", "ssh:"].includes(url.protocol)) throw Object.assign(new Error("Give the repository a GitHub HTTPS or SSH remote: PR publication needs a GitHub HTTPS or SSH remote"), { code: "pr_publication_give_the_repository_a_github" })
+    if (!["https:", "ssh:"].includes(url?.protocol)) throw unusableRemote(remote)
     host = url.hostname
     name = url.pathname.replace(/^\//u, "")
   }
