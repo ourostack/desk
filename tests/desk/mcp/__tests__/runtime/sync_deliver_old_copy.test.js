@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs, existsSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { promises as fs, existsSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, instantClock, intercept, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
@@ -143,12 +144,43 @@ test("#3731: when Git can't read the history, the copy stays and is named", asyn
   }
 })
 
+test("#3731: a link that points where an older one did doesn't stop the catch-up", { skip: process.platform === "win32" }, async () => {
+  const { desk, elsewhere, fetch } = await published()
+  for (const target of ["one.md", "two.md"]) {
+    await fs.rm(path.join(elsewhere, "current.md"), { force: true })
+    await fs.symlink(target, path.join(elsewhere, "current.md"))
+    git(elsewhere, ["add", "current.md"])
+    git(elsewhere, ["commit", "-qm", target])
+  }
+  fetch()
+  await fs.symlink("one.md", path.join(desk, "current.md"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(await fs.readlink(path.join(desk, "current.md")), "two.md")
+  assertCurrent(desk)
+})
+
+test("#3731: a copy that goes away while Desk compares it isn't taken for an old one", async () => {
+  const { desk, fetch } = await published("one\n", "two\n")
+  fetch()
+  const before = git(desk, ["rev-parse", "HEAD"])
+  await write(desk, FILE, "one\n")
+  let gone = false
+  const spawnGit = (command, args, options) => {
+    if (!gone && args.includes("rev-list") && args.some(arg => /^[0-9a-f]{40,64}$/u.test(arg))) {
+      gone = true
+      rmSync(path.join(desk, FILE))
+    }
+    return spawnSync(command, args, options)
+  }
+  assert.deepEqual(catchUpBehind({ root: desk, spawnGit }), blocked)
+  assert.equal(gone, true)
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), before)
+})
+
 test("#3731: an edit made while Desk compares the copy is kept", async () => {
   const { desk, fetch } = await published("one\n", "two\n")
   fetch()
   await write(desk, FILE, "one\n")
-  const { writeFileSync } = await import("node:fs")
-  const { spawnSync } = await import("node:child_process")
   let edited = false
   const spawnGit = (command, args, options) => {
     if (!edited && args.includes("update-index") && args.includes("--index-info")) {
