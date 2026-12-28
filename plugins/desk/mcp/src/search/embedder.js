@@ -1,10 +1,11 @@
 // Meaning-based search embeds text with a small static embedding model (Model2Vec potion-base-8M, MIT licence), run here
 // in plain JavaScript: a text's vector is the average of its word pieces' vectors, so no neural network, native code or
 // service is needed. The model's two files are downloaded once, at a pinned revision, into the desk's state folder.
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { closeSync, openSync, readSync } from "node:fs"
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises"
+import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
 import * as path from "node:path"
+import { renameWithRetryAsync, retryBusy } from "../util/rename-retry.js"
 
 const REVISION = "bf8b056651a2c21b8d2565580b8569da283cab23"
 export const MODEL = Object.freeze({
@@ -18,6 +19,10 @@ export const MODEL = Object.freeze({
 
 // How many word pieces' vectors stay in memory (1 KB each). Common words repeat, so embedding a whole desk rarely rereads one.
 const ROWS_KEPT = 4096
+// A partial download untouched for this long belongs to a process that was killed.
+const ABANDONED_MS = 60 * 60_000
+// Opening the vectors blocks the server, so a file Windows holds busy is tried this often (75 ms of waiting in all).
+const OPEN_ATTEMPTS = 3
 
 // Hashes a file through one small buffer, so checking the 30 MB of vectors does not hold them.
 async function fileSha256(file, signal) {
@@ -36,22 +41,38 @@ async function fileSha256(file, signal) {
   }
 }
 
+async function isWhole(file, expected, signal) {
+  try {
+    return await fileSha256(file, signal) === expected
+  } catch {
+    return false
+  }
+}
+
+async function removeAbandoned(dir) {
+  for (const name of await readdir(dir)) {
+    const file = path.join(dir, name)
+    try {
+      if (name.endsWith(".partial") && Date.now() - (await stat(file)).mtimeMs > ABANDONED_MS) await rm(file)
+    } catch { /* another session removed it first */ }
+  }
+}
+
 // The path of a model file in `dir`, downloading it first when it is missing or does not match its pinned hash.
-async function modelFile(dir, name, { model, fetchImpl, signal }) {
+async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
   signal?.throwIfAborted()
   const file = path.join(dir, name)
-  try {
-    if (await fileSha256(file, signal) === model.files[name]) return file
-  } catch { /* not downloaded yet */ }
+  if (await isWhole(file, model.files[name], signal)) return file
   signal?.throwIfAborted()
   const response = await fetchImpl(`${model.url}/${name}`, signal ? { signal } : undefined)
   if (!response.ok) throw Object.assign(new Error(`Run it again to retry the download: downloading ${name} failed with HTTP ${response.status}`), { code: "embedder_run_it_again_to_retry" })
   await mkdir(dir, { recursive: true })
-  const partial = `${file}.${process.pid}.partial`
+  await removeAbandoned(dir)
+  const partial = `${file}.${randomUUID()}.partial`
   try {
     // Written as it arrives, so the 30 MB of vectors are never held in memory.
     const hash = createHash("sha256")
-    const handle = await open(partial, "w")
+    const handle = await open(partial, "wx")
     try {
       for await (const chunk of response.body) {
         signal?.throwIfAborted()
@@ -63,7 +84,12 @@ async function modelFile(dir, name, { model, fetchImpl, signal }) {
     }
     signal?.throwIfAborted()
     if (hash.digest("hex") !== model.files[name]) throw Object.assign(new Error(`Run it again to download a fresh copy: downloaded ${name} does not match its pinned hash`), { code: "embedder_run_it_again_to_download" })
-    await rename(partial, file)
+    try {
+      await renameWithRetryAsync(partial, file, { rename })
+    } catch (error) {
+      // Windows refuses to replace a file another session is reading. That session's copy is as good as this one when it matches.
+      if (!await isWhole(file, model.files[name], signal)) throw error
+    }
   } finally {
     await rm(partial, { force: true })
   }
@@ -90,10 +116,10 @@ function readHeader(file) {
 
 /** Opens the model in `<stateDir>/embedding-model/`, downloading it on first use. Resolves to `{ id, embed(text) }`. The vectors stay on disk and `embed` reads the ones a text needs, because holding all of them took about 70 MB for as long as a card was being indexed. `embed` throws when the file is gone or cut short. */
 export async function loadEmbedder(options) {
-  const { stateDir, fetch: fetchImpl, model, signal } = { fetch: globalThis.fetch, model: MODEL, ...options }
+  const { stateDir, fetch: fetchImpl, model, signal, rename } = { fetch: globalThis.fetch, model: MODEL, ...options }
   const dir = path.join(stateDir, "embedding-model", model.id.replace(/[/@]/g, "-"))
-  const tokenizer = JSON.parse(await readFile(await modelFile(dir, "tokenizer.json", { model, fetchImpl, signal }), "utf8"))
-  const file = await modelFile(dir, "model.safetensors", { model, fetchImpl, signal })
+  const tokenizer = JSON.parse(await readFile(await modelFile(dir, "tokenizer.json", { model, fetchImpl, signal, rename }), "utf8"))
+  const file = await modelFile(dir, "model.safetensors", { model, fetchImpl, signal, rename })
   const { length: headerLength, embeddings } = readHeader(file)
   const dimension = embeddings.shape[1]
   const start = 8 + headerLength + embeddings.data_offsets[0]
@@ -109,7 +135,7 @@ function embedWith(text, { vocab, file, start, dimension, rows }) {
     for (const id of tokenize(text, vocab)) {
       let row = rows.get(id)
       if (row === undefined) {
-        fd ??= openSync(file, "r")
+        fd ??= retryBusy(() => openSync(file, "r"), { attempts: OPEN_ATTEMPTS })
         row = fill(fd, new Float32Array(dimension), start + id * dimension * 4)
         if (rows.size >= ROWS_KEPT) rows.clear()
         rows.set(id, row)
