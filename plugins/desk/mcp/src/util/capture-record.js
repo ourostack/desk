@@ -92,17 +92,22 @@ export function readCaptureRecord({ stateDir, id }) {
   return isRecord(record) && record.id === id ? { record } : { code: "capture_record_malformed", error: "Remove the malformed record of this change, then run it again: Desk's record of this change is malformed" }
 }
 
-/** The newest record, accepted by `usable`, of what archiving `source` to `destination` in the checkout `root` wrote; else null. */
-export function archiveCaptureRecord({ stateDir, root, source, destination, usable }) {
+/** Every record of what archiving `source` to `destination` in the checkout `root` wrote, newest first. */
+export function archiveCaptureRecords({ stateDir, root, source, destination }) {
   let names
   try {
     names = readdirSync(dirOf(stateDir))
   } catch {
-    return null
+    return []
   }
   return names.filter((name) => name.endsWith(".json")).map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -5) }).record)
-    .filter((record) => record?.wrote && record.root === root && record.paths[0] === source && record.paths[1] === destination && usable(record))
-    .sort((a, b) => b.created.localeCompare(a.created))[0] ?? null
+    .filter((record) => record?.wrote && record.root === root && record.paths[0] === source && record.paths[1] === destination)
+    .sort((a, b) => b.created.localeCompare(a.created))
+}
+
+/** The newest of those records that `usable` accepts; else null. */
+export function archiveCaptureRecord({ usable, ...move }) {
+  return archiveCaptureRecords(move).find(usable) ?? null
 }
 
 /** Removes the record for `id`, a valid id Desk issued; a missing record is already removed. */
