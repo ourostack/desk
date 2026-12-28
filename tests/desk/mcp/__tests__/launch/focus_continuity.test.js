@@ -4,11 +4,12 @@
 
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { removeTree } from "../_remove_tree.js"
 import { git, makeGitDesk, startDesk, settled } from "../runtime/_admission_fixtures.js"
 import { bootstrapPath, isolatedEnv } from "./_mcp_handshake.js"
 import { openSession } from "./_mcp_session.js"
@@ -138,7 +139,7 @@ test("a task_focus survives an idle restart: the resume writes nothing and task_
 
 test("a server too busy to answer until after its input was closed still hands its focus over (#4115)", { skip: process.platform === "win32" && "Windows cannot pause a process with a signal" }, async (t) => {
   const inputLog = path.join(mkdtempSync(path.join(tmpdir(), "desk-input-closed-")), "pids")
-  t.after(() => rmSync(path.dirname(inputLog), { recursive: true, force: true }))
+  t.after(() => removeTree(path.dirname(inputLog)))
   writeFileSync(inputLog, "")
   const h = await open({ DESK_TEST_INPUT_CLOSED_LOG: inputLog })
   t.after(() => h.session.close())
