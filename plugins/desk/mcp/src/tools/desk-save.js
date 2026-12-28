@@ -467,7 +467,11 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, captured, keepNewer: [...saved].filter(isLiveCardPath) })
   if (!committed.ok) {
-    return commitNotMade(commitFailure({ root: deskRoot, paths: listed, message, committed }))
+    // Only what this save commits: Git holds an unchanged file already. The whole desk is named by its changed files.
+    const names = listed.filter((_, i) => changed.includes(paths[i]))
+    const files = names.includes("") ? [...new Set(changes.flatMap((change) => change.paths))] : names
+    if (names.includes("") && committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => files.includes(line.slice(line.indexOf("\t") + 1)))
+    return commitNotMade(commitFailure({ root: deskRoot, paths: files, message, committed }))
   }
   // desk_commit is the committed id, never HEAD, which a concurrent branch switch could move; a commit whose id is unknown (a folder or
   // deletion keeps the plain route, which returns none) quotes no hash and reports the commit unknown rather than reading HEAD (#3460).

@@ -25,9 +25,6 @@ const NO_HOOK_RUN = /'hook' is not a git command/u
 // Without `--missing-ok`, a partial clone downloads every file it lacks, which is the whole desk, before it writes the tree.
 const WRITE_TREE = ["write-tree", "--missing-ok"]
 
-// Only the first tab ends the metadata; a path can hold tabs of its own.
-export const splitEntry = (line) => [line.slice(0, line.indexOf("\t")), line.slice(line.indexOf("\t") + 1)]
-
 // A path a card route commits is its own, so Git must take it as written, never as a glob: a card literally named `[ab]/task.md`
 // must not also match `a/task.md`. Only a path that holds pathspec magic needs marking; a plain one is left untouched so the fast
 // reader still answers it. `fastGitAnswer` bails on a `:`-prefixed or magic path, so the `:(literal)` mark always reaches real Git.
@@ -46,6 +43,12 @@ function git(spawnGit, root, args, { env, input, timeout } = {}) {
   return { ok, status: answer.status, cut: Boolean(answer.error || answer.signal), notRun: answer === NOT_RUN, skipped: answer.skipped === true, stdout: String(answer.stdout ?? ""), stderr }
 }
 
+/** A record Git lists as `details<tab>path`, as `[details, path]`. The path may hold tabs of its own, so only the first one ends the details. */
+function detailsAndPath(record) {
+  const tab = record.indexOf("\t")
+  return [record.slice(0, tab), record.slice(tab + 1)]
+}
+
 // A tree named by its hash never changes, so a save that reads the same tree twice asks Git once.
 let lastTree = { key: "", lines: [] }
 
@@ -61,7 +64,7 @@ function treeLines(spawnGit, root, commit, paths, failure = {}) {
     return null
   }
   const lines = tree.stdout.split("\0").filter(Boolean).map((record) => {
-    const [meta, entryPath] = splitEntry(record)
+    const [meta, entryPath] = detailsAndPath(record)
     const [mode, , sha] = meta.split(" ")
     return `${mode} ${sha}\t${entryPath}`
   }).sort()
@@ -76,7 +79,7 @@ function treeLines(spawnGit, root, commit, paths, failure = {}) {
 function writeTree(run, from, changes, inside = false) {
   const listed = from === "" ? { ok: true, stdout: "" } : run(["ls-tree", "-z", "--full-tree", from])
   if (!listed.ok) return { failure: `git ls-tree failed: ${listed.stderr}` }
-  const entries = new Map(listed.stdout.split("\0").filter(Boolean).map(splitEntry).map(([meta, name]) => [name, meta]))
+  const entries = new Map(listed.stdout.split("\0").filter(Boolean).map(detailsAndPath).map(([meta, name]) => [name, meta]))
   const folders = new Map()
   for (const [file, entry] of changes) {
     const [name, ...rest] = file.split("/")
@@ -187,14 +190,14 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const { [TOOL_COMMIT_ENV]: _dropped, ...rest } = env
     const own = { ...(toolCommit ? env : rest), GIT_INDEX_FILE: path.join(dir, "index") }
     const refEnv = toolCommit ? env : undefined
-    const kept = new Set(wanted.map((line) => splitEntry(line)[1]))
+    const kept = new Set(wanted.map((line) => detailsAndPath(line)[1]))
     // A captured path can be a folder (a save or a move names folders): every leaf HEAD holds under it that the capture does
     // not keep is removed, so a deleted or renamed file does not survive from HEAD (0972 #1 on ae1395e4).
     const headLeaves = head === "" ? [] : treeLines(spawnGit, root, head, paths)
     if (headLeaves === null) return { state: "unknown", reason: "Git could not read HEAD's entries at these paths" }
-    const gone = [...new Set([...paths, ...headLeaves.map((line) => splitEntry(line)[1])])].filter((p) => !kept.has(p))
+    const gone = [...new Set([...paths, ...headLeaves.map((line) => detailsAndPath(line)[1])])].filter((p) => !kept.has(p))
     const run = (args, input) => git(spawnGit, root, args, { env: own, input })
-    const change = { entries: wanted.map(splitEntry).map(([meta, p]) => ({ path: full(p), meta, sha: meta.split(" ")[1], stage: 0 })), gone: gone.map(full) }
+    const change = { entries: wanted.map(detailsAndPath).map(([meta, p]) => ({ path: full(p), meta, sha: meta.split(" ")[1], stage: 0 })), gone: gone.map(full) }
     const written = writeTree(run, head, [...change.gone.map((p) => [p, null]), ...change.entries.map((entry) => [entry.path, entry.meta])])
     if (written.failure !== undefined) return held(`nothing was committed: ${written.failure}`)
     const { tree } = written
@@ -229,13 +232,13 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
       ? { state: "unknown", reason: `the ${name} hook was cut off at the ${COMMIT_TIMEOUT_MS / 1000} s bound and may still be running; the branch was not moved, but read back before anything else` }
       : NO_HOOK_RUN.test(answer.stderr)
         ? held("nothing was committed: this Git has no `git hook run` (it needs Git 2.36 or later), so Desk cannot run the repository's hooks; update Git")
-        : held(`nothing was committed: the repository's ${name} hook refused the commit: ${answer.stderr}`)
+        : held(`nothing was committed: the repository's ${name} hook refused the commit: ${answer.stderr}`, { refused: true })
     const pre = hook("pre-commit")
     if (!pre.ok) return stopped("pre-commit", pre)
     const treeAfter = pre.skipped ? { ok: true, stdout: tree } : run(WRITE_TREE)
     if (!treeAfter.ok) return held(`nothing was committed: git write-tree after pre-commit failed: ${treeAfter.stderr}`)
     if (treeAfter.stdout.trim() !== tree)
-      return held("nothing was committed: the pre-commit hook changed what would be committed; Desk commits only the captured change")
+      return held("nothing was committed: the pre-commit hook changed what would be committed; Desk commits only the captured change", { refused: true })
     const messageFile = path.join(dir, "COMMIT_EDITMSG")
     writeFileSync(messageFile, `${message}\n`)
     const prepare = hook("prepare-commit-msg", messageFile, "message")
@@ -336,4 +339,4 @@ function builtAgainst({ spawnGit, root, head, tree, paths, wanted, scope }) {
   return outside.length === 0 ? null : `outside the captured paths: ${outside.join(", ")}`
 }
 
-export { GIT_MAX_OUTPUT, git, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }
+export { GIT_MAX_OUTPUT, git, detailsAndPath, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }

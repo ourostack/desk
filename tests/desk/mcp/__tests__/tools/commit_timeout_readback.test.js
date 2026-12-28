@@ -415,9 +415,10 @@ test("desk_save: a commit that timed out before landing is commit_failed, never 
   assert.deepEqual(Object.keys(result)[0], "next", "the answer opens with the next step")
   const { next, ...answer } = result
   assert.match(next, /^The change is on disk but not committed or on the remote yet: run commit\.route_around\.steps now, in order, then read back the remote\.$/u)
-  const { route_around: route, reason, ...commit } = answer.commit
+  const { route_around: route, reason, meanwhile, ...commit } = answer.commit
   assert.match(reason, /^timeout: git commit was cut off by the clock \(ETIMEDOUT: .*; signal SIGTERM; exit status none\) after its 10000 ms attempt and its 60000 ms retry,/u)
   assert.deepEqual({ ...answer, commit }, { status: "commit_failed", commit: { status: "failed" } })
+  assert.match(meanwhile, /tries this commit again/u)
   assertRoute(route)
 })
 
