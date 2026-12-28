@@ -2615,11 +2615,12 @@ test("runtime pack defaults retain host routing and surface filesystem failure w
 
 test("CI workflow verifies runtime dependency packs for release-maintained artifacts", () => {
   const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8")
-  // Every pull request runs this workflow with no path filter (main requires its "CI gate" job); a push to main skips only the
-  // docs no test reads (paths-ignore), so it must never ignore a runtime pack input.
-  assert.match(workflow, /^on:\n  pull_request:\n  push:\n/mu, "desk MCP CI runs on every pull request")
-  assert.throws(() => workflowPathFilters(workflow, "push"), /push must define paths/u, "a push to main is not narrowed to a list of paths")
-  const pushIgnored = workflowPathFilters(workflow, "push", "paths-ignore")
+  // Every pull request runs this workflow with no path filter (main requires its "CI gate" job); a push to main
+  // starts it through main-tests.yml, which skips only the docs no test reads (paths-ignore), so that must never ignore a runtime pack input.
+  const mainWorkflow = readFileSync(path.join(repoRoot, ".github", "workflows", "main-tests.yml"), "utf8")
+  assert.match(workflow, /^on:\n  pull_request:\n  #/mu, "desk MCP CI runs on every pull request")
+  assert.throws(() => workflowPathFilters(mainWorkflow, "push"), /push must define paths/u, "a push to main is not narrowed to a list of paths")
+  const pushIgnored = workflowPathFilters(mainWorkflow, "push", "paths-ignore")
   const deskMcpJob = workflowJob(workflow, "desk-mcp-tests")
 
   assert.throws(

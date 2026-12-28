@@ -26,9 +26,11 @@ var QUICK_CRASH_MS = 10000;
 var MAX_QUICK_CRASHES = 3;
 var PARENT_CHECK_MS = 5000;
 var RESUME_ID = "desk-idle-proxy-resume";
-// Focus handoff. A Desk server remembers the task in focus only in its own memory, so an idle stop would lose it. A server started by this proxy has a private IPC channel to it (never the host's stdio): at an idle stop the proxy asks for the focus and keeps it in its own memory only, and the next server, once it has said hello, is asked to restore it after checking the desk and the card. Each step waits at most FOCUS_WAIT_MS, counted from the answer to the replayed initialize; a server that may have committed a restore it did not answer in time is ended, and the whole retirement is over by RETIRE_TOTAL_MS from the same start. What cannot be restored becomes a visible "unknown" note, never a silent "no task in focus".
+// Focus handoff. A Desk server remembers the task in focus only in its own memory, so an idle stop would lose it. A server started by this proxy has a private IPC channel to it (never the host's stdio): at an idle stop the proxy asks for the focus and keeps it in its own memory only, and the next server, once it has said hello, is asked to restore it after checking the desk and the card. The snapshot and the hello wait at most FOCUS_WAIT_MS each, and the restore is over by RESTORE_WAIT_MS, the last two counted from the answer to the replayed initialize; a server that may have committed a restore it did not answer in time is ended, and the whole retirement is over by RETIRE_TOTAL_MS from the same start. What cannot be restored becomes a visible "unknown" note, never a silent "no task in focus".
 var FOCUS_WAIT_MS = 2000;
-var RETIRE_TOTAL_MS = 5000;
+// A restore waits for the server's admission. On a GitHub Windows machine running about six times slower than usual that passed 2 s in every restart (#4071), and giving up then costs the focus and starts yet another server, so it gets 10 s: an agent's estimate of 28 December 2026 from that one machine. Hosts allow a call far longer.
+var RESTORE_WAIT_MS = 10000;
+var RETIRE_TOTAL_MS = RESTORE_WAIT_MS + 3000;
 var RESTORE_OUTCOMES = ["restored", "undeclared", "already_declared", "card_missing", "scope_changed", "unknown"];
 var FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
@@ -385,7 +387,10 @@ function createIdleProxy(options) {
 
   function sendRestore() {
     var g = gen;
-    var request = { op: "restore", id: nextIpcId++, budgetMs: Math.max(0, FOCUS_WAIT_MS - (options.now() - hold.origin)) };
+    var left = Math.max(0, RESTORE_WAIT_MS - (options.now() - hold.origin));
+    options.clearTimer(windowTimer);
+    windowTimer = options.setTimer(onWindow, left);
+    var request = { op: "restore", id: nextIpcId++, budgetMs: left };
     if (handoff.snapshot) request.snapshot = handoff.snapshot;
     else request.unknown = handoff.unknown;
     hold.phase = "restoring";
@@ -437,7 +442,8 @@ function createIdleProxy(options) {
     if (message === null || typeof message !== "object" || message.desk !== "focus-handoff" || message.v !== 1 || message.token !== g.token) return;
     if (message.op === "hello") {
       g.helloSeen = true;
-      if (hold !== null && hold.phase === "support") sendRestore();
+      // No timer means the host's stream has ended: nothing is left to restore for.
+      if (hold !== null && hold.phase === "support" && windowTimer !== null) sendRestore();
       else if (hold === null && g.supportTimedOut && !g.lateNoted) {
         g.lateNoted = true;
         sendIpc(g, { op: "restore", id: nextIpcId++, budgetMs: FOCUS_WAIT_MS, unknown: "hello_late" });
@@ -447,7 +453,10 @@ function createIdleProxy(options) {
     } else if (message.op === "snapshot-result") {
       takeSnapshot(g, message);
     } else if (message.op === "restore-result" && hold !== null && hold.phase === "restoring" && message.id === hold.restoreId) {
-      logHandoff(RESTORE_OUTCOMES.indexOf(message.outcome) === -1 ? "unknown" : message.outcome);
+      var outcome = RESTORE_OUTCOMES.indexOf(message.outcome) === -1 ? "unknown" : message.outcome;
+      logHandoff(outcome);
+      // A server that ran out of its own time (an older Desk stops at 2 s) answers "unknown" without noting it.
+      if (outcome === "unknown" && hold.commit) sendIpc(g, { op: "restore", id: nextIpcId++, budgetMs: FOCUS_WAIT_MS, unknown: "restore_unknown" });
       release();
     }
   }
