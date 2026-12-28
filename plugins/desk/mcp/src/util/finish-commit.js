@@ -82,8 +82,8 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   const split = source.lastIndexOf("/")
   const track = others.find(file => file === `${source.slice(0, split)}/track.md`)
   if (!before || !head || split < 1 || destination !== `${source.slice(0, split)}/_archive${source.slice(split)}` ||
-      !saved || !wanted.some(line => line.endsWith(`\t${destination}/task.md`)))
-    return held("The capture does not identify a task and log to move. Keep the files and inspect the archive.")
+      !wanted.some(line => line.endsWith(`\t${destination}/task.md`)))
+    return held("The capture does not identify a task to move. Keep the files and inspect the archive.")
   const failure = {}
   const original = treeLines(spawnGit, root, before, paths, failure)
   if (original === null) return { state: "unknown", reason: `Keep the files and repeat the check. Git did not return the original entries: ${failure.stderr}` }
@@ -105,7 +105,7 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   if (same(folders(now), folders(wanted)) && same(trackOf(now), trackOf(wanted)))
     return { ...committed(head), reason: "HEAD holds the whole archive move. Check links.not_rewritten in task_archive's reply for linked files it left out." }
   // Only what these two folders hold now matters: other sessions' commits and merges land all the time (#3790), and task_archive rechecks both.
-  const withLog = [...was, saved].sort()
+  const withLog = saved ? [...was, saved].sort() : was
   const nowFolders = folders(now)
   if (!same(nowFolders, was) && !same(nowFolders, withLog)) return held("Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits.")
   // task_archive works the link update out again from HEAD, so the card may hold what it held before or exactly that update, never another edit.
@@ -118,7 +118,7 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   const staged = index.map(entry => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
   if (index.some(entry => entry.stage !== "0") || !same(trackOf(staged), trackOf(now)) ||
       (!same(folders(staged), nowFolders) && !same(folders(staged), withLog))) return held("The archive paths have staged changes. Keep them and inspect the index.")
-  return { state: "ready", reason: "Nothing but the matching archived log is staged or committed. Run task_archive to check the move and finish it.", head }
+  return { state: "ready", reason: "Nothing beyond a matching archived log is staged or committed. Run task_archive to check the move and finish it.", head }
 }
 
 function qualify(capture, parent) {

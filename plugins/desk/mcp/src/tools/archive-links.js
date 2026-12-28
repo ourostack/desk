@@ -63,7 +63,7 @@ export function archivedTrackTexts({ text, slug, effectiveRoot, trackFile, srcDi
 }
 
 /** The text an archive leaves in the desk file `rel` that held `text`: Markdown links, or the task paths a JSON record cites. */
-export function archivedText({ text, rel, effectiveRoot, srcDir, archiveDir }) {
+function archivedText({ text, rel, effectiveRoot, srcDir, archiveDir }) {
   const sourcePrefix = deskPath(effectiveRoot, srcDir), destinationPrefix = deskPath(effectiveRoot, archiveDir)
   return rel.endsWith(".md") ? rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix }).text
     : rewriteCitations(text, sourcePrefix, destinationPrefix).text
@@ -98,7 +98,7 @@ export async function recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDi
     if (adopted) state.rewritten.push(file)
     else if (adopted === false) {
       left.push(file)
-      noteMiss(state, { file, reason: `The recovered move left this file alone because it holds another edit. Run git diff and git diff --cached to check its links to ${slug} before publishing them.` })
+      noteMiss(state, { file, reason: `The recovered move left this file alone because someone else has changed it. Check its links to ${slug}; git diff and git diff --cached show any changes not yet committed.` })
     }
   }
   if (!staged || changed.error !== undefined) return state

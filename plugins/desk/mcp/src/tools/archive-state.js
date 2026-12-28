@@ -231,7 +231,7 @@ function admittedRoute(git, paths, expected, message, move) {
   const name = branch.status === 0 ? String(branch.stdout).trim() : ""
   const capture = name && name === git.branch && git.head ? { before: git.unsavedHead ?? git.head, branch: name, expected: entryLines(expected) } : null
   // A lost staging reply can leave the whole move staged. Keep the hand finish unless the source is still in the index.
-  const unstagedArchive = move && expected.has(`${paths[1]}/log.md`) && expected.has(`${paths[1]}/task.md`) &&
+  const unstagedArchive = move && expected.has(`${paths[1]}/task.md`) &&
     indexEntries(git.root, [paths[0]], git.spawnGit)?.length
     ? { track: path.basename(path.dirname(move.srcDir)), slug: move.slug } : null
   // The check needs Desk's record to accept moved files whose content the archive changed.
@@ -292,8 +292,8 @@ async function publishExpected(git, files, expected, message, move, before) {
     return entry ? `${entry.mode} ${entry.sha}\t${file}\0` : `0 ${none}\t${file}\0`
   }).join("")
   // A retry cannot work out afterwards what the archive wrote and what another writer did, so Desk records it before Git can refuse.
-  if (move?.wrote.length && git.head && git.branch)
-    move.recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, capture: { before: git.head, branch: git.branch, expected: entryLines(expected), wrote: move.wrote } })
+  if (move && git.head && git.branch)
+    move.recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, capture: { before: git.unsavedHead ?? git.head, branch: git.branch, expected: entryLines(expected), wrote: move.wrote } })
   const update = env => git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
     { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
   const guarded = refusal => stageRetry(git, before, expected, update, refusal).catch(error => ({ status: 1, stderr: error.message }))
@@ -351,11 +351,11 @@ async function matchingLogRetry(git, move) {
 }
 const unchangedSince = (git, before, file) =>
   runGit(git.root, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", before, git.head, "--", file], git.spawnGit).status === 0
-// What Desk recorded that the interrupted archive itself wrote, by path, leaving out anything another commit has changed since.
+// What Desk recorded that the interrupted archive itself wrote, by path; null when it has no record of that archive.
 function recordedArchive(git, source, destination) {
   const record = archiveCaptureRecord({ stateDir: resolveDeskStateDir(), root: git.root, source, destination,
     usable: found => unchangedSince(git, found.before, source) })
-  return new Map((record?.wrote ?? []).map(line => {
+  return record && new Map(record.wrote.map(line => {
     const [, mode, sha, file] = /^(\d+) ([0-9a-f]+)\t(.*)$/su.exec(line)
     return [file, { mode, sha, path: file, stage: "0", before: record.before }]
   }))
@@ -406,7 +406,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   // Files inside the moved folder the archive rewrote (the card); every other moved file keeps its tracked entry.
   const rewritten = new Set()
   let hashRelocated
-  let recorded = new Map()
+  let recorded = null
   // The card can hold edits from before the archive; those are never recorded as the archive's own.
   let cardEdited = false
   if (git) {
@@ -432,7 +432,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       recorded = recordedArchive(git, source, destination)
       for (const [name, entry] of snapshot) {
         const key = `${destination}/${name}`
-        const own = recorded.get(key)
+        const own = recorded?.get(key)
         if (!own) continue
         const file = path.join(archiveDir, name)
         const bytes = await admittedBytes(file, entry)
@@ -498,7 +498,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       if (held.length === 1 && ["100644", "100755"].includes(held[0].mode)) {
         const before = readGit(git.root, ["show", `${git.head}:${key}`], spawnGit)
         const { row, full } = archivedTrackTexts({ text: before, slug, effectiveRoot, trackFile, srcDir, archiveDir })
-        const own = recorded.get(key)
+        const own = recorded?.get(key)
         const stat = await present(trackFile)
         const written = stat?.isFile() ? await fs.readFile(trackFile, "utf8") : ""
         // The archive also changes the task's state in its row, which HEAD alone cannot show.
@@ -511,7 +511,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
           const archived = text => text.split(`_archive/${slug}`).length
           const staged = () => readGit(git.root, ["ls-files", "-s", "--", key], spawnGit).split("\n").filter(Boolean)
             .map(entry => readGit(git.root, ["cat-file", "blob", entry.split(" ")[1]], spawnGit))
-          trackLeft = !mine && row === null && [written, ...staged()].every(text => archived(text) <= archived(before))
+          // A record that does not list the card means the archive left it alone, so an update there is another writer's.
+          trackLeft = !mine && ((recorded !== null && !own) || (row === null && [written, ...staged()].every(text => archived(text) <= archived(before))))
           if (trackLeft) trackPlan = null
           else {
             const sha = cleanHash(git, trackFile, Buffer.from(after))
@@ -557,18 +558,19 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     const file = path.join(effectiveRoot, name), key = gitPath(git, file)
     const [held] = headEntries(git, file)
     if (!held) return null
-    const own = recorded.get(key)
-    if (!own) {
+    const own = recorded?.get(key)
+    const unfinished = () => {
       const text = readGit(git.root, ["show", `${git.head}:${key}`], spawnGit)
       return archived(text) === text ? null : false
     }
+    if (!own) return unfinished()
     const stat = await present(file)
     if (!stat?.isFile()) return false
     const bytes = await fs.readFile(file)
     const disk = { path: key, stage: "0", mode: gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, held, git), sha: cleanHash(git, file, bytes) }
     const index = indexEntries(git.root, [key], spawnGit)
-    // Another writer has already committed this file, with or without its own edit.
-    if (entriesAgree([disk], byPath([held])) && indexMatches(index, byPath([held]))) return null
+    // Another writer has committed this file or put it back, so only its links to the old place are worth naming.
+    if (entriesAgree([disk], byPath([held])) && indexMatches(index, byPath([held]))) return unfinished()
     if (!entriesAgree([disk], byPath([own])) || !unchangedSince(git, own.before, key) || !indexCovered(index, byPath([held]), byPath([own]))) return false
     git.scope.push(key)
     inbound.set(key, { file, after: bytes, mode: own.mode, previous: index[0] })
@@ -578,7 +580,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   if (relocated && git) {
     followHead(git)
     linkedFiles = await recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDir, staged: stagedRelocation,
-      wrote: [...recorded.keys()].filter(key => !key.startsWith(`${gitPath(git, archiveDir)}/`) && key !== gitPath(git, path.join(path.dirname(srcDir), "track.md")))
+      wrote: [...(recorded?.keys() ?? [])].filter(key => !key.startsWith(`${gitPath(git, archiveDir)}/`) && key !== gitPath(git, path.join(path.dirname(srcDir), "track.md")))
         .map(key => relative(git.physicalRoot, path.join(git.root, key))) }, adoptLinked)
   }
   async function assertTrack() {

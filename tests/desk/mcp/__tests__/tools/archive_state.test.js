@@ -1,10 +1,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
-import { appendFileSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
-import { archiveFixture,git,interrupted,retry,assertPendingUnchanged } from "./_archive_state_helpers.js"
+import { archiveFixture,commitOutside,git,interrupted,retry,assertPendingUnchanged } from "./_archive_state_helpers.js"
 import { argvsOf,assertRoute } from "./_route_around.js"
 import { runFinishCommitCli } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
@@ -531,7 +531,7 @@ test(`#3956: a retry never restores a relinked file another writer deleted${comm
   const recovered = await retry(f,{input:f.recover.arguments})
   assert.equal(recovered.status,"archived",recovered.publication?.reason)
   assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),committed ? [] : ["plans/plan.md"])
-  assert.equal(git(f.root,"status","--porcelain"),committed ? "" : "D plans/plan.md")
+  assert.equal(git(f.root,"status","--porcelain"),committed ? "" : " D plans/plan.md")
 })
 
 test("#3956: a retry finds a relinked file whose link was percent-encoded",async () => {
@@ -600,7 +600,7 @@ test("#3956: an archive leaves a log entry added while it was updating links",as
   assert.ok(added)
   assert.notEqual(result.status,"archived")
   assert.equal(git(f.root,"rev-parse","HEAD"),head)
-  assert.match(await fs.readFile(log,"utf8"),/\(\.\.\/\.\.\/plans\/plan\.md\)\nAnother writer\n$/u)
+  assert.match(await fs.readFile(log,"utf8"),/\(\.\.\/\.\.\/plans\/plan\.md\)\n\nAnother writer\n$/u)
 })
 
 for (const [kind,prepare,extra] of [["its links",withOwnLinks],["its status",unfinished,cancelled]])
@@ -613,6 +613,63 @@ test(`#3956: a retry never adopts another writer's edit to a card whose archive 
   assert.equal(git(f.root,"rev-parse","HEAD"),head)
   assert.equal(git(f.root,"ls-files","-s"),index)
   assert.equal(await fs.readFile(card,"utf8"),text)
+})
+
+test("#3956: a retry leaves and names a track row another writer updated before the archive",async () => {
+  const f = await withRow(await taskWithLog()), track = path.join(f.root,"t/track.md")
+  const held = git(f.root,"show","HEAD:t/track.md")
+  const updated = held.replace("| processing |","| cancelled |").replace("(mode-proof/","(_archive/mode-proof/") + "\n"
+  await fs.writeFile(track,updated)
+  const pending = await archiveWhileLocked(f,cancelled)
+  assert.equal(pending.read().status,3)
+  const recovered = await retry(f,{input:pending.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["t/track.md"])
+  assert.equal(git(f.root,"show","HEAD:t/track.md"),held)
+  assert.equal(await fs.readFile(track,"utf8"),updated)
+  assert.equal(git(f.root,"status","--porcelain")," M t/track.md")
+})
+
+test("#3956: the returned steps finish an archive whose log another writer committed just before the lock",async () => {
+  const f = await unfinished(await taskWithLog()), log = `${destination}/log.md`
+  const sha = git(f.root,"rev-parse",`HEAD:${source}/log.md`)
+  let saved = false
+  const pending = await archiveWhileLocked(f,{...cancelled,spawnGit(command,args,options) {
+    if (!saved && args[2] === "ls-files" && args.includes(destination) && existsSync(path.join(f.root,log))) {
+      saved = true
+      commitOutside(f,log,{sha})
+    }
+    return spawnSync(command,args,options)
+  }})
+  assert.ok(saved)
+  git(f.root,"reset","-q","--",log)
+  const check = pending.read()
+  assert.equal(check.status,3,check.stdout || check.stderr)
+  const recovered = await retry(f,{input:pending.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.equal(pending.read().status,0)
+})
+
+test("#3956: the returned steps finish an archive of a task with no log",async () => {
+  const f = await archiveWhileLocked(await archiveFixture())
+  const check = f.read()
+  assert.equal(check.status,3,check.stdout || check.stderr)
+  const recovered = await retry(f,{input:f.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.equal(git(f.root,"rev-parse",`HEAD:${destination}`),f.original)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.equal(f.read().status,0)
+})
+
+test("#3956: a retry names a relinked file another writer put back",async () => {
+  const f = await archiveWhileLocked(await putLinkers(await taskWithLog()))
+  git(f.root,"checkout","-q","--","plans/plan.md")
+  const recovered = await retry(f,{input:f.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["plans/plan.md"])
+  assert.equal(git(f.root,"show","HEAD:plans/plan.md"),linkers["plans/plan.md"][0].trimEnd())
+  assert.equal(git(f.root,"status","--porcelain"),"")
 })
 
 test("#3790: a track edit staged just before the archive stages its move is kept",async () => {
