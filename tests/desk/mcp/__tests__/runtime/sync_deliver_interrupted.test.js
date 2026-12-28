@@ -381,6 +381,28 @@ test("#3745: a current checkout stays current beside a running Desk's lock, or a
   assert.equal(catchUpBehind({ root: desk, spawnGit: lost, inspectOnly: true }).reason, "index_unverified")
 })
 
+const archiving = pid => `Desk process ${pid} is archiving in this checkout. Its prepared index is index.desk-${pid}.\n`
+
+test("#4031: sync leaves a running archive's lock and clears a dead one's without taking it for a stopped move", async () => {
+  const { desk } = await mkShared()
+  writeFileSync(path.join(desk, "staged.md"), "staged\n")
+  git(desk, ["add", "staged.md"])
+  writeFileSync(lockOf(desk), archiving(DEAD))
+  assert.deepEqual(catchUpBehind({ root: desk, inspectOnly: true }), { state: "current" })
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
+  assert.equal(existsSync(lockOf(desk)), false)
+  assert.equal(git(desk, ["diff", "--cached", "--name-only"]), "staged.md\n")
+
+  const behind = await usual()
+  writeFileSync(lockOf(behind), archiving(process.ppid))
+  assert.equal(catchUpBehind({ root: behind }).state, "behind")
+  assert.equal(readFileSync(lockOf(behind), "utf8"), archiving(process.ppid))
+  writeFileSync(lockOf(behind), archiving(DEAD))
+  assert.equal(catchUpBehind({ root: behind }).state, "caught_up")
+  assert.equal(existsSync(lockOf(behind)), false)
+  assert.equal(existsSync(path.join(behind, ".git", "index.desk-unfinished")), false)
+})
+
 test("#3745: a dead repair's lock stays when Git cannot say whether its branch moved, and goes when no prepared index is left", async () => {
   const desk = await usual()
   const head = git(desk, ["rev-parse", "HEAD"])
@@ -466,6 +488,34 @@ for (const repair of [false, true]) test(`#3802: a timed-out ${repair ? "repair"
   assert.ok(existsSync(path.join(desk, ".git/index.desk-unfinished")))
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
   assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+// A Git that is killed outright leaves the lock it took on the index it was writing.
+const killed = match => (cmd, args, opts) => {
+  const result = spawnSync(cmd, args, opts)
+  if (!match(args, opts)) return result
+  writeFileSync(`${opts.env.GIT_INDEX_FILE}.lock`, "")
+  return { ...timeout, signal: "SIGKILL", error: undefined }
+}
+
+for (const repair of [false, true]) test(`#4113: a sync whose Git was killed during a ${repair ? "repair" : "checkout"} can catch up in the same process`, async () => {
+  const desk = await usual()
+  if (repair) repairable(desk)
+  let moves = 0
+  const spawnGit = killed(args => args.includes("read-tree") && ++moves === (repair ? 2 : 1))
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "behind")
+  assert.equal(moves, repair ? 2 : 1)
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#4113: a Git killed while a refused move is put back leaves no lock behind", async () => {
+  const desk = await usual()
+  const refuse = intercept(branchUpdate, () => ({ status: 128, stdout: "", stderr: "fatal: refused" }))
+  const kill = killed((args, opts) => args.includes("write-tree") && opts.env.GIT_INDEX_FILE?.endsWith("-before"))
+  catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => (branchUpdate(args) ? refuse : kill)(cmd, args, opts) })
+  assert.deepEqual((await fs.readdir(path.join(desk, ".git"))).filter(name => name.endsWith(".lock")), [])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
 })
 
 for (const full of [false, true]) test(`#3802: a failed repair rollback survives an upstream revert${full ? " even if the marker write fails" : ""}`, async t => {

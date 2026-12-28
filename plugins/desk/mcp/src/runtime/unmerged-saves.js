@@ -16,12 +16,13 @@ import { crewWorkspace } from "../desk/crew-roster.js"
 import { ghLogins } from "../desk/gh-logins.js"
 import { readToolCommits } from "../util/tool-commits.js"
 import { crewHistoryHeld, deliveryPaths, removeWorktree, replay, runner, unreadDate, upstreamOf } from "./deliver.js"
+import { oldCopyWords } from "./checkout-words.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { batchPaths, confirmedUnpublishedError, MAX_PR_COMMITS, publicationDifferences, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { ghEnvFor } from "./remote-identity.js"
 import { ghLoopEnv } from "./gh-loop.js"
-import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, readSyncWarnings, syncStatusPath, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
+import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, readSyncWarnings, recordOldCopies, syncStatusPath, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 
 const STUCK_AFTER_MS = 10 * 60 * 1000
@@ -1240,8 +1241,11 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
     mark([], "could not read rebased commit")
     return "waiting"
   }
+  const oldCopies = built.settled ?? []
+  recordOldCopies(root, env, oldCopies)
+  const kept = oldCopies.length ? ` ${oldCopyWords(oldCopies)}` : ""
   if (built.head === main) {
-    const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: abandonedComment({ target: main, branch: upstream.branch }) })
+    const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: abandonedComment({ target: main, branch: upstream.branch }) + kept })
     if (!closed) mark([], "superseded conflict could not be closed")
     return closed ? "closed" : "waiting"
   }
@@ -1292,7 +1296,7 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   else if (receipt.pending_checks === true) {
     outcome.pending.push({ url: receipt.url, replaces: save.url, head: built.head, publication: receipt, error: publishError.message })
   }
-  const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: `Rebased onto ${short(main)} as ${receipt.url} because it conflicted with main; this pull request is closed in its favour.` })
+  const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: `Rebased onto ${short(main)} as ${receipt.url} because it conflicted with main; this pull request is closed in its favour.${kept}` })
   if (closed && replacement) retireCrewReplays(git, [checkpoint.candidate])
   if (closed && pendingMatch !== undefined && built.head !== save.head) clearPendingIsolation({ root, env, candidate: save.head })
   if (!closed) mark([], `rebased as ${receipt.url} but could not close the conflicting pull request`)
