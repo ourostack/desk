@@ -267,10 +267,10 @@ function selectDesk({
   if (sessionFolder !== null) {
     const folder = resolveRootPath(sessionFolder, { cwd, homeDir })
     if (folderProblem(folder) === CANNOT_BE_OPENED) {
-      throw Object.assign(
-        new Error(`Allow access to the project folder ${folder}, or pass --root <path> to name a desk: Desk cannot open that folder, so it cannot tell which desk the project belongs to.`),
-        { code: "project_unopenable", tried },
-      )
+      throw Object.assign(new Error(`Allow access to the project folder ${folder}, or pass --root <path> to name a desk: Desk cannot open that folder, so it cannot tell which desk the project belongs to.`), {
+        code: "project_unopenable",
+        tried,
+      })
     }
   }
 
