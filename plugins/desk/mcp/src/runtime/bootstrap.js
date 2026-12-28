@@ -26,7 +26,8 @@ import { deskVersion } from "../package-metadata.js"
 import { markInUse } from "./old-runtimes.js"
 
 const cacheMarkerFile = ".desk-runtime-cache.json"
-const verifiedPackFile = ".desk-verified-pack.json"
+// Named apart from older Desks' `.desk-verified-pack.json`, which lists names without sizes: they share this cache and could not read the sizes.
+const verifiedPackFile = ".desk-verified-files.json"
 const sourceMirrorDir = "source-mirror"
 const sourceMirrorAdmissionFile = ".desk-source-mirror.json"
 const embeddedArchiveShaMarker = "<archive-sha256-recorded-in-sidecar>"
@@ -611,12 +612,14 @@ export function restoreRuntimeDependencies({
       restored: publication?.reused !== true,
       runtimeCacheDir,
     }
+  } catch (error) {
+    throw Object.assign(error, { wrong_cache_file: findWrongCacheFile({ packDir: packPaths.packDir, runtimeCacheDir }) })
   } finally {
     rmSync(stagingDir, { recursive: true, force: true })
   }
 }
 
-// Unpacking the archive to check it costs a start tens of MB, so a cache remembers the entries of the pack it was checked against. The manifest names the archive's checksum, its lock file and this Desk's version, so any change to one of them means a full check again.
+// Unpacking the archive to check it costs a start tens of MB, so a cache remembers the entries, as [name, size], of the pack it was checked against. The manifest names the archive's checksum, its lock file and this Desk's version, so any change to one of them means a full check again.
 function readVerifiedEntries(runtimeCacheDir, manifest) {
   try {
     const verified = readJson(path.join(runtimeCacheDir, verifiedPackFile))
@@ -643,7 +646,7 @@ function rememberVerifiedEntries(runtimeCacheDir, { manifest, archiveEntries }) 
   }
 }
 
-/** Checks the shipped pack. `knownEntries(manifest)` may return the archive's entries from an earlier full check of the same pack; the archive is then checked by its checksum and not unpacked. */
+/** Checks the shipped pack. `knownEntries(manifest)` may return the archive's entries, as [name, size], from an earlier full check of the same pack; the archive is then checked by its checksum and not unpacked. */
 export function verifyBootstrapRuntimeDependencyPack({
   packageJson,
   packageLockPath,
@@ -728,7 +731,7 @@ export function verifyBootstrapRuntimeDependencyPack({
     ok: errors.length === 0,
     errors,
     manifest,
-    archiveEntries: archiveEntries === undefined ? [] : [...archiveEntries.keys()].sort(),
+    archiveEntries: archiveEntries === undefined ? [] : [...archiveEntries.keys()].sort().map((name) => [name, archiveEntries.get(name).length]),
   }
 }
 
@@ -1096,7 +1099,50 @@ function runtimeCacheIsCurrent({ runtimeCacheDir, archiveSha, target, expectedPl
       && runtimeManifestArchiveShaIsCurrent(cachedRuntimeManifest, archiveSha)
       && existsSync(path.join(runtimeCacheDir, "node_modules"))
       && existsSync(path.join(runtimeCacheDir, "package-lock.json"))
-      && requiredCacheEntries.every((entry) => existsSync(path.join(runtimeCacheDir, entry)))
+      && requiredCacheEntries.every(([name, size]) => cacheFileProblem(path.join(runtimeCacheDir, name), size) === null)
+  } catch {
+    return false
+  }
+}
+
+// Every start checks sizes: that finds an emptied or cut-short file for the price of asking whether it exists. Some shipped files are empty, so only the archive says what size is right.
+function cacheFileProblem(file, size) {
+  const found = statSync(file, { throwIfNoEntry: false })
+  if (found === undefined) return "is missing"
+  if (!found.isFile()) return "is not a file"
+  if (found.size === size) return null
+  return found.size === 0 ? "is empty" : `is ${found.size} bytes and should be ${size}`
+}
+
+/** Compares a runtime cache with the archive it was made from, contents included. Returns the first wrong file as `{ path, problem, same_size }`, or null when none is found or there is no cache yet. It unpacks the archive, so call it only after a failure. */
+export function findWrongCacheFile({ packDir, runtimeCacheDir }) {
+  if (!existsSync(path.join(runtimeCacheDir, "node_modules"))) return null
+  for (const marker of [cacheMarkerFile, ".complete.json"]) {
+    const file = path.join(runtimeCacheDir, marker)
+    try {
+      readJson(file)
+    } catch {
+      return { path: file, problem: "is missing or unreadable", same_size: false }
+    }
+  }
+  let entries
+  try {
+    entries = readRuntimeArchiveEntries(readFileSync(path.join(packDir, "runtime-deps.tgz")), []) ?? []
+  } catch {
+    return null
+  }
+  for (const [name, body] of entries) {
+    const file = path.join(runtimeCacheDir, name)
+    const problem = cacheFileProblem(file, body.length)
+    if (problem !== null) return { path: file, problem, same_size: false }
+    if (!hasContents(file, body)) return { path: file, problem: "has the wrong contents or can't be read", same_size: true }
+  }
+  return null
+}
+
+function hasContents(file, body) {
+  try {
+    return readFileSync(file).equals(body)
   } catch {
     return false
   }
