@@ -116,7 +116,8 @@ test("a commit to the track card the archive rewrites is refused",async () => {
 test("a track write after preflight is retained",async () => {
   const f = await archiveFixture(), trackPlan = await trackFixture(f), state = await prepare(f,{trackPlan})
   await fs.appendFile(trackPlan.file,"OUTSIDE_TRACK\n")
-  await assert.rejects(state.assertTrack(),/track changed after preflight/u)
+  await assert.rejects(state.atUse(),/track changed after preflight/u)
+  await assert.rejects(state.trackWriting(),/track changed after preflight/u)
   assert.match(await fs.readFile(trackPlan.file,"utf8"),/OUTSIDE_TRACK/u)
 })
 

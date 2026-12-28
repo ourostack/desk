@@ -10,6 +10,7 @@ import { isPathContained } from "../util/paths.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
+import { defaultBranchLacking } from "./committed-card.js"
 import { commitFailure, commitRoute, recordCapture, withNext } from "../util/route-around.js"
 import { archiveCaptureRecord, removeCaptureRecord } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
@@ -774,7 +775,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
 /**
  * Commits the card of an archive that HEAD already holds whole, when the card on disk is exactly the last version Desk recorded writing there
  * and HEAD holds an earlier version from the same archive. Returns `{ git, commit }`, `commit` as `publish` answers it, or null when anything
- * else differs, so another writer's edit is never committed.
+ * else differs, so another writer's edit is never committed. `{ lacking }` names the default branch when it doesn't hold the folder yet.
  */
 export async function publishRecordedCard({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, spawnGit, message }) {
   const git = await gitContext(effectiveRoot, spawnGit, deskRoot)
@@ -795,15 +796,17 @@ export async function publishRecordedCard({ effectiveRoot, deskRoot = effectiveR
   const last = record && versions(record).at(-1)
   const mode = gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, held, git), sha = cleanHash(git, file, await fs.readFile(file))
   if (!last || last === line || last !== `${mode} ${sha}\t${key}`) return null
+  const lacking = defaultBranchLacking(file, spawnGit)
+  if (lacking) return { lacking }
   git.scope.push(key)
   // The record stays, because an agent may still be following the check that names it.
-  const commit = await publishExpected(git, [key], new Map([[key, { sha, mode }]]), message, null, byPath([held]))
+  let commit = await publishExpected(git, [key], new Map([[key, { sha, mode }]]), message, null, byPath([held]))
   const route = commit?.route_around
   // A finish of the card alone would refuse it, because Desk's record covers the whole move. That record's own check accepts this state.
   if (route && !route.held && !route.publication && !route.publication_deferred) {
     const { paths, before, branch, expected, id } = record
-    commit.route_around = commitRoute({ root: git.root, paths, message: record.message, deskRoot: git.deskRoot,
-      capture: { before, branch, expected }, captureId: id, unstagedArchive: { track: path.basename(path.dirname(srcDir)), slug: path.basename(srcDir) } })
+    commit = withNext({ ...commit, route_around: commitRoute({ root: git.root, paths, message: record.message, deskRoot: git.deskRoot,
+      capture: { before, branch, expected }, captureId: id, unstagedArchive: { track: path.basename(path.dirname(srcDir)), slug: path.basename(srcDir) } }) })
   }
   return { git, commit }
 }

@@ -5,8 +5,11 @@ import fs from "node:fs/promises"
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
-import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
+import { archiveFixture, archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
+import { mkTempDeskRoot } from "./_helpers.js"
 import { STORE, json, scratch } from "../factory/_session_helpers.js"
+import { removeTree } from "../_remove_tree.js"
+import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 
@@ -323,12 +326,88 @@ test(`#4056: when the move has landed, a retry never commits another writer's ca
   assert.equal(readFileSync(card,"utf8"),text)
 }))
 
-test("#4056: when the move was committed before the card was finished, the reply says so and gives the call that finishes it",async () => {
-  const f = await unfinishedTask(), card = path.join(f.destination,"task.md")
+// Someone commits the moved folder while its card still says processing.
+async function movedUnfinished(change) {
+  const f = await unfinishedTask(change)
   await assert.rejects(retry(f,{...cancelled,spawnGit:savedDuringHash(f.root,`${destination}/task.md`)}))
   assert.equal((await retry(f,cancelled)).status,"archive_pending")
   git(f.root,"add","-A")
   git(f.root,"commit","-qm","whole desk")
+  return f
+}
+const finishingCall = next => JSON.parse(/task_update with (\{.*?\}) to finish/u.exec(next)[1])
+// The desk is on a branch, and what it committed there isn't on origin's main yet.
+async function onBranch(f,published) {
+  const origin = path.join(await mkTempDeskRoot(),"origin.git")
+  git(f.root,"init","-q","--bare","-b","main",origin)
+  git(f.root,"remote","add","origin",origin)
+  git(f.root,"push","-q","origin",`${published}:refs/heads/main`)
+  git(f.root,"remote","set-head","origin","main")
+  git(f.root,"checkout","-q","-b","feature")
+}
+const saved = f => ({head:git(f.root,"rev-parse","HEAD"),index:git(f.root,"ls-files","-s"),status:git(f.root,"status","--porcelain")})
+
+test("#4056: the call that finishes a card in another desk names that desk",async () => {
+  const f = await movedUnfinished(), bound = await archiveFixture()
+  const env = {...process.env,DESK_REGISTRY:path.join(await mkTempDeskRoot(),"desks.md")}
+  await fs.writeFile(env.DESK_REGISTRY,`| desk | local path | repo |\n|---|---|---|\n| other | ${f.root} | sample/other |\n`)
+  const call = async (name,input) => JSON.parse((await callTool({deskRoot:bound.root,name,input,env})).content[0].text)
+  const own = readFileSync(path.join(bound.source,"task.md"),"utf8")
+  const input = finishingCall((await call("task_archive",{desk:"other",...cancelled.input})).next)
+  assert.equal(input.desk,"other")
+  assert.equal((await call("task_update",input)).desk_root,f.root)
+  assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: cancelled$/mu)
+  assert.equal(readFileSync(path.join(bound.source,"task.md"),"utf8"),own)
+})
+
+test("#4056: a locked archive in another desk returns a task_archive step that names it",async () => {
+  const f = await unfinishedTask()
+  const context = {statusContext:{desk:"other"}}
+  const {recover} = await archiveWhileLocked(f,{...cancelled,...context})
+  assert.deepEqual(recover.arguments,{desk:"other",track:"t",slug:"mode-proof"})
+})
+
+test("#4056: an unfinished card whose move is only on this branch is finished after the branch is merged",async () => {
+  const f = await movedUnfinished()
+  await onBranch(f,"HEAD~1")
+  const before = saved(f)
+  const waiting = await retry(f,cancelled)
+  assert.match(waiting.next,/^Merge this checkout's branch into main and fetch first/u)
+  assert.deepEqual(saved(f),before)
+  git(f.root,"push","-q","origin","feature:main")
+  const {next} = await retry(f,cancelled)
+  assert.match(next,/^Call task_update/u)
+  const result = await task_update({deskRoot:f.root,input:finishingCall(next),schedulePush:() => {}})
+  assert.equal(result.commit,undefined,result.commit?.reason)
+  assert.match(git(f.root,"show",`origin/main:${destination}/task.md`),/^status: cancelled$/mu)
+})
+
+test("#4056: a rewritten card whose move is only on this branch is saved after the branch is merged",() => landedLate(async f => {
+  await onBranch(f,"HEAD~1")
+  const before = saved(f)
+  const waiting = await retry(f)
+  assert.equal(waiting.status,"archive_pending")
+  assert.match(waiting.next,/^Merge this checkout's branch into main and fetch first/u)
+  assert.deepEqual(saved(f),before)
+  git(f.root,"push","-q","origin","feature:main")
+  const recovered = await retry(f)
+  assert.equal(recovered.status,"already_archived",recovered.publication?.reason)
+  assertMoved(f)
+  assert.equal(git(f.root,"show",`origin/main:${destination}/task.md`),git(f.root,"show",`HEAD:${destination}/task.md`))
+  assert.equal(git(f.root,"status","--porcelain"),"")
+}))
+
+test("#4056: an unfinished card that waits for its factory report is left as it is",async () => {
+  const f = await movedUnfinished(text => text.replace(/^status:/mu,"factory_report_unavailable: not published yet\nstatus:"))
+  const before = saved(f), text = readFileSync(path.join(f.destination,"task.md"),"utf8")
+  const result = await retry(f,cancelled)
+  assert.match(result.next,/this call did not change it/u)
+  assert.deepEqual(saved(f),before)
+  assert.equal(readFileSync(path.join(f.destination,"task.md"),"utf8"),text)
+})
+
+test("#4056: when the move was committed before the card was finished, the reply says so and gives the call that finishes it",async () => {
+  const f = await movedUnfinished(), card = path.join(f.destination,"task.md")
   // plan.md was already relinked when the archive stopped; this file was not.
   await fs.writeFile(path.join(f.root,"later.md"),"[Proof](t/mode-proof/task.md)\n")
   const text = readFileSync(card,"utf8"), head = git(f.root,"rev-parse","HEAD")
@@ -338,7 +417,8 @@ test("#4056: when the move was committed before the card was finished, the reply
   assert.deepEqual(result.links.not_rewritten.map(miss => miss.file).sort(),["later.md",trackCard])
   assert.equal(readFileSync(card,"utf8"),text)
   assert.equal(git(f.root,"rev-parse","HEAD"),head)
-  const input = JSON.parse(/^Call task_update with (\{.*?\}) to finish/u.exec(result.next)[1])
+  const input = finishingCall(result.next)
+  assert.equal(input.desk,undefined)
   await task_update({deskRoot:f.root,input,schedulePush:() => {}})
   assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: cancelled$/mu)
   assert.match(readFileSync(card,"utf8"),/Another writer/u)
@@ -347,7 +427,7 @@ test("#4056: when the move was committed before the card was finished, the reply
 
 test("#4056: a desk that isn't in Git archives a task whole",async () => {
   const f = await unfinishedTask()
-  await fs.rm(path.join(f.root,".git"),{recursive:true})
+  await removeTree(path.join(f.root,".git"))
   const result = await retry(f,cancelled)
   assert.equal(result.status,"archived")
   assert.match(readFileSync(path.join(f.destination,"task.md"),"utf8"),/^status: cancelled$/mu)

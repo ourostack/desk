@@ -47,6 +47,12 @@ export function readCommittedCard(filePath, spawnGit, revision = "HEAD") {
   }
 }
 
+/** The default branch a write to `filePath` from this other branch publishes to, when that branch doesn't hold the file yet; otherwise null. */
+export function defaultBranchLacking(filePath, spawnGit = spawnSync) {
+  const base = defaultBranchForPublication(path.dirname(filePath), spawnGit)
+  return base !== null && readCommittedCard(filePath, spawnGit, `refs/remotes/origin/${base}`).state === "absent" ? base : null
+}
+
 // The readers named on the committed card, or on the published one when the committed card names none.
 // A worktree publishes to the default branch. A default-branch checkout can itself be behind its last fetch.
 export function committedReaders(file, spawnGit = spawnSync, committed = readCommittedCard(file, spawnGit)) {
