@@ -9,6 +9,8 @@ Before building a method, benchmark, explainer or tool, find existing published 
 
 For example, someone shares a competitor's dense, borderless list and asks for "ours, the same way". Don't ship that list. Ask what each trait does for its users (density lets a person scan 40 rows at once; icons at the left let the eye run down one column), check whether your people have the same need, keep what does that job for them, drop what doesn't, and say which is which in the design note.
 
+Give every piece you keep its own reason: the job it does for these people. How to build it is not a reason. "Large photos, two to a row" describes the piece; "large photos, because our shoppers recognise a chair before they read its name" says why it stays. Drop a piece you can't give a reason for.
+
 ## Extend what exists; don't duplicate it
 
 Before you create a component, module, helper or file, search the codebase for one that does the same job or nearly so. If one does, make it more flexible (a prop, slot, variant or option) and use it; a copy is a second thing to keep in step, and copies drift. Ari Mendelow, the owner: "generally, when we can reuse a component, we MUST", and "otherwise, we get crazy drift. always opt for making a component more flexible over making a duplicate component". Build a new one only when no existing one can take the difference without breaking its other users, and say in the pull request what you searched and why nothing fit. For an Ouro UI screen, the same rule is step 13 of the [Ouro design-craft guide](https://ui.ouroboros.bot/docs/design-craft/).

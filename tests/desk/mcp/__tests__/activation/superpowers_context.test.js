@@ -31,6 +31,13 @@ async function resolve(input) {
   }
 }
 
+test("the two-child evaluation includes the actual scratch brief", () => {
+  const suite = JSON.parse(readFileSync(new URL("../../../../../evals/child-execution-contracts.json", import.meta.url), "utf8"))
+  const scenario = suite.cases.find(item => item.id === "two-children-no-shared-names")
+  assert.ok(scenario)
+  assert.ok(scenario.prompt.includes(scratchRule("example-0123abcd-step-1-attempt-1")))
+})
+
 function snapshotTree() {
   return readdirSync(fixtureRoot, { recursive: true, withFileTypes: true })
     .map((entry) => {
