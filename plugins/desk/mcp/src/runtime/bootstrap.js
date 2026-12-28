@@ -447,12 +447,14 @@ function directoryIsValid(validateDestination, candidate) {
 }
 
 // `build`, when given, fills `stagingDir`, and runs only while the destination is not valid. Servers that start together may each build a copy: the
-// destination is named by its content, so whichever rename lands first is everyone's copy and the others drop theirs.
+// destination is named by its content, so whichever rename lands first is everyone's copy and the others drop theirs. What the replaced destination
+// holds in its `keepFolder` moves into the new one.
 export function publishDirectoryAtomically({
   stagingDir,
   destinationDir,
   validateDestination,
   build = null,
+  keepFolder = null,
   onPhase = () => {},
   rename = renameSync,
 }) {
@@ -484,6 +486,7 @@ export function publishDirectoryAtomically({
       rmSync(destinationDir, { recursive: true, force: true })
       throw Object.assign(new Error(`Run the bootstrap again: atomic publication produced an incomplete directory: ${destinationDir}`), { code: "bootstrap_run_the_bootstrap_again_atomic_3" })
     }
+    if (hadDestination && keepFolder !== null) moveMissingEntries(path.join(backupDir, keepFolder), path.join(destinationDir, keepFolder))
     return { destinationDir, published: true, reused: false }
   } catch (error) {
     if (hadDestination && !existsSync(destinationDir)) renameSync(backupDir, destinationDir)
@@ -491,6 +494,18 @@ export function publishDirectoryAtomically({
   } finally {
     rmSync(stagingDir, { recursive: true, force: true })
     rmSync(backupDir, { recursive: true, force: true })
+  }
+}
+
+function moveMissingEntries(from, to) {
+  if (!existsSync(from)) return
+  mkdirSync(to, { recursive: true })
+  for (const name of readdirSync(from)) {
+    try {
+      if (!existsSync(path.join(to, name))) renameSync(path.join(from, name), path.join(to, name))
+    } catch {
+      // The new destination is already in use, so one entry that can't move must not undo it.
+    }
   }
 }
 
@@ -597,6 +612,8 @@ export function restoreRuntimeDependencies({
       onPhase,
       stagingDir,
       build,
+      // Other releases may be running from their copies here, and load some files only when they need them.
+      keepFolder: sourceMirrorDir,
       destinationDir: runtimeCacheDir,
       validateDestination: (candidate) => runtimeCacheIsCurrent({
         runtimeCacheDir: candidate,

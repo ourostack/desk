@@ -521,6 +521,29 @@ test("prepareRuntime restores dependencies, reuses current cache, and imports up
   }
 })
 
+test("#3979: repairing the cache keeps the code another running release has not loaded yet", { timeout: 60_000 }, async () => {
+  const { importRuntimeServer } = await loadBootstrap()
+  const fixture = makeMcpFixture()
+  const runtimeCacheDir = path.join(fixture.root, "runtime-cache")
+  const start = () => importRuntimeServer({ mcpRoot: fixture.mcpRoot, runtimeCacheDir, platform: fixturePlatform, arch: fixtureArch, nodeAbi: fixtureNodeAbi })
+  try {
+    await writeRuntimePack({ mcpRoot: fixture.mcpRoot })
+    writeText(path.join(fixture.mcpRoot, "src", "later.js"), 'export const later = "loaded"\n')
+    writeText(path.join(fixture.mcpRoot, "src", "server.js"), 'export const loadLater = () => import("./later.js")\n')
+    const older = await start()
+
+    writeServer(fixture.mcpRoot, "newer")
+    const cached = path.join(runtimeCacheDir, "node_modules", "fixture-package", "package.json")
+    rmSync(cached)
+    assert.equal((await start()).marker, "newer")
+    assert.equal(existsSync(cached), true, "the cache was repaired")
+    assert.equal((await older.loadLater()).later, "loaded")
+    assert.deepEqual(readdirSync(fixture.root).filter((name) => name.includes(".backup-")), [])
+  } finally {
+    removeTreeSync(fixture.root)
+  }
+})
+
 test("exact admitted source identity reuses a validated source mirror without rehashing changed source", { timeout: 60_000 }, async () => {
   const {
     importRuntimeServer,

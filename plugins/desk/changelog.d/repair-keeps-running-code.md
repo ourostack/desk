@@ -1,0 +1,1 @@
+When Desk repaired its runtime cache, it deleted the code that sessions on other Desk versions were still running, so those sessions could fail the next time they needed a file they hadn't loaded yet. A repair now keeps it.
