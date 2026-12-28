@@ -162,3 +162,63 @@ test("#3731: an edit made while Desk compares the copy is kept", async () => {
   assert.equal(result.state, "behind")
   assert.equal(await onDisk(desk), "six\n")
 })
+
+test("#3731: words that Git leaves out when it stores a file are kept, and an exact copy still moves on", async () => {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, ".gitattributes", "note.md ident\ncrlf.md text eol=crlf\n", "attributes")
+  for (const text of ["starting text\n", "older $Id$\n", "newer text\n"]) {
+    await commit(elsewhere, "note.md", text, text.trim())
+    await commit(elsewhere, "crlf.md", text, `crlf ${text.trim()}`)
+    if (text === "starting text\n") {
+      git(elsewhere, ["push", "-q", "origin", "main"])
+      git(desk, ["pull", "-q", "--ff-only"])
+    }
+  }
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q", "origin"])
+  const before = git(desk, ["rev-parse", "HEAD"])
+  const mine = "older $Id: local draft only $\n"
+  await write(desk, "note.md", mine)
+  assert.deepEqual(catchUpBehind({ root: desk }), { ...blocked, paths: ["note.md"] })
+  assert.equal(await onDisk(desk, "note.md"), mine)
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), before)
+  // What Git itself writes for that version: the blob's own ID, and Windows line endings.
+  const id = git(desk, ["rev-parse", "@{u}~2:note.md"]).trim()
+  await write(desk, "note.md", `older $Id: ${id} $\n`)
+  await write(desk, "crlf.md", "older $Id$\r\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(await onDisk(desk, "note.md"), "newer text\n")
+  assert.equal(await onDisk(desk, "crlf.md"), "newer text\r\n")
+  assertCurrent(desk)
+})
+
+test("#3731: a person's own git log settings don't hide a version this checkout held", async () => {
+  for (const setting of [["log.follow", "true"], ["log.diffMerges", "off"], ["log.diffMerges", "combined"]]) {
+    const { desk, elsewhere, fetch } = await published()
+    if (setting[0] === "log.follow") {
+      await commit(elsewhere, "before.md", "held\n", "add")
+      git(elsewhere, ["mv", "before.md", "file.md"])
+      git(elsewhere, ["commit", "-qm", "rename"])
+    } else {
+      // Only the merge itself ever holds this text.
+      await commit(elsewhere, "file.md", "start\n", "add")
+      git(elsewhere, ["checkout", "-q", "-b", "side"])
+      await commit(elsewhere, "side.md", "side\n", "side")
+      git(elsewhere, ["checkout", "-q", "main"])
+      git(elsewhere, ["merge", "-q", "--no-ff", "--no-commit", "side"])
+      await write(elsewhere, "file.md", "held\n")
+      git(elsewhere, ["add", "file.md"])
+      git(elsewhere, ["commit", "-qm", "merge"])
+    }
+    await commit(elsewhere, "file.md", "level\n", "level")
+    fetch()
+    git(desk, ["merge", "-q", "--ff-only", "@{u}"])
+    await commit(elsewhere, "file.md", "held\n", "revert")
+    await commit(elsewhere, "file.md", "newest\n", "newest")
+    fetch()
+    git(desk, ["config", ...setting])
+    await write(desk, "file.md", "held\n")
+    assert.deepEqual(catchUpBehind({ root: desk }), { ...blocked, paths: ["file.md"] }, setting.join("="))
+    assert.equal(await onDisk(desk, "file.md"), "held\n")
+  }
+})

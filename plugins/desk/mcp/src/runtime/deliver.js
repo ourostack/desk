@@ -2874,9 +2874,9 @@ function matchingEntries(git, top, files, versions) {
   return found
 }
 
-// What `range` held at each of these paths, newest first, leaving out deletions.
+// What `range` held at each of these paths, newest first, leaving out deletions. The person's own log settings could hide some.
 function versionsIn(git, top, range, files) {
-  const read = git(["-C", top, "--literal-pathspecs", "log", "-m", "--full-history", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--format=", "-z", range, "--", ...files],
+  const read = git(["-C", top, "--literal-pathspecs", "-c", "log.follow=false", "-c", "log.diffMerges=separate", "log", "-m", "--full-history", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--format=", "-z", range, "--", ...files],
     CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" })
   if (read.status !== 0 || read.error || read.signal) return null
   const versions = new Map(files.map(file => [file, []]))
@@ -2891,13 +2891,25 @@ function versionsIn(git, top, range, files) {
   return versions
 }
 
+// Git calls two texts the same when they are stored the same: whatever is typed inside an ident `$Id$` is left out.
+// Only the stored bytes, or what Git writes to disk from them, show that history has everything in the file.
+function keptWhole(git, top, file, { mode, sha }) {
+  if (mode === "120000") return true
+  let bytes
+  try { bytes = readFileSync(path.join(top, file)) } catch { return false }
+  return [["blob", sha], ["--filters", `--path=${file}`, sha]].some(args => {
+    const read = git(["-C", top, "cat-file", ...args], CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" }, undefined, true)
+    return read.status === 0 && !read.error && !read.signal && bytes.equals(read.stdout)
+  })
+}
+
 // Files that hold a version the incoming commits have already replaced, so history keeps every byte.
 // A version this checkout's own history held may be somebody going back to it on purpose, so it stays in the way.
 function oldCopies(git, top, head, target, files) {
   const versions = files.length ? versionsIn(git, top, `${head}..${target}`, files) : null
   const found = versions && matchingEntries(git, top, files, versions)
   const held = found?.size ? versionsIn(git, top, head, [...found.keys()]) : null
-  return held ? [...found].filter(([file, { sha }]) => !held.get(file).some(version => version.sha === sha)) : []
+  return held ? [...found].filter(([file, entry]) => !held.get(file).some(({ sha }) => sha === entry.sha) && keptWhole(git, top, file, entry)) : []
 }
 
 // read-tree names only its first refusal. Look at both sides of the index: a staged
