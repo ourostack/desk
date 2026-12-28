@@ -317,6 +317,19 @@ test("#3802: a force-push back to this commit keeps a draft and undoes the other
   assert.deepEqual(await indexFiles(desk), ["index"])
 })
 
+test("#3802: a force-push back to this commit moves nothing when a dead sync's files are already undone and another file has a draft", async () => {
+  const { desk } = await forcePushed(null)
+  clearLock(desk)
+  git(desk, ["reset", "-q", "--hard"])
+  git(desk, ["clean", "-fdq"])
+  await write(desk, "old.txt", "a real draft\n")
+  assert.deepEqual((await indexFiles(desk)).sort(), ["index", "index.desk-unfinished"])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
+  assert.equal(await fs.readFile(path.join(desk, "old.txt"), "utf8"), "a real draft\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), " M old.txt\n")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
 test("#3802: a force-push back to this commit names a draft of a file a dead sync staged, and keeps the record until its files are undone", async () => {
   const { desk } = await forcePushed(null, [["update-ref", "-m"], "before"])
   await write(desk, "z.txt", "a real draft\n")
