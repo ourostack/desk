@@ -12,7 +12,8 @@ process.argv = [process.execPath, script, ...args]
 try {
   await import(pathToFileURL(script))
 } catch (error) {
-  console.error(`worker_not_loaded: the push did not start, so the save is only on this machine (${error.message}). Run ${script} --root <desk> to push it.`)
+  const code = "worker_not_loaded"
+  console.error(`${code}: the push did not start, so the save is only on this machine (${error.message}). Run ${script} --root <desk> to push it.`)
   // The code a shell gives for a command it could not start. The server that saved records it as a push that did not start.
   process.exitCode = 127
 }
