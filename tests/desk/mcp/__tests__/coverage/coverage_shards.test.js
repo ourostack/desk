@@ -745,6 +745,7 @@ test("real shards each cover part of a file, and only their merged coverage pass
   assert.match(output.stderr, /coverage (?:numbers|report) may be incomplete/iu)
   assert.match(output.stdout, /covered\.js\s+\|[^\n]*\|\s*3\s*$/mu)
   assert.match(output.stderr, /covered\.js (?:branches|lines|statements) coverage/u)
+  assert.match(output.stderr, /^- .*covered\.js uncovered lines: 3$/mu)
 })
 
 test("a real shard's own processinfo bookkeeping, genuinely undeletable, warns with the real leftover names and the default fs hooks", { skip: process.platform === "win32" ? "POSIX permission bits only" : false }, (t) => {

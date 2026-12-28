@@ -5,8 +5,8 @@
 //     reuses the old tree and only a new head can pick up a fix that already landed.
 // It does not update branches itself: a push made with the workflow's own token starts no pull_request run, so the
 // required checks would sit stale and hold the merge. A PR that is merely behind with nothing red is left alone.
-// Usage: node pr-keep-moving.mjs [--dry-run] from a full checkout with GH_TOKEN and GITHUB_REPOSITORY set.
-// Set PR_NUMBER to check just that PR for conflicts.
+// Usage: node pr-keep-moving.mjs [--dry-run] from a full checkout with GH_TOKEN and GITHUB_REPOSITORY set, and SWEEP set
+// to "conflicts" or "checks". Each sweep sends only its own kind of notice, so the two can run at once.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
@@ -49,22 +49,16 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
   const dry = argv.includes("--dry-run")
   const repo = env.GITHUB_REPOSITORY
   const fields = "number,isDraft,baseRefName,headRefOid,mergeable,isCrossRepository"
-  const view = (number) => JSON.parse(gh("pr", "view", String(number), "-R", repo, "--json", `${fields},state,baseRefOid`))
-  let required = []
-  let prs
-  if (env.PR_NUMBER) {
-    // A branch push needs only its current PR, even when no checks can start.
-    const pr = view(env.PR_NUMBER)
-    if (pr.state !== "OPEN" || pr.baseRefName !== "main") return
-    prs = [pr]
-  } else {
-    required = JSON.parse(gh("api", `repos/${repo}/rules/branches/main`, "-q", "[.[]|select(.type==\"required_status_checks\")|.parameters.required_status_checks[].context]"))
-    prs = JSON.parse(gh("pr", "list", "-R", repo, "--state", "open", "--json", `${fields},mergeStateStatus,statusCheckRollup`, "-L", "100"))
-  }
+  const view = (number) => JSON.parse(gh("pr", "view", String(number), "-R", repo, "--json", `${fields},state`))
+  if (!["conflicts", "checks"].includes(env.SWEEP)) throw new Error(`Set SWEEP to "conflicts" or "checks"; it is ${JSON.stringify(env.SWEEP)}.`)
+  const conflictsOnly = env.SWEEP === "conflicts"
+  const required = conflictsOnly ? [] : JSON.parse(gh("api", `repos/${repo}/rules/branches/main`, "-q", "[.[]|select(.type==\"required_status_checks\")|.parameters.required_status_checks[].context]"))
+  // gh reads page after page up to the limit, so this is every open PR, not the newest page.
+  const prs = JSON.parse(gh("pr", "list", "-R", repo, "--state", "open", "--json", conflictsOnly ? fields : `${fields},mergeStateStatus,statusCheckRollup`, "-L", "1000"))
   const failures = []
   let mainSha
   for (const pr of prs) {
-    if (pr.isCrossRepository || ((pr.isDraft || pr.mergeable === "UNKNOWN") && pr.baseRefName !== "main")) continue
+    if (pr.isCrossRepository || ((pr.isDraft || pr.mergeable !== "MERGEABLE") && pr.baseRefName !== "main")) continue
     const sha = pr.headRefOid
     let mergeable = pr.mergeable
     let files
@@ -82,15 +76,16 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
     }
     const checks = (pr.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion ?? c.state }))
     const decision = decide({ isDraft: pr.isDraft, mergeable, behind: pr.mergeStateStatus === "BEHIND", checks, required })
-    if (decision.action === "none") continue
+    if (decision.action !== (conflictsOnly ? "conflict" : "red")) continue
     const kind = decision.action
     const comments = JSON.parse(gh("api", `repos/${repo}/issues/${pr.number}/comments`, "--paginate", "--slurp")).flat()
     if (alreadySent(comments, kind, sha)) continue
-    // The job queue serializes comments, not pushes. Recheck after the merge and comment reads.
+    // The job queue serializes sweeps of one kind, not pushes. Recheck after the merge and comment reads.
     const current = view(pr.number)
     if (current.state !== "OPEN" || current.isCrossRepository || current.headRefOid !== sha || current.baseRefName !== pr.baseRefName) continue
-    // Leave the marker for the queued main push if this checkout tested an older base.
-    if (checkWithGit && current.baseRefOid !== mainSha) continue
+    // Leave the marker for the next conflict sweep if this checkout tested an older base.
+    // Ask for main itself: a PR's own baseRefOid stays at an older commit after main moves.
+    if (checkWithGit && gh("api", `repos/${repo}/git/ref/heads/main`, "-q", ".object.sha").trim() !== mainSha) continue
     if (kind === "conflict" && current.mergeable === "MERGEABLE") continue
     if (kind === "red" && (current.isDraft || current.mergeable === "CONFLICTING")) continue
     const body = message({ kind, sha, files, red: decision.red, behind: decision.behind })

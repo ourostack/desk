@@ -48,7 +48,9 @@ export function pauseReason(input) {
   if (key === "operator_words") {
     const words = line(reason.operator_words)
     if (words) {
-      const asked = classifyPauseIntent(words.replace(/^["“']|["”']$/gu, "")) === "pause"
+      // Only quotes around the whole request come off: a quoted example inside it stays quoted.
+      const request = /^(?:"[^"]*"|“[^“”]*”|'.*'|‘.*’)$/u.test(words) ? words.slice(1, -1) : words
+      const asked = classifyPauseIntent(request) === "pause"
       return { reason: { operator_words: words }, ...(!asked && { gap: "the quoted words don't read as a request to pause this task" }) }
     }
   }
