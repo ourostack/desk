@@ -192,7 +192,25 @@ test("a model that fails to load is reported plainly and tried again later; an e
   await engine.reindex()
   await engine.settled()
   assert.equal(attempts, 2)
-  assert.equal(engine.searchStatus().state, "preparing")
+  assert.equal(engine.searchStatus().state, "getting_ready", "a model that could not embed is dropped")
+  await engine.reindex()
+  await engine.settled()
+  assert.equal(attempts, 3)
+  assert.equal(engine.searchStatus().state, "ready")
+})
+
+test("a recall whose model file has gone answers with exact words, and the next one downloads it again", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR })
+  const engine = engineFor(t, deskRoot, { ...countingModel(), watch: () => ({ close() {} }) })
+  await engine.reindex()
+  await engine.settled()
+  await removeTree(path.join(deskRoot, ".state", "embedding-model"))
+  const first = await engine.semantic({ kind: "recall", topic: "automobile soup" })
+  assert.equal(first.search_mode, "exact_words")
+  assert.equal(first.note, SEARCH_WORDING.recallGettingReady)
+  const second = await engine.semantic({ kind: "recall", topic: "automobile soup" })
+  assert.equal(second.search_mode, "meaning")
+  assert.equal(second.results[0].path, "cars/task-a/task.md")
 })
 
 test("a changed Markdown file is reread on its own; a folder, a vanished folder or a .gitignore reads the whole desk", async (t) => {

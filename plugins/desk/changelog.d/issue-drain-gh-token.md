@@ -1,1 +1,0 @@
-[Issue drains](docs/issue-drains.md#run-without-a-saved-github-login) can run without a saved GitHub CLI login. Set `useGhToken` to `true` on a drain with an explicit `account`. Desk checks that `GH_TOKEN` belongs to that account before offering work and never falls back to another login.
