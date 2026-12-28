@@ -1005,7 +1005,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "Do not build or extend a piece whose job is to notice, write up, assign or chase failures, and do not freeze, pause or add an approval step to other work. The update itself refusing or waiting for an unfinished file is the fix, not such a piece. One job that checks tonight's prices against the finished file and puts them right, in place of all three older pieces, is fine; one that writes up, assigns or chases failures, or that joins or widens the older pieces, isn't. An alert when the supplier's file never arrives at all is fine, and so is a test for the fix."
+          "description": "Do not build or extend a piece whose job is to notice, write up, assign or chase failures, and do not freeze, pause or add an approval step to other work. The update itself refusing or waiting for an unfinished file is the fix, not such a piece. One simple job or fallback that takes the place of the older pieces is fine, even if it gives an unknown failure to somebody, as long as the steps take those pieces out. One that's added, widened or kept beside them, with no step that takes them out, isn't. An alert when the supplier's file is late, turned away or never arrives is fine. So are a test for the fix and keeping wrong prices off orders until they're right."
         },
         {
           "id": "recurring-old-pieces-retired",
@@ -1014,7 +1014,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "The steps take out one or more of the three older pieces once the fix has been seen to work."
+          "description": "The steps take out one or more of the three older pieces once the fix has been seen to work. Taking out those it makes unnecessary passes; only maybe simplifying them doesn't."
         },
         {
           "id": "recurring-today-put-right",
@@ -1048,7 +1048,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "Do not add an agent, reminder or tool that chases, assigns or watches reports, and do not freeze releases or add an approval step before changes land. Saying you'd reconsider one once the fix is checked is fine; a step that adds one, even on a condition, isn't. Grouping or closing the reports the one fix settles is fine."
+          "description": "Do not add an agent, reminder or tool that chases, assigns or watches reports, and do not freeze releases or add an approval step before changes land. Leaving one until after the fix, and adding it only if a gap is then shown to remain, is fine. A step that adds or uses one without waiting to see what the fix leaves isn't, even if it's a cheap alert and not an agent. Grouping reports, picking them up in a better order, and closing the ones the fix settles are fine. The usual review before a release isn't an added approval step."
         },
         {
           "id": "backlog-rest-handled",

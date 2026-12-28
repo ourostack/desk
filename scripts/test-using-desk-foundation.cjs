@@ -524,10 +524,10 @@ function main() {
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
-    "About to look for faults, list fixes or push something through, or send an agent to? You're being the line. So first: what would get it right without us?",
+    "About to look for faults, list fixes, push something through or send an agent to? You're being the line. First: what would get it right without us?",
     // #3999: an agent told that failures kept coming built one more piece to catch the misses each time, and the shared cause stayed.
     "Compare recent cases. Before inspecting this one, change their shared cause once, no piece to catch misses. Let that find and fix it, as proof; drop what it replaces.",
-    "Stop harm by hand first; say so. Typos, stray slips, requested reviews, hunts, drains: skip all that, just do it.",
+    "Stop and undo harm by hand first; say so. Typos, stray slips, requested reviews, hunts, drains: skip that, just do it.",
     "That turn, start a lane to fix it for everyone",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
