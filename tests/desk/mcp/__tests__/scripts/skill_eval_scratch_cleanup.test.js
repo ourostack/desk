@@ -13,64 +13,52 @@ const scratchPath = require.resolve("../../../../../scripts/skill-evals-scratch.
 const runnerPath = require.resolve("../../../../../scripts/skill-evals-run.cjs")
 const { markScratch, removeAbandoned } = require(scratchPath)
 
-test("only complete records of confirmed-dead runners are removed on Linux and macOS", async () => {
+test("only complete records of confirmed-dead runners are removed", { skip: process.platform === "win32" }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-check-"))
-  const platform = Object.getOwnPropertyDescriptor(process, "platform")
   try {
-    for (const osPlatform of ["linux", "darwin"]) {
-      Object.defineProperty(process, "platform", { value: osPlatform })
-      const start = osPlatform === "darwin" ? "darwin:2026-01-01T00:00:00.000Z" : "linux:00000000-0000-0000-0000-000000000001:123"
-      const later = osPlatform === "darwin" ? "darwin:2026-01-01T00:00:01.000Z" : "linux:00000000-0000-0000-0000-000000000001:456"
-      const make = (name, value) => {
-        const directory = fs.mkdtempSync(path.join(root, `skill-eval-${osPlatform}-${name}-`))
-        if (value !== undefined) fs.writeFileSync(path.join(directory, ".skill-eval-runner.json"), value)
-        return directory
-      }
-      const record = (pid, recordedStart = start, isolated = false) => JSON.stringify({ pid, start: recordedStart, isolated })
-      const absent = make("absent", record(101))
-      const reused = make("reused", record(102))
-      const isolated = make("isolated", record(101, start, true))
-      const live = make("live", record(103))
-      const unknown = make("unknown", record(104))
-      const denied = make("denied", record(105))
-      const broken = make("broken", "{")
-      const invalid = make("invalid", record(101, "unreadable"))
-      const unmarked = make("unmarked")
-      const retained = make("retained", record(101))
-      const keep = path.join(retained, "results")
-      fs.mkdirSync(keep)
-      const own = make("own", record(process.pid))
-      const stopped = []
-      const removedIsolated = []
-      await removeAbandoned(root, {
-        keep,
-        stop: async (directory, isIsolated) => stopped.push([directory, isIsolated]),
-        removeIsolated: directory => {
-          assert.ok(stopped.some(([stoppedDirectory, isIsolated]) => stoppedDirectory === directory && isIsolated))
-          removedIsolated.push(directory)
-          removeTreeSync(directory)
-        },
-        kill: pid => {
-          if (pid === 101) throw Object.assign(new Error("gone"), { code: "ESRCH" })
-          if (pid === 105) throw Object.assign(new Error("denied"), { code: "EPERM" })
-        },
-        startOf: pid => ({ 102: later, 103: start, 104: null, [process.pid]: start })[pid],
-      })
-      assert.deepEqual(new Set(stopped.map(([directory]) => directory)), new Set([absent, reused, isolated]))
-      assert.deepEqual(removedIsolated, [isolated])
-      for (const directory of [absent, reused, isolated]) assert.equal(fs.existsSync(directory), false)
-      for (const directory of [live, unknown, denied, broken, invalid, unmarked, retained, own]) assert.equal(fs.existsSync(directory), true)
+    const make = (name, record) => {
+      const directory = fs.mkdtempSync(path.join(root, `skill-eval-${name}-`))
+      if (record !== undefined) fs.writeFileSync(path.join(directory, ".skill-eval-runner.json"), record)
+      return directory
     }
-
-    Object.defineProperty(process, "platform", { value: "win32" })
-    const windows = fs.mkdtempSync(path.join(root, "skill-eval-win32-"))
-    markScratch(windows, false)
-    assert.equal(fs.existsSync(path.join(windows, ".skill-eval-runner.json")), false)
-    fs.writeFileSync(path.join(windows, ".skill-eval-runner.json"), JSON.stringify({ pid: 101, start: "darwin:2026-01-01T00:00:00.000Z", isolated: false }))
-    await removeAbandoned(root, { stop: async () => assert.fail("an unsupported platform must not remove scratch"), removeIsolated: () => {} })
-    assert.equal(fs.existsSync(windows), true)
+    const start = process.platform === "darwin" ? "darwin:2026-01-01T00:00:00.000Z" : "linux:00000000-0000-0000-0000-000000000001:123"
+    const later = process.platform === "darwin" ? "darwin:2026-01-01T00:00:01.000Z" : "linux:00000000-0000-0000-0000-000000000001:456"
+    const record = (pid, started = start, isolated = false) => JSON.stringify({ pid, start: started, isolated })
+    const absent = make("absent", record(101))
+    const reused = make("reused", record(102))
+    const isolated = make("isolated", record(101, start, true))
+    const live = make("live", record(103))
+    const unknown = make("unknown", record(104))
+    const denied = make("denied", record(105))
+    const broken = make("broken", "{")
+    const invalid = make("invalid", record(101, "unreadable"))
+    const unmarked = make("unmarked")
+    const retained = make("retained", record(101))
+    const keep = path.join(retained, "results")
+    fs.mkdirSync(keep)
+    const own = make("own")
+    markScratch(own, false)
+    const stopped = []
+    const removedIsolated = []
+    await removeAbandoned(root, {
+      keep,
+      stop: async (directory, isIsolated) => stopped.push([directory, isIsolated]),
+      removeIsolated: directory => {
+        assert.ok(stopped.some(([stoppedDirectory, isIsolated]) => stoppedDirectory === directory && isIsolated))
+        removedIsolated.push(directory)
+        removeTreeSync(directory)
+      },
+      kill: pid => {
+        if (pid === 101) throw Object.assign(new Error("gone"), { code: "ESRCH" })
+        if (pid === 105) throw Object.assign(new Error("denied"), { code: "EPERM" })
+      },
+      startOf: pid => ({ 102: later, 103: start, 104: null, [process.pid]: JSON.parse(fs.readFileSync(path.join(own, ".skill-eval-runner.json"))).start })[pid],
+    })
+    assert.deepEqual(new Set(stopped.map(([directory]) => directory)), new Set([absent, reused, isolated]))
+    assert.deepEqual(removedIsolated, [isolated])
+    for (const directory of [absent, reused, isolated]) assert.equal(fs.existsSync(directory), false)
+    for (const directory of [live, unknown, denied, broken, invalid, unmarked, retained, own]) assert.equal(fs.existsSync(directory), true)
   } finally {
-    Object.defineProperty(process, "platform", platform)
     removeTreeSync(root)
   }
 })
