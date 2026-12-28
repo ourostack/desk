@@ -480,13 +480,13 @@ test("one server has one push worker at work: a save made while it runs waits fo
     return child
   }
   const save = () => defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, now: () => time, platform: "linux" })
-  // What the shell is told: how long to sleep, whom to wait for, for how long at most (while that one waits for checks, then ever), and where that is recorded.
-  const wait = (child) => child.args.slice(3, 8)
-  const limits = ["30", "3600", syncStatusPath({ root, env: process.env })]
+  // What the shell is told: how long to sleep, whom to wait for, for how long at most (while that one waits for checks, then ever), where that is recorded, and how long to wait for how much memory.
+  const wait = (child) => child.args.slice(3, 11)
+  const limits = ["30", "3600", syncStatusPath({ root, env: process.env }), "/proc/meminfo", "196608", "120"]
   save()
   assert.equal(children[0].cmd, "/bin/sh")
   assert.deepEqual(wait(children[0]), ["2", "0", ...limits], "nothing runs yet, so only the debounce is waited out")
-  assert.deepEqual(children[0].args.slice(8), [process.execPath, children[0].args[9], "--root", root, "--branch", "main", "--debounce-ms", "0"])
+  assert.deepEqual(children[0].args.slice(11), [process.execPath, children[0].args[12], "--root", root, "--branch", "main", "--debounce-ms", "0"])
   time = 4000
   save()
   assert.deepEqual(wait(children[1]), ["2", "1000", ...limits], "the first worker is at work, so the next one waits for it")
@@ -520,12 +520,12 @@ test("the waiting shell waits for a slow worker however long it takes, but not f
   const script = shell.args[1]
   const timed = (...args) => {
     const from = performance.now()
-    const run = spawnSync(shell.cmd, ["-c", script, "desk-push", ...args, process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
+    const run = spawnSync(shell.cmd, ["-c", script, "desk-push", ...args, path.join(root, "no-meminfo"), "1", "0", process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
     return { said: run.stdout.trim(), ms: performance.now() - from }
   }
   const before = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], { stdio: "ignore" })
   const ended = new Promise((resolve) => before.once("exit", resolve))
-  const child = spawn(shell.cmd, ["-c", script, "desk-push", "0", String(before.pid), "1", "60", path.join(root, "no-status"), process.execPath, "-p", "'its turn'"], { stdio: ["ignore", "pipe", "inherit"] })
+  const child = spawn(shell.cmd, ["-c", script, "desk-push", "0", String(before.pid), "1", "60", path.join(root, "no-status"), path.join(root, "no-meminfo"), "1", "0", process.execPath, "-p", "'its turn'"], { stdio: ["ignore", "pipe", "inherit"] })
   let said = ""
   child.stdout.on("data", (chunk) => { said += chunk })
   const closed = new Promise((resolve) => child.once("close", resolve))
@@ -541,6 +541,38 @@ test("the waiting shell waits for a slow worker however long it takes, but not f
     assert.ok(gaveUp.ms >= least && gaveUp.ms < 20_000, `it waited ${gaveUp.ms} ms for a worker that never ended`)
   }
   assert.equal(timed("0", "0", "30", "60", statusFile).said, "its turn")
+})
+
+test("#3876: on a machine short of memory the push waits for room, but not for ever, and a server killed meanwhile loses no save", { skip: process.platform === "win32" }, async () => {
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  await writeAndCommit(root, "saved.md", "saved", "saved")
+  const meminfo = path.join(await mkTempRoot("desk-push-memory-"), "meminfo")
+  const available = (kb) => writeFileSync(meminfo, `MemTotal:         987000 kB\nMemFree:            9000 kB\nMemAvailable:     ${kb} kB\nBuffers:            1000 kB\n`)
+  available(90_000)
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/sync-worker.js", import.meta.url)
+  const script = `
+    import { defaultSpawnWorker, DEFAULT_DEBOUNCE_MS } from ${JSON.stringify(module.href)}
+    import { spawn } from "node:child_process"
+    import { writeSync } from "node:fs"
+    const spawnImpl = (cmd, args, options) => { const child = spawn(cmd, args, options); writeSync(1, JSON.stringify([child.pid, cmd, args])); return child }
+    defaultSpawnWorker({ root: ${JSON.stringify(root)}, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, meminfo: ${JSON.stringify(meminfo)} })
+    process.kill(process.pid, "SIGKILL")
+  `
+  const server = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 90_000 })
+  assert.equal(server.signal, "SIGKILL")
+  const [pid, shell, args] = JSON.parse(server.stdout)
+  await new Promise((resolve) => setTimeout(resolve, 5000))
+  assert.doesNotThrow(() => process.kill(pid, 0), "it is still waiting well after the debounce")
+  assert.notEqual(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]))
+  available(400_000)
+  await waitForProcessesGone([pid], { timeoutMs: 60_000 })
+  assert.equal(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]), "pushed once there was room")
+  // Room that never comes: it goes on after the time it was given.
+  available(90_000)
+  const from = performance.now()
+  const run = spawnSync(shell, ["-c", args[1], "desk-push", "0", "0", "30", "60", "no-status", meminfo, "196608", "2", process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
+  assert.equal(run.stdout.trim(), "its turn")
+  assert.ok(performance.now() - from >= 1900)
 })
 
 test("a worker that waited for its turn pushes nothing once the checkout is on another branch", async () => {

@@ -59,7 +59,7 @@ export function prepareRuntimeInputs({
     onPhase("inspecting_runtime_pack")
     try {
       // The archive's entries and manifest are large and only needed for verification.
-      const { archiveEntries, manifest, ...rest } = inspector({ mcpRoot })
+      const { archiveEntries, manifest, ...rest } = inspector({ mcpRoot, verifiedCache: { runtimeCacheDir, env } })
       inspection = rest
     } catch (error) {
       return { inspectionError: serializeError(error) }
