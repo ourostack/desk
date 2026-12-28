@@ -293,7 +293,7 @@ async function publishExpected(git, files, expected, message, move, before) {
   }).join("")
   // A retry cannot work out afterwards what the archive wrote and what another writer did, so Desk records it before Git can refuse.
   if (move?.wrote.length && git.head && git.branch)
-    move.recordId = recordCapture({ root: git.root, paths, message, capture: { before: git.head, branch: git.branch, expected: entryLines(expected), wrote: move.wrote } })
+    move.recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, capture: { before: git.head, branch: git.branch, expected: entryLines(expected), wrote: move.wrote } })
   const update = env => git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
     { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
   const guarded = refusal => stageRetry(git, before, expected, update, refusal).catch(error => ({ status: 1, stderr: error.message }))

@@ -1,8 +1,9 @@
-// The record of a card commit Desk could not finish: what the call meant to commit (the HEAD and branch it read, the captured
+// The record of a commit Desk could not finish: what the call meant to commit (the HEAD and branch it read, the captured
 // entries, the paths and the message), kept in Desk's own state folder under `pending-captures/<id>.json`. Only Desk writes it.
 // A route names the record by its id, so a card's change is finished only from a record Desk wrote, never from bytes or entries
 // a caller supplies on the command line (the card guard lets such a finish through, so this is what keeps it to Desk's own changes).
-// A record is removed once its commit is proven landed, and a record older than a week is pruned when the next one is written.
+// The background worker finishes the change by itself (`runtime/waiting-saves.js`) and marks the record settled, so a route that names it
+// still reads back `committed`. The route's own finish removes it. A record older than a week is pruned when the next one is written.
 
 import { randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
@@ -30,23 +31,46 @@ function pruneOld(dir, now) {
 }
 
 /** Writes the record of a captured change and returns its id. `capture.wrote` lists the entries an archive itself changed. Throws when the state folder cannot be written. */
-export function writeCaptureRecord({ stateDir, root, paths, message, capture, now = Date.now() }) {
+export function writeCaptureRecord({ stateDir, root, paths, message, capture, deskRoot = root, now = Date.now() }) {
   assertNotRealStateUnderTest(stateDir)
   mkdirSync(dirOf(stateDir), { recursive: true, mode: 0o700 })
   pruneOld(dirOf(stateDir), now)
   const id = randomUUID()
-  const record = { schema_version: 1, id, root, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, created: new Date(now).toISOString() }
-  const file = fileOf(stateDir, id)
+  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, created: new Date(now).toISOString() }
+  replaceRecord(stateDir, record)
+  return id
+}
+
+function replaceRecord(stateDir, record) {
+  const file = fileOf(stateDir, record.id)
   const temporary = `${file}.${process.pid}.tmp`
   writeFileSync(temporary, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: "wx" })
   renameWithRetry(temporary, file)
-  return id
+}
+
+/** The records of changes to the desk at `deskRoot` that still wait for their commit, oldest first. A record with `wrote` is left out: only `task_archive` finishes that move. */
+export function waitingCaptures({ stateDir, deskRoot }) {
+  let names
+  try {
+    names = readdirSync(dirOf(stateDir))
+  } catch {
+    return []
+  }
+  return names.filter((name) => name.endsWith(".json"))
+    .map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -".json".length) }).record)
+    .filter((record) => record !== undefined && record.wrote === undefined && record.settled === undefined && (record.desk_root ?? record.root) === deskRoot)
+    .sort((a, b) => Date.parse(a.created) - Date.parse(b.created))
+}
+
+/** Marks a record as needing no commit any more. It stays readable, because an agent may still be following a route that names it. */
+export function settleCapture({ stateDir, record, now = Date.now() }) {
+  replaceRecord(stateDir, { ...record, settled: new Date(now).toISOString() })
 }
 
 const isText = (value) => typeof value === "string" && value.length > 0
 const isRecord = (record) => record !== null && typeof record === "object" && record.schema_version === 1 && ID.test(record.id ?? "") &&
   isText(record.root) && Array.isArray(record.paths) && record.paths.length > 0 && record.paths.every(isText) &&
-  typeof record.message === "string" && isText(record.before) && isText(record.branch) &&
+  typeof record.message === "string" && typeof record.before === "string" && isText(record.branch) &&
   Array.isArray(record.expected) && record.expected.every(isText) &&
   (record.wrote === undefined || (Array.isArray(record.wrote) && record.wrote.every(isText) && isText(record.created)))
 

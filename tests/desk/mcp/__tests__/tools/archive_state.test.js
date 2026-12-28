@@ -8,6 +8,8 @@ import { archiveFixture,git,interrupted,retry,assertPendingUnchanged } from "./_
 import { argvsOf,assertRoute } from "./_route_around.js"
 import { runFinishCommitCli } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { savesStillWaiting } from "../../../../../plugins/desk/mcp/src/runtime/waiting-saves.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 async function unstagedMove(commitLog) {
@@ -93,6 +95,7 @@ async function lockedArchive({fault,large = false,unrelated = false,batch = fals
   }
   if (batch) {
     await fs.writeFile(path.join(f.root,"t/other/log.md"),"other entry\n")
+    for (const rel of [log,"t/other/log.md"]) assert.ok(recordLogEntry(f.root,rel,[await fs.readFile(path.join(f.root,rel),"utf8")]))
     assert.equal(commitWaitingLogs(f.root),"committed")
     assert.equal(git(f.root,"log","-1","--format=%s"),"task_update: log 2 cards")
   } else {
@@ -564,6 +567,13 @@ test("#3956: a retry trusts the newest record after an earlier archive was undon
   const recovered = await retry(f,{input:pending.recover.arguments})
   assert.equal(recovered.status,"archived",recovered.publication?.reason)
   assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+test("#3956: Desk's background worker leaves an unfinished move to task_archive",async () => {
+  const f = await archiveWhileLocked(await putLinkers(await taskWithLog()))
+  // The record is written before anything is staged, so staging exactly those bytes must not make it the worker's to commit.
+  git(f.root,"add","-A")
+  assert.deepEqual(savesStillWaiting({root:f.root,env:process.env}),[])
 })
 
 test("#3956: an edit already in the card when the archive began stops the recovery",async () => {

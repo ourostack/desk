@@ -52,7 +52,7 @@ export async function renameWithRetryAsync(source, destination, { rename = renam
 }
 
 // True for the codes Windows gives while another process holds the file open.
-function isTransientError(error) {
+export function isTransientError(error) {
   return TRANSIENT.has(error.code)
 }
 
