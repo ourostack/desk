@@ -441,7 +441,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
       if (fitsCommandLine(exact)) specs = exact
     }
     const result = specs.length === 0 ? { ok: true } : stagePaths(deskRoot, specs, spawnGit, undefined, { all: true })
-    if (!result.ok) return unread(result.stderr)
+    if (!result.ok) {
+      const next = result.clearsAt === undefined ? {} : { next: `The change is on disk but not committed: a Desk sync was killed here and its Git may still be writing. After ${new Date(result.clearsAt).toISOString()}, call desk_save again with \`paths\`: ${JSON.stringify(paths)} and the same message; that save clears the lock and commits.` }
+      return { ...next, ...unread(result.stderr) }
+    }
   }
   // Read once, after staging. The move check, the answer, the commit and publication all use this list, so they can't disagree about what is saved.
   const staged = stagedEntries(deskRoot, listing, spawnGit)
