@@ -437,7 +437,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
       if (/Unable to create '[^']*index\.lock': File exists/u.test(String(staged.stderr))) {
         return {
           status: "commit_failed",
-          next: "The files are on disk but not committed. Wait for any Git writer to finish, then run `node <Desk plugin folder>/mcp/scripts/session-sync.js --root <desk root>`. Do not remove any lock. If sync reports a problem or the lock remains, preserve the files and report it. Otherwise check the paths still hold your edits, then call desk_save again with those paths and the same message; do not overwrite another writer's changes.",
+          next: "The changes are not committed. Wait for any Git writer to finish, then run `node <Desk plugin folder>/mcp/scripts/session-sync.js --root <desk root>`. Do not remove any lock. Check whether the lock remains at the path printed by `git -C <desk root> rev-parse --path-format=absolute --git-path index.lock`. If sync reports a problem or the lock remains, preserve the changes and report it. Otherwise check the paths still hold your edits, then call desk_save again with those paths and the same message; do not overwrite another writer's changes.",
           commit: { status: "failed", reason: staged.stderr },
         }
       }
