@@ -11,7 +11,7 @@ import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
-import { archivedTrackText, stagedArchiveLinks } from "./archive-links.js"
+import { archivedTrackTexts, stagedArchiveLinks } from "./archive-links.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
@@ -381,6 +381,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   let stagedRelocation = false
   const ignoredNames = new Set()
   let recoveredTrack = false
+  let trackLeft = false
   let trackEntry = null
   // Files outside the moved folder that the archive rewrote, keyed by Git path; they join the archive commit.
   const inbound = new Map()
@@ -459,21 +460,31 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const held = headEntries(git, trackFile)
       if (held.length === 1 && ["100644", "100755"].includes(held[0].mode)) {
         const before = readGit(git.root, ["show", `${git.head}:${key}`], spawnGit)
-        const after = archivedTrackText({ text: before, slug, effectiveRoot, trackFile, srcDir, archiveDir })
-        if (after !== null) {
-          const stat = await fs.lstat(trackFile)
-          const written = stat.isFile() && await fs.readFile(trackFile, "utf8")
-          const sha = cleanHash(git, trackFile, Buffer.from(after))
-          const expected = stagedRelocation ? { ...held[0], sha } : held[0]
-          // Allow only line-ending differences that Git also normalizes. Keep the actual bytes for the later disk checks.
-          if (!written || gitMode({ kind: "file", mode: stat.mode & 0o777 }, held[0], git) !== held[0].mode ||
-              written.replaceAll("\r\n", "\n") !== after.replaceAll("\r\n", "\n") ||
-              (written !== after && cleanHash(git, trackFile, Buffer.from(written)) !== sha) ||
-              !indexMatches(indexEntries(git.root, [key], spawnGit), new Map([[key, expected]])))
-            throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted track link update differs from its source HEAD; outside edits were retained"), { code: "task_archive_the_interrupted_track_link_update" })
-          trackPlan = { file: trackFile, before: written, after: written }
-          trackEntry = expected
-          recoveredTrack = true
+        const { row, full } = archivedTrackTexts({ text: before, slug, effectiveRoot, trackFile, srcDir, archiveDir })
+        if (full !== null) {
+          const stat = await present(trackFile)
+          const written = stat?.isFile() ? await fs.readFile(trackFile, "utf8") : ""
+          const lines = text => text.replaceAll("\r\n", "\n")
+          const after = row !== null && lines(written) === lines(row) ? row : full
+          // An archive leaves links outside the Tasks table alone when another writer has edits in the card, and so does its retry.
+          // More links to the archived task than HEAD has mean the archive did write here, so the card may mix its edit with another writer's.
+          const archived = text => text.split(`_archive/${slug}`).length
+          const staged = () => (indexEntries(git.root, [key], spawnGit) ?? []).map(entry => readGit(git.root, ["cat-file", "blob", entry.sha], spawnGit))
+          trackLeft = row === null && [written, ...staged()].every(text => archived(text) <= archived(before))
+          if (trackLeft) trackPlan = null
+          else {
+            const sha = cleanHash(git, trackFile, Buffer.from(after))
+            const expected = stagedRelocation ? { ...held[0], sha } : held[0]
+            // Allow only line-ending differences that Git also normalizes. Keep the actual bytes for the later disk checks.
+            if (!written || gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, held[0], git) !== held[0].mode ||
+                lines(written) !== lines(after) ||
+                (written !== after && cleanHash(git, trackFile, Buffer.from(written)) !== sha) ||
+                !indexMatches(indexEntries(git.root, [key], spawnGit), new Map([[key, expected]])))
+              throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted track link update differs from its source HEAD; outside edits were retained"), { code: "task_archive_the_interrupted_track_link_update" })
+            trackPlan = { file: trackFile, before: written, after: written }
+            trackEntry = expected
+            recoveredTrack = true
+          }
         }
       }
     }
@@ -527,7 +538,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   }
   return {
     git, snapshot, fence, trackPlan: recoveredTrack ? null : trackPlan, stagedRelocation,
-    stagedLinks: stagedRelocation ? stagedArchiveLinks(git, path.basename(srcDir)) : null,
+    trackLeft, stagedLinks: stagedRelocation ? stagedArchiveLinks(git, path.basename(srcDir)) : null,
     async atUse() {
       await fence.assert()
       await assertTrack()

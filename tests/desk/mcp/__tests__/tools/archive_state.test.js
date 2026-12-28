@@ -295,14 +295,16 @@ const trackHead = "---\nschema_version: 1\ntitle: T\n---\n\n"
 const trackLinks = {
   "the Tasks table":"| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](mode-proof/task.md) |\n",
   "a plain list":"- [Proof](mode-proof/task.md)\n",
+  "a list beside a literal U+FFFD":"\uFFFD\n\n- [Proof](mode-proof/task.md)\n",
 }
 // A real index.lock that outlasts task_archive's wait, on a desk whose track.md links the task.
-async function lockedTrackArchive(links = trackLinks["a plain list"]) {
+async function lockedTrackArchive(links = trackLinks["a plain list"],edit = "") {
   const f = await taskWithLog()
   const track = path.join(f.root,"t/track.md")
   await fs.writeFile(track,trackHead + links)
   git(f.root,"add","--","t/track.md")
   git(f.root,"commit","-qm","track")
+  if (edit) appendFileSync(track,edit)
   const original = git(f.root,"rev-parse",`HEAD:${source}`)
   const lock = path.join(f.root,".git","index.lock")
   await fs.writeFile(lock,"other writer",{flag:"wx"})
@@ -345,7 +347,7 @@ test(`#3865: the returned steps keep another writer's track edit ${saved} after 
   const head = git(f.root,"rev-parse","HEAD"), index = git(f.root,"ls-files","-s")
   // The check reads only Git, so task_archive itself has to refuse an edit that is only on disk.
   assert.equal(f.read().status,saved === "on disk" ? 3 : 4)
-  if (saved === "on disk") assert.equal((await retry(f,{input:f.recover.arguments})).status,"archive_pending")
+  if (saved !== "committed") assert.equal((await retry(f,{input:f.recover.arguments})).status,"archive_pending")
   assert.equal(git(f.root,"rev-parse","HEAD"),head)
   assert.equal(git(f.root,"ls-files","-s"),index)
   assert.equal(await fs.readFile(f.track,"utf8"),`${f.after}Another writer\n`)
@@ -359,6 +361,35 @@ test("#3865: a retry finishes the track's plain links when the archive stopped b
   await fs.rename(f.source,f.destination)
   assert.equal((await retry(f)).status,"archived")
   assert.match(git(f.root,"show","HEAD:t/track.md"),/\(_archive\/mode-proof\/task\.md\)/u)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+for (const [where,links,edit] of [["saved",trackLinks["a plain list"],"Another writer\n"],["unsaved","No link yet\n",trackLinks["a plain list"]]])
+for (const staged of [false,true])
+test(`#3865: a retry leaves and reports the ${where} plain links of a track another writer is editing${staged ? " when the move is already staged" : ""}`,async () => {
+  const f = await lockedTrackArchive(links,edit)
+  if (staged) git(f.root,"add","-A","--",source,destination)
+  else assert.equal(f.read().status,3)
+  const recovered = await retry(f)
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["t/track.md"])
+  const kept = trackHead + links
+  assert.equal(git(f.root,"show","HEAD:t/track.md"),kept.trimEnd())
+  assert.equal(await fs.readFile(f.track,"utf8"),`${kept}${edit}`)
+  assert.equal(git(f.root,"diff","--cached","--name-only"),"")
+})
+
+test("#3865: a retry of a staged move reports the plain links a clean track still holds",async () => {
+  const f = await taskWithLog(), track = path.join(f.root,"t/track.md")
+  await fs.writeFile(track,trackHead + trackLinks["a plain list"])
+  git(f.root,"add","--","t/track.md")
+  git(f.root,"commit","-qm","track")
+  await fs.mkdir(path.dirname(f.destination),{recursive:true})
+  git(f.root,"mv",source,destination)
+  const recovered = await retry(f)
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links.rewritten,[])
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["t/track.md"])
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
 
