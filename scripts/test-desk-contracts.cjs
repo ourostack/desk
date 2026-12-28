@@ -900,6 +900,14 @@ requires(
   "work-orchestration makes parallel streams, fast-follow and early milestones the default without restating Superpowers",
   /## Parallelize and fast-follow[\s\S]+`superpowers:dispatching-parallel-agents`[\s\S]+independent streams at the same time[\s\S]+Fast-follow downstream[\s\S]+usable milestones early and often/u,
 );
+contract("lane placement checks the disk the lane will use, not a folder inferred from --repo", () => {
+  const skill = text("plugins/desk/skills/work-orchestration/SKILL.md");
+  const placement = skill.split("\n").find((line) => line.startsWith("- **Place every lane with `shepherd place`"));
+  assert.ok(placement);
+  assert.match(placement, /run `shepherd place [^`]+` from the lane's checkout or the folder where its worktree will go/u);
+  assert.match(placement, /free disk space on the current folder's filesystem/u);
+  assert.match(placement, /`--repo` names the repository for cloud checks, not a folder/u);
+});
 contract("content-routing routes always-on rules to a foundation, not principles or bodies", () => {
   const skill = text("plugins/desk/skills/content-routing/SKILL.md");
   assert.match(skill, /always-on foundation/u);
