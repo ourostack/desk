@@ -96,15 +96,25 @@ test("a rename with a live status, or with frontmatter that can't be read, is re
   assert.equal(moved.update.path, "t/_archive/new/task.md")
 })
 
-test("the call that brings a task back works straight after a log entry, but not over a log someone else changed", async () => {
+test("the call that brings a task back works straight after a log entry", async () => {
+  const { root, update, call } = await archived({ onGit: true })
+  await update({ log: "Ruling: reopen." })
+  assert.equal((await call({ unarchive: true })).to, "t/old")
+  assert.match(await fs.readFile(path.join(root, "t", "old", "log.md"), "utf8"), /Ruling: reopen\./u)
+})
+
+test("the call that brings a task back leaves a line someone else is still writing in its log, also after another log entry, unless allow_dirty is passed", async () => {
   const { root, file, update, call } = await archived({ onGit: true })
   const log = path.join(path.dirname(file), "log.md")
   await update({ log: "Ruling: reopen." })
   await fs.appendFile(log, "\nA line from another session.\n")
   assert.equal((await call({ unarchive: true })).code, "move_commit_or_finish_that_work")
   await update({ log: "Ruling: reopen it now." })
-  assert.equal((await call({ unarchive: true })).to, "t/old")
-  assert.match(await fs.readFile(path.join(root, "t", "old", "log.md"), "utf8"), /reopen it now/u)
+  assert.equal((await call({ unarchive: true })).code, "move_commit_or_finish_that_work")
+  assert.match(await fs.readFile(log, "utf8"), /A line from another session\.[\s\S]*reopen it now/u)
+  assert.doesNotMatch(git(root, "log", "-p", "--format="), /A line from another session/u)
+  assert.equal((await call({ unarchive: true, allow_dirty: true })).to, "t/old")
+  assert.match(await fs.readFile(path.join(root, "t", "old", "log.md"), "utf8"), /A line from another session\.[\s\S]*reopen it now/u)
 })
 
 test("a move after a log entry that is already committed makes no commit of its own for the log", async () => {
