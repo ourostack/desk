@@ -141,19 +141,19 @@ function spelledRecords(checkout, spawnGit) {
 /** The first lines of a new task log. */
 export const logHeader = (track, slug) => `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
 
-/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that takes the record back. Null when it could not be recorded. A log in another repository needs no record. */
+/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that says whether Desk has finished with that record, which right after a commit means the commit holds the texts. Null when it could not be recorded. A log in another repository needs no record. */
 export function recordLogEntry(root, rel, texts) {
   try {
     const checkout = checkoutOf(root)
     const log = placeInCheckout(checkout, root, rel)
     const folder = path.join(checkout.dir, FOLDER)
     const name = path.join(folder, `${Date.now()}-${randomBytes(8).toString("hex")}`)
-    const takeBack = () => rmSync(`${name}.json`, { force: true })
-    if (log === null) return takeBack
+    const finished = () => !existsSync(`${name}.json`)
+    if (log === null) return finished
     mkdirSync(folder, { recursive: true })
     writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), texts }))
     renameSync(`${name}.new`, `${name}.json`)
-    return takeBack
+    return finished
   } catch {
     return null
   }

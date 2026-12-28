@@ -83,9 +83,8 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // Deferred publication runs no push worker, so commit this one log now or a same-session task_archive would refuse it.
     // `commit: "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with
     // no `commit` to just its path), so task.js needs no change.
-    if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit, env)) {
-      // It stays on this branch, as the card does: a later worker must not publish it.
-      recorded?.()
+    // That commit can hold an earlier waiting entry and not this one, when another writer has just put back a copy of the log without it.
+    if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit, env) && recorded?.()) {
       return { ...base, commit: "committed", committer: "this_session", desk_push: "deferred" }
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null

@@ -151,6 +151,26 @@ test("an edit that lands between Desk's append and its commit stays out of the c
   await assert.rejects(archive(root), "archive refuses the other writer's line")
 })
 
+test("an entry another writer wipes out before Desk's commit is not reported committed when an earlier one is", async () => {
+  const { root } = await fixture()
+  const log = path.join(root, "track/existing/log.md")
+  await update(root, { log: "First note." }, { ...process.env, DESK_PUBLICATION: "" })
+  const older = readFileSync(log)
+  let injected = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!injected && readFileSync(log, "utf8").includes("Second note.")) {
+      injected = true
+      writeFileSync(log, older)
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const logged = await task_update({ deskRoot: root, input: { track: "track", slug: "existing", log: "Second note." }, schedulePush() {}, env: deferredEnv, spawnGit })
+  const committed = git(root, ["show", "HEAD:track/existing/log.md"])
+  assert.match(committed, /First note\./u)
+  assert.doesNotMatch(committed, /Second note\./u)
+  assert.equal(logged.commit, "queued")
+})
+
 test("a deferred entry is committed when the desk is a subfolder of its repository, and its log keeps bytes that are not UTF-8", async () => {
   const { root } = await fixture([], "desk")
   const old = Buffer.from([0x93, 0x41, 0x94, 0x0a])
