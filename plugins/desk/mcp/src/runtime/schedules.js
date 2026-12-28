@@ -867,14 +867,13 @@ function confirmedBefore({ paths, occurrence, offer }) {
 
 function rememberConfirmed({ paths, occurrence, offer }, name, holdId, id) {
   try {
-    updateStates(paths.state, (states, invalid) => {
-      const hold = invalid ? undefined : companions(states, name).find(item => item.id === holdId)
-      if (!hold) return { result: false }
+    updateStates(paths.state, (states) => {
+      const hold = companions(states, name).find(item => item.id === holdId)
       hold.confirmed = { ...hold.confirmed, [occurrence]: { offer, id } }
       saveHold(states, name, hold)
       return { write: true, result: true }
     })
-  } catch { /* The receipt already stands; without the note a repeat only gets the older refusal. */ }
+  } catch { /* The receipt already stands; without the note, such as when the hold is gone, a repeat only gets the older refusal. */ }
 }
 
 // This is a read-only authorization, never a poll offer. Only Shepherd can fence a landing
