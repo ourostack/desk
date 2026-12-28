@@ -57,7 +57,8 @@ function stillWaiting(record, spawnGit) {
 
 /**
  * `left` without its deletions, unless every file the same save wrote is about to be committed or was: HEAD and the index then hold the save's
- * version of it, or one that came after the save. The two may be one move, and publishing only the deletion would take the text off the branch altogether.
+ * version of it, or any version of a file the save created. The two may be one move, and publishing only the deletion would take the text off the
+ * branch altogether. A new version of a file that was there before proves nothing, because another machine may have written it without the moved text.
  */
 function withoutHalfMoves(record, left, spawnGit) {
   const written = record.expected.map((line) => line.slice(line.indexOf("\t") + 1))
@@ -68,9 +69,9 @@ function withoutHalfMoves(record, left, spawnGit) {
     const answer = spawnGit("git", ["--no-optional-locks", "--literal-pathspecs", "-C", record.root, ...args, "--", ...elsewhere], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS, maxBuffer: 64 * 1024 * 1024 })
     return answer.error || answer.status !== 0 ? null : answer.stdout.split("\0").filter(Boolean)
   }
-  const [now, before, staged] = [asked("ls-tree", "-r", "-z", "HEAD"), asked("ls-tree", "-r", "-z", record.before), asked("diff-index", "--cached", "--name-only", "-z", "HEAD")]
+  const [now, before, staged] = [asked("ls-tree", "-r", "-z", "HEAD"), asked("ls-tree", "-r", "-z", "--name-only", record.before), asked("diff-index", "--cached", "--name-only", "-z", "HEAD")]
   const landed = now?.length === elsewhere.length && before !== null && staged?.length === 0 &&
-    now.every((line) => record.expected.includes(line.replace(" blob ", " ")) || !before.includes(line))
+    now.every((line) => record.expected.includes(line.replace(" blob ", " ")) || !before.includes(line.slice(line.indexOf("\t") + 1)))
   return landed ? left : { ...left, paths: kept }
 }
 

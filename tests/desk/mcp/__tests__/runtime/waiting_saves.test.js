@@ -326,6 +326,9 @@ test("a cut-off move over another file isn't half published when that file was u
   await worker(root, { retryDelaysMs: [1] })
   assert.deepEqual([CARD, NEW].map((file) => onMain(root, file)), ["card\n", "old\n"])
   assert.deepEqual(savesStillWaiting({ root, env: process.env }).map((save) => save.path), [CARD])
+  await commit(root, NEW, "changed elsewhere\n", "another machine's change")
+  await worker(root, { retryDelaysMs: [1] })
+  assert.deepEqual([CARD, NEW].map((file) => onMain(root, file)), ["card\n", "changed elsewhere\n"], "a later version of the other file doesn't hold the moved text")
 })
 
 test("a cut-off move never publishes the deletion without the new file", async () => {
