@@ -1,7 +1,7 @@
 // A new push to a pull request cancels the runs still going for its older commits, and nothing that must finish is ever cancelled.
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import { createRequire } from "node:module"
 import * as os from "node:os"
@@ -12,7 +12,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
 const workflows = path.resolve(fileURLToPath(new URL("../../../../../.github/workflows", import.meta.url)))
-const { PACE_MS, TURN_JOB } = await import(pathToFileURL(path.join(workflows, "..", "scripts", "main-turn.mjs")).href)
+const { PACE_MS } = await import(pathToFileURL(path.join(workflows, "..", "scripts", "main-turn.mjs")).href)
 const read = (name) => load(fs.readFileSync(path.join(workflows, name), "utf8"))
 
 test("the runtime packs are built for every shipped target", () => {
@@ -220,22 +220,45 @@ for (const name of ["desk-mcp-tests.yml", "validate-skills.yml", "desk-windows-s
   })
 }
 
-test("main-tests.yml starts both suites on one commit, holds its turn only until they start, and gives each what it needs", () => {
+test("a replaced turn leaves no check on main: main-turn.yml queues the whole workflow, and starts the tests even when the turn script fails (#4055)", () => {
+  const { on, concurrency, jobs } = read("main-turn.yml")
+  assert.deepEqual(on.push, read("main-tests.yml").on.push, "a push that makes one run without the other is never tested, or waits for a run that doesn't exist")
+  assert.equal(concurrency["cancel-in-progress"], false)
+  assert.doesNotMatch(concurrency.group, /\$\{\{/u, "every turn shares one queue")
+  assert.equal(jobs.turn.concurrency, undefined, "a queued job that is replaced puts a red cross on its commit")
+  assert.ok(jobs.turn["timeout-minutes"] * 60_000 > PACE_MS + 10 * 60_000, "the job outlasts its wait")
+  const [checkout, turn, fallback] = jobs.turn.steps
+  assert.ok(checkout["continue-on-error"] && turn["continue-on-error"])
+  assert.equal(fallback.if, "steps.turn.outcome != 'success'")
+  // What the fallback does for each state its commit's run can be in; the runs are GitHub's successive answers.
+  const fall = (...answers) => {
+    const fake = `answers=(${answers.map((answer) => `"${answer}"`).join(" ")}); n=0; sleep() { n=$((n + 1)); }
+gh() { case "$*" in *POST*) echo "$*" ;; *) echo "\${answers[$n]:-\${answers[0]}}" ;; esac; }\n`
+    const { status, stdout } = spawnSync("bash", ["-e", "-o", "pipefail", "-c", fake + fallback.run], { encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "s" } })
+    return [status, /runs\/(\d+)\/rerun/u.exec(stdout)?.[1]]
+  }
+  if (process.platform === "win32") return
+  assert.deepEqual(fall("5 1 skipped"), [0, "5"])
+  assert.deepEqual(fall("5 1 null", "5 1 skipped"), [0, "5"], "an unfinished first attempt has tested nothing")
+  assert.deepEqual(fall("5 2 null"), [0, undefined])
+  assert.deepEqual(fall("5 1 null"), [1, undefined])
+  assert.deepEqual(fall("null null null"), [1, undefined])
+})
+
+test("main-tests.yml skips its first attempt whole, then runs both suites on one commit and gives each what it needs", () => {
   const { on, concurrency, jobs } = read("main-tests.yml")
   assert.deepEqual(on.push.branches, ["main"])
   assert.equal(concurrency, undefined, "a group over the whole run would let a merge replace a run whose suites had started")
-  assert.equal(jobs.turn.name, TURN_JOB, "the turn script finds started runs by this job's name")
-  assert.equal(jobs.turn.concurrency["cancel-in-progress"], false)
-  assert.ok(jobs.turn["timeout-minutes"] * 60_000 > PACE_MS + 5 * 60_000, "the job outlasts its wait")
-  assert.ok(jobs.turn.steps.every((step) => step["continue-on-error"] === true), "a fault in the pacing neither skips the suites nor reddens a passing run")
-  const callers = Object.entries(jobs).filter(([id]) => id !== "turn").map(([, job]) => job)
+  assert.equal(jobs.base.if, "github.run_attempt > 1", "one job that runs in the first attempt would make it green, and green reads as tested")
+  assert.ok(jobs.base.steps.every((step) => step["continue-on-error"] === true), "a fault in finding the base neither skips the suites nor reddens a passing run")
+  const callers = Object.entries(jobs).filter(([id]) => id !== "base").map(([, job]) => job)
   assert.deepEqual(callers.map((job) => job.uses).sort(), ["./.github/workflows/desk-mcp-tests.yml", "./.github/workflows/desk-windows-suite.yml"])
   const groups = new Set()
   for (const caller of callers) {
-    assert.equal(caller.if, "${{ !cancelled() && needs.turn.result != 'cancelled' }}", "a replaced run ends cancelled, never green with both suites skipped")
+    assert.equal(caller.if, "${{ !cancelled() && github.run_attempt > 1 }}")
     const called = read(path.basename(caller.uses))
     assert.ok("base" in called.on.workflow_call.inputs)
-    assert.equal(caller.with.base, "${{ needs.turn.outputs.base }}", "an unknown base stays empty, so nothing reports one merge when the run covers several")
+    assert.equal(caller.with.base, "${{ needs.base.outputs.base }}", "an unknown base stays empty, so nothing reports one merge when the run covers several")
     // The called file sees the caller's github.workflow and run id, so only its own text can tell the two groups apart.
     groups.add(called.concurrency.group)
     // GitHub refuses to start a workflow whose called jobs ask for more than the caller grants.

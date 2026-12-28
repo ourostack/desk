@@ -1,0 +1,63 @@
+name: Main test turn
+
+# Decides when main's full suites run: at most once every 30 minutes, on the newest merge (docs/ci.md, "Main test runs").
+#
+# A push also makes a "Main tests" run, which skips itself. When the turn comes, this re-runs the newest of those, so the tests are a push run on
+# that exact commit. One turn is held at a time and only the newest push waits behind it. The queue is on the workflow, not on the job, so a
+# replaced turn is cancelled before it has a job and leaves no red cross on its commit (#4055).
+
+on:
+  push:
+    branches:
+      - main
+    # The same list as main-tests.yml, or a turn would wait for a run that doesn't exist (windows_suite_shards.test.js).
+    paths-ignore:
+      - "docs/**"
+      - "SETUP.md"
+      - "LICENSE"
+
+concurrency:
+  group: main-test-turn
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  turn:
+    name: Wait for a turn
+    runs-on: ubuntu-latest
+    # The wait is at most 30 minutes.
+    timeout-minutes: 45
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Check out the turn script
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait, then start the tests on the newest merge
+        id: turn
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/main-turn.mjs start
+      # An extra run costs machines; a missing one leaves main untested.
+      - name: Start this commit's tests now, because the turn could not be worked out
+        if: steps.turn.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The first attempt has to end before GitHub can re-run it.
+          for try in 1 2 3 4 5 6 7 8 9 10; do
+            read -r id attempt conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-tests.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs[0] | "\(.id) \(.run_attempt) \(.conclusion)"') || true
+            if [ "${attempt:-null}" != null ] && [ "$attempt" -gt 1 ]; then echo "This commit's tests have already started."; exit 0; fi
+            if [ "${conclusion:-null}" != null ]; then gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/rerun"; exit; fi
+            sleep 30
+          done
+          echo "::error::This commit has no finished Main tests run to start, so its tests did not start. The next merge covers it, or re-run its Main tests run."
+          exit 1
