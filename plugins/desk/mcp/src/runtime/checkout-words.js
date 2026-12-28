@@ -3,18 +3,19 @@ import { shellQuote } from "../util/shell-quote.js"
 
 const KEPT_MS = 24 * 60 * 60_000
 
-/** The settled old copies of the last day, with the ones just delivered added. */
+/** The settled old copies of the last day, with new ones added. A push that is tried again settles the same copy again. */
 export function recentOldCopies(recorded, added = [], now = Date.now()) {
   const at = new Date(now).toISOString()
   const kept = (Array.isArray(recorded) ? recorded : []).filter(item => now - Date.parse(item.at) < KEPT_MS)
-  return [...kept, ...added.map(item => ({ ...item, at }))]
+  const known = new Set(kept.map(({ commit, path }) => `${commit}:${path}`))
+  return [...kept, ...added.filter(({ commit, path }) => !known.has(`${commit}:${path}`)).map(item => ({ ...item, at }))]
 }
 
 /** One sentence naming each file where a save held an old copy, or an empty string. */
 export function oldCopyWords(copies) {
   if (copies.length === 0) return ""
   const named = copies.map(({ path, commit }) => `${path} (the save's own copy: git show ${shellQuote(`${commit.slice(0, 12)}:${path}`)})`).join(", ")
-  return `A save held an older version of a file than the remote, so Desk kept the remote's newer one: ${named}.`
+  return `A save held an older version of a file than the remote, so Desk keeps the remote's newer one: ${named}.`
 }
 
 /** While a sync is blocked: the uncommitted files that would still hold the checkout back afterwards, or an empty string. */

@@ -35,7 +35,7 @@ function git(root, args) {
 }
 
 // A bare origin whose main holds a log, and a desk clone of it.
-async function world(label) {
+async function world(label, files = {}) {
   const origin = await mkTempRoot(`desk-saves-origin-${label}-`)
   git(origin, ["init", "-q", "--bare", "-b", "main"])
   const seed = await mkTempRoot(`desk-saves-seed-${label}-`)
@@ -45,6 +45,7 @@ async function world(label) {
   await fs.writeFile(path.join(seed, "log.md"), "# Log\n\n- first\n")
   await fs.mkdir(path.join(seed, ".desk"))
   await fs.writeFile(path.join(seed, ".desk", "publication.json"), JSON.stringify(policy))
+  for (const [file, text] of Object.entries(files)) await fs.writeFile(path.join(seed, file), text)
   git(seed, ["add", "."])
   git(seed, ["commit", "-q", "-m", "seed"])
   git(seed, ["push", "-q", "origin", "HEAD:main"])
@@ -356,8 +357,8 @@ test("a conflict Desk cannot resolve leaves the save waiting", async () => {
 })
 
 // A pull request this desk never recorded (another machine's save, or a lost record) is found by looking at the repository.
-async function unrecordedConflict(label, { mine, theirs }) {
-  const { origin, seed, desk, env } = await world(label)
+async function unrecordedConflict(label, { mine, theirs, files }) {
+  const { origin, seed, desk, env } = await world(label, files)
   const gh = fakeGh(origin, { pending: true, conflicting: true })
   const onto = git(desk, ["rev-parse", "HEAD"])
   const head = await mine(desk)
@@ -401,6 +402,26 @@ test("a conflicting log append nobody recorded is found, rebuilt on main and its
   assert.match(green.prs.get(1).closedWith, /Rebased onto .* as https:\/\/github\.example\/team\/workspace\/pull\/2/u)
   const log = git(origin, ["show", "refs/heads/main:log.md"])
   assert.match(log, /- theirs\n- mine$/u, "both entries are on main")
+})
+
+test("#3908: a saved pull request that only holds an old copy is closed naming the file and the commit that keeps it", async () => {
+  const put = async (root, text) => {
+    await fs.writeFile(path.join(root, "app.json"), text)
+    git(root, ["add", "."])
+    git(root, ["commit", "-q", "-m", text.trim()])
+    return git(root, ["rev-parse", "HEAD"])
+  }
+  let saved
+  const { origin, desk, env, gh, url } = await unrecordedConflict("sweep-old-copy", {
+    mine: async (desk) => (saved = await put(desk, "2\n")),
+    theirs: async (seed) => { for (const text of ["2\n", "3\n"]) await put(seed, text) },
+    files: { "app.json": "1\n" },
+  })
+  const outcome = settleSaves({ root: desk, env, spawnGit: gh, clock: clockOf() })
+  assert.deepEqual(outcome.closed, [url])
+  assert.match(gh.prs.get(1).closedWith, new RegExp(`Desk keeps the remote's newer one: app\\.json \\(the save's own copy: git show ${saved.slice(0, 12)}:app\\.json`, "u"))
+  assert.deepEqual(readSyncStatus({ root: desk, env }).old_copies.map(({ path, commit }) => ({ path, commit })), [{ path: "app.json", commit: saved }])
+  assert.equal(git(origin, ["show", "refs/heads/main:app.json"]), "3")
 })
 
 test("a duplicate save nobody recorded is closed as superseded with a link to where its content lives", async () => {

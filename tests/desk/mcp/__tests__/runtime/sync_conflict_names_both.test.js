@@ -70,7 +70,7 @@ test("#3908: a save holding an old copy of a file is settled with the remote's v
   await commit(desk, script, version(3), "old copy")
   const saved = git(desk, ["rev-parse", "HEAD"]).trim()
 
-  const settled = new RegExp(`Desk kept the remote's newer one: tools/run\\.sh \\(the save's own copy: git show ${saved.slice(0, 12)}:tools/run\\.sh`, "u")
+  const settled = new RegExp(`Desk keeps the remote's newer one: tools/run\\.sh \\(the save's own copy: git show ${saved.slice(0, 12)}:tools/run\\.sh`, "u")
   assert.match(await syncCommand(desk), settled)
   assert.doesNotMatch(await syncCommand(desk), settled, "the next sync has nothing new to say")
   assert.equal(bare(origin, ["show", `main:${script}`]), version(4))
@@ -80,7 +80,7 @@ test("#3908: a save holding an old copy of a file is settled with the remote's v
 })
 
 test("#3908: a deliberate revert, a revert after an old copy, a new edit and unreadable history all stay conflicts", async () => {
-  for (const [name, saves, deliveredCount] of [["revert", [0], 0], ["old copy, then revert", [3, 1], 1], ["new edit", ["new"], 0]]) {
+  for (const [name, saves, deliveredCount] of [["revert", [0], 0], ["old copy, then revert", [3, 1], 1], ["old copy, then back to an older one", [3, 2], 1], ["new edit", ["new"], 0]]) {
     const { origin, desk } = await movedOn()
     for (const n of saves) await commit(desk, script, version(n), `local v${n}`)
     const outcome = deliver({ root: desk })
@@ -94,9 +94,67 @@ test("#3908: a deliberate revert, a revert after an old copy, a new edit and unr
   assert.deepEqual(deliver({ root: desk, spawnGit: unreadable }).skipped.map(skip => skip.paths), [[script]])
 })
 
+test("#3908: going back to a version this desk published itself stays a conflict while its checkout is held back", async () => {
+  for (const between of ["published", "only here"]) {
+    const { origin, desk, elsewhere } = await movedOn()
+    // An uncommitted file the remote also changed keeps the checkout behind, so published saves reach main as merges.
+    await commit(elsewhere, "notes/shared.md", "from elsewhere\n", "notes")
+    git(elsewhere, ["push", "-q", "origin", "main"])
+    await write(desk, "notes/shared.md", "another session is mid-edit\n")
+    const other = "tools/mine.sh"
+    const remote = async text => {
+      git(elsewhere, ["pull", "-q", "--ff-only"])
+      await commit(elsewhere, other, text, "elsewhere")
+      git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    await commit(desk, other, version("n"), "n")
+    await sync(desk)
+    if (between === "only here") await remote(version("x"))
+    await commit(desk, other, version("n2"), "n2")
+    await sync(desk)
+    if (between === "published") await remote(version("x"))
+    await commit(desk, other, version("n"), "back to n")
+    await sync(desk)
+    const status = readSyncStatus({ root: desk, env })
+    assert.equal(status.reason, "conflict", between)
+    assert.deepEqual(status.paths, [other], between)
+    assert.equal(status.old_copies, undefined, between)
+    assert.equal(bare(origin, ["show", `main:${other}`]), version("x"), between)
+  }
+})
+
+test("#3908: a settled old copy is named even when another save in the same sync conflicts", async () => {
+  const { desk } = await movedOn()
+  await commit(desk, script, version(3), "old copy")
+  await commit(desk, script, version("new"), "new edit")
+  const printed = await syncCommand(desk)
+  assert.equal(readSyncStatus({ root: desk, env }).reason, "conflict")
+  assert.match(printed, /Desk keeps the remote's newer one: tools\/run\.sh/u)
+})
+
+test("#3908: only a file the remote changed too is named as in the way, and an unreadable list names none", async () => {
+  const { desk, elsewhere } = await movedOn()
+  await write(desk, script, version("local"))
+  await commit(desk, "notes/mine.txt", "mine\n", "notes only here")
+  git(desk, ["add", "--", script])
+  git(desk, ["commit", "-q", "--amend", "--no-edit"])
+  await write(desk, "notes/mine.txt", "mine, being edited\n")
+  const held = { state: "behind", reason: "skipped_commits" }
+  assert.deepEqual(deliver({ root: desk }).checkout, held)
+
+  await commit(elsewhere, "notes/shared.md", "from elsewhere\n", "notes")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await write(desk, "notes/shared.md", "another session is mid-edit\n")
+  assert.deepEqual(deliver({ root: desk }).checkout, { state: "behind", reason: "local_changes", paths: ["notes/shared.md"] })
+  for (const unread of ["--no-relative", "ls-files"]) {
+    const failing = intercept(args => args.includes(unread), () => ({ status: 128, stdout: "", stderr: "fatal: unreadable\n" }))
+    assert.deepEqual(deliver({ root: desk, spawnGit: failing }).checkout, held, unread)
+  }
+})
+
 test("#3908: a settled old copy is mentioned for a day", () => {
   const now = Date.parse("2026-12-28T12:00:00Z")
   const at = hours => new Date(now - hours * 3_600_000).toISOString()
   const recorded = [{ path: "gone.sh", commit: "a", at: at(25) }, { path: "kept.sh", commit: "b", at: at(23) }]
-  assert.deepEqual(recentOldCopies(recorded, [{ path: "new.sh", commit: "c" }], now).map(item => item.path), ["kept.sh", "new.sh"])
+  assert.deepEqual(recentOldCopies(recorded, [{ path: "kept.sh", commit: "b" }, { path: "new.sh", commit: "c" }], now).map(item => item.path), ["kept.sh", "new.sh"])
 })

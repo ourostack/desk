@@ -601,7 +601,7 @@ function stageEntries(git, file) {
 // True when a conflict's incoming `(mode, sha)` is a version of `file` that `range` already held
 // (for example via an earlier merged publication PR, after which newer commits edited `file` on origin).
 // Scans newest-first and stops at any deletion so a file recreated after deletion never drops unpublished work.
-function alreadyHeld(git, file, theirs, range) {
+function alreadyHeld(git, file, theirs, range, base) {
   const history = git(["log", "--raw", "-m", "--no-renames", "--no-abbrev", "--format=", ...range, "--", file])
   if (history.status !== 0) return false
   for (const line of history.stdout.split("\n")) {
@@ -610,17 +610,21 @@ function alreadyHeld(git, file, theirs, range) {
     const [, newMode, newSha, status] = match
     if (status === "D") return false
     if (newMode === theirs.mode && newSha === theirs.sha) return true
+    if (newMode === base?.mode && newSha === base.sha) return false
   }
   return false
 }
 
-// An old copy of a file main has since moved on from. When both sides changed the file, only versions main held after
-// the two parted count: an older one is a deliberate revert, and dropping it would lose the save.
+// An old copy of a file main has since moved on from. When both sides changed the file, going back on purpose must stay a
+// conflict, or the save would be lost. So main must have held the version since the two parted, the save must not go back
+// from a newer version of main's, and the save's own line must never have held it: published saves are on both lines.
 function isOldCopy({ git, file, stages, main, commit }) {
   if (!stages[2] || !stages[3]) return false
   if (!stages[1]) return alreadyHeld(git, file, stages[3], ["HEAD"])
   const parted = git(["merge-base", main, commit])
-  return parted.status === 0 && alreadyHeld(git, file, stages[3], ["--first-parent", `${parted.stdout.trim()}..${main}`])
+  if (parted.status !== 0 || !alreadyHeld(git, file, stages[3], ["--first-parent", `${parted.stdout.trim()}..${main}`], stages[1])) return false
+  const own = git(["log", "--raw", "-m", "--no-renames", "--no-abbrev", "--format=", `${commit}^`, "--", file])
+  return own.status === 0 && !own.stdout.includes(` ${stages[3].sha} `)
 }
 
 const stepLogPath = file => path.posix.join(path.posix.dirname(file), "log.md")
@@ -2947,9 +2951,12 @@ function checkoutObstacles(git, head, target, earlier = []) {
   return { blocked: pathsInWay, matches, staged: pathsInWay.some(file => staged.has(file)), earlier, resumed, top }
 }
 
-// A skipped save keeps the checkout behind by itself. Name any uncommitted file that would still hold it back once that save is settled.
+// A skipped save keeps the checkout behind by itself. Name any uncommitted file that would still hold it back once that save
+// is settled: one the remote changed too. A file only the skipped save changed also differs from the target, but blocks nothing.
 function behindSkipped(git, head, target) {
-  const paths = checkoutObstacles(git, head, target)?.blocked ?? []
+  const remote = git(["diff", "--no-relative", "--no-renames", "--name-only", "-z", `${head}...${target}`])
+  const incoming = new Set(remote.status === 0 ? remote.stdout.split("\0") : [])
+  const paths = (checkoutObstacles(git, head, target)?.blocked ?? []).filter(file => incoming.has(file))
   return { state: "behind", ...(paths.length ? { reason: "local_changes", paths } : { reason: "skipped_commits" }) }
 }
 

@@ -782,6 +782,11 @@ function crewQueue(root, env, spawnGit, status) {
   return catchUpBehind({ root, env, spawnGit, inspectOnly: true, delivered: deliveredSoFar(root, env) })
 }
 
+/** Notes the files where a save held an old copy, so desk_status and the sync command can name them. */
+export function recordOldCopies(root, env, copies) {
+  if (copies.length) updateSyncStatus(root, env, current => ({ old_copies: recentOldCopies(current?.old_copies, copies) }))
+}
+
 // The delivered list as the record holds it at write time, plus `added`, without repeats, keeping the newest DELIVERED_CAP.
 function deliveredWith(current, added) {
   const recorded = Array.isArray(current?.delivered) ? current.delivered : []
@@ -1022,6 +1027,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     }
     const oldCopies = new Map()
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies })
+    // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
+    recordOldCopies(root, env, [...oldCopies.values()])
     if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
@@ -1031,8 +1038,6 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const followed = ["current", "caught_up"].includes(outcome.checkout?.state)
     const promotedDelivered = outcome.promoted?.delivered ?? []
     const deliveredNow = [...new Set([...promotedDelivered, ...outcome.delivered])]
-    const settled = [...oldCopies.values()].filter(copy => deliveredNow.includes(copy.commit))
-    const oldCopyPatch = current => settled.length ? { old_copies: recentOldCopies(current?.old_copies, settled) } : {}
     if (outcome.promoted !== undefined) {
       if (outcome.promoted.partial === true) {
         partialDelivery = true
@@ -1053,7 +1058,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     if (outcome.more) {
       // Only the delivered IDs are settled. A sibling's block or quarantine may still apply to the tail.
       for (const skip of outcome.skipped) delivery.held.set(skip.commit, skip)
-      updateSyncStatus(root, env, current => ({ delivered: deliveredWith(current, deliveredNow), last_push_at: pushedAt, ...oldCopyPatch(current) }))
+      updateSyncStatus(root, env, current => ({ delivered: deliveredWith(current, deliveredNow), last_push_at: pushedAt }))
       continue
     }
     let partialPaths = []
@@ -1096,7 +1101,6 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
       ...sloBreachPatch(current, breachReceipt),
       ...quarantinePatch,
-      ...oldCopyPatch(current),
       ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
         ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
         : {}),
@@ -1581,12 +1585,17 @@ function sloWarning(publication) {
   return ` Warning: publication took ${seconds}s (over the ${sloSeconds}s SLO${checks}).`
 }
 
+// The old copies this sync settled, after a space, or an empty string.
+function newOldCopies(before, after) {
+  const seen = new Set((before?.old_copies ?? []).map(({ at }) => at))
+  const words = oldCopyWords((after?.old_copies ?? []).filter(({ at }) => !seen.has(at)))
+  return words && ` ${words}`
+}
+
 function describeOk(before, after) {
   const pushedNow = typeof after?.last_push_at === "string" && after.last_push_at !== before?.last_push_at
   const deliveredCommits = typeof after?.last_delivered_count === "number" ? after.last_delivered_count : 0
-  const seen = new Set((before?.old_copies ?? []).map(({ at }) => at))
-  const kept = oldCopyWords((after?.old_copies ?? []).filter(({ at }) => !seen.has(at)))
-  const warning = `${pushedNow ? sloWarning(after?.publication) : ""}${kept && ` ${kept}`}`
+  const warning = `${pushedNow ? sloWarning(after?.publication) : ""}${newOldCopies(before, after)}`
   if (pushedNow && deliveredCommits > 0) return `sync-push.js: ok: delivered ${deliveredCommits} local commit(s) to the remote; desk is up to date.${warning}`
   if (before?.blocked === true && after?.blocked === false) return `sync-push.js: ok: reconciled local commits with the remote; earlier block cleared.${warning}`
   return `sync-push.js: ok: nothing to push (desk is up to date with the remote).${warning}`
@@ -1729,7 +1738,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             look: "compare the local files with the published versions using git diff HEAD '@{upstream}'",
             keepWorking: "use the published files for current results and preserve local changes",
             fix: reason === "index_unverified" ? INDEX_RECOVERY : "review the differences before updating this checkout",
-          }))
+          }) + newOldCopies(before, after))
         }
         if (outcome?.result !== undefined && !["ok", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {
           throw new Error(redactCredentialLikeText(deskFailure({
@@ -1768,7 +1777,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             look: "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
             keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
             fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
-          }) + (alsoHeldBack && ` ${alsoHeldBack}`))
+          }) + (alsoHeldBack && ` ${alsoHeldBack}`) + newOldCopies(before, status))
           // These two verified Git IDs would otherwise be redacted as long tokens.
           throw new Error(message + (outcome.recover ? ` To keep unpublished saves separately and switch to the fetched files without pushing, add --recover-crew ${outcome.recover}.` : ""))
         }
