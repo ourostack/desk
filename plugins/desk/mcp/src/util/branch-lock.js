@@ -128,7 +128,7 @@ export function withBranchLock({ commonDir, file, commit }, move) {
     locked = true
     clearOldRecords(commonDir)
     return move(() => {
-      if (!stillOurs()) throw new Error(`'${lock}' was replaced while Desk held it`)
+      if (!stillOurs()) throw Object.assign(new Error(`Use desk_save on the files on disk once the other writer is done: '${lock}' was replaced while Desk held it, so the branch was not moved.`), { code: "branch_lock_replaced" })
       renameWithRetry(lock, file)
       locked = false
     })
