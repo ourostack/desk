@@ -256,7 +256,9 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
   const recorded = readSyncStatus({ root, env })
   // This summary runs outside the sync budget, even after a failed fetch. Only the worker may fetch missing blobs here.
   const left = pending ?? undeliveredCommits({ root, spawnGit, localOnly: true, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
-  const scheduled = canDeliver && (left === null || left.length > 0 || waiting())
+  // Git too slow to say what is unsent is the same slow Git that stopped the checkout, and `unsaved` has already counted that worker.
+  const unknown = left === null && result.cause !== "git_timed_out"
+  const scheduled = canDeliver && (unknown || left?.length > 0 || waiting())
     ? start() : "skipped"
   if (left === null || left.length === 0) return result
   const blocked = recorded?.blocked === true && !blockDelivered({ root, spawnGit, recorded, pending: left })
