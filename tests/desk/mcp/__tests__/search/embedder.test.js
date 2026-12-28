@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { loadEmbedder, MODEL, tokenize } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -64,6 +64,21 @@ test("vectors are read from disk when a text needs them, and a file changed sinc
   assert.ok(Math.hypot(...again.embed("garden")) > 0.99, "the next load repairs the file")
   truncateSync(file, 200)
   assert.throws(() => again.embed("car"), { code: "embedder_file_changed" })
+})
+
+test("a session keeps embedding after another installs its own identical copy", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const file = path.join(stateDir, "embedding-model", "fixture-model-1", "model.safetensors")
+  const installAgain = () => {
+    writeFileSync(`${file}.other`, fixture.files["model.safetensors"])
+    renameSync(`${file}.other`, file)
+  }
+  const loaded = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model })
+  installAgain()
+  assert.ok(Math.hypot(...loaded.embed("garden")) > 0.99)
+  installAgain()
+  assert.ok(Math.hypot(...loaded.embed("soup")) > 0.99)
 })
 
 test("a download damaged on its way to disk is refused", async () => {

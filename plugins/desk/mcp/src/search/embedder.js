@@ -46,11 +46,11 @@ async function hashed(file, signal) {
   }
 }
 
-// `{ file, stamp }` when the file matches its pinned hash, or null.
+// `{ file, expected, stamp }` when the file matches its pinned hash, or null.
 async function checked(file, expected, signal) {
   try {
     const { stamp, sha256 } = await hashed(file, signal)
-    return sha256 === expected ? { file, stamp } : null
+    return sha256 === expected ? { file, expected, stamp } : null
   } catch {
     return null
   }
@@ -106,10 +106,22 @@ async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
   }
 }
 
-// Opens a checked file, refusing one that has changed since. Wrong vectors would be saved in the desk's index and kept.
-function openUnchanged({ file, stamp }) {
-  const fd = retryBusy(() => openSync(file, "r"), { attempts: OPEN_ATTEMPTS })
-  if (stampOf(fstatSync(fd, { bigint: true })) === stamp) return fd
+function openFileMatches(fd, expected) {
+  const hash = createHash("sha256")
+  const buffer = Buffer.allocUnsafe(256 * 1024)
+  for (let position = 0, bytesRead; (bytesRead = readSync(fd, buffer, 0, buffer.length, position)) > 0; position += bytesRead) hash.update(buffer.subarray(0, bytesRead))
+  return hash.digest("hex") === expected
+}
+
+// Opens a checked file. One that is not as it was is hashed again: another session may have installed its own identical
+// copy, but other contents are refused, because wrong vectors would be saved in the desk's index and kept.
+function openUnchanged(source) {
+  const fd = retryBusy(() => openSync(source.file, "r"), { attempts: OPEN_ATTEMPTS })
+  const stamp = stampOf(fstatSync(fd, { bigint: true }))
+  if (stamp === source.stamp || openFileMatches(fd, source.expected)) {
+    source.stamp = stamp
+    return fd
+  }
   closeSync(fd)
   throw Object.assign(new Error("Run it again to check the search model again: its file changed while it was in use"), { code: "embedder_file_changed" })
 }
