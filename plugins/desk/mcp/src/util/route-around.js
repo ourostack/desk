@@ -16,9 +16,11 @@
 // card guard's override variable, a hard-coded remote or branch (the published read-back compares with the checkout's own
 // upstream), or a step that touches another session's index lock.
 
+import { existsSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { writeCaptureRecord } from "./capture-record.js"
+import { namesUnownedLock } from "./index-lock.js"
 import { finishesSavesLater } from "./main-publish.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
@@ -149,7 +151,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * it, never a nested `root`, because the push worker's delivery state is keyed by it (R6), and Desk tool steps name
  * paths relative to it.
  */
-export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null, unstagedArchive = null }) {
+export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null, unstagedArchive = null, reason = "" }) {
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
   if (archiveRetry) {
@@ -203,6 +205,15 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
       committed_locally_when: proof,
       published_when,
       newer_unsaved_when: { argv: newer, expect: "exits 0 when nothing is newer; exits 1 means the working tree holds edits newer than the committed change, which are not delivered" },
+    }
+  }
+  // Git refused before Desk staged anything, so the change is only on disk. Making the call again could write it twice or over a later edit.
+  if (namesUnownedLock(reason) && !publicationDeferred() && paths.every((file) => existsSync(path.resolve(root, file)))) {
+    const { steps: [look, save, push], ...route } = heldFileRouteFor({ dir: root, names: paths, message, change: "what it wrote", deskRoot })
+    return {
+      ...route,
+      summary: "The index is locked, so Desk did not commit. The change is on disk. Get past the lock as the reason says, then commit the files as they are; don't make the same call again.",
+      steps: [look, { ...save, step: `Go on only once the index.lock named in the reason is gone, and then do step 1 again, because the files may have changed while you waited. ${save.step}` }, push],
     }
   }
   // Without a capture nothing says which bytes at these paths are this call's (R2): a diff, a log line or a clean status is no
@@ -268,7 +279,7 @@ export function commitFailure({ root, paths, message, committed, card = null, de
       status: "failed", reason: committed.stderr,
       route_around: {
         summary: own
-          ? "This branch committed text in this file that the default branch doesn't have. Decide which of it the default branch should have, then save the file on top of that branch's version."
+          ? "This branch committed a change to this file that the default branch doesn't have. Decide what the default branch should have, then save the file on top of that branch's version."
           : "Another session changed this card on the default branch first. Take that change in, then make yours again on top of it.",
         steps: [
           { step: "Read how your version differs from the one on the default branch.", argv: compare },
@@ -313,7 +324,7 @@ export function commitFailure({ root, paths, message, committed, card = null, de
     reason: committed.stderr,
     ...(committed.landed ? { landed: committed.landed } : {}),
     ...(retried ? { meanwhile: MEANWHILE } : {}),
-    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry }),
+    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry, reason: committed.stderr }),
   }
 }
 
