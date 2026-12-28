@@ -160,9 +160,9 @@ function givesReason(text, { 0: phrase, index }, goAhead) {
   const after = text.slice(index + phrase.length);
   if (!WHOLE_TASK.test(phrase)) return false;
   // "…, but put it on hold if CI fails" hasn't happened yet, and "…, but keep it paused by default" describes a feature.
-  if (/^\s+(?:if|when(?:ever)?|once|after|on|by\s+default)\b/iu.test(after)) return false;
-  // In "Keep going. The header scrolls, but freeze it", "it" is what that sentence describes.
-  if (goAhead && /\bit$/iu.test(phrase) && !RESUME_PHRASE.test(lead) && !UNPAUSE_PHRASE.test(lead)) return false;
+  if (/^\s+(?!after\s+all\b|(?:if|when(?:ever)?)\s+(?:you\s+can|possible|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine))\b)(?:if|when(?:ever)?|once|after|on|by\s+default)\b/iu.test(after)) return false;
+  // In "Keep going. The header scrolls, but freeze it", "it" is what that sentence describes. "Approved. Nice work, but pause it" is about the task.
+  if (goAhead && /\bfreeze\s+it$/iu.test(phrase) && !RESUME_PHRASE.test(lead) && !UNPAUSE_PHRASE.test(lead)) return false;
   return !/^\s+(?:for(?!\s+(?:now|today)\b)|while|again)\b/iu.test(after) && !(/\bit\b/iu.test(phrase) && /^\s+until\b/iu.test(after));
 }
 

@@ -1384,6 +1384,8 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "The build is broken, so stop working on this",
     "Approved, but hold off",
     "Go ahead with the docs, but hold off on this because Sam is out",
+    "Approved. Nice work, but pause it",
+    "Approved, but put this on hold after all",
     "If you can, hold off on this because Sam is out",
     "Status: don't start yet",
     "Hold off on this (testing is broken)",
