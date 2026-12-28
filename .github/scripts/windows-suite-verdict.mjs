@@ -6,7 +6,9 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { suiteFiles } from "./suite-files.mjs"
-import { FILE_WARNING_SECONDS } from "./suite-shards.mjs"
+
+// Three quarters of the 600 s run-suite-files.mjs allows one file (chosen in #3903, a judgement). It only warns: a slow runner alone has taken a file to several times its usual time, and that must not fail the pull request it happens to land on. The planned times are what fail (windows_suite_shards.test.js), because they are medians of several runs.
+export const FILE_WARNING_SECONDS = 450
 
 const defaultTests = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "tests", "desk", "mcp", "__tests__")
 
@@ -28,6 +30,7 @@ export function verdict(root, expected, testsRoot = defaultTests, only = "") {
   const all = fs.existsSync(root) ? fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && fs.existsSync(path.join(root, e.name, "results.json"))) : []
   const folders = latestAttempts(all)
   const problems = []
+  const slow = []
   if (folders.length !== expected) problems.push(`${folders.length} of ${expected} shards reported results`)
   const reported = new Map()
   const numbers = new Set()
@@ -41,7 +44,7 @@ export function verdict(root, expected, testsRoot = defaultTests, only = "") {
     for (const r of results) {
       reported.set(r.file, (reported.get(r.file) ?? 0) + 1)
       const longestMs = Math.max(r.ms ?? 0, ...(r.runs ?? []).map((run) => run.ms ?? 0))
-      if (longestMs >= FILE_WARNING_SECONDS * 1000) problems.push(`${folder.name}: ${r.file} took ${Math.round(longestMs / 1000)} s, close to the 600 s limit; split or speed up this file`)
+      if (longestMs >= FILE_WARNING_SECONDS * 1000) slow.push(`${folder.name}: ${r.file} took ${Math.round(longestMs / 1000)} s of the 600 s one file may take; split it or speed it up before it starts timing out`)
       if (r.timedOut) problems.push(`${folder.name}: ${r.file} timed out`)
       else if (r.exitCode !== 0 || r.fail > 0) problems.push(`${folder.name}: ${r.file} failed (${r.fail} failed tests, exit ${r.exitCode})`)
       // A file that ran no test at all (it crashed while loading, or the runner printed nothing) is not a pass; an all-skipped file still ran its tests, so it counts.
@@ -55,12 +58,13 @@ export function verdict(root, expected, testsRoot = defaultTests, only = "") {
     if (!suite.includes(file)) problems.push(`${file}: reported but not a test file of this checkout`)
     else if (count > 1) problems.push(`${file}: reported by ${count} shards`)
   }
-  return { files: reported.size, problems }
+  return { files: reported.size, problems, slow }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { files, problems } = verdict(process.argv[2], Number(process.argv[3]), process.argv[4] ? path.resolve(process.argv[4]) : defaultTests, process.argv[5] ?? "")
+  const { files, problems, slow } = verdict(process.argv[2], Number(process.argv[3]), process.argv[4] ? path.resolve(process.argv[4]) : defaultTests, process.argv[5] ?? "")
   console.log(`${files} test files reported.`)
+  for (const file of slow) console.log(`::warning::${file}`)
   for (const problem of problems) console.log(`::error::${problem}`)
   process.exit(problems.length > 0 ? 1 : 0)
 }

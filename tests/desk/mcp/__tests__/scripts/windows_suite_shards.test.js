@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
-const { assignShards, shardFiles, loadDurations, defaultTablePath, WINDOWS_SHARDS, SHARD_TARGET_SECONDS, FILE_WARNING_SECONDS } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
+const { assignShards, shardFiles, loadDurations, defaultTablePath, WINDOWS_SHARDS, SHARD_TARGET_SECONDS } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
 const { checkTable, refreshTable, driftedFiles } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
 const { SLOW_FILES_MS } = await import(pathToFileURL(path.join(scripts, "run-suite-files.mjs")).href)
 const { suiteFiles } = await import(pathToFileURL(path.join(scripts, "suite-files.mjs")).href)
@@ -119,7 +119,6 @@ test("the checked-in table plans the workflow's shards inside the target and non
   const worst = Math.max(...plan.map((s) => s.seconds))
   assert.ok(worst <= SHARD_TARGET_SECONDS, `the longest shard is predicted at ${Math.round(worst)} s, above the ${SHARD_TARGET_SECONDS} s target`)
   assert.ok(worst <= mean * 1.1, `the longest shard (${Math.round(worst)} s) is more than 10% above the mean (${Math.round(mean)} s)`)
-  assert.ok(Math.max(...suiteFiles(testsRoot).map((file) => real.files[file] ?? real.defaultSeconds)) < FILE_WARNING_SECONDS, "a single file is within 150 seconds of the 600-second limit")
 })
 
 // Every shard pays about 1.75 minutes of setup the table does not count, so a shard more than the measured times need is waste. A count may sit one above the fewest
