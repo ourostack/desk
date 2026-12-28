@@ -102,7 +102,7 @@ Whenever a required check or proof remains unresolved—including unknown capabi
 | Still needs a person to decide after that search | Ask them where they'll see it; a label or an issue comment alone reaches nobody. Then label the issue as waiting, and comment with the same question, word for word, where you looked and what you found. |
 | Turns on how something should behave for a person, or on whether the product or its test is wrong | Before choosing, look up the newest applicable instruction in the same places. A later no, pause or scope change controls. Quote the requester on the issue with its source only while the request still applies, then build to that instruction. A test changed to pass leaves the person with the same problem. |
 | Was left for a person earlier, by a label or only a comment | Look again each time you work the queue. An answer, an ended pause, new evidence or something you can still measure or try first puts the work back without waiting for a new user message, unless the newest instruction says no or keeps the pause active. Follow any scope change and resume only within current scope and permissions. |
-| Needs a passkey, password or MFA code only the person holds, or an irreversible destructive step | Record the blocker and the person; do everything else. |
+| Needs a passkey, password or MFA code only the person holds, or an irreversible destructive step | Record the blocker and the person. For a sign-in only they can finish, ask them once, directly (`interaction-style`). Do everything else. |
 
 ## Watch without idle model turns
 
