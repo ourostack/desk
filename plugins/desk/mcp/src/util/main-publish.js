@@ -230,6 +230,22 @@ function joinedAnswer(joined, defaultBranch) {
   return joined.size === 0 ? {} : { merge_note: `Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk kept both changes and saved them together.` }
 }
 
+const rawChanges = (text) => [...text.matchAll(/:\d+ \d+ \S+ (\S+) [A-Z]\0([^\0]+)/gu)].map(([, sha, file]) => ({ file, change: `${sha} ${file}` }))
+
+// A folder save publishes what changed since this branch's last commit. This names the other files in the folder that the branch committed itself and
+// `onto` never held in that version, so the answer can't read as if they were published too.
+function branchOnlyNote({ git, onto, defaultBranch, specs, saved }) {
+  const [committed, apart, published] = [["diff", `${onto}...HEAD`], ["diff", onto, "HEAD"], ["log", `HEAD..${onto}`]]
+    .map(([verb, ...range]) => git([verb, "--raw", "--no-abbrev", "--no-renames", "--no-relative", ...(verb === "log" ? ["--format="] : []), "-z", ...range, "--", ...specs]))
+  if ([committed, apart, published].some((answer) => answer.status !== 0)) return { branch_note: `Git could not say whether the saved folders hold other files this branch committed that ${defaultBranch} doesn't have. Compare them with git diff ${REMOTE}/${defaultBranch}.` }
+  const [own, met] = [committed, published].map((answer) => new Set(rawChanges(answer.stdout).map(({ change }) => change)))
+  const files = rawChanges(apart.stdout).filter(({ file, change }) => own.has(change) && !met.has(change) && !saved.includes(file)).map(({ file }) => file)
+  if (files.length === 0) return {}
+  const names = files.length > SHOWN_FILES ? `${files.slice(0, SHOWN_FILES).join(", ")} and ${files.length - SHOWN_FILES} more` : files.join(", ")
+  return { branch_note: `Not published: ${names}. This branch committed ${files.length === 1 ? "that version" : "those versions"} with Git, and ${defaultBranch} never had ${files.length === 1 ? "it" : "them"}. This save took only what changed since then.` }
+}
+
+const SHOWN_FILES = 10
 const SHOWN = 400
 const shown = (text) => {
   const readable = Buffer.from(text, "latin1").toString("utf8").trim()
@@ -268,7 +284,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
  * `staged`, when supplied, is what `stagedEntries` read for the caller: each of those changes must still be in the index.
  * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
- * `merge_note` names it.
+ * `merge_note` names it. With `asked`, `branch_note` names the files there that only this branch's own commits have.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
  * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
  * `logs`, when supplied, publishes task logs without the index: `logs.build(commit)` gives the entries to put on top of each fetched commit (a map of
@@ -329,6 +345,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     const lane = worktreePublication()
     if (!lane) process.stderr.write(settlementDiagnostic(settleSaves({ root, env, spawnGit, clock })))
     const abandoned = []
+    let branchOnly = {}
     for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt += 1) {
       const fetched = lane ? null : git(["fetch", "--quiet", "--no-tags", "--refmap=", REMOTE, `+refs/heads/${defaultBranch}:${fetchedRef}`], NETWORK_TIMEOUT_MS)
       if (fetched && fetched.status !== 0) {
@@ -382,7 +399,10 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
         if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash })
         entries = taken.entries
-        if (asked) full.push(...[...entries.keys()].filter((file) => !full.includes(file)))
+        if (asked) {
+          full.push(...[...entries.keys()].filter((file) => !full.includes(file)))
+          branchOnly = branchOnlyNote({ git: probe, onto, defaultBranch, specs: asked.specs, saved: full })
+        }
         wanted = linesOf(entries)
         for (const file of taken.joined) joined.add(file)
       }
@@ -405,7 +425,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
         if (logs) logs.takeIn(onto)
         else rememberVersion({ top, files: [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file)), commit: onto, spawnGit })
-        return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, defaultBranch) }
+        return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, defaultBranch), ...branchOnly }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
@@ -467,7 +487,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (NEWER_TEXT_FILE.test(file)) rememberVersion({ top, files: [file], commit: target, spawnGit })
         else recordToolCommit(top, process.env, lastChange(target, file))
       }
-      return { ...answer, ...readers, ...joinedAnswer(joined, defaultBranch) }
+      return { ...answer, ...readers, ...joinedAnswer(joined, defaultBranch), ...branchOnly }
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")
   } finally {

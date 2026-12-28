@@ -513,6 +513,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     answer.checkout_note = committed.checkout_note
   }
   if (committed.merge_note !== undefined) answer.merge_note = committed.merge_note
+  if (committed.branch_note !== undefined) answer.branch_note = committed.branch_note
   if (contentAdmission !== null) answer.content_admission = contentAdmission
   return deskCommit === null ? answer : {
     ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }),
