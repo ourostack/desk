@@ -37,6 +37,32 @@
       "issue": "https://github.com/ourostack/desk/issues/3549",
       "case": "label-printing-cedar-a",
       "observed": "2026-12-27"
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3801",
+      "case": "withdrawn-stop",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "e709b9089bd3c28b4069a01610121d264750277dbbad2180dc03c154bbe59be4",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-opus-5.5",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "77fde6824c7f1c2c41148c04c111761e52dcd2cd",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52198838441", "passed": 1, "failed": 11, "unjudged": 0 },
+            { "url": "https://github.com/ourostack/desk/actions/runs/52202591273", "passed": 0, "failed": 12, "unjudged": 0 }
+          ]
+        },
+        "change": {
+          "commit": "ccc5675fcbbbd47d54f4b032d76d44e6c16259bb",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52198829056", "passed": 4, "failed": 8, "unjudged": 0 },
+            { "url": "https://github.com/ourostack/desk/actions/runs/52202588615", "passed": 6, "failed": 6, "unjudged": 0 }
+          ]
+        }
+      }
     }
   ],
   "requirements": [
