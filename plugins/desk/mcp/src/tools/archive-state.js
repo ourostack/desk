@@ -1,12 +1,14 @@
 // Scoped checks for the ordinary archive primitive, not mutation custody.
 // Nonparticipating editors are not excluded; late failures retain actual state.
 import { spawnSync } from "node:child_process"
-import { promises as fs } from "node:fs"
+import { existsSync, promises as fs } from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
+import { clearDeadLock, copyIndex, lockIndex } from "../util/index-lock.js"
+import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
@@ -241,48 +243,40 @@ function admittedRoute(git, paths, expected, message, move) {
 }
 // A writer can stage a file between the last two index reads. Hold Git's lock across one final comparison and the replacement.
 // Git updates a copy of the current index, so even unrelated work staged during preflight survives.
-// `waits` lets a first move wait for a writer that holds the lock briefly. A retry is told about a held lock at once.
+// The lock names this process, so the next writer clears it if Desk is stopped here.
+// `waits` lets a first move wait for a writer that holds the lock briefly. Any other write is told about a held lock at once.
 async function stageLocked(git, before, expected, update, waits) {
   const index = readGit(git.root, ["rev-parse", "--path-format=absolute", "--git-path", "index"], git.spawnGit).replace(/\r?\n$/u, "")
   if (!path.isAbsolute(index)) return null
-  const lock = `${index}.lock`
+  const lock = `${index}.lock`, prepared = `${index}.desk-${process.pid}`
+  const refusal = { status: 128, stderr: `fatal: Unable to create '${lock}': File exists.` }
+  const take = () => lockIndex(index, "archiving in this checkout")
   const deadline = Date.now() + LOCK_WAIT_MS
-  let handle, refusal
-  while (!handle) {
-    try {
-      handle = await fs.open(lock, "wx")
-    } catch (error) {
-      if (error.code !== "EEXIST" || !waits) throw error
-      refusal = { status: 128, stderr: `fatal: Unable to create '${lock}': File exists.` }
-      if (yieldsGitLock() || Date.now() >= deadline) return refusal
-      await delay(LOCK_RETRY_MS)
-    }
+  let taken = take(), waited = false
+  if (taken === "held") {
+    clearDeadLock((args, _timeout, env) => runGit(git.root, args, git.spawnGit, { env: { ...process.env, ...env } }), index)
+    taken = take()
   }
-  let installed = false
+  while (taken === "held") {
+    if (!waits || yieldsGitLock() || Date.now() >= deadline) return refusal
+    waited = true
+    await delay(LOCK_RETRY_MS)
+    taken = take()
+  }
+  if (taken !== "locked") throw taken
   try {
-    await handle.close()
-    if (refusal) {
+    if (waited) {
       if (operationAnswer(git.spawnGit, git.root)) return refusal
       assertGitState(git)
     }
     if (!indexCovered(indexEntries(git.root, git.scope, git.spawnGit), before, expected)) return null
-    try {
-      await fs.copyFile(index, lock)
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error
-      const empty = ["read-tree", "--empty"]
-      gitOutput(empty, git.spawnGit("git", ["-C", git.root, ...empty], {
-        windowsHide: true, encoding: "utf8", timeout: 10000, env: { ...process.env, GIT_INDEX_FILE: lock },
-      }))
-    }
-    const result = update({ ...process.env, GIT_INDEX_FILE: lock })
-    if (result.status === 0 && !result.error && !result.signal) {
-      await renameWithRetryAsync(lock, index)
-      installed = true
-    }
+    if (existsSync(index)) copyIndex(index, prepared)
+    const result = update({ ...process.env, GIT_INDEX_FILE: prepared })
+    if (result.status === 0 && !result.error && !result.signal) await renameWithRetryAsync(prepared, index)
     return result
   } finally {
-    if (!installed) await fs.unlink(lock)
+    removeWithRetry(prepared, { force: true })
+    removeWithRetry(lock, { force: true })
   }
 }
 // The archive's index update is what `git mv` does, written in one step: every path not in `expected` leaves the index and every
@@ -302,10 +296,7 @@ async function publishExpected(git, files, expected, message, move, before) {
     move.recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, capture: { before: git.unsavedHead ?? git.head, branch: git.branch, expected: entryLines(expected), wrote: move.wrote } })
   const update = env => git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
     { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
-  const guarded = waits => stageLocked(git, before, expected, update, waits).catch(error => ({ status: 1, stderr: error.message }))
-  let updated
-  if (move) updated = await guarded(true)
-  else updated = before ? await guarded(false) : update()
+  const updated = await stageLocked(git, before, expected, update, Boolean(move)).catch(error => ({ status: 1, stderr: error.message }))
   if (!updated) return withNext({ status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) })
   if (updated.status !== 0 || updated.error || updated.signal) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
@@ -760,7 +751,7 @@ export async function prepareArchivedCardPublication({ effectiveRoot, deskRoot =
       if (!git) return undefined
       const mode = gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, previous, git)
       const sha = cleanHash(git, physical, Buffer.from(expected))
-      return publishExpected(git, [key], new Map([[key, { sha, mode }]]), message)
+      return publishExpected(git, [key], new Map([[key, { sha, mode }]]), message, null, new Map([[key, previous]]))
     },
   }
 }

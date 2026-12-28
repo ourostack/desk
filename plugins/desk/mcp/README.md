@@ -105,7 +105,7 @@ On a personal desk, a successful push can leave the checkout behind. If local ch
 
 If a checkout update stops, sync can recognize files Desk wrote even if upstream changed them again. If a draft blocks the update, you can still save other files. Once the draft is resolved and your saves reach the remote, sync can catch up. If the branch or its history changes and Desk can no longer verify a file as its own write, it leaves the file alone.
 
-While Desk updates the index it holds `index.lock`, which names the Desk process and its prepared index. The next sync clears a dead process’s lock. Desk never clears a lock that a running process or another Git writer holds. If Desk reports that it could not check the index, preserve `index`, `index.lock` and the prepared index it names, and compare `git diff --cached` with `git diff` before retrying.
+While Desk updates the index for a sync or an archive it holds `index.lock`, which names the Desk process and its prepared index. The next sync, save or archive clears a dead process’s lock. Desk never clears a lock that a running process or another Git writer holds. If Desk reports that it could not check the index, preserve `index`, `index.lock` and the prepared index it names, and compare `git diff --cached` with `git diff` before retrying.
 
 After a squash merge, sync can bring a Crew checkout on the default branch up to the fetched tip. Unrelated untracked files stay in place. Staged changes, edits to tracked files and untracked files in the way of the update stop the checkout from moving, even if Git ignores those files or their contents match the incoming files.
 

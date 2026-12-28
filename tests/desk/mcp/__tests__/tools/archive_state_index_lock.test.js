@@ -5,6 +5,7 @@ import { appendFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { archiveWhileLocked, git, interrupted, retry, taskWithLog, lockedArchive } from "./_archive_state_helpers.js"
+import { prepareArchivedCardPublication } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 for (const [name,unrelated,batch] of [
@@ -38,33 +39,28 @@ for (const [name,unrelated,batch] of [
   assert.equal(f.read().status,0,"only the full move counts as committed")
 })
 
-// Another writer holds the index lock when Desk goes to take it, and finishes as soon as Desk has been refused once.
+// Another writer holds the index lock when Desk goes to take it. Desk asks for the lock before it first yields, so the
+// writer finishes only once Desk has been refused.
 async function briefLock(f,finish,update = spawnSync) {
   const lock = path.join(f.root,".git","index.lock")
-  const open = fs.open
-  let held = false, released = false
-  fs.open = async (file,...rest) => {
-    try { return await open(file,...rest) } catch (error) {
-      if (held && !released && error.code === "EEXIST" && path.basename(file) === "index.lock") {
-        unlinkSync(lock)
-        finish()
-        released = true
-      }
-      throw error
+  let held = false, released = false, failure
+  const result = await retry(f,{spawnGit(command,args,options) {
+    if (!held && args[2] === "rev-parse" && args.at(-1) === "index") {
+      held = true
+      writeFileSync(lock,"other writer",{flag:"wx"})
+      setImmediate(() => {
+        try {
+          unlinkSync(lock)
+          finish()
+          released = true
+        } catch (error) { failure = error }
+      })
     }
-  }
-  try {
-    return await retry(f,{spawnGit(command,args,options) {
-      if (!held && args[2] === "rev-parse" && args.at(-1) === "index") {
-        held = true
-        writeFileSync(lock,"other writer",{flag:"wx"})
-      }
-      return (args[2] === "update-index" && args.includes("--index-info") ? update : spawnSync)(command,args,options)
-    }})
-  } finally {
-    fs.open = open
-    assert.equal(released,true,"Desk was refused the lock once")
-  }
+    return (args[2] === "update-index" && args.includes("--index-info") ? update : spawnSync)(command,args,options)
+  }})
+  assert.ifError(failure)
+  assert.equal(released,true,"the other writer finished")
+  return result
 }
 
 test("#4031: another version staged at publication stays staged",async () => {
@@ -102,6 +98,61 @@ test("#4031: the first publication holds the index lock through its update",asyn
   assert.notEqual(competing.status,0)
   assert.match(competing.stderr,/index\.lock/u)
   assert.equal(result.status,"archived",result.commit?.reason)
+})
+
+test("#4031: an edit made in the same second as another session's git add still shows after an archive",async () => {
+  const f = await taskWithLog()
+  const file = path.join(f.root,"other.txt"), when = 1_700_000_000
+  git(f.root,"config","core.trustctime","false")
+  await fs.writeFile(file,"staged\n")
+  await fs.utimes(file,when,when)
+  git(f.root,"add","--","other.txt")
+  await fs.writeFile(file,"edited\n")
+  await fs.utimes(file,when,when)
+  await fs.utimes(path.join(f.root,".git","index"),when,when)
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.commit?.reason)
+  assert.equal(git(f.root,"status","--porcelain"),"AM other.txt")
+})
+
+test("#4031: the next archive clears the lock of one that was stopped",async () => {
+  const f = await taskWithLog()
+  const tools = new URL("../../../../../plugins/desk/mcp/src/tools/task.js",import.meta.url).href
+  const stopped = spawnSync(process.execPath,["--input-type=module","-e",`
+    import { spawnSync } from "node:child_process"
+    import { task_archive } from ${JSON.stringify(tools)}
+    await task_archive({deskRoot:${JSON.stringify(f.root)},input:{track:"t",slug:"mode-proof"},schedulePush() {},spawnGit(command,args,options) {
+      if (args.includes("--index-info")) process.kill(process.pid,"SIGKILL")
+      return spawnSync(command,args,options)
+    }})`],{encoding:"utf8"})
+  const lock = path.join(f.root,".git","index.lock")
+  assert.match(await fs.readFile(lock,"utf8"),/^Desk process \d+ is archiving in this checkout\./u,stopped.stderr)
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.deepEqual((await fs.readdir(path.join(f.root,".git"))).filter(name => name.startsWith("index.")),[])
+})
+
+test("#4031: a report on an archived card keeps a version staged at the last moment",async () => {
+  const f = await taskWithLog()
+  assert.equal((await retry(f)).status,"archived")
+  const head = git(f.root,"rev-parse","HEAD"), key = `${destination}/task.md`, file = path.join(f.root,key)
+  const before = await fs.readFile(file,"utf8"), after = `${before}\nReport\n`
+  let staged = false
+  const state = await prepareArchivedCardPublication({effectiveRoot:f.root,file,before,spawnGit(command,args,options) {
+    if (!staged && ((args[2] === "rev-parse" && args.at(-1) === "index") || args.includes("--index-info"))) {
+      staged = true
+      git(f.root,"update-index","--cacheinfo",`100644,${f.sha},${key}`)
+    }
+    return spawnSync(command,args,options)
+  }})
+  await fs.writeFile(file,after)
+  const result = await state.publish(after,"report")
+  assert.equal(staged,true)
+  assert.equal(result.status,"failed")
+  assert.match(result.reason,/index changed/u)
+  assert.equal(git(f.root,"rev-parse",`:${key}`),f.sha)
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
 })
 
 test("#3790: task_archive finishes after a brief index lock without taking staged work",async () => {
@@ -187,7 +238,7 @@ for (const fault of ["different log","branch switch","merge started","lost reply
 test(`#3790: a brief lock does not authorize a second write after ${fault}`,async () => {
   const f = await taskWithLog()
   const head = git(f.root,"rev-parse","HEAD")
-  let index
+  let index, writes = 0
   const change = () => {
     if (fault === "different log") {
       appendFileSync(path.join(f.destination,"log.md"),"another entry\n")
@@ -199,11 +250,13 @@ test(`#3790: a brief lock does not authorize a second write after ${fault}`,asyn
   }
   const result = fault === "lost reply" ? await retry(f,{spawnGit(command,args,options) {
     if (args[2] === "update-index" && args.includes("--index-info")) {
+      writes++
       change()
       return {status:128,stderr:"fatal: Unable to create '/desk/.git/index.lock': File exists.",error:new Error("interrupted")}
     }
     return spawnSync(command,args,options)
   }}) : await briefLock(f,change)
+  assert.equal(writes,fault === "lost reply" ? 1 : 0)
   assert.equal(result.status,"archive_pending")
   assert.equal(git(f.root,"rev-parse","HEAD"),head)
   assert.equal(git(f.root,"ls-files","-s"),index)

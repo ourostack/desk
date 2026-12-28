@@ -23,7 +23,7 @@
 
 import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
@@ -37,7 +37,7 @@ import { GIT_SIGN_IN_TEXT } from "../util/git-sign-in.js"
 import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
-import { clearDeadLock, deskLock, readMove, recordUnfinished, unfinishedFile, writeMove } from "../util/index-lock.js"
+import { clearDeadLock, copyIndex, deskLock, lockIndex, readMove, recordUnfinished, unfinishedFile, writeMove } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
@@ -1356,15 +1356,6 @@ function installCrewFile(top, files, name) {
   else linkSync(source, path.join(top, name))
   unlinkSync(source)
   return true
-}
-
-// Git compares a file's time with the index's to decide whether an edit in the same
-// second needs its content read. A copy with a newer time would hide that edit, and
-// the move would overwrite it. Whole seconds, rounded down, only add checks.
-function copyIndex(from, to, flags) {
-  copyFileSync(from, to, flags)
-  const seconds = Math.floor(lstatSync(from).mtimeMs / 1000)
-  utimesSync(to, seconds, seconds)
 }
 
 function crewCheckout(git, local, ref, recovering) {
@@ -2950,9 +2941,9 @@ function indexFile(git) {
 
 function currentCheckout(git, file = indexFile(git)) {
   if (!file) return unverifiedIndex("Git did not say where this checkout's index is")
-  // Another writer's lock is Git at work, and so is one whose Desk is still running.
+  // Another writer's lock is Git at work, and so is one whose Desk is still running. An archive never moves the checkout.
   const held = deskLock(file)
-  if (!held || (held.pid !== process.pid && processIsAlive(held.pid))) return { state: "current" }
+  if (!held || held.kind === "archiving" || (held.pid !== process.pid && processIsAlive(held.pid))) return { state: "current" }
   const clean = git(["diff-index", "--cached", "--quiet", "HEAD", "--"])
   if (clean.status === 0 && !clean.error && !clean.signal) return { state: "current" }
   return unverifiedIndex("index.lock is still beside the checkout's index, so an update probably stopped before the index was installed")
@@ -3028,27 +3019,6 @@ function unfinishedMove(git, index, upstream, head, fetched) {
   return null
 }
 
-function lockIndex(index, target, kind, branch) {
-  const claim = `${index}.desk-${process.pid}-claim`
-  try {
-    const text = `Desk process ${process.pid} is ${kind} this checkout to ${target}. Its prepared index is index.desk-${process.pid}.\nBranch: ${branch}\n`
-    writeFileSync(claim, text)
-    try {
-      // A link appears with its text, so a lock never exists without its owner.
-      linkSync(claim, `${index}.lock`)
-    } catch (error) {
-      if (error.code === "EEXIST") return "held"
-      // Some disks have no links.
-      writeFileSync(`${index}.lock`, text, { flag: "wx" })
-    }
-    return "locked"
-  } catch (error) {
-    return error.code === "EEXIST" ? "held" : "refused"
-  } finally {
-    try { removeWithRetry(claim, { force: true }) } catch { /* A folder nobody can write holds no claim. */ }
-  }
-}
-
 // The tree to put back when the branch refused to move: what the branch holds now,
 // plus what was staged before the move. Matching files were already on disk, including
 // files the branch does not track, so going back to the branch alone would delete them.
@@ -3089,7 +3059,7 @@ function treeBeforeMove(git, file, snapshot, head, tip) {
 function installCheckout({ git, index, head, target, branch, obstacles, stillAtHead }, install) {
   if (obstacles?.blocked.length && !obstacles.staged) return refusedCheckout(obstacles)
   // Reaching the target proves that a dead repair prepared its index, except where the branch was there all along.
-  const taken = lockIndex(index, target, obstacles && head !== target ? "repairing" : "moving", branch)
+  const taken = lockIndex(index, `${obstacles && head !== target ? "repairing" : "moving"} this checkout to ${target}`, `Branch: ${branch}\n`)
   // Another Desk is moving this checkout, or has just finished: nobody's edit is in the way.
   if (taken === "held" && (deskLock(index) || !existsSync(`${index}.lock`))) return { state: "behind", reason: "moved" }
   if (taken !== "locked") return obstacles ? refusedCheckout(obstacles) : { refusal: { stderr: "" } }
