@@ -327,7 +327,7 @@ export function headLogMatchesIntended(root, env, rel, head, marker, spawnGit = 
   const relFwd = rel.split(path.sep).join("/")
   // cleanGitStdout, not a status check: a HEAD blob over maxBuffer comes back truncated with `error` set while status can stay 0, and a cut-off
   // blob could still match a short marker; take the bytes only on a clean run, else false so the caller stays unknown (#3460 R7).
-  const bytes = cleanGitStdout(spawnGit("git", ["--literal-pathspecs", "show", `${head}:./${relFwd}`], { cwd: root, env, maxBuffer: 64 * 1024 * 1024, timeout: 5000, windowsHide: true }))
+  const bytes = cleanGitStdout(spawnGit("git", ["--literal-pathspecs", "show", `${head}:${relFwd}`], { cwd: root, env, maxBuffer: 64 * 1024 * 1024, timeout: 5000, windowsHide: true }))
   if (bytes === null) return false
   const norm = Buffer.from(Buffer.from(bytes).toString("latin1").replace(/\r\n/gu, "\n"), "latin1")
   if (norm.length < marker.published_log_bytes) return false
@@ -383,7 +383,7 @@ export function logCommitState(root, env, rel, head, probe = {}) {
   if (typeof rel !== "string" || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/u).includes("..") || !head) return "unknown"
   const git = (args, stdio) => spawnSync("git", ["--literal-pathspecs", ...args], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true, ...(stdio ? { stdio } : {}) })
   const first = qualifyLog(root, rel)
-  const blob = git(["rev-parse", "--verify", `${head}:./${rel}`])
+  const blob = git(["rev-parse", "--verify", `${head}:${rel}`])
   if (blob.status !== 0) {
     // Not at `head`: only the names Git lists (index entries, untracked non-ignored files) are consulted, never the file's bytes, and only through a namespace that qualified before and still does after.
     if (first === null) return "unknown"
@@ -423,16 +423,16 @@ function commitReachable(root, env, commit, ref) {
 
 // The object `ref` holds at `rel` (from `root`, which may be a subfolder of its repository, hence `./`): its id, "" when it holds none, null when Git could not say.
 function objectAt(spawn, root, env, ref, rel) {
-  const r = spawn("git", ["rev-parse", "--verify", "--quiet", `${ref}:./${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
+  const r = spawn("git", ["rev-parse", "--verify", "--quiet", `${ref}:${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
   return r.status === 0 ? r.stdout.trim() : r.status === 1 ? "" : null
 }
 
 // Whether `commit` holds something other than `before` at one of the call's own paths, given as Git path patterns: true yes, false no, null when Git could not decide.
 // desk_commit is HEAD as the tool read it after committing, so a branch switched in between can make it another commit (#3460).
 export function savedAt(root, env, commit, before, specs, spawn = spawnSync) {
-  if (specs.length === 0) return null
-  const r = spawn("git", ["diff-tree", "-r", "--quiet", before, commit, "--", ...specs], { cwd: root, env, timeout: 5000, windowsHide: true })
-  return r.status === 1 ? true : r.status === 0 ? false : null
+  const pairs = specs.map((rel) => [objectAt(spawn, root, env, commit, rel), objectAt(spawn, root, env, before, rel)])
+  if (pairs.some(([now, then]) => now !== null && then !== null && now !== then)) return true
+  return pairs.length === 0 || pairs.some((pair) => pair.includes(null)) ? null : false
 }
 
 // Whether archive `commit` made the move it reports, and `head` still holds it: the source is gone at both, and the destination is the commit's
@@ -681,7 +681,7 @@ export async function runRecovery({
     const inBefore = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headBefore) : null
     // `paths` are patterns as typed, the way desk_save stages them; every other path is one exact name.
     const named = report.operation === "desk_save" ? (payload.files ?? []).map((file) => file.path) : typeof result.path === "string" ? [result.path] : []
-    const ownPaths = [...(report.operation === "desk_save" ? payload.paths ?? [] : []), ...named.map((name) => `:(literal)${name}`)]
+    const ownPaths = [...(report.operation === "desk_save" ? payload.paths ?? [] : []), ...named]
     const archiving = report.operation === "task_archive"
     const saved = !inAfter || inBefore !== false ? null
       : archiving ? archivedAt(root, env, { commit: cardCommit, before: report.git.headBefore, head: report.git.headAfter, result })

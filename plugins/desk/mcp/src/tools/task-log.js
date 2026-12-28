@@ -66,7 +66,7 @@ export function headLogAt(root, head, rel, spawnGit) {
   // A tracked log can exceed Node's default 1 MiB stdout cap (ENOBUFS at 1,048,577 bytes); give it the same 64 MiB the two `git show` reads
   // in local-recovery.js use (#3460 R7). Over maxBuffer Node truncates stdout and sets `error` while `status` can still be 0, so take the bytes
   // only on a clean run (cleanGitStdout): a cut-off read must leave the entry to the batched queue, never commit HEAD's log with its tail lost.
-  const show = spawnGit("git", ["-C", root, "show", `${head}:./${relFwd}`], { windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 })
+  const show = spawnGit("git", ["-C", root, "show", `${head}:${relFwd}`], { windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 })
   const bytes = cleanGitStdout(show)
   if (bytes === null) return { error: true }
   const content = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes))
@@ -106,7 +106,7 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   const rel = deskRelativePath(root, file)
   // A log that is already staged goes out in one commit with the move that follows.
   if (!hasUnstagedWork(root, [rel], spawnGit)) return
-  if (publicationDeferred(env)) return commitOwnEntries(root, rel, file, spawnGit)
+  if (env === "never" && publicationDeferred(env)) return commitOwnEntries(root, rel, file, spawnGit)
   // The worker would commit the file as it stands, so a move that comes first does too.
   if (stagePaths(root, [rel], spawnGit).ok) commitPaths(root, [rel], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit)
 }

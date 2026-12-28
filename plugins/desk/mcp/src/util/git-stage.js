@@ -107,7 +107,7 @@ export function capturedChanges(root, typed, spawnGit) {
 // The paths a typed save publishes: a plain file or folder as typed (a folder carries its deleted children), and each pattern replaced by the
 // files it staged, since publication reads paths literally (#3460).
 function publicationPaths(root, relPaths, captured) {
-  const patterns = relPaths.filter(isPattern)
+  const patterns = relPaths.filter((p) => PATHSPEC_MAGIC.test(p))
   const plain = relPaths.filter((p) => !patterns.includes(p))
   const named = plain.map((p) => path.resolve(root, p))
   const matched = new Set(patterns.flatMap((p) => captured.get(p).map((change) => change.path)))
