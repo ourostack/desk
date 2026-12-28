@@ -24,7 +24,7 @@
 // Desk MCP server rather than a script so hosts that gate shell commands do
 // not prompt for it at every session start.
 
-import { holdWaits, waitsForHold } from "./hold-waits.js"
+import { bodyWaitsForHold, holdWaits, waitsForHold } from "./hold-waits.js"
 import { open, readdir } from "node:fs/promises"
 import * as path from "node:path"
 import { loadFrontmatterParser } from "./organization.js"
@@ -34,7 +34,7 @@ import { shownPauseReason } from "./pause-reason.js"
 import { folderHandle } from "./handles.js"
 import { TERMINAL_STATES } from "./lifecycle.js"
 import { readSteps, summarizeSteps } from "./steps.js"
-import { dueResources } from "./resources.js"
+import { dueResources, readResources } from "./resources.js"
 import { cardFiles, readCleanupIndex } from "./cleanup-index.js"
 import { scratchCardNote, scratchPathCount } from "./scratch-paths.js"
 
@@ -129,13 +129,22 @@ function blockerOf(content) {
   return null
 }
 
-// The first heading that waits for a hold, such as `## When the hold lifts`: a list of what to do then, while the next step is about something else.
-function holdHeadingOf(content) {
-  for (const line of withoutFences(content).split(/\r?\n/u)) {
-    const text = /^#{2,4}\s+(.+?)\s*$/u.exec(line)?.[1]
-    if (text !== undefined && waitsForHold(text)) return { hold_heading: redactCredentialLikeText(text) }
+// The first line below the next step that waits for a hold: a heading such as `## When the hold lifts`, a rule such as "The hold applies: delete nothing", or an open `## Resources` row. Dated entries and log sections say what happened, so they are skipped.
+function holdLineOf(content, truncated) {
+  const found = (text) => ({ hold_line: redactCredentialLikeText(text) })
+  let history = false
+  for (const raw of withoutFences(content).split(/\r?\n/u)) {
+    const heading = /^#{2,4}\s+(.+?)\s*$/u.exec(raw)?.[1]
+    if (heading !== undefined) {
+      history = /\b(?:log|history)\b/iu.test(heading)
+      if (waitsForHold(heading)) return found(`Section "${heading}"`)
+      continue
+    }
+    const line = bare(raw)
+    if (!history && !line.startsWith("|") && !/^\**\d{4}-\d\d-\d\d/u.test(line) && bodyWaitsForHold(line)) return found(line)
   }
-  return {}
+  const row = (readResources(content, { truncated }).rows ?? []).find(({ intended, terminal }) => !/^(?:removed-and-absent|named transfer)\b/u.test(terminal) && bodyWaitsForHold(`${intended}; ${terminal}`))
+  return row === undefined ? {} : found(`Resources, ${row.identity}: ${row.intended}; ${row.terminal}`)
 }
 
 // The card's `## Steps` table as a compact summary (steps.js), or nothing when it has none, has no rows or is left as prose.
@@ -350,7 +359,7 @@ async function scanDesk(deskRoot, scanRoot, desk, counts, includePauseReason) {
         next_step: nextStepOf(content) ?? (truncated && raw?.size !== undefined ? await tailNextStep(raw) : null),
         ...(truncated && raw?.size !== undefined ? { card_kb: Math.round(raw.size / 1024) } : {}),
         blocker: blockerOf(content),
-        ...holdHeadingOf(content),
+        ...holdLineOf(content, truncated),
         ...stepsOf(content, truncated),
         ...cleanupOf(content, truncated, status),
         ...scratchOf(content),
@@ -372,7 +381,7 @@ async function scanDesk(deskRoot, scanRoot, desk, counts, includePauseReason) {
  * where `next_step` is the card's `**Next step:**` paragraph on one line, in full, or null, `blocker` is why the card says the task is blocked (a `## Blocker` section or a `Blocker:` line) on one line, or null,
  * where `repos` is `[{ name?, local_path?, mode? }]`, and `steps` (only on a card with a readable `## Steps` table) is `{ total, delivered, ready: [id], blocked: [{ id, reason }] }`, dropped steps not counted, and `cleanup_due_count` (only when some) is how many of its `## Resources` rows are due for cleanup.
  * `cleanup` (only when some rows are due): `{ items, cards, finished: [{ card, due }], more }` (`finished` lists the first 20; `more` counts the rest), over the unfinished cards above and the finished or archived cards this machine's cleanup index lists (./cleanup-index.js); `finished` names the latter.
- * a task's `hold_heading` (only when it has one): the first heading in its body that waits for a hold.
+ * a task's `hold_line` (only when it has one): the first heading, rule or open resource row in its body that waits for a hold.
  * `waiting_for_hold` (only when some do): the unfinished cards that wait for a hold, in their own words (./hold-waits.js).
  * a task's `scratch_paths` and `scratch_fix` (only when its card names paths in a session or temp folder): how many, and the fix to read first.
  * `handle`: the folder's stable handle (./handles.js), which task_update and
