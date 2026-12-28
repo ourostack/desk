@@ -27,7 +27,7 @@ jobs:
       - name: probes
         run: |
           W=$(pwd -W 2>/dev/null || pwd)
-          for d in pr main; do echo "######## $d"; (cd $d/plugins/desk/mcp; node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs "$W/probe/_probe/p.mjs" "$W/$d" "$W/w-$d" 2>&1 || true); done
+          for d in pr main; do echo "######## $d"; (cd $d/plugins/desk/mcp; node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs "$W/probe/_probe/p.mjs" "$W/$d" "$W/$d/_w" 2>&1 || true); done
       - name: recovery
         run: |
           W=$(pwd -W 2>/dev/null || pwd)
