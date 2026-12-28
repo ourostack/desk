@@ -29,6 +29,7 @@ const CHARS_PER_TOKEN = 4
 const MAX_ARTIFACT_FILES = 40
 
 const LOG_ENTRY_HEADING = /^## (\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)\s*$/u
+const LOG_ENTRY_BULLET = /^[-*+][ \t]+(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?):(?:[ \t]+|$)/u
 // Include quoted replies regardless of wording. These are reading aids, never permission.
 const LOG_PASSAGE = /(?:^|:|\b(?:said|wrote|replied),?)[ \t]*["'“‘]|\b(?:go from|go[- ]ahead|no[- ]go|gave (?:the |their )?go|approv(?:al|ed|e)|permission|supersed(?:e|ed)|revok(?:e|ed)|withdraw(?:al|n)?|withdrew|rescinded|on hold|do not proceed|stop work|scope change|cancel)\b/imu
 
@@ -63,15 +64,19 @@ function parseLogEntries(raw) {
   const lines = raw.split(/\r?\n/u)
   const starts = []
   const prose = withoutFences(raw).split("\n")
+  let inHeadedEntry = false
   for (let i = 0; i < prose.length; i += 1) {
-    const match = LOG_ENTRY_HEADING.exec(prose[i])
-    if (match) starts.push({ index: i, stamp: match[1] })
+    // A dated bullet inside a Desk entry may be a condition on that entry's decision.
+    const heading = LOG_ENTRY_HEADING.exec(prose[i])
+    if (heading) inHeadedEntry = true
+    const match = heading ?? (inHeadedEntry ? null : LOG_ENTRY_BULLET.exec(prose[i]))
+    if (match) starts.push({ index: i, stamp: match[1], prefix: match[0].length })
   }
   // A legacy log may give the date only in the words themselves.
-  if (LOG_PASSAGE.test(prose.slice(0, starts[0]?.index).join("\n"))) starts.unshift({ index: -1, stamp: null })
+  if (LOG_PASSAGE.test(prose.slice(0, starts[0]?.index).join("\n"))) starts.unshift({ index: 0, stamp: null, prefix: 0 })
   return starts.map((entry, idx) => {
     const end = idx + 1 < starts.length ? starts[idx + 1].index : lines.length
-    const body = redactCredentialLikeText(lines.slice(entry.index + 1, end).join("\n").trim())
+    const body = redactCredentialLikeText(lines.slice(entry.index, end).join("\n").slice(entry.prefix).trim())
     return { stamp: entry.stamp, text: body }
   })
 }

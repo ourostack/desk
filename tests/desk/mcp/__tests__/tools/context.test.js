@@ -196,6 +196,43 @@ test("decision review keeps limits, uncertainty and later withdrawals together, 
   assert.ok(source.content.includes(lines[2]))
 })
 
+for (const gap of ["\n", "\n\n"]) {
+  test(`before archiving, a go survives 150 dated bullets ${gap.length === 1 ? "without" : "with"} blank lines`, async () => {
+    const deskRoot = await mkTempDeskRoot()
+    const input = { track: "garden", slug: "spring-plan" }
+    const go = 'GO from Sam, 3 March: "yes, build all of it"'
+    const progress = Array.from({ length: 150 }, (_, i) => `- 2026-03-04: Checked bed ${i} and wrote down the planting dates in the garden book.`)
+    const log = `# Log\n\n- 2026-03-03: ${go}${gap}${progress.join(gap)}\n`
+    await writeFile(deskRoot, "garden/spring-plan/task.md", "- [x] Paths\n- [x] Beds\n- [ ] Lights\n- [ ] Irrigation\n- [ ] Seating\n")
+    await writeFile(deskRoot, "garden/spring-plan/log.md", log)
+
+    const { log_tail, task, budget } = await desk_context({ deskRoot, input })
+    assert.deepEqual(log_tail.decision_review.entries, [{ stamp: "2026-03-03", text: go }])
+    assert.deepEqual(task.unfinished_steps, ["Lights", "Irrigation", "Seating"])
+    assert.ok(log_tail.truncated)
+    assert.match(log_tail.entries.at(-1).text, /^Checked bed 149 /u)
+    assert.ok(budget.used_chars <= budget.char_budget)
+    assert.deepEqual(log_tail.read_full, { desks: "current", path: "garden/spring-plan/log.md" })
+  })
+}
+
+test("dated log bullets keep conditions and later withdrawals together without splitting a headed entry", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan" }
+  const go = 'GO from Sam: "yes, build it"\n  Only after the rain stops.'
+  const withdrawn = 'Sam withdrew approval: "stop work"'
+  const headed = "Sam approved the beds with this condition:\n- 2026-03-06: Wait for the soil to dry."
+  const log = `- 2026-03-03: ${go}\n- 2026-03-04: ${withdrawn}\n\n## 2026-03-05\n\n${headed}`
+  await writeFile(deskRoot, "garden/spring-plan/task.md", "Check the plan.")
+  await writeFile(deskRoot, "garden/spring-plan/log.md", log)
+  const { log_tail } = await desk_context({ deskRoot, input })
+  assert.deepEqual(log_tail.decision_review.entries, [
+    { stamp: "2026-03-03", text: go },
+    { stamp: "2026-03-04", text: withdrawn },
+    { stamp: "2026-03-05", text: headed },
+  ])
+})
+
 test("a legacy log keeps the date in the quote; the budget never cuts off a condition", async () => {
   const deskRoot = await mkTempDeskRoot()
   const input = { track: "garden", slug: "spring-plan" }
