@@ -224,7 +224,8 @@ export function probeHost({
 
 /** A generic subprocess runner shaped like `factory/flush.js`'s `ghRunner`, for commands other than `gh`. */
 export function commandRunner(cmd, { spawn = nodeSpawn, env = process.env, maxOutput = 1024 * 1024 } = {}) {
-  return (args, { timeoutMs = 5000 } = {}) => new Promise((resolve) => {
+  // With `background`, a command still running doesn't keep this process open.
+  return (args, { timeoutMs = 5000, background = false } = {}) => new Promise((resolve) => {
     const stdout = []
     const stderr = []
     let size = 0
@@ -249,6 +250,7 @@ export function commandRunner(cmd, { spawn = nodeSpawn, env = process.env, maxOu
     child.stderr.on("data", collect(stderr))
     child.on("error", (error) => finish({ code: null, stdout: "", stderr: "", spawnError: error.code ?? "spawn_failed" }))
     child.on("close", (code) => finish({ code, stdout: text(stdout), stderr: text(stderr) }))
+    if (background) for (const held of [child, child.stdout, child.stderr, timer]) held.unref()
   })
 }
 

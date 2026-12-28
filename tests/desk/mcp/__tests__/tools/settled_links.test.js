@@ -341,7 +341,51 @@ test("one slow GitHub read cannot swallow another run's result or hold the card 
   const gh = (args) => args.at(-1).endsWith("/1") ? new Promise(() => {}) : runReply(2, "failure")
   const result = await stepRuns(body, { gh, budgetMs: 30 })
   assert.deepEqual(result.step_runs, [
-    { step: "compare", url: runUrl(1), status: "unavailable" },
+    { step: "compare", url: runUrl(1), status: "unavailable", note: "GitHub is slow to answer, so Desk is still asking. Open the card again in a minute." },
     { step: "compare", url: runUrl(2), status: "completed", conclusion: "failure" },
   ])
+})
+
+test("a run that GitHub answers for too late is shown the next time, until a newer answer replaces it", async () => {
+  const body = steps(`| compare | — | pumps | in progress | ${runUrl(1)} |`)
+  const waiting = []
+  const gh = (args, options) => new Promise((resolve) => waiting.push({ resolve, options }))
+  const look = async () => (await stepRuns(body, { gh, budgetMs: 30 })).step_runs?.[0]
+  const answer = async (reply) => {
+    waiting.shift().resolve(reply)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.equal((await look()).status, "unavailable")
+  assert.equal((await look()).status, "unavailable")
+  assert.equal(waiting.length, 1, "a lookup under way is not asked again")
+  assert.ok(waiting[0].options.timeoutMs >= 30_000 && waiting[0].options.background)
+  await answer(runReply(1, "failure"))
+  const late = await look()
+  assert.deepEqual({ ...late, seen_at: "" }, { step: "compare", url: runUrl(1), status: "completed", conclusion: "failure", seen_at: "" })
+  assert.ok(Math.abs(Date.now() - Date.parse(late.seen_at)) < 60_000)
+  await answer({ code: 1 })
+  assert.equal((await look()).conclusion, "failure", "a failed lookup does not take the result away")
+  await answer(runReply(1, null, "in_progress"))
+  assert.equal((await look()).status, "unavailable", "a run started again has no result yet")
+})
+
+test("with every lookup slow, opening the card again reaches the runs that were not asked about the first time", async () => {
+  const body = steps(`| compare | — | pumps | in progress | ${[1, 2, 3, 4, 5, 6].map(runUrl).join(" ")} |`)
+  const gh = (args) => new Promise((resolve) => setTimeout(() => resolve(runReply(Number(args.at(-1).split("/").at(-1)), "success")), 60))
+  const completed = async () => (await stepRuns(body, { gh, budgetMs: 20 })).step_runs.filter((run) => run.status === "completed").length
+  assert.equal(await completed(), 0)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(await completed(), 4)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(await completed(), 6)
+})
+
+test("a lookup that goes on after the reply does not keep the process open", async () => {
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/boot.js", import.meta.url).href
+  const started = Date.now()
+  execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { commandRunner } from ${JSON.stringify(module)}
+    commandRunner(process.execPath)(["-e", "setTimeout(() => {}, 120000)"], { timeoutMs: 120000, background: true })
+  `], { timeout: 110_000 })
+  assert.ok(Date.now() - started < 110_000)
 })
