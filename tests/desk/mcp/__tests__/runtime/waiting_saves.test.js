@@ -279,6 +279,8 @@ async function logSaveCutOff(root, { entry, withCard = false }) {
   if (entry === "after") deskWrites(root, "ours")
   return result
 }
+const NEWLOG = "tasks/fresh/log.md"
+const NEWCARD = "tasks/fresh/task.md"
 const named = (root) => savesStillWaiting({ root, env: process.env }).map((save) => save.path).sort()
 
 for (const entry of ["before", "after"]) for (const withCard of [false, true]) for (const remote of [false, true]) {
@@ -344,14 +346,15 @@ function logCommittedElsewhere(root, text, message, mode = "100644") {
   own(["commit", "-q", "--no-verify", "-m", message])
 }
 
-for (const [what, change, corrected] of [
+for (const [what, change, corrected, entry = "after"] of [
   ["a later draft on disk", (root) => appendFileSync(path.join(root, LOG), "\na draft\n")],
   ["somebody's staged draft", (root) => { appendFileSync(path.join(root, LOG), "\na draft\n"); git(root, ["add", LOG]) }],
   ["a line the save corrected", () => {}, true],
+  ["a line the save corrected beside Desk's own entry", () => {}, true, "before"],
 ]) test(`a card lands although the log saved with it is held for ${what}`, async () => {
   const { root } = await desk()
   if (corrected) writeFileSync(path.join(root, LOG), readFileSync(path.join(root, LOG), "utf8").replace("\nfirst\n", "\nfirst, corrected\n"))
-  await logSaveCutOff(root, { entry: "after", withCard: true })
+  await logSaveCutOff(root, { entry, withCard: true })
   assert.equal(commitWaitingLogs(root), "committed")
   change(root)
   await worker(root, { retryDelaysMs: [] })
@@ -392,6 +395,57 @@ for (const entry of [undefined, "before"]) {
     assert.doesNotMatch(git(root, ["show", `HEAD:${LOG}`]), /mine/u)
     assert.match(git(root, ["ls-files", "-s", "--", LOG]), /^100755 /u)
     assert.deepEqual(named(root), [LOG])
+  })
+}
+
+for (const [what, text] of [["words that end Desk's entry", "ours\n"], ["a blank line", "\n"]]) {
+  test(`${what}, staged over a cut-off save, stay unpublished when Desk adds another entry`, async () => {
+    const { root } = await desk()
+    await logSaveCutOff(root, { entry: "before" })
+    assert.equal(commitWaitingLogs(root), "committed")
+    appendFileSync(path.join(root, LOG), text)
+    git(root, ["add", LOG])
+    deskWrites(root, "next")
+    await worker(root, { retryDelaysMs: [] })
+    assert.match(onMain(root, LOG), /next/u)
+    assert.doesNotMatch(onMain(root, LOG), /mine/u)
+    assert.deepEqual(named(root), [LOG])
+  })
+}
+
+test("Desk's own entry, taken out of HEAD, isn't brought back by a save that held it", async () => {
+  const { root } = await desk()
+  const start = git(root, ["show", `HEAD:${LOG}`])
+  await logSaveCutOff(root, { entry: "before" })
+  assert.equal(commitWaitingLogs(root), "committed")
+  logCommittedElsewhere(root, start, "Take it out")
+  const head = git(root, ["rev-parse", "HEAD"])
+  await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.deepEqual(named(root), [LOG])
+})
+
+for (const [when, deskCutToo] of [["", false], [" and Desk's own commit is cut off as well", true]]) {
+  test(`a new log's cut-off save stays named and lands once with its card when Desk adds an entry${when}`, async () => {
+    const shared = await mkShared()
+    const root = shared.desk
+    await write(root, NEWLOG, `${logHeader("tasks", "fresh")}\n## 2026-12-27 18:30\n\nmine\n`)
+    await write(root, NEWCARD, "new\n")
+    assert.ok((await saveCutOff(root, [NEWCARD, NEWLOG])).commit.meanwhile)
+    const entry = "\n## 2026-12-27 18:31\n\nours\n"
+    recordLogEntry(root, NEWLOG, [entry])
+    appendFileSync(path.join(root, NEWLOG), entry)
+    markLogsPending({ root, env: process.env })
+    if (deskCutToo) {
+      assert.equal(commitWaitingLogs(root, cutAt("commit-tree")), "commit_failed")
+      assert.match(git(root, ["show", `:${NEWLOG}`]), /mine[^]*ours/u)
+    }
+    assert.deepEqual(named(root), [NEWLOG, NEWCARD])
+    await worker(root, { retryDelaysMs: [] })
+    const log = onMain(root, NEWLOG)
+    for (const text of ["mine", "ours"]) assert.equal(log.split(`\n${text}\n`).length, 2, `${text} is there once`)
+    assert.equal(onMain(root, NEWCARD), "new\n")
+    assert.deepEqual(named(root), [])
   })
 }
 

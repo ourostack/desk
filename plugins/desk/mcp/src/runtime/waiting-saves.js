@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import * as path from "node:path"
 
-import { grownLogs } from "../util/log-growth.js"
+import { grownLogs, isLog } from "../util/log-growth.js"
 import { settleCapture, waitingCaptures } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { waitingLogs } from "./append-lane.js"
@@ -37,8 +37,8 @@ export function hasWaitingSaves({ root, env = process.env }) {
 
 /**
  * The part of a recorded change that still waits: `{ root, paths, expected }` with only the files where Git has exactly what Desk staged and HEAD
- * does not, or a log that starts with it. A file that was committed, saved again, moved or unstaged since is not in it. `grown` are the logs among them
- * that gained text since, and `unsafe` those of them that can't be committed as they are now. Null when Git cannot say.
+ * does not, or a log that starts with it. A file that was committed, saved again, moved or unstaged since is not in it. `unsafe` are the logs among them
+ * that gained text since and can't be committed as they are now. Null when Git cannot say.
  */
 function stillWaiting(record, spawnGit) {
   // The folder goes when its card is archived.
@@ -58,7 +58,7 @@ function stillWaiting(record, spawnGit) {
     // A captured deletion has no entry, and Git lists it with mode 000000.
     .filter(({ staged, file }) => (captured.has(file) ? captured.get(file) === `${staged}\t${file}` || kept.has(`${staged}\t${file}`) : staged.startsWith("000000 ")))
     .map(({ file }) => file)
-  return { root: record.root, paths: found, expected: found.filter((file) => captured.has(file)).map((file) => captured.get(file)), grown: grown.map((log) => log.file), unsafe: grown.filter((log) => log.head === undefined).map((log) => log.file) }
+  return { root: record.root, paths: found, expected: found.filter((file) => captured.has(file)).map((file) => captured.get(file)), unsafe: grown.filter((log) => log.head === undefined).map((log) => log.file) }
 }
 
 /**
@@ -108,7 +108,8 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
     // Before a repository's first commit there is no HEAD to compare with, and nothing that could have been deleted.
     const waiting = stillWaiting(record, spawnGit) ?? (record.before === "" ? record : null)
     if (waiting === null) return true
-    const { grown = [], unsafe = [] } = waiting
+    const { unsafe = [] } = waiting
+    const all = waiting.paths.filter(isLog)
     const finishWithout = (logs) => {
       const paths = waiting.paths.filter((file) => !logs.includes(file))
       const expected = waiting.expected.filter((line) => !logs.includes(line.slice(line.indexOf("\t") + 1)))
@@ -122,9 +123,11 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
       // A hook that said no is asked again only when the worker next looks at the waiting saves.
       if (answer.refused || !existsSync(record.root)) return false
       // `held` covers both a Git call cut off before the branch moved and files somebody else has changed since. Only the first still reads as ready.
-      if (["ready", "unknown"].includes(finish(false).state)) return true
-      // A log that gained text and can't go now, for example because it has a later draft on disk, doesn't keep the save's other files waiting.
-      return logs.length < grown.length && finishWithout(grown)
+      const { state } = finish(false)
+      if (state === "ready") return true
+      // A log that can't go now, or not surely, for example because it has a later draft on disk, doesn't keep the save's other files waiting.
+      const others = logs.length < all.length && finishWithout(all)
+      return others || state === "unknown"
     }
     return finishWithout(unsafe)
   }

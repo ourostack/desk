@@ -301,10 +301,9 @@ const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  * - `absent`: HEAD has not moved, or no new commit touches those paths;
  * - `unknown` otherwise (including more than 50 new commits touching those paths, or a merge that itself changed them), and whenever Git cannot answer. When our commit landed but HEAD no longer holds it, `landed` names both
  *   (`{ commit, head }`): it happened, but it is not in effect, so nothing claims completion and nothing replays it. `others` is there when every
- *   new commit that touches these paths was read and none can be this call's: each has another message, or changes other files too, and none holds an
- *   entry of `saved`, what the call first captured (a hook may have changed the message of a commit that landed). Reads only.
+ *   new commit that touches these paths was read and none can be this call's: each has another message, or changes other files too. Reads only.
  */
-function findLandedCommit(root, relPaths, message, before, expected, spawnGit, saved = expected) {
+function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
   const unknown = { readback: "unknown" }
   if (before === null) return unknown
   const after = headOf(root, spawnGit)
@@ -327,12 +326,9 @@ function findLandedCommit(root, relPaths, message, before, expected, spawnGit, s
     const all = run(spawnGit, root, ["diff-tree", "--root", "--no-commit-id", "-r", "--name-only", "-z", commit])
     const body = run(spawnGit, root, ["log", "-1", "--format=%B", commit])
     if (all?.status !== 0 || body?.status !== 0) return unknown
+    if (nulList(all).length !== inside || cleanMessage(body.stdout) !== cleanMessage(message)) continue
     const held = treeEntries(root, commit, relPaths, spawnGit)
     if (held === null) return unknown
-    if (nulList(all).length !== inside || cleanMessage(body.stdout) !== cleanMessage(message)) {
-      if (held.some((line) => saved.includes(line))) others = false
-      continue
-    }
     if (!sameEntries(held, expected)) {
       others = false
       continue
@@ -345,8 +341,8 @@ function findLandedCommit(root, relPaths, message, before, expected, spawnGit, s
   return others ? { ...unknown, others } : unknown
 }
 
-export function readBackCommit(root, relPaths, message, before, expected, spawnGit, saved) {
-  const { readback, landed, others } = findLandedCommit(root, relPaths, message, before, expected, spawnGit, saved)
+export function readBackCommit(root, relPaths, message, before, expected, spawnGit) {
+  const { readback, landed, others } = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
   return { readback, ...(landed ? { landed } : {}), ...(others ? { others } : {}) }
 }
 

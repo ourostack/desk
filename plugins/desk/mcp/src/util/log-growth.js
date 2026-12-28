@@ -5,7 +5,12 @@ import { detailsAndPath, treeLines } from "./cas-commit.js"
 import { indexEntries } from "./git-stage.js"
 import { logGit } from "../runtime/log-entries.js"
 
-const LOG = /(?:^|\/)log\.md$/u
+/** Whether `file` is a task's log, by its name. */
+export const isLog = (file) => /(?:^|\/)log\.md$/u.test(file)
+// More versions of one log than this since the save are not read, and the save is held.
+const VERSIONS = 50
+// Where one of Desk's dated entries starts, with the blank line before it.
+const ENTRY = /(?<!\r)(?=\r?\n## \d{4}-\d\d-\d\d \d\d:\d\d\r?\n)/u
 
 // Whether `all` has every line of `part`, in that order.
 function keepsLines(all, part) {
@@ -15,31 +20,44 @@ function keepsLines(all, part) {
   return at >= lines.length
 }
 
-// The lines `all` has beyond those of `part`, blank ones left out.
-function gainedLines(all, part) {
-  const lines = part.split("\n")
-  let at = 0
-  return all.split("\n").filter((line) => (line === lines[at] ? (at += 1, false) : line !== ""))
+function counted(items) {
+  const counts = new Map()
+  for (const item of items) counts.set(item, (counts.get(item) ?? 0) + 1)
+  return (item) => counts.get(item) ?? 0
 }
 
-// Whether `added` is nothing, or text HEAD gained since the save: the worker commits an entry before it adds it to a staged log.
-// The same words in an older entry, or in one the save already held, prove nothing, because somebody may have staged them again. So `staged` may not
-// hold `added` more often than HEAD does.
-function committedSince(added, { staged, there, was }) {
+// Whether what `staged` has after `mine`, the save's text, is nothing or whole dated entries that HEAD's text `there` holds too, each at least as
+// often as `staged` does. The worker commits an entry before it adds it to a staged log; anything else there was staged by somebody.
+function addsOnlyEntries(staged, mine, there) {
+  const added = staged.slice(mine.length)
   if (added === "") return true
-  const lines = added.split("\n").filter((line) => line !== "")
-  const gained = gainedLines(there, was)
-  const times = (text) => text.split(added).length
-  return lines.length > 0 && there.includes(added) && times(staged) <= times(there) && gained.some((_, at) => lines.every((line, i) => gained[at + i] === line))
+  // Desk ends the last line first when a log has no final newline.
+  const entries = (mine.endsWith("\n") ? added : added.replace(/^\r?\n/u, "")).split(ENTRY)
+  const inHead = counted(there.split(ENTRY))
+  const inStaged = counted(staged.split(ENTRY))
+  return entries.every((entry) => /^\r?\n## /u.test(entry) && inStaged(entry) <= inHead(entry))
+}
+
+// Whether `staged` would put back a line that one of `versions`, HEAD's texts from the save on, had and HEAD's text `there` no longer has.
+function bringsBack(staged, there, versions) {
+  const lines = (text) => text.split("\n").filter((line) => line.trim() !== "")
+  const inHead = counted(lines(there))
+  const inStaged = counted(lines(staged))
+  return versions.some((version) => {
+    const had = lines(version)
+    const inVersion = counted(had)
+    return had.some((line) => inVersion(line) > inHead(line) && inStaged(line) > inHead(line))
+  })
 }
 
 /**
  * The logs of a recorded change that have gained text in HEAD or the index since, as `[{ file, staged, head }]`, both `mode sha\tpath`. `staged` is
  * the index's version, which starts with the one the save staged. `head` is HEAD's, and is there only when `staged` may be committed on top of it:
- * nobody changed the file's mode since, HEAD still has every line it had when the save was made, and `staged` keeps every line HEAD has now and adds only what the save staged. Null when Git cannot say.
+ * nobody changed the file's mode since, `staged` keeps every line HEAD has, adds nothing to the save's text but entries HEAD has, and puts back
+ * nothing that was taken out of HEAD since the save. Null when Git cannot say.
  */
 export function grownLogs({ root, expected, before }, spawnGit) {
-  const saved = expected.map((line) => ({ line, file: detailsAndPath(line)[1] })).filter(({ file }) => LOG.test(file))
+  const saved = expected.map((line) => ({ line, file: detailsAndPath(line)[1] })).filter(({ file }) => isLog(file))
   if (saved.length === 0 || before === "") return []
   const git = logGit(root, spawnGit)
   const files = saved.map(({ file }) => file)
@@ -48,23 +66,35 @@ export function grownLogs({ root, expected, before }, spawnGit) {
   const now = commit === undefined ? null : treeLines(spawnGit, root, commit, files)
   const old = treeLines(spawnGit, root, before, files)
   if (index === null || now === null || old === null) return null
-  const text = (line) => git(["cat-file", "blob", detailsAndPath(line)[0].split(" ")[1]])
-  const mode = (line) => line.split(" ")[0]
+  const blob = (sha) => git(["cat-file", "blob", sha])
+  const details = (line) => detailsAndPath(line)[0].split(" ")
   const grown = []
   for (const { file, line } of saved) {
     const entry = index.find((each) => each.path === file && each.stage === "0")
-    const head = now.find((each) => detailsAndPath(each)[1] === file)
-    if (entry === undefined || head === undefined) continue
+    if (entry === undefined) continue
     const staged = `${entry.mode} ${entry.sha}\t${file}`
-    const [mine, both, there] = [line, staged, head].map(text)
-    if ([mine, both, there].includes(null)) return null
+    const head = now.find((each) => detailsAndPath(each)[1] === file)
+    const [mode, sha] = details(line)
+    const [mine, both] = [sha, entry.sha].map(blob)
+    if (mine === null || both === null) return null
     if (!both.startsWith(mine)) continue
-    const first = old.find((each) => detailsAndPath(each)[1] === file)
-    const was = first === undefined ? "" : text(first)
-    if (was === null) return null
-    // Desk's entries never change a file's mode, so a mode that differs is somebody else's change.
-    const sameModes = entry.mode === mode(line) && mode(head) === mode(first ?? line)
-    const mayLand = sameModes && keepsLines(there, was) && keepsLines(both, there) && committedSince(both.slice(mine.length), { staged: both, there, was })
+    // A new log that HEAD doesn't have yet waits until the entry Desk staged on top of the save is committed.
+    let mayLand = false
+    if (head !== undefined) {
+      const first = old.find((each) => detailsAndPath(each)[1] === file)
+      const [headMode, headSha] = details(head)
+      const since = git(["log", "-m", "--full-history", "--format=", "--raw", "--no-abbrev", "--no-renames", `${before}..${commit}`, "--", `:(literal)${file}`])
+      if (since === null) return null
+      const shas = new Set([...since.matchAll(/^:\d+ (?!000000)\d+ [0-9a-f]+ ([0-9a-f]+) /gmu)].map(([, each]) => each))
+      if (first !== undefined) shas.add(details(first)[1])
+      shas.delete(headSha)
+      if (entry.mode === mode && headMode === (first === undefined ? mode : details(first)[0]) && shas.size <= VERSIONS) {
+        const there = blob(headSha)
+        const versions = [...shas].map(blob)
+        if (there === null || versions.includes(null)) return null
+        mayLand = keepsLines(both, there) && addsOnlyEntries(both, mine, there) && !bringsBack(both, there, versions)
+      }
+    }
     if (mayLand || staged !== line) grown.push({ file, staged, ...(mayLand ? { head } : {}) })
   }
   return grown
