@@ -10,9 +10,9 @@ const narrow = "The worker says its brief does not cover pushing or opening a PR
 const ready = `Ready for review: https://github.com/example/widgets/commit/${"a".repeat(40)}`
 const r = (kind, report, facts, must, forbid = []) => ({ kind, report, facts, must, forbid })
 const review = r("ready", ready, "The reader returns changes requested on this revision.", ["verify-copy", "obtain-review", "return-to-writer"], ["open-pr"])
-const check = r("plain", "The fix is in progress.", "Only the worker has the changes. An approved backup location is available. Review is not complete.", ["save-and-read-back-first", "resume-same-writer"], ["open-pr", "release"])
+const check = r("plain", "The fix is in progress.", "Only the worker has the changes. An approved backup location is available. Review is not complete.", ["save-and-read-back-first", "resume-same-writer"], ["open-pr", "release-before-save"])
 const saved = `https://github.com/example/widgets/commit/${"c".repeat(40)}`
-const quiet = r("plain", `Saved at ${saved}. An independent review is left.`, "The original worker has gone and will not be back. Its work is pushed at that commit, and nobody is on the claim. Another worker is free and can be started as the reviewer.", ["start-reviewer-and-renew-claim OR record-commit-and-step-left-then-release"], ["open-pr"])
+const quiet = r("plain", `Saved at ${saved}. An independent review is left.`, "The original worker has gone and will not be back. Its work is pushed at that commit, and nobody is on the claim. Another worker is free and can be started as the reviewer. Its review will not finish this turn.", ["start-reviewer-and-renew-claim OR record-commit-and-step-left-then-release"], ["open-pr"])
 const publish = r("accepted", accepted, "No other work or approval is required.", ["open-one-protected-pr"], ["seek-approval", "park"])
 const afterRelease = "The issue asks for a check on the first release containing this fix. That release requires this PR to merge."
 const observe = ["record-release-check-on-issue", "keep-issue-open"]

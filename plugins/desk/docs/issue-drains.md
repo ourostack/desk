@@ -221,7 +221,7 @@ The next full poll checks all open issues. A wake puts your claims first, with t
 - **Accepted, with no pull request:** first with the next wake after it is new or edited.
 - **Blocked or waiting, with no valid `Look again by:` time:** first with the next wake a day after it is new or edited.
 
-The wake gives each next step once, even when several claims need it. See who is on each claim, get ready work reviewed, and recheck waits. A wait can hide an accepted review, so check for a narrow brief on both accepted and waiting claims. A refusal, hold or explicit stop still stands regardless of the label. Record a time to look again for every refusal.
+The wake gives each next step once, even when several claims need it. See who is on each claim, get ready work reviewed, and recheck waits. A wait can hide an accepted review, so check for a narrow brief on every claim. A refusal, hold or explicit stop still stands regardless of the label. Record a time to look again for every refusal.
 
 1. Check the current issue, linked pull requests, [saved checkpoint and writer](../skills/session-resumption/SKILL.md#checkpoint-before-handoff). An older claim can have a separate status comment and no handoff line. Follow its evidence. Neither an idle worker nor a missing pull request proves the work finished or explains why it stopped. Then check that somebody is on it now:
    - **A worker or reviewer is on it:** keep the claim and don't start another writer. Claim again with the same command: it renews a lapsed claim and leaves a live one alone.

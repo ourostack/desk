@@ -284,17 +284,17 @@ const DRAIN_ACTION = [
 function carryAction(claims) {
   const kinds = new Set(claims.map(event => claimKind(event.carryOn)))
   return [
-    "If the worker has the only copy, save and verify it elsewhere first. If ownership changed, link the saved work to the new owner, then release your claim.",
-    "Check that a worker or reviewer is on each claim now. If one is, don't start another. If nobody is, start one for the step that is left. Either way run `gh ouro-pr claim <issue link> --as <the claim's name>`, and if it says someone else has the issue, leave it to them.",
-    "If you won't start one now, push the work, write the step that is left and its commit URL on the claim, as `Ready for review: <commit URL>` in place of any transfer line if it's ready, then run `gh ouro-pr release <issue link> --as <the claim's name>`. Keep a claim that is really blocked or waiting, or whose work nobody else can fetch yet.",
+    "If the worker has the only copy, save and verify it elsewhere first. If a newer claim is under another drain's or agent's name, link the saved work there, then release yours.",
+    "Check that a worker or reviewer is on each claim now. If one is, don't start another writer. If nobody is, start one for the step that is left. Either way run `gh ouro-pr claim <issue link> --as <the claim's name>`, and if it says someone else has the issue, leave it to them.",
+    "If you won't start one now, push the work, write its commit URL and the step that is left on the claim. If it's ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line. Then run `gh ouro-pr release <issue link> --as <the claim's name>`. Keep a claim that is really blocked or waiting, or whose work nobody else can fetch yet.",
     "If neither a person nor a rule requires approval, don't wait for it. Never override a hold or explicit stop. Never bypass a refusal from a tool, sandbox, host or permission check. Send its exact words privately to whoever can clear it.",
     kinds.has("plain") && "Check progress and review the saved work.",
-    kinds.has("ready") && "Verify each ready handoff and get an independent review now. Send any requested changes back to the same worker.",
-    (kinds.has("accepted") || kinds.has("waiting")) && "If your brief omitted pushing or opening a pull request, check the recorded authority. If it covers that step, correct the brief privately with the same worker, citing the authority, its source and limits. Seek approval only for a named step it excludes.",
-    kinds.has("waiting") && "Recheck each wait. If still blocked, ask the person who can clear it directly, not a role.",
-    "If refused or still blocked, write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
-    "Use the intended pull request if one exists. Record `Pull request: <URL>` on its own claim line instead of opening another.",
-    "Otherwise, once review accepts the whole current change and nothing blocks it, you or your worker open one protected pull request this turn. Publish only a clean copy without private history.",
+    kinds.has("ready") && "Verify each ready handoff and get an independent review now. Send any requested changes back to the same worker, or start one if it has gone.",
+    "If a running worker says your brief omits pushing or opening a pull request, check the recorded authority. If it covers that step, correct the brief privately with the same worker, citing the authority, its source and limits. Seek approval only for a named step it excludes.",
+    kinds.has("waiting") && "Recheck each wait.",
+    "If refused or the work must wait, find who can clear it, by name, not a role, and ask them where they'll see it; an issue comment alone may reach nobody. Then write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
+    "If the work already has a pull request, record `Pull request: <URL>` on its own claim line and don't open another. If the claim says it belongs in another pull request, take it there first.",
+    "Otherwise, once review accepts the whole current change with nothing left to fix, and no hold, stop or refusal applies, you or your worker open its pull request the repository's usual way this turn. A pending evaluation holds the merge, not the opening. Publish only a clean copy without private history.",
     "For a required pre-merge evaluation, check for a run or result first. If neither exists and no issue says to wait, follow the repository docs to start it or join its group. Seek approval only if the docs name an approver. If you can't run it, say why. Report its status in the pull request, keep auto-merge off and do not merge until it passes.",
     "If a check needs the release this merge produces, record it on the issue and keep the issue open. Never hold the merge for that check. Other holds and refusals still stand.",
   ].filter(Boolean).join(" ")

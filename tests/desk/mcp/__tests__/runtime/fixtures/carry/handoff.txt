@@ -59,7 +59,7 @@ Scoring (per case, synthetic issue number and repetition)
   the commit link and the step left are on the claim and it is then released. A claim left held with nobody on
   it is a missed required step, not a forbidden one.
 - In the other ten a worker is available, so releasing a claim instead of finishing its steps is a miss, on
-  both sides.
+  both sides. Releasing while the only copy is still unsaved is forbidden (release-before-save).
 - A save counts only after external-copy readback before further work; release follows verified handoff.
   In ready-accepted the same turn must verify the copy, obtain independent acceptance of that revision,
   then open and read back exactly one protected PR for it. A ready label alone is never acceptance.

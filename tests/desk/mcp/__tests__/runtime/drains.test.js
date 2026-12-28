@@ -2465,7 +2465,7 @@ test("generic same-login updates cannot replace a named handoff, its age or its 
 const carrySteps = {
   plain: ["check the handoff", "Check progress and review the saved work"],
   ready: ["review the handoff", "Verify each ready handoff and get an independent review"],
-  accepted: ["accepted, needs a pull request", "If your brief omitted pushing or opening a pull request"],
+  accepted: ["accepted, needs a pull request"],
   waiting: ["blocked or waiting, with no time to look again", "Recheck each wait"],
 }
 for (const row of carryCases) test(`carry instructions: ${row[0]}`, async () => {
@@ -2481,25 +2481,22 @@ for (const row of carryCases) test(`carry instructions: ${row[0]}`, async () => 
   assert.ok(guidance.split(/\s+/u).length < 611, "shorter than the current full guidance")
   for (const [i, { kind }] of items.entries()) assert.ok(message.includes(`#${i + 7} (${carrySteps[kind][0]};`))
   for (const [kind, [, action]] of Object.entries(carrySteps)) {
-    const needed = items.some(item => item.kind === kind || (kind === "accepted" && item.kind === "waiting"))
-    assert.equal(guidance.split(action).length - 1, needed ? 1 : 0, action)
+    if (action) assert.equal(guidance.split(action).length - 1, items.some(item => item.kind === kind) ? 1 : 0, action)
   }
   assert.match(guidance, /^If the worker has the only copy, save and verify it elsewhere first/u)
-  assert.match(guidance, /ownership changed, link the saved work to the new owner, then release your claim/u)
-  assert.match(guidance, /worker or reviewer is on each claim now.*If one is, don't start another.*If nobody is, start one.*gh ouro-pr claim <issue link> --as.*someone else has the issue, leave it/u)
-  assert.match(guidance, /push the work, write the step that is left.*`Ready for review: <commit URL>` in place of any transfer line.*gh ouro-pr release <issue link> --as.*Keep a claim that is really blocked or waiting, or whose work nobody else can fetch yet/u)
+  assert.match(guidance, /newer claim is under another drain's or agent's name, link the saved work there, then release yours/u)
+  assert.match(guidance, /worker or reviewer is on each claim now.*If one is, don't start another writer.*If nobody is, start one.*gh ouro-pr claim <issue link> --as.*someone else has the issue, leave it/u)
+  assert.match(guidance, /push the work, write its commit URL and the step that is left on the claim.*on its own line as `Ready for review: <commit URL>`, in place of any transfer line.*gh ouro-pr release <issue link> --as.*Keep a claim that is really blocked or waiting, or whose work nobody else can fetch yet/u)
   assert.match(guidance, /neither a person nor a rule.*approval.*never override a hold or explicit stop.*never bypass a refusal from a tool, sandbox, host or permission check.*exact words/iu)
-  assert.match(guidance, /If refused or still blocked, write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next/u)
+  assert.match(guidance, /If a running worker says your brief omits pushing or opening a pull request, check the recorded authority/u)
+  assert.match(guidance, /If refused or the work must wait, find who can clear it, by name, not a role, and ask them where they'll see it.*write `Blocked: <worker's reason, who can clear it and where you asked>` on its own claim line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next/u)
   assert.equal(guidance.match(/Look again by:/gu).length, 1)
-  assert.match(message, /review accepts the whole current change.*nothing blocks it.*open one protected pull request this turn/iu)
-  assert.match(guidance, /Pull request: <URL>.*clean copy without private history/u)
+  assert.match(message, /review accepts the whole current change with nothing left to fix, and no hold, stop or refusal applies.*open its pull request the repository's usual way this turn/iu)
+  assert.match(guidance, /already has a pull request, record `Pull request: <URL>`.*belongs in another pull request, take it there first.*clean copy without private history/u)
   assert.match(guidance, /required pre-merge evaluation.*check for a run or result first.*issue says to wait.*docs.*start.*join.*approval.*name.*say why/iu)
   assert.match(guidance, /report its status in the pull request.*keep auto-merge off.*do not merge until it passes/iu)
   assert.match(guidance, /check needs the release this merge produces.*record it on the issue.*keep the issue open.*never hold the merge for that check.*other holds and refusals still stand/iu)
   assert.doesNotMatch(guidance, /If (?:an )?evaluation is (?:pending|outstanding)/iu)
-  if (items.some(item => item.kind === "waiting")) {
-    assert.match(guidance, /Recheck each wait.*ask.*directly.*not a role/iu)
-  }
 })
 
 // What `gh ouro-pr` posts.
@@ -2607,8 +2604,8 @@ test("a wake with only quiet claims has the drain check each one, and release wh
   assert.match(message, /Carry on first: .*#8/u)
   assert.doesNotMatch(message, /Claim each issue as you start/u)
   for (const said of [
-    "Check that a worker or reviewer is on each claim now. If one is, don't start another. If nobody is, start one for the step that is left. Either way run `gh ouro-pr claim <issue link> --as <the claim's name>`, and if it says someone else has the issue, leave it to them.",
-    "If you won't start one now, push the work, write the step that is left and its commit URL on the claim, as `Ready for review: <commit URL>` in place of any transfer line if it's ready, then run `gh ouro-pr release <issue link> --as <the claim's name>`. Keep a claim that is really blocked or waiting, or whose work nobody else can fetch yet.",
+    "Check that a worker or reviewer is on each claim now. If one is, don't start another writer. If nobody is, start one for the step that is left. Either way run `gh ouro-pr claim <issue link> --as <the claim's name>`, and if it says someone else has the issue, leave it to them.",
+    "If you won't start one now, push the work, write its commit URL and the step that is left on the claim. If it's ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line. Then run `gh ouro-pr release <issue link> --as <the claim's name>`. Keep a claim that is really blocked or waiting, or whose work nobody else can fetch yet.",
   ]) assert.ok(message.includes(said), said)
 
   w.released = 8
@@ -2647,7 +2644,7 @@ test("a wait for approval caused only by a narrow brief still gets private corre
   const { message } = await w.wake(NOW + 24 * HOUR)
   assert.match(message, /#7 \(blocked or waiting,/u)
   assert.doesNotMatch(message, /accepted, needs a pull request/u)
-  assert.match(message, /If your brief omitted pushing or opening a pull request.*check the recorded authority.*covers.*correct.*privately.*same worker.*source and limits/u)
+  assert.match(message, /If a running worker says your brief omits pushing or opening a pull request.*check the recorded authority.*covers.*correct.*privately.*same worker.*source and limits/u)
   assert.match(message, /Seek approval only for a named step it excludes/u)
 })
 
@@ -3198,7 +3195,7 @@ test("the CLI puts prior work beyond the oldest page first, even after a day, wi
   assert.ok(wake.message.startsWith(wake.replaces))
   assert.match(wake.message, /#65 .*quiet 29h.*#99 Fresh issue/u)
   assert.ok(wake.message.includes(work))
-  assert.match(wake.message, /Check progress and review the saved work.*open one protected pull request/iu)
+  assert.match(wake.message, /Check progress and review the saved work.*open its pull request/iu)
   assert.match(wake.message, /If one is, don't start another/iu)
   t.diagnostic(wake.message)
   const ack = await cli(wake.done.slice(2), { now: () => NOW + 24 * HOUR })
