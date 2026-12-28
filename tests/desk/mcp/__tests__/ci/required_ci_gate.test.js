@@ -115,7 +115,7 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   assert.equal(windows.uses, "./.github/workflows/desk-windows-suite.yml")
   assert.equal(windows.with, undefined, "a pull request runs every file")
   assert.equal(windows["continue-on-error"], undefined)
-  // A Windows leg here would make the suite wait for a Windows machine before asking for 67 more.
+  // A Windows leg here would make the suite wait for a Windows machine before asking for one per shard.
   const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
   assert.deepEqual([...windows.needs].sort(), ubuntu.filter((id) => id !== "desk-mcp-coverage-shards").sort())
   const condition = windows.if.replace(/\s+/gu, " ")
