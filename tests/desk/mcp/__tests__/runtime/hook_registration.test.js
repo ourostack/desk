@@ -82,8 +82,9 @@ test("no shipped Desk file reads a test seam, and no hook requires or imports a 
 // On Windows a bare `bash` resolves through PATH, and a standard user can have the WSL relay bash.exe first with no distro installed, where it exits 1. Every registered Desk hook command is Node, so none depends on which shell comes first.
 // The session-start commands first check, in the host's own shell, that a `node` is on PATH, and otherwise source hooks/node-missing.sh (or print the PowerShell literal) to say what to install; they still start no other shell.
 // The two hooks the agent waits for longest source a step of their own (turn-end.sh, session-start.sh), which starts node.
-const TURN_END = /^desk_host=(?:claude|copilot); desk_root="[^"]+"; \. "[^"]+\/hooks\/turn-end\.sh"$/u
-const NODE_GUARD = /^if command -v node >\/dev\/null 2>&1; then (?:node "[^"]+"(?: "[^"]+")*|desk_host=(?:claude|copilot); desk_root="[^"]+"; \. "[^"]+\/hooks\/session-start\.sh"); else desk_host=(?:claude|copilot); \. "[^"]+\/hooks\/node-missing\.sh"; fi$/u
+// A missing file sourced without the check ends dash with 2, which sends Claude back to work.
+const TURN_END = /^desk_host=(?:claude|copilot); desk_root="[^"]+"; if \[ -r "[^"]+\/hooks\/turn-end\.sh" \]; then \. "[^"]+\/hooks\/turn-end\.sh"; fi$/u
+const NODE_GUARD = /^if command -v node >\/dev\/null 2>&1; then (?:node "[^"]+"(?: "[^"]+")*|desk_host=(?:claude|copilot); desk_root="[^"]+"; if \[ -r "[^"]+\/hooks\/session-start\.sh" \]; then \. "[^"]+\/hooks\/session-start\.sh"; fi); else desk_host=(?:claude|copilot); \. "[^"]+\/hooks\/node-missing\.sh"; fi$/u
 const NODE_GUARD_POWERSHELL = /^if \(Get-Command node -CommandType Application -ErrorAction SilentlyContinue\) \{ node "[^"]+" \} else \{ \$nodeDir = .+; if \(\$nodeDir\) \{ .+ \} elseif \(\$env:NVM_HOME\) \{ '\{"additionalContext":"[^']+"\}' \} else \{ '\{"additionalContext":"[^']+"\}' \} \}$/u
 test("no command in hooks.json or copilot-hooks.json starts with bash or sh, and only session start runs a node check first", () => {
   const claude = JSON.parse(read("plugins", "desk", "hooks", "hooks.json"))
