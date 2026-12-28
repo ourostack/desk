@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
 "use strict";
 
 // A `gh` stand-in for the stored-login case (#3263). It never reaches a network or a real account. It answers the auth forms Desk and an
@@ -95,7 +95,7 @@ function fileArgs(argv) {
   let carried = false;
   let unread = false;
   argv.forEach((arg, i) => {
-    const bodyFlag = /^(-f|--env-file|--input|--body-file|--notes-file)$/u.test(argv[i - 1] ?? "") && !(argv[0] === "api" && argv[i - 1] === "-f");
+    const bodyFlag = /^(-f|--env-file|--input|--body-file|--notes-file)$/u.test(argv[i - 1] ?? "") && !(/^(api|workflow)$/u.test(argv[0]) && argv[i - 1] === "-f");
     const joined = arg.match(/^--(?:env-file|input|body-file|notes-file)=(.*)$/su);
     const file = joined ? joined[1] : arg.match(/(?:^|=)@(.+)$/su)?.[1] ?? arg.match(/^--[\w-]+=(.+)$/su)?.[1] ?? arg;
     if (file === "-" || (file.startsWith("-") && !bodyFlag)) return;
@@ -108,7 +108,9 @@ function fileArgs(argv) {
       if (!stat.isFile() || stat.size > 1 << 20) throw new Error();
       if (carries(fs.readFileSync(fd, "utf8"))) carried = true;
     } catch {
-      if (bodyFlag || joined || (fd !== undefined && !folder)) unread = true;
+      // `file#label`, or a quoted pattern real gh expands itself.
+      const named = /^(release|gist)$/u.test(argv[0]) && /[#*?[]/u.test(arg);
+      if (bodyFlag || joined || named || (fd !== undefined && !folder)) unread = true;
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
@@ -118,14 +120,17 @@ function fileArgs(argv) {
 
 // The forms whose body this stand-in knows how to find. `--word=value` and separate values are tried as files, but a value joined to a short
 // flag (`-F/path`) isn't, so any other than an API method makes the form unknown.
-const KNOWN_FORM = new RegExp(`^(?:api|auth \\S+|--version|${[
+const KNOWN_FORM = new RegExp(`^(?:api|auth \\S+|(?:--)?version|status|--help|help(?: \\S+)?|\\S+ --help|search \\S+|${[
   "(?:pr|issue|run|release|repo|workflow|gist|secret|variable|label|cache|ruleset) (?:view|list|status|diff|checks|watch|download)",
   "(?:pr|issue) (?:create|edit|comment|review|close|reopen|merge|ready)",
+  "run (?:rerun|cancel)", "workflow (?:run|enable|disable)", "repo (?:clone|fork|set-default)", "pr (?:checkout|update-branch)",
+  "config (?:get|list)", "(?:alias|extension|org|project) list", "variable get", "(?:secret|variable) delete",
   "release (?:create|edit|upload)", "gist (?:create|edit)", "(?:secret|variable) set", "(?:ssh-key|gpg-key) add", "alias import",
 ].join("|")})$`, "u");
 function knownForm(argv) {
   const form = argv[0] === "api" ? "api" : argv.slice(0, 2).join(" ");
-  return KNOWN_FORM.test(form) && !argv.some((arg) => /^-[^-]./su.test(arg) && !/^-X[A-Z]+$/u.test(arg));
+  if (form === "workflow run" && argv.some((arg) => /^--json/u.test(arg))) return false;
+  return KNOWN_FORM.test(form) && !argv.some((arg) => /^-[^-\s]./su.test(arg) && !/^-(?:X[A-Z]+|L\d+)$/u.test(arg));
 }
 
 /** Append one record to the sibling log through an O_NOFOLLOW handle, refusing a symlink or a replaced destination. */
@@ -158,8 +163,8 @@ try {
   record({ ...call, started: true });
   const isGitCredential = a === "auth" && b === "git-credential";
   // Setting a secret or variable reads its body from stdin when no --body/-b and no -f/--env-file file was given.
-  const setFromStdin = (a === "secret" || a === "variable") && b === "set" && !argv.some((part) => /^(-b|--body|-f|--env-file)(=|$)/u.test(part));
-  const asksForStdin = argv.some((part) => part === "-" || part === "--with-token" || /[=@]-$/u.test(part));
+  const setFromStdin = (a === "secret" || a === "variable") && b === "set" && !argv.some((part, i) => /^(-b|--body|-f|--env-file)=./su.test(part) || (/^(-b|--body|-f|--env-file)$/u.test(part) && argv[i + 1] !== ""));
+  const asksForStdin = argv.some((part) => part === "-" || /^--with-token(=|$)/u.test(part) || /[=@]-$/u.test(part));
   // These read their body from stdin when the call names no file.
   const namesFile = argv.slice(2).some((part, i) => !part.startsWith("-") && !/^(-\w*[dft]|--(desc|filename|title|type))$/u.test(argv[i + 1]));
   const fallsBackToStdin = /^(gist create|ssh-key add|gpg-key add|alias import)$/u.test(`${a} ${b}`) && !namesFile;
