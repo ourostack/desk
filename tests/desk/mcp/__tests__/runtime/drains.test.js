@@ -2867,6 +2867,14 @@ for (const [name, note, { pulls, links }, offered] of [
   if (/on one line|a link and/u.test(name)) assert.equal(w.state().seen[7].pulls.length, 2)
 })
 
+test("a claim whose own progress report releases it doesn't come back when its pull request merges", async () => {
+  const notes = [{ ...claim(71, ""), body: `Pull request: ${pullUrl(43)}\n<!-- ouro-claim: ${owner.claimAs} -->` }, { ...statusComment(72, T(0)), body: `Claim released: finished here.\n${DRAIN_STATUS_MARKER}`, updated_at: T(1) }]
+  const w = await pullWorld({ 7: notes }, { pulls: { "acme/widgets#43": "MERGED" } })
+  w.issues[0].updated_at = T(1)
+  assert.deepEqual([await w.at(0), await w.at(1), await w.at(12), await w.at(61), await w.at(62)], [[], [], [], [], []])
+  assert.equal(w.state().seen[7].claim, undefined)
+})
+
 test("a linked fix that merged before the claim was taken is not this claim's work", async () => {
   const w = await pullWorld({ 7: { ...claim(71, ACCEPTED), created_at: T(0) } }, { links: { 7: [link(20, "MERGED", "2026-11-12T00:00:00Z")] } })
   assert.deepEqual([await w.at(0), await w.at(1)], [[], []])
@@ -2919,6 +2927,10 @@ test("status names merged claims and says when their pull requests couldn't be c
   w.broken = () => new Response(null, { status: 502 })
   await w.at(0)
   const tried = w.asked
+  const saved = Object.entries(readDrainStates(w.paths.state))
+  const lineWith = part => drainStatusLines([owner], Object.fromEntries(saved.map(([key, state]) => [key, { ...state, ...part }])), minutes(2)).at(-1)
+  assert.match(lineWith({ pullCheck: undefined }), /claims' pull requests not checked yet$/u)
+  assert.doesNotMatch(lineWith({ seen: undefined }), /pull request/u)
   assert.deepEqual([await w.at(1), await w.at(2)], [[], []])
   assert.equal(w.asked, tried)
   assert.match(line(2), /claims' pull requests not checked yet \(.*502/u)
@@ -2979,6 +2991,18 @@ test("a linked pull request that is still open doesn't have its claim read again
   w.api.get = route => { reads += 1; return get(route) }
   for (let minute = 0; minute < 55; minute += 1) assert.deepEqual(await w.at(minute), [])
   assert.equal(reads, 0)
+})
+
+test("a merged claim whose handoff can't be offered doesn't have the other claims read again on every poll", async () => {
+  const w = await pullWorld({ 7: claim(71, `Pull request: ${pullUrl(43)}\nReady for review: ${work}`), 8: claim(81, "Working on it.") }, { pulls: { "acme/widgets#43": "MERGED" } })
+  w.missing = true
+  let reads = 0
+  const get = w.api.get
+  w.api.get = route => { reads += 1; return get(route) }
+  const woken = []
+  for (let minute = 0; minute <= 180; minute += 1) woken.push(...await w.at(minute))
+  assert.deepEqual([woken, w.state().lastError], [[7, 8], undefined])
+  assert.ok(reads <= 5, `${reads} issue reads in three hours`)
 })
 
 test("work handed over after a merge is named as well, once its commit is really there", async () => {
