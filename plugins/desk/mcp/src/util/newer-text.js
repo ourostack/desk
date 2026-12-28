@@ -305,7 +305,7 @@ function stagedText({ git, live, file, sha }) {
  * joined for another reason, and `lost` when the file here may have been put back to HEAD's version); or `{ failed }` with the reason. Neither of those publishes anything.
  * `folders` are more places a file may be put, and `found` the files in `full` that only `onto` has.
  */
-export function takeNewerText({ top, gitDir, entries, full, folders = [], found = [], onto, spawnGit }) {
+export function takeNewerText({ top, gitDir, entries, full, folders = [], found, onto, spawnGit }) {
   if (full.every((file) => entries.has(file) && !NEWER_TEXT_FILE.test(file))) return { entries, joined: [] }
   const git = gitIn(spawnGit, top)
   const theirs = filesAt(spawnGit, top, onto, full)
