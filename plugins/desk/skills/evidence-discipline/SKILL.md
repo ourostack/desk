@@ -1,6 +1,6 @@
 ---
 name: evidence-discipline
-description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, and when desk records disagree with a live source. Not needed for a routine status read from its source.
+description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes or writing code that does, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, and when desk records disagree with a live source. Not needed for a routine status read from its source.
 ---
 
 # Evidence discipline
@@ -108,6 +108,15 @@ A mechanism whose value is surviving an event (a reboot, a token refresh, a reco
 ## Process tree, not process name
 
 Clean up the processes you spawned by lineage, never by name alone. Use a tracked list of the PIDs you started, a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, or a process group killed with `kill -- -<pgid>`, or skip cleanup when the tool cleans up after itself. `pkill <name>`, `taskkill /IM` or `Get-Process <name> | Stop-Process -Force` also kills the operator's and other agents' processes, silently and with no crash report to trace. The same rule applies to deleting files by glob, registry keys by prefix or network rules by tag.
+
+**In a command or a script you write, check that the number is 2 or more right before you use it.** Lower numbers don't name one process you started. [`kill`](https://man7.org/linux/man-pages/man2/kill.2.html) takes `-1` as every process you're allowed to end, which is the operator's apps and every agent running as them, `0` as your own process group, and any other negative number as a whole group. You can be handed one without a mistake of your own: macOS gives [`-1` for an app without a process number](https://developer.apple.com/documentation/appkit/nsrunningapplication/processidentifier), such as one that crashed before you read it.
+
+- Read the number once into a variable and check that variable. Below 2 means you have no process to end: say so and send nothing.
+- Check before asking whether it's running, too: `kill(-1, 0)` succeeds when anything of yours is running, so an app that has gone looks alive.
+- For a group you started, check its number the same way before you add the minus sign, because group `1` becomes `-1`.
+- Test this case by checking which number would be ended. Never test it by ending it.
+
+If everything on a Mac dies at once, run `log show --last 1h --predicate 'process == "launchd" AND eventMessage CONTAINS "SIGKILL"'` and look for `sent by`, which names the sender.
 
 ## Verify precedent against HEAD
 
