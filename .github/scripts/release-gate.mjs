@@ -5,7 +5,8 @@
 // While the judged commit's own CI is still running, an open "main is red" issue whose failures the commit carries does not fail the run: it exits 0 and releases nothing, and the release after CI decides.
 // A "main is red" issue (report-main-health.sh) holds every release, unless the commit being judged carries every failure the issue records and
 // main's own CI passed on it: the issue is then only waiting for the run that closes it, and the code is what the gate judges.
-// Usage: node release-gate.mjs --repo <owner/name> --head <sha> --event <push|workflow_run|workflow_dispatch|schedule> [--tip <sha>] [--current <sha>] [--trigger-conclusion <conclusion>]
+// Usage: node release-gate.mjs --repo <owner/name> --head <sha> --event <push|workflow_dispatch|schedule> [--tip <sha>] [--current <sha>]
+// Only `push` accepts the pull request's own checks as proof; desk-release.yml passes it for every automatic run.
 // Prints the decision and selected commit for Actions, and a reason on stderr.
 import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
@@ -70,6 +71,13 @@ export function mainVerified(sha, runsFor) {
   return { ok: missing.length === 0, waiting: pending > 0 && failed === 0, reason: missing.join("; ") }
 }
 
+// desk-release.yml names a run for the rc or stable release someone asked for. Past its push job, such a run only marks and reports.
+export function requestedRelease(repo, api) {
+  return api(`repos/${repo}/actions/workflows/desk-release.yml/runs?event=workflow_dispatch&per_page=30`).workflow_runs.some((run) =>
+    run.status !== "completed" && /^Desk release, (rc|stable) requested$/u.test(run.display_title) &&
+    !api(`repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`).jobs.some((job) => job.name === "Push the Desk release to main" && job.status === "completed"))
+}
+
 function firstParentRange(head, current) {
   const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim()
   git("merge-base", "--is-ancestor", head, current)
@@ -79,7 +87,7 @@ function firstParentRange(head, current) {
 }
 
 // `api(path)` returns the parsed JSON of a GitHub API read; `redMain()` lists the open "main is red" issues as `{ label, shas }`, the commits whose failure each records.
-export function gate({ repo, head, event, trigger = {}, api, redMain, candidates = () => [], hasFragments = () => true, current, sinceProof = firstParentRange }) {
+export function gate({ repo, head, event, api, redMain, candidates = () => [], hasFragments = () => true, requested = () => false, current, sinceProof = firstParentRange }) {
   const runs = (workflow, query) => {
     const result = api(`repos/${repo}/actions/workflows/${workflow}/runs?branch=main&per_page=100${query}`)
     if (!Array.isArray(result.workflow_runs)) throw new Error(`Missing workflow_runs for ${workflow}`)
@@ -114,7 +122,7 @@ export function gate({ repo, head, event, trigger = {}, api, redMain, candidates
   }
   if (red.length > 0) return { red, stale, release: false, reason: `main is red: ${red.join(", ")}` }
 
-  if (event === "workflow_run" && trigger.conclusion !== "success") return { red, stale, release: false, reason: `the run that finished is ${trigger.conclusion}` }
+  if (requested()) return { red, stale, release: false, reason: "a requested rc or stable release is still publishing, and this run would take its changes; that release's run starts a new one" }
   if (verified.ok) return { red, stale, release: true, sha: head, reason: "main's own runs passed on this commit" }
   if (!verified.waiting) return { red, stale, release: false, reason: verified.reason }
 
@@ -161,19 +169,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const head = option("--head")
   const event = option("--event")
   if (!repo || !head || !event) {
-    console.error("usage: release-gate.mjs --repo <owner/name> --head <sha> --event <event> [--tip <sha>] [--current <sha>] [--trigger-conclusion <conclusion>]")
+    console.error("usage: release-gate.mjs --repo <owner/name> --head <sha> --event <event> [--tip <sha>] [--current <sha>]")
     process.exit(2)
   }
+  const api = (path) => JSON.parse(gh(["api", path]))
   const decision = gate({
     repo,
     head,
     event,
     current: option("--current"),
-    trigger: { conclusion: option("--trigger-conclusion") },
     candidates: () => process.env.RELEASE_STAGE === "auto" ? releaseCandidates(head) : [],
     hasFragments: (sha) => execFileSync("git", ["ls-tree", "--name-only", `${sha}:plugins/desk/changelog.d`], { encoding: "utf8" })
       .split("\n").some((file) => file.endsWith(".md") && file !== "README.md"),
-    api: (path) => JSON.parse(gh(["api", path])),
+    requested: () => process.env.RELEASE_STAGE === "auto" && requestedRelease(repo, api),
+    api,
     redMain: () => JSON.parse(gh(["issue", "list", "--repo", repo, "--state", "open", "--label", "red-main", "--json", "number,title,body,comments"])).map((issue) => ({
       label: `#${issue.number} ${issue.title}`,
       shas: [...new Set([issue.body, ...issue.comments.map((comment) => comment.body)].flatMap((text) => [...String(text).matchAll(/red-main-sha: ([0-9a-f]{40})/gu)].map((found) => found[1])))],

@@ -16,6 +16,7 @@ import {
   loadActivationConfig,
   resolveActivationConfigPath,
   resolveDeskRootWithSource,
+  unopenableProject,
 } from "../util/paths.js"
 
 // The project folder the host opened. Copilot's `sessionStart` hook records it for the session (see copilot-session.js), and that record is this session's own, so it comes first: a CLAUDE_PROJECT_DIR that Copilot inherited from the shell that launched it (for example from inside a Claude Code session) must not override it. Without a record, Claude Code passes the folder in the environment.
@@ -49,7 +50,9 @@ function resolveProjectRoot({ args, env, homeDir, cwd, readActivationConfig, hos
     boundRoot: resolved.root,
     boundSource: resolved.source,
   })
-  const mismatch = uncheckedProject(hostProjectRoot === undefined ? cwd : hostProjectRoot, resolved) ?? cwdMismatch
+  const opened = hostProjectRoot === undefined ? cwd : hostProjectRoot
+  const project = hasText(opened) ? path.resolve(cwd ?? process.cwd(), expandHome(opened, homeDir)) : null
+  const mismatch = uncheckedProject(project, resolved) ?? cwdMismatch
   return mismatch === null ? resolved : { ...resolved, cwd_mismatch: mismatch }
 }
 
@@ -58,13 +61,14 @@ const CERTAIN_SOURCES = new Set(["explicit-root", "host-session-root", "host-pro
 
 // A project that can't be opened may be a desk of its own, or belong to another one. Desk goes on, and says what it could not check.
 function uncheckedProject(project, { root, source }) {
-  if (CERTAIN_SOURCES.has(source) || folderProblem(project) !== CANNOT_BE_OPENED) return null
+  const unopenable = project === null || CERTAIN_SOURCES.has(source) ? null : unopenableProject(project)
+  if (unopenable === null) return null
   return {
     kind: "project_unopenable",
     cwd: project,
     bound_root: root,
     bound_source: source,
-    warning: `The project folder ${CANNOT_BE_OPENED} (${project}), so Desk could not check which desk it belongs to; reads and writes target ${root} (via ${source}). Allow access to that folder and call desk_status, or pass --root <path> to name another desk.`,
+    warning: `The ${unopenable.what} ${CANNOT_BE_OPENED} (${unopenable.path}), so Desk could not check which desk the project belongs to; reads and writes target ${root} (via ${source}). Allow access to it and call desk_status, or pass --root <path> to name another desk.`,
   }
 }
 
@@ -75,15 +79,19 @@ function directoryId(folder) {
   return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
 }
 
+// The project's identity for a session bound through `source`, or null when Desk can't check which desk the project belongs to. A project that is itself the desk needs no `.git` to say so.
+function projectIdentity(project, source) {
+  return source !== "host-project" && unopenableProject(project) !== null ? null : directoryId(project)
+}
+
 // The proxy remembers only destination evidence. A new child must still read the current policy, verify the checkout and admit its own write authority.
 export function resolveSessionDeskRoot({ args, env, homeDir, cwd = process.cwd(), launchBinding, readActivationConfig, retain }) {
   const host = hostProjectFolder(env)
   const project = path.resolve(cwd, expandHome(host ?? cwd, homeDir))
-  const projectId = directoryId(project)
   const previous = launchBinding && JSON.parse(launchBinding)
   const config = resolveStartupActivationConfigPath({ args, env })
   const options = { args, env, homeDir, cwd, activationConfigPath: config, readActivationConfig }
-  const replaced = previous && previous.project === project && previous.projectId && previous.projectId !== projectId
+  const replaced = previous && previous.project === project && previous.projectId && previous.projectId !== projectIdentity(project, previous.root.source)
   if (previous && (replaced || retain)) {
     // A folder recreated under the old name is not the project the host opened. Leave it out of selection, even if it looks like a desk.
     const prior = previous.root
@@ -98,7 +106,7 @@ export function resolveSessionDeskRoot({ args, env, homeDir, cwd = process.cwd()
   }
   const root = resolveProjectRoot({ ...options, hostProjectRoot: host })
   return { root, launchBinding: JSON.stringify({
-    project, projectId, config, rootId: directoryId(root.root),
+    project, projectId: projectIdentity(project, root.source), config, rootId: directoryId(root.root),
     root: { root: root.root, source: root.source, hint: root.hint, worktree: root.worktree },
   }) }
 }
