@@ -1987,6 +1987,19 @@ test("the proxy answers the handshake and the tool list itself, then starts the 
   await quiet.advance(10000)
   assert.equal(quiet.children.length, 1, "a host that asks for nothing still gets its server")
 
+  const late = harness({ front: FRONT })
+  late.proxy.begin()
+  await late.host(INIT)
+  await late.host(CALL(2))
+  await late.host(INITIALIZED)
+  await late.host(TOOLS_LIST(3))
+  assert.deepEqual(late.sees().map((message) => message.id), [1, 3], "a host that calls first still gets its list while the server starts")
+  late.last().say(RESUMED)
+  await late.flush()
+  assert.deepEqual(late.last().written.slice(1).map((message) => message.method), ["notifications/initialized", "tools/list", "tools/call"])
+  await late.advance(HOUR)
+  assert.equal(late.children.length, 1)
+
   const pinged = harness({ front: FRONT })
   pinged.proxy.begin()
   await pinged.host({ jsonrpc: "2.0", id: 0, method: "ping" })
@@ -2068,6 +2081,21 @@ test("once the host has been answered, a first server that cannot start gives ev
   await unspawnable.done
   assert.deepEqual(unspawnable.replies().map((reply) => reply.id), [1, 2, 3])
   assert.deepEqual(unspawnable.replies().slice(1).map(stateOf), ["degraded:bootstrap_failed", "degraded:bootstrap_failed"])
+
+  // A hosted Desk leaves the handshake to its server, so this failure comes before any answer.
+  const hosted = answeredFirst({ env: { DESK_HOSTED: "1", PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" }, spawn: () => { throw new Error("spawn EAGAIN") } })
+  hosted.stdin.end(`${JSON.stringify(INIT)}\n${JSON.stringify(CALL(2))}\n`)
+  await hosted.done
+  assert.deepEqual(hosted.replies().map((reply) => reply.id), [1, 2])
+  assert.equal(stateOf(hosted.replies()[1]), "degraded:bootstrap_failed")
+})
+
+test("a Desk whose version cannot be read still answers the handshake", async () => {
+  const run = answeredFirst({ env: { DESK_PLUGIN_ROOT: "/nonexistent", PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" } })
+  run.stdin.write(`${JSON.stringify(INIT)}\n`)
+  await turn()
+  assert.equal(run.replies()[0].result.serverInfo.version, "0.0.0")
+  assert.equal(run.children.length, 0)
 })
 
 test("the host is answered before the search for a Node runs one, and the older copy and the fallback Node are still tried afterwards", async () => {

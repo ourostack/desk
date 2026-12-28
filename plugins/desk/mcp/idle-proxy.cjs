@@ -280,7 +280,7 @@ function createIdleProxy(options) {
     if (launchTimer !== null) options.clearTimer(launchTimer);
     launchTimer = options.setTimer(function () {
       launchTimer = null;
-      if (child === null) ensureChild();
+      ensureChild();
     }, delay);
   }
 
