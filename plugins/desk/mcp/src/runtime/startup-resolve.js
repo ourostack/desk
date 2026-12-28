@@ -9,8 +9,7 @@ import { CANNOT_BE_OPENED, folderProblem } from "../util/folder-problem.js"
 import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
 import { readCopilotSession } from "./copilot-session.js"
 import {
-  HOME_FALLBACK,
-  OVERLAY_HOME_FALLBACK,
+  PROJECT_UNOPENABLE,
   REPO_OWNER_DESK,
   detectCwdBindingMismatch,
   expandHome,
@@ -51,19 +50,22 @@ function resolveProjectRoot({ args, env, homeDir, cwd, readActivationConfig, hos
     boundRoot: resolved.root,
     boundSource: resolved.source,
   })
-  const mismatch = guessedDesk(hostProjectRoot === undefined ? cwd : hostProjectRoot, resolved) ?? cwdMismatch
+  const mismatch = uncheckedProject(hostProjectRoot === undefined ? cwd : hostProjectRoot, resolved) ?? cwdMismatch
   return mismatch === null ? resolved : { ...resolved, cwd_mismatch: mismatch }
 }
 
-// A home-folder desk is a guess, and a project that can't be opened leaves nothing to check it against. Desk goes on and says so.
-function guessedDesk(project, { root, source }) {
-  if ((source !== HOME_FALLBACK && source !== OVERLAY_HOME_FALLBACK) || folderProblem(project) !== CANNOT_BE_OPENED) return null
+// The host opened this desk, or the launch named it, so an unopenable project leaves nothing in doubt.
+const CERTAIN_SOURCES = new Set(["explicit-root", "host-session-root", "host-project"])
+
+// A project that can't be opened may be a desk of its own, or belong to another one. Desk goes on, and says what it could not check.
+function uncheckedProject(project, { root, source }) {
+  if (CERTAIN_SOURCES.has(source) || folderProblem(project) !== CANNOT_BE_OPENED) return null
   return {
-    kind: "project_unopenable",
+    kind: PROJECT_UNOPENABLE,
     cwd: project,
     bound_root: root,
     bound_source: source,
-    warning: `The project folder ${CANNOT_BE_OPENED} (${project}), so Desk could not check which desk it belongs to and is using ${root}. Allow access to that folder and call desk_status, or pass --root <path> to name another desk.`,
+    warning: `The project folder ${CANNOT_BE_OPENED} (${project}), so Desk could not check which desk it belongs to; reads and writes target ${root} (via ${source}). Allow access to that folder and call desk_status, or pass --root <path> to name another desk.`,
   }
 }
 

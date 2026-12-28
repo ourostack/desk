@@ -64,6 +64,7 @@ import { parseFrontmatterLite } from "../desk/frontmatter-lite.js"
 import {
   claudeBindingPath,
   DESK_ROOT_NOT_FOUND,
+  PROJECT_UNOPENABLE,
   resolveLocalPath,
 } from "../util/paths.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
@@ -1538,7 +1539,7 @@ export async function bootOnce({
     // so neither field falls back to a placeholder here.
     degraded.push(`root: ${root.message}`)
     return { ...emptyResult({ status: root.status, degraded, pending, root, host }), migrations: migrationSummary, instructions: [
-      `Desk operations unavailable: the desk configured at ${root.path} is missing or unreadable. Never use a different desk to work around this. Continue independent authorized work through trusted available tools. Preserve the binding and diagnostic; restoration or rebinding is separate scoped work, not a prerequisite for the independent task.`,
+      `Desk operations unavailable: ${root.reason === PROJECT_UNOPENABLE ? root.message : `the desk configured at ${root.path} is missing or unreadable.`} Never use a different desk to work around this. Continue independent authorized work through trusted available tools. Preserve the binding and diagnostic; restoration or rebinding is separate scoped work, not a prerequisite for the independent task.`,
     ] }
   }
   if (stopForMigration) {

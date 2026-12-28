@@ -12,6 +12,8 @@ export function folderProblem(folder) {
     opendirSync(folder).closeSync()
     return null
   } catch (error) {
+    // A folder that can be entered but not listed still works as a working folder.
+    if (error.syscall === "opendir" && error.code === "EACCES") return null
     return error.code === "ENOENT" ? "is missing" : CANNOT_BE_OPENED
   }
 }

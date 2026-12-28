@@ -164,20 +164,40 @@ test("a session keeps the repository owner's desk while its project folder can't
   }
 })
 
-test("a session that starts in a folder it can't open says its desk is a guess, and never takes an outer repository's desk", { skip: !canLock }, async (t) => {
+test("a session that starts in a folder it can't open says which desk it uses unchecked, and never takes an outer repository's desk", { skip: !canLock }, async (t) => {
   const { fixture, work, personal, project } = await ownerDesk()
   const inner = join(project, "vendor")
   mkdirSync(inner)
   chmodSync(inner, 0)
   t.after(() => chmodSync(inner, 0o700))
-  const start = (env) => resolveAdmissionInputs({ args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: inner, ...env }) })
+  const input = (env) => ({ args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: inner, ...env }) })
+  const start = (env, args = {}) => resolveAdmissionInputs({ ...input(env), args })
   const { root } = start()
   assert.equal(root.root, personal)
   assert.equal(root.cwd_mismatch.kind, "project_unopenable")
   assert.ok(root.cwd_mismatch.warning.includes(`cannot be opened (${inner})`))
   const named = start({ DESK: work }).root
   assert.equal(named.root, work)
-  assert.equal(named.cwd_mismatch, undefined)
+  assert.equal(named.cwd_mismatch.bound_source, "env:DESK")
+  assert.equal(start({}, { root: work }).root.cwd_mismatch, undefined)
+  chmodSync(inner, 0o100)
+  assert.equal(start().root.root, work, "a folder that can be entered but not listed still shows its owner")
+
+  // With no desk to fall back on this is not a first run: another desk may exist, and only the project could have named it.
+  chmodSync(inner, 0)
+  renameSync(personal, join(fixture.root, "old-desk"))
+  const { rootError } = start()
+  assert.equal(rootError.code, "project_unopenable")
+  assert.ok(rootError.message.includes(inner))
+  const boot = resolveBootRoot(input())
+  assert.deepEqual([boot.status, boot.reason, boot.path], ["degraded", "project_unopenable", null])
+  const { instructions } = await bootOnce({ env: input().env, cwd: fixture.home, homeDir: fixture.home })
+  assert.ok(instructions[0].includes(rootError.message))
+  const session = await startInProcess({ argv: [], cwd: fixture.home, homeDir: fixture.home, env: { ...input().env, DESK_NEWEST_RELEASE: "0" } })
+  t.after(() => session.close())
+  const status = await session.statusUntil(settled)
+  assert.equal(status.state, "degraded:root_unavailable")
+  assert.ok(JSON.stringify(status).includes("Allow access to the project folder"))
 })
 
 // "running" alone can't tell a boot that hung from one that never got a process, so a timeout shows both files and processes.

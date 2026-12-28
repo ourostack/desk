@@ -46,6 +46,7 @@ import { accessSync, constants as fsConstants, existsSync, readFileSync, realpat
 import { fileURLToPath } from "node:url"
 import { agencySessionPluginParents } from "./agency-session.cjs"
 import { isCrewWorkspace, readCrewRoster } from "../desk/crew-roster.js"
+import { CANNOT_BE_OPENED, folderProblem } from "./folder-problem.js"
 import { deskForRepoOwner, repoOwnerOf } from "./desk-owner.js"
 
 // Raised only when no source names a desk at all, as opposed to an explicit
@@ -54,6 +55,8 @@ export const DESK_ROOT_NOT_FOUND = "DESK_ROOT_NOT_FOUND"
 // An explicit binding (--root, the host/session root, the activation config's
 // desk.root or $DESK) whose folder is missing, not a folder or unreadable.
 export const DESK_ROOT_UNAVAILABLE = "DESK_ROOT_UNAVAILABLE"
+// No source names a desk, and the project folder, which might have named one, cannot be opened: not a first run.
+export const PROJECT_UNOPENABLE = "project_unopenable"
 // An activation config that cannot be read, is not JSON, or has the wrong schema.
 const ACTIVATION_CONFIG_INVALID = "ACTIVATION_CONFIG_INVALID"
 // The source of a personal home-folder fallback ($HOME/desk, $HOME/worker-workspace).
@@ -259,6 +262,17 @@ function selectDesk({
     tried.push(candidate)
     if (isDeskWorkspace(candidate.path)) {
       return { root: candidate.path, source: candidate.source, tried }
+    }
+  }
+
+  if (sessionFolder !== null) {
+    const folder = resolveRootPath(sessionFolder, { cwd, homeDir })
+    if (folderProblem(folder) === CANNOT_BE_OPENED) {
+      throw codedError(
+        `Allow access to the project folder ${folder}, or pass --root <path> to name a desk: Desk cannot open that folder, so it cannot tell which desk the project belongs to.`,
+        PROJECT_UNOPENABLE,
+        { tried },
+      )
     }
   }
 
