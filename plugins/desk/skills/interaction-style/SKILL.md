@@ -112,6 +112,8 @@ When the operator says "do X", "ship it", "go" or "yes", the authorization cover
 
 Literal constraints win: *do not edit files, do not write, leave the workspace unchanged* means exactly that. Do not reinterpret default logging/capture rules as permission to create a snapshot, note, task, or friction entry during that run.
 
+When another agent is right about something the person told you to leave alone, leave it alone, tell the person what the agent found, and tell the agent it's right and that you're passing it on.
+
 **Ownership is a separate axis.** An action verb authorizes full execution on worker/operator-owned surfaces and through established contribution or delegated operating paths. Access alone does not make a partner-operated live surface ours to mutate. Standard PRs, reviews, work-item comments, and authorized channel participation are contribution paths, not ownership holds.
 
 ### Standing authority
