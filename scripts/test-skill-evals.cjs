@@ -1936,7 +1936,9 @@ if (!judging) {
       }
       {
         // One case judged and one lost: the restart names the lost one.
-        const { dir, run, calls } = runFixture((suite) => { suite.cases.push({ ...suite.cases[0], id: "case-2" }); });
+        const { dir, run, calls } = runFixture((suite) => {
+          suite.cases.push({ ...suite.cases[0], id: "case-2", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) });
+        });
         const keep = path.join(dir, "slot");
         const args = ["fixture", ...fake, "--no-receipt", "--one-attempt", "--concurrency", "1", "--keep", keep];
         assert.equal(run(args, { FAKE_MODE: "empty-once" }).status, 1);
