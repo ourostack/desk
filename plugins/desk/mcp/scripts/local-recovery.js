@@ -466,7 +466,8 @@ export async function runRecovery({
       result.desk_pr?.head === report.git.headAfter && /^https:\/\/.+\/pull\/\d+$/u.test(result.desk_pr.url)
     const publishedLog = published && result.status === "logged" && logCommitState(root, env, result.path, report.git.headAfter) === "committed"
     const logState = queuedPath === null ? null : logCommitState(root, env, queuedPath, report.git.headAfter)
-    const heldBack = committedLog && headChanged && logState === "pending" && entryCommitted(root, env, queuedPath, payload.log, report.git.headBefore, report.git.headAfter)
+    // A file that matches the new HEAD isn't enough: another writer may have wiped this entry before an earlier one was committed.
+    const landed = headChanged && (logState === "committed" || (committedLog && logState === "pending")) && entryCommitted(root, env, queuedPath, payload.log, report.git.headBefore, report.git.headAfter)
     if (response.isError || result.status === "error") throw failure("tool_error")
     if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {
       throw failure("unexpected_tool_result")
@@ -476,9 +477,7 @@ export async function runRecovery({
     const logOnly = result.status === "logged"
     if (publishedLog) report.effects.log = "observed"
     if (queuedPath !== null) {
-      report.effects.log = committedLog
-        ? heldBack || (headChanged && logState === "committed") ? "observed" : "unknown"
-        : logState === "pending" ? "queued" : logState === "committed" && headChanged ? "observed" : "unknown"
+      report.effects.log = landed ? "observed" : !committedLog && logState === "pending" ? "queued" : "unknown"
       // A committed log is not waiting for anyone; only a still-pending entry records who commits it later.
       if (!committedLog) {
         const waiting = options["publication"] === "deferred" || queuedLog.committer === "next_session_start"
@@ -522,7 +521,7 @@ export async function runRecovery({
     }
     if (committedLog && report.effects.log === "observed") {
       // The log is committed locally (nothing pushed), so a later session has nothing to commit; the card may still have failed.
-      report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. ${heldBack ? "The other text in that file is still uncommitted. " : ""}Do not resend it: that would duplicate the entry. ${report.readback}`
+      report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. ${logState === "pending" ? "The other text in that file is still uncommitted. " : ""}Do not resend it: that would duplicate the entry. ${report.readback}`
     }
     if (report.effects.commit === "failed" || result.commit?.status === "unknown" || ["pending", "blocked"].includes(report.effects.push) || logPending ||
         report.effects.log === "unknown" || (commitExpected && report.effects.commit !== "observed")) {

@@ -740,7 +740,7 @@ async function mixed(during, answer = MIXED, extra = [], before = () => {}) {
   })
   return { root, ...result }
 }
-const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n")
+const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`)
 
 test("a retained push failure does not override this log's actual worker dispatch", async () => {
   const { report } = await mixed(writeLog, { status: "logged", path: "work/one/log.md", commit: "queued", desk_push_blocked: "push_not_started", committer: "background_worker" })
@@ -750,7 +750,7 @@ test("a retained push failure does not override this log's actual worker dispatc
 
 test("a committed log with a failed card reports the card failure, keeps the log, and is not resent", async () => {
   const commitLog = (root) => {
-    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\ncommitted by the fixture\n\n${logOnly.log}\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
   }
@@ -770,7 +770,7 @@ test("a card-only worktree-check failure with a committed log is not a card comm
   // commits the log. HEAD moves because of the log alone; recovery must read that as incomplete card publication, never a card write.
   const logCommittedCardOnDisk = (root) => {
     writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n\nnext step stays on disk\n") // edited, never committed
-    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\ncommitted by the fixture\n\n${logOnly.log}\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
   }
@@ -919,7 +919,7 @@ for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
 // The log lives in a directory literally named "[ab]"; an unrelated dirty file matches that name as a glob.
 const globFixture = (root) => {
   mkdirSync(path.join(root, "work/[ab]"), { recursive: true })
-  writeFileSync(path.join(root, "work/[ab]/log.md"), "# Log\n\n## entry\n")
+  writeFileSync(path.join(root, "work/[ab]/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`)
 }
 const globAnswer = { ...MIXED, log: { path: "work/[ab]/log.md", commit: "queued" } }
 const dirtyGlobMatch = (root) => {
@@ -1175,6 +1175,22 @@ for (const [name, earlier] of [["another entry", ""], ["the same words from an e
       writeFileSync(path.join(root, "work/one/log.md"), `# Log\n${earlier}\nanother entry\n\n${logOnly.log}\n`)
     }, answer, ["--publication", "deferred"], (root) => commitLog(root, `# Log\n${earlier}`))
     assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+    assert.equal(exitCode, 2)
+  })
+}
+
+for (const [name, code, answer] of [
+  ["log-only update", "commit_not_observed", { status: "logged", path: "work/one/log.md", commit: "queued" }],
+  ["combined update", "log_evidence_unknown", { ...MIXED }],
+]) {
+  test(`a ${name}'s entry that another writer wiped is unknown, though the file matches the new HEAD`, async () => {
+    const { report, exitCode } = await mixed((root) => {
+      writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\nan earlier entry\n")
+      git(root, "add", "work/one/log.md")
+      commitCard(root)
+    }, answer, ["--publication", "deferred"])
+    assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+    assert.equal(report.code, code)
     assert.equal(exitCode, 2)
   })
 }
