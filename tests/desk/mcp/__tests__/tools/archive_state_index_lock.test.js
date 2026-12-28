@@ -38,24 +38,33 @@ for (const [name,unrelated,batch] of [
   assert.equal(f.read().status,0,"only the full move counts as committed")
 })
 
-async function briefLock(f,afterRefusal) {
+// Another writer holds the index lock when Desk goes to take it, and finishes as soon as Desk has been refused once.
+async function briefLock(f,finish,update = spawnSync) {
   const lock = path.join(f.root,".git","index.lock")
+  const open = fs.open
   let held = false, released = false
-  const result = await retry(f,{spawnGit(command,args,options) {
-    if (!held && args[2] === "rev-parse" && args.at(-1) === "index") {
-      held = true
-      writeFileSync(lock,"other writer",{flag:"wx"})
-      setTimeout(() => {
+  fs.open = async (file,...rest) => {
+    try { return await open(file,...rest) } catch (error) {
+      if (held && !released && error.code === "EEXIST" && path.basename(file) === "index.lock") {
         unlinkSync(lock)
-        afterRefusal()
+        finish()
         released = true
-      },50)
+      }
+      throw error
     }
-    return spawnSync(command,args,options)
-  }})
-  assert.equal(held,true)
-  assert.equal(released,true)
-  return result
+  }
+  try {
+    return await retry(f,{spawnGit(command,args,options) {
+      if (!held && args[2] === "rev-parse" && args.at(-1) === "index") {
+        held = true
+        writeFileSync(lock,"other writer",{flag:"wx"})
+      }
+      return (args[2] === "update-index" && args.includes("--index-info") ? update : spawnSync)(command,args,options)
+    }})
+  } finally {
+    fs.open = open
+    assert.equal(released,true,"Desk was refused the lock once")
+  }
 }
 
 test("#4031: another version staged at publication stays staged",async () => {
@@ -95,24 +104,6 @@ test("#4031: the first publication holds the index lock through its update",asyn
   assert.equal(result.status,"archived",result.commit?.reason)
 })
 
-test("#4031: the first publication waits for a briefly held index lock",async () => {
-  const f = await taskWithLog()
-  const lock = path.join(f.root,".git","index.lock")
-  let held = false, released = false
-  const result = await retry(f,{spawnGit(command,args,options) {
-    if (!held && ((args[2] === "rev-parse" && args.at(-1) === "index") ||
-        (args[2] === "update-index" && args.includes("--index-info")))) {
-      held = true
-      writeFileSync(lock,"other writer",{flag:"wx"})
-      setTimeout(() => { unlinkSync(lock); released = true },150)
-    }
-    return spawnSync(command,args,options)
-  }})
-  assert.equal(held,true)
-  assert.equal(released,true)
-  assert.equal(result.status,"archived",result.commit?.reason)
-})
-
 test("#3790: task_archive finishes after a brief index lock without taking staged work",async () => {
   const f = await taskWithLog()
   const original = git(f.root,"rev-parse",`HEAD:${source}`)
@@ -144,17 +135,11 @@ test(`#3790: task_archive finishes when another writer ${saved} the matching log
 test("#3790: an archive that still fails after the matching log landed returns a check that recovers it",async () => {
   const f = await taskWithLog()
   const original = git(f.root,"rev-parse",`HEAD:${source}`)
-  let refusals = 0
-  const pending = await retry(f,{spawnGit(command,args,options) {
-    if (args[2] !== "update-index" || !args.includes("--index-info")) return spawnSync(command,args,options)
-    if (++refusals === 1) {
-      git(f.root,"add","--",`${destination}/log.md`)
-      git(f.root,"commit","-qm","archived log")
-      return {status:128,stdout:"",stderr:"fatal: Unable to create '/desk/.git/index.lock': File exists."}
-    }
-    return {status:128,stdout:"",stderr:"fatal: disk full"}
-  }})
-  assert.equal(refusals,2)
+  const pending = await briefLock(f,() => {
+    git(f.root,"add","--",`${destination}/log.md`)
+    git(f.root,"commit","-qm","archived log")
+  },() => ({status:128,stdout:"",stderr:"fatal: disk full"}))
+  assert.equal(git(f.root,"log","-1","--format=%s"),"archived log")
   assert.equal(pending.status,"archive_pending")
   const [check,recover] = pending.route_around.steps
   const [cmd,...args] = check.argv
