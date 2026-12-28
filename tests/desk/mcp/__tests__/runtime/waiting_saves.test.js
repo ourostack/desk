@@ -345,6 +345,18 @@ test("a log somebody else changed in HEAD is not replaced by the version a cut-o
   assert.deepEqual(named(root), [LOG])
 })
 
+test("a cut-off save of a log is not made again when a new commit could be that save, changed on its way in", async () => {
+  const { root } = await desk()
+  await logSaveCutOff(root, { entry: "before" })
+  const [record] = waitingCaptures({ stateDir: resolveDeskStateDir({ env: process.env }), deskRoot: root })
+  assert.equal(commitWaitingLogs(root), "committed")
+  git(root, ["commit", "-q", "--amend", "--only", "--no-verify", "-m", record.message])
+  const head = git(root, ["rev-parse", "HEAD"])
+  assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync }), true)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.deepEqual(named(root), [LOG])
+})
+
 test("a log Git can't read is tried again and still named", async () => {
   const { root } = await desk()
   await logSaveCutOff(root, { entry: "before" })

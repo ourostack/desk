@@ -300,7 +300,8 @@ const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  * - `committed`: a new commit on HEAD has that message, changes only those paths and holds `expected` there, and HEAD holds `expected` there now;
  * - `absent`: HEAD has not moved, or no new commit touches those paths;
  * - `unknown` otherwise (including more than 50 new commits touching those paths, or a merge that itself changed them), and whenever Git cannot answer. When our commit landed but HEAD no longer holds it, `landed` names both
- *   (`{ commit, head }`): it happened, but it is not in effect, so nothing claims completion and nothing replays it. Reads only.
+ *   (`{ commit, head }`): it happened, but it is not in effect, so nothing claims completion and nothing replays it. `others` is there when every
+ *   new commit that touches these paths was read and none can be this call's: each has another message, or changes other files too. Reads only.
  */
 function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
   const unknown = { readback: "unknown" }
@@ -314,6 +315,7 @@ function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
   if (listed?.status !== 0) return unknown
   const commits = String(listed.stdout).split("\n").map((line) => line.trim()).filter(Boolean)
   if (commits.length > READBACK_LIMIT) return unknown
+  let others = true
   for (const commit of commits) {
     // `-m` diffs a merge against each parent, so a merge that itself changed these paths counts as touching them; it is then never ours (the whole-commit diff below is empty), and the answer stays unknown.
     const ours = run(spawnGit, root, ["diff-tree", "--root", "-m", "--no-commit-id", "-r", "--name-only", "-z", commit, "--", ...relPaths])
@@ -327,17 +329,21 @@ function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
     if (nulList(all).length !== inside || cleanMessage(body.stdout) !== cleanMessage(message)) continue
     const held = treeEntries(root, commit, relPaths, spawnGit)
     if (held === null) return unknown
-    if (!sameEntries(held, expected)) continue
+    if (!sameEntries(held, expected)) {
+      others = false
+      continue
+    }
     const now = commit === after ? held : treeEntries(root, after, relPaths, spawnGit)
     if (now === null) return unknown
     return sameEntries(now, expected) ? { readback: "committed", commit } : { readback: "unknown", landed: { commit, head: after } }
   }
-  return commits.length === 0 ? { readback: "absent" } : unknown
+  if (commits.length === 0) return { readback: "absent" }
+  return others ? { ...unknown, others } : unknown
 }
 
 export function readBackCommit(root, relPaths, message, before, expected, spawnGit) {
-  const { readback, landed } = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
-  return landed ? { readback, landed } : { readback }
+  const { readback, landed, others } = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
+  return { readback, ...(landed ? { landed } : {}), ...(others ? { others } : {}) }
 }
 
 // A failed commit call's answer: `ok` when the read-back finds it landed and in effect (`readback: "committed"`), so every caller schedules its push; otherwise the failure with its read-back.
