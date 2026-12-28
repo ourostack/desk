@@ -788,8 +788,8 @@ test("pre-commit shows a note for moving a task card to status: done without evi
     writeFileSync(path.join(root, "greenhouse", "_archive", "fake-archived", "task.md"), CARD_DONE_NO_EVIDENCE)
     const archived = commitAll(root, "fake archive", { [TOOL_COMMIT_ENV]: "1" })
     assert.equal(archived.status, 0)
-    assert.match(archived.stderr, /archived card by hand/)
-    assert.doesNotMatch(archived.stderr, /task_update/, "task_update can't add evidence to an archived card")
+    assert.match(archived.stderr, /Add the evidence with task_update/)
+    assert.doesNotMatch(archived.stderr, /by hand/)
 
     // A commit that also edits another card by hand names both, each once.
     mkdirSync(path.join(root, "greenhouse", "other"), { recursive: true })

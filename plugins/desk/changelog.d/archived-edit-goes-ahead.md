@@ -1,0 +1,1 @@
+An edit to an archived task now goes ahead. The card stays in the archive, and the reply says so and how to bring it back. Only a status for live work, such as `processing`, still asks for `unarchive: true`.
