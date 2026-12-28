@@ -329,6 +329,19 @@ After the first inventory, a named drain can finish an hourly listing or a look-
 
 `done` carries the wake's session and the absolute paths of both files, even when `poll` used defaults. If the drain is missing or points to a different session, `ack` leaves the events pending. Restore the config and retry `done`, or repeat the original poll to wake the new session. To report a session refusal with an older `done` command that names only `--state`, add `--config <file>` with the config that poll used. A blank `--error` leaves both issue and alert receipts unchanged. Supply the failure reason or omit `--error` only when delivery is confirmed.
 
+### Check a wake before sending it
+
+Before `poll` prints a wake for a named session, it saves what it is about to offer in `wakeWatch`, under the repository's entry in `state.json`. A runner can check the wake against that instead of rebuilding the message, whose wording changes between Desk versions:
+
+| `wakeWatch` | Matches in the wake |
+| --- | --- |
+| `id` | `id` |
+| `offeredSession` | `session`, exactly |
+| `numbers` | The issue numbers in `events`, in order |
+| `messageSha256` | The SHA-256 of `message` in UTF-8, as lowercase hex |
+
+**Read it again just before sending.** The next offer replaces it, and the message can change while `id` stays the same. If a saved value differs, or `wakeWatch` is gone, don't send the wake or run its `done` command as delivered: the next poll offers whatever is still waiting. A match proves only that Desk wrote this message for this session. It doesn't show that the session is right, that nobody has replaced it or that the issues are still waiting, so keep those checks. `wakeWatch.session` can be a longer spelling of the ID, kept for owner alerts; never send to it. A state written by an older Desk has no `messageSha256`; that isn't a mismatch, so fall back to the checks you already make. Owner alerts (`alert-…`) aren't recorded here.
+
 ### When a batch stays unconfirmed
 
 **Keep the original reservation. Do not replay the wake, run its `done` command yourself or change an issue to force a new batch.** Check `shepherd wakes status --json` and the destination session. Only the runner can match a late receipt to the original message and report delivery.

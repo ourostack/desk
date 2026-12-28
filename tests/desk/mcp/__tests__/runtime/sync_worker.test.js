@@ -23,6 +23,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { DESK_TEST_REAL_STATE } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { deskProblemCard } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-template.js"
 import { recordPendingIsolation } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
@@ -480,13 +481,13 @@ test("one server has one push worker at work: a save made while it runs waits fo
     return child
   }
   const save = () => defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, now: () => time, platform: "linux" })
-  // What the shell is told: how long to sleep, whom to wait for, for how long at most (while that one waits for checks, then ever), where that is recorded, and how long to wait for how much memory.
-  const wait = (child) => child.args.slice(3, 11)
-  const limits = ["30", "3600", syncStatusPath({ root, env: process.env }), "/proc/meminfo", "196608", "120"]
+  // What the shell is told: how long to sleep, whom to wait for, for how long at most (while that one waits for checks, then ever), where that is recorded, how long to wait for how much memory, and where a container's own limit is.
+  const wait = (child) => child.args.slice(3, 12)
+  const limits = ["30", "3600", syncStatusPath({ root, env: process.env }), "/proc/meminfo", "196608", "120", "/sys/fs/cgroup"]
   save()
   assert.equal(children[0].cmd, "/bin/sh")
   assert.deepEqual(wait(children[0]), ["2", "0", ...limits], "nothing runs yet, so only the debounce is waited out")
-  assert.deepEqual(children[0].args.slice(11), [process.execPath, children[0].args[12], "--root", root, "--branch", "main", "--debounce-ms", "0"])
+  assert.deepEqual(children[0].args.slice(12), [process.execPath, children[0].args[13], "--root", root, "--branch", "main", "--debounce-ms", "0"])
   time = 4000
   save()
   assert.deepEqual(wait(children[1]), ["2", "1000", ...limits], "the first worker is at work, so the next one waits for it")
@@ -520,12 +521,12 @@ test("the waiting shell waits for a slow worker however long it takes, but not f
   const script = shell.args[1]
   const timed = (...args) => {
     const from = performance.now()
-    const run = spawnSync(shell.cmd, ["-c", script, "desk-push", ...args, path.join(root, "no-meminfo"), "1", "0", process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
+    const run = spawnSync(shell.cmd, ["-c", script, "desk-push", ...args, path.join(root, "no-meminfo"), "1", "0", path.join(root, "no-cgroup"), process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
     return { said: run.stdout.trim(), ms: performance.now() - from }
   }
   const before = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], { stdio: "ignore" })
   const ended = new Promise((resolve) => before.once("exit", resolve))
-  const child = spawn(shell.cmd, ["-c", script, "desk-push", "0", String(before.pid), "1", "60", path.join(root, "no-status"), path.join(root, "no-meminfo"), "1", "0", process.execPath, "-p", "'its turn'"], { stdio: ["ignore", "pipe", "inherit"] })
+  const child = spawn(shell.cmd, ["-c", script, "desk-push", "0", String(before.pid), "1", "60", path.join(root, "no-status"), path.join(root, "no-meminfo"), "1", "0", path.join(root, "no-cgroup"), process.execPath, "-p", "'its turn'"], { stdio: ["ignore", "pipe", "inherit"] })
   let said = ""
   child.stdout.on("data", (chunk) => { said += chunk })
   const closed = new Promise((resolve) => child.once("close", resolve))
@@ -570,9 +571,39 @@ test("#3876: on a machine short of memory the push waits for room, but not for e
   // Room that never comes: it goes on after the time it was given.
   available(90_000)
   const from = performance.now()
-  const run = spawnSync(shell, ["-c", args[1], "desk-push", "0", "0", "30", "60", "no-status", meminfo, "196608", "2", process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
+  const run = spawnSync(shell, ["-c", args[1], "desk-push", "0", "0", "30", "60", "no-status", meminfo, "196608", "2", path.join(root, "no-cgroup"), process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
   assert.equal(run.stdout.trim(), "its turn")
   assert.ok(performance.now() - from >= 1900)
+})
+
+test("#3876: in a container short of memory the push waits for room, though the host has plenty", { skip: process.platform === "win32" }, async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  const cgroup = await mkTempRoot("desk-push-cgroup-")
+  const MB = 1024 * 1024
+  const meminfo = path.join(cgroup, "meminfo")
+  writeFileSync(meminfo, "MemTotal: 16000000 kB\nMemAvailable: 14000000 kB\n")
+  let shell
+  const spawnImpl = (cmd, args) => { shell = { cmd, args }; return Object.assign(new EventEmitter(), { pid: process.pid, exitCode: 0, signalCode: null, killed: false, unref() {} }) }
+  defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, meminfo, cgroup })
+  assert.deepEqual([shell.args[8], shell.args[11]], [meminfo, cgroup])
+  // A `sleep` that only counts how often the shell slept: once for the debounce, then once for each second it waits for room.
+  const slept = path.join(cgroup, "slept")
+  writeFileSync(path.join(cgroup, "sleep"), `#!/bin/sh\necho "$1" >> '${slept}'\n`, { mode: 0o755 })
+  const waits = ({ max, used, cache = 0 }) => {
+    writeFileSync(path.join(cgroup, "memory.max"), `${max}\n`)
+    writeFileSync(path.join(cgroup, "memory.current"), `${used * MB}\n`)
+    writeFileSync(path.join(cgroup, "memory.stat"), `anon ${(used - cache) * MB}\nfile ${cache * MB}\ninactive_anon 0\ninactive_file ${cache * MB / 2}\nactive_file ${cache * MB / 2}\nslab_reclaimable 0\n`)
+    writeFileSync(slept, "")
+    const run = spawnSync(shell.cmd, ["-c", shell.args[1], "desk-push", "0", "0", "30", "60", "no-status", meminfo, "196608", "3", cgroup, process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 60_000, env: { ...process.env, PATH: `${cgroup}:${process.env.PATH}` } })
+    assert.deepEqual([run.stdout.trim(), run.stderr], ["its turn", ""])
+    return readFileSync(slept, "utf8").trim().split("\n").length - 1
+  }
+  assert.equal(waits({ max: 1024 * MB, used: 870 }), 3, "154 MB left: it waits as long as it may")
+  assert.equal(waits({ max: 1024 * MB, used: 300 }), 0, "724 MB left")
+  assert.equal(waits({ max: 1024 * MB, used: 1000, cache: 600 }), 0, "file cache is room")
+  assert.equal(waits({ max: 512 * MB, used: 340 }), 0, "a small container with a third of it left")
+  assert.equal(waits({ max: 512 * MB, used: 400 }), 3, "a small container with 112 MB left")
+  assert.equal(waits({ max: "max", used: 870 }), 0, "no limit")
 })
 
 test("a worker that waited for its turn pushes nothing once the checkout is on another branch", async () => {
@@ -921,12 +952,18 @@ test("the loop re-checks for new commits before releasing the lock, so a commit 
 })
 
 // A clone whose task card is pushed, with an entry in its log that no commit holds yet.
+// What `task_update`'s `log` does: record the entry, then append it.
+function deskWrites(root, text) {
+  recordLogEntry(root, "track/work/log.md", [text])
+  writeFileSync(path.join(root, "track", "work", "log.md"), text, { flag: "a" })
+}
+
 async function cloneWithWaitingLog() {
   const { origin, cloneA } = await mkOriginWithClone()
   mkdirSync(path.join(cloneA, "track", "work"), { recursive: true })
   await writeAndCommit(cloneA, "track/work/task.md", "card\n", "card")
   git(cloneA, ["push", "-q", "origin", "main"])
-  writeFileSync(path.join(cloneA, "track", "work", "log.md"), "## first\n")
+  deskWrites(cloneA, "## first\n")
   return { origin, cloneA }
 }
 
@@ -935,7 +972,7 @@ test("the worker commits a task's waiting log entries and pushes them, and goes 
   let pushes = 0
   const spawnGit = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
-    if (args.includes("push") && result.status === 0 && ++pushes === 1) writeFileSync(path.join(cloneA, "track", "work", "log.md"), "## first\n## second\n")
+    if (args.includes("push") && result.status === 0 && ++pushes === 1) deskWrites(cloneA, "## second\n")
     return result
   }
   const result = await runPushWorker({ root: cloneA, env: process.env, clock: instantClock, spawnGit, quietMs: 0 })
@@ -949,8 +986,8 @@ test("with no remote the worker still commits a waiting log, and a log Git will 
   const root = await mkPlainRepo()
   mkdirSync(path.join(root, "track", "work"), { recursive: true })
   await writeAndCommit(root, "track/work/task.md", "card\n", "card")
-  writeFileSync(path.join(root, "track", "work", "log.md"), "## first\n")
-  const refused = (cmd, args, opts) => (args.includes("commit") ? { status: 1, stdout: "", stderr: "hook refused" } : spawnSync(cmd, args, opts))
+  deskWrites(root, "## first\n")
+  const refused = (cmd, args, opts) => (args.includes("commit-tree") ? { status: 1, stdout: "", stderr: "hook refused" } : spawnSync(cmd, args, opts))
   assert.deepEqual(await runPushWorker({ root, env: process.env, clock: instantClock, spawnGit: refused, quietMs: 0 }), { result: "skipped" })
   assert.match(git(root, ["status", "--porcelain"]), /track\/work\/log\.md/u)
   assert.deepEqual(await runPushWorker({ root, env: process.env, clock: instantClock, quietMs: 0 }), { result: "skipped" })

@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
-          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-live-page.cjs scripts/skill-evals-busy.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
+          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-walls-linux.cjs scripts/skill-evals-live-page.cjs scripts/skill-evals-busy.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs .github/scripts/prepare-eval-walls.sh)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
@@ -190,6 +190,54 @@ jobs:
           ../../../tests/desk/mcp/__tests__/runtime/crew_member_end_to_end.test.js
           ../../../tests/desk/mcp/__tests__/crew/workspace_session.test.js
           ../../../tests/desk/mcp/__tests__/ci/windows_hide.test.js
+
+  # The two tests that need a real Shepherd beside Desk. Everywhere else they skip, so this job fails unless both ran.
+  # The pin is a released Shepherd; move it when a paired test needs something newer.
+  paired-shepherd:
+    name: Paired Shepherd tests
+    needs: quick-checks
+    if: needs.quick-checks.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out Shepherd v0.22.100
+        uses: actions/checkout@v4
+        with:
+          repository: ourostack/shepherd
+          ref: 6b2629215f6403f743f4a05e69282c30b621f332
+          path: paired-shepherd
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: plugins/desk/mcp/package-lock.json
+      - name: Install test dependencies
+        working-directory: plugins/desk/mcp
+        run: npm ci
+      - name: Run both paired tests
+        shell: bash
+        env:
+          DESK_TEST_SHEPHERD: ${{ github.workspace }}/paired-shepherd/bin/shepherd.mjs
+        run: |
+          node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-reporter=tap \
+            --test-name-pattern "^the paired CLI retires one legacy landing" \
+            --test-name-pattern "^paired Shepherd confirms four retired findings" \
+            tests/desk/mcp/__tests__/runtime/drains_launcher.test.js \
+            tests/desk/mcp/__tests__/runtime/schedules.test.js | tee "$RUNNER_TEMP/paired.tap"
+          # Node counts a file whose tests all miss the name patterns as one pass, so look for each test's own result.
+          for name in \
+            "the paired CLI retires one legacy landing and the next gate produces a fresh offer" \
+            "paired Shepherd confirms four retired findings without replay, even with a newer offer"; do
+            grep -Eq "^ok [0-9]+ - $name\$" "$RUNNER_TEMP/paired.tap" || { echo "::error::Must run and pass, and was skipped, renamed or removed: $name"; exit 1; }
+          done
 
   # Desk's black-box tester (tests/blackbox): installs the shipped plugins the way Copilot and Claude Code do, drives every user-facing
   # behavior through each host's own MCP config and hook manifest against a throwaway desk, compares the two hosts and measures them.
@@ -444,6 +492,37 @@ jobs:
           home="$(mktemp -d "$RUNNER_TEMP/offline-eval-home.XXXXXX")"
           HOME="$home" node --test --test-shard="$SHARD/4" evals/offline/__tests__/*.test.mjs
 
+  # An eval subject's Linux walls, tried for real: each known way to a login, to another case or onto the network, with a control that
+  # works without the walls. The Mac walls get the same in macOS checks. No login: the harness only gets as far as `copilot --version`.
+  eval-walls:
+    name: Eval walls (Linux)
+    needs: quick-checks
+    if: needs.quick-checks.outputs.evals == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.2"
+
+      # As isolated-skill-evals.yml installs them.
+      - name: Install the Copilot CLI and the walls' tool
+        run: |
+          npm install -g @github/copilot@1.0.130-9
+          copilot --version
+          bash .github/scripts/prepare-eval-walls.sh
+
+      - name: Try to get a planted login out of an isolated eval subject
+        run: node scripts/test-skill-evals-isolation.cjs --require-walls
+
   # The release's own build and checks, as a dry run on this pull request merged into main: it folds the pending changelog
   # fragments, commits the result to a throwaway HEAD and runs every check the release workflow runs on that commit
   # (scripts/build-and-check-release.sh, shared with desk-release.yml), then discards it. A pull request the release would
@@ -569,7 +648,7 @@ jobs:
           npm install -g @github/copilot@1.0.130-9
           copilot --version
 
-      # The only place CI can run an eval subject's real walls: they need macOS and passwordless sudo, and a skip fails the step.
+      # The only place CI can run an eval subject's Mac walls: they need macOS and passwordless sudo, and a skip fails the step.
       - name: Try to get a planted login out of an isolated eval subject
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         run: node scripts/test-skill-evals-isolation.cjs --require-walls
@@ -893,8 +972,10 @@ jobs:
       - blackbox
       - browser
       - crew-member-binding
+      - paired-shepherd
       - desk-mcp-coverage-shards
       - offline-eval-tests
+      - eval-walls
       - release-dry-run
       - desk-mcp-tests
       - desk-runtime-packs
@@ -918,6 +999,7 @@ jobs:
             | {
                 "quick-checks": true,
                 "offline-eval-tests": $evals,
+                "eval-walls": $evals,
                 "desk-runtime-packs": true,
                 "macos-checks": ($event != "pull_request")
               } as $special
