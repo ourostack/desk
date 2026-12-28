@@ -78,11 +78,16 @@ function walls(readable, writable, extra = []) {
 
 // Nothing of the caller's environment may go in: the first process inside is bubblewrap itself, and /proc/1/environ would show it.
 // It leads a session of its own, because a signal to a process group (`kill 0`) crosses into the caller's when they share one, and so does
-// the caller's terminal. A caller that already started it as a leader can end it by its group.
-const start = `read -r _ _ _ _ _ session _ < "/proc/$$/stat"
+// the caller's terminal. A caller that already started it as a leader can end it by its group. Files the caller was itself started with, as
+// a GitHub runner leaves some, are closed first.
+const start = `for file in /proc/$$/fd/*; do
+  file=\${file##*/}
+  if [ "$file" -gt 2 ]; then exec {file}>&-; fi
+done
+read -r _ _ _ _ _ session _ < "/proc/$$/stat"
 [ "$session" = "$$" ] || lead="/usr/bin/setsid --wait"
 exec $lead /usr/bin/bwrap --seccomp 9 "$@" 9<"$0"`;
-const launch = (args) => ["/usr/bin/env", "-i", "/bin/sh", "-c", start, filterFile(), ...args];
+const launch = (args) => ["/usr/bin/env", "-i", "/bin/bash", "-c", start, filterFile(), ...args];
 
 /** Why this machine cannot isolate a subject, or null when it can. */
 function unavailable() {

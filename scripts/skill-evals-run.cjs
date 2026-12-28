@@ -2130,7 +2130,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
   const livePageConfig = context.isolated === null ? null : readLivePage(inputRoot, testCase.world);
   const previewPort = livePageConfig === null ? undefined : isolation.freeLoopbackPort();
-  if (livePageConfig !== null) workspace.stopPreview = await isolation.servePreview(previewPort);
+  if (livePageConfig !== null) workspace.stopPreview = await context.isolated.servePreview(previewPort);
   const { baselines, person, cwd, env, args: subjectArgs } = prepareSubject(testCase, context, workspace, inherited, previewPort);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
   // Read the supplied images now, while the workspace holds exactly what the case seeded, so the verify line can tell the image the
@@ -2333,6 +2333,7 @@ function isolatedSuite(directory, suite, context) {
     allowedSkills: copiedSkills(readable), // the only skill names the trace line may print, since the hosted log is public
     command: harnessProgram(context.command), // the subject execs the harness by absolute path; its sandbox PATH cannot find a bare name
     confined,
+    servePreview: (port) => isolation.servePreview(port),
     environment: (subjectModel) => ({
       PATH: [...git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
       LANG: /* istanbul ignore next -- one answer per system. */ process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8",
