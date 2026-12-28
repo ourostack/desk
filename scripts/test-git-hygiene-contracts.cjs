@@ -65,7 +65,7 @@ function main() {
   const localDelivery = skill.split("\n").find((line) => line.startsWith("When the person asks for a local-only fix"));
   assert.ok(localDelivery, "git-hygiene must specify the local-only delivery endpoint");
   for (const phrase of [
-    "original checkout's existing branch",
+    "original checkout they gave you, on its existing branch",
     "authorized, clean, has no active writer or Git operation, and can fast-forward",
     "never switch its branch, stash its changes or overwrite its work",
     "Verify the commit and the fix in the original checkout",
