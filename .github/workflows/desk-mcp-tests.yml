@@ -223,9 +223,11 @@ jobs:
         run: npm ci
       - name: Run both paired tests
         shell: bash
+        # Desk is pointed at the command Shepherd's own installer writes, so a change to that script fails here first.
         env:
-          DESK_TEST_SHEPHERD: ${{ github.workspace }}/paired-shepherd/bin/shepherd.mjs
+          DESK_TEST_SHEPHERD: ${{ github.workspace }}/paired-bin/shepherd
         run: |
+          node paired-shepherd/bin/shepherd.mjs install --cli --bin-dir "$GITHUB_WORKSPACE/paired-bin"
           node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-reporter=tap \
             --test-name-pattern "^the paired CLI retires one legacy landing" \
             --test-name-pattern "^paired Shepherd confirms four retired findings" \
