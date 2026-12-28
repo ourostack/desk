@@ -1113,16 +1113,27 @@ function archivePendingAnswer(path, publication, routeAround, commit = null) {
   }
 }
 
+// The arguments of a call on this task, as the agent has to pass them: with the desk, when this call named one.
+const taskCall = (desk, track, slug, fields = {}) => JSON.stringify({ ...(desk === undefined ? {} : { desk }), track, slug, ...fields })
+const EVIDENCE_BLANK = { kind: "<kind>", ref: "<what shows it is done>" }
+
+// An archive that only waits for another task_archive call: every field of the reply names that call, `args` as taskCall gives it.
+function archiveAgainAnswer({ path, publication, route, step, args }) {
+  const steps = [route.steps[0], { step, tool: "task_archive", arguments: JSON.parse(args) }]
+  const again = { summary: step, steps, committed_locally_when: route.committed_locally_when }
+  return { next: step, ...archivePendingAnswer(path, publication, again), next_action: step }
+}
+
 // From another branch, Desk saves a card on the default branch, which can only take this one once it holds the archived folder.
 const mergeFirst = (base) => `Merge this checkout's branch into ${base} and fetch first: the archived folder isn't on ${base} yet, so Desk can't save this card there.`
 
 // The move is committed, so this card is edited like any other archived card. The reply gives that call instead of leaving out that the
 // archive's own `outcome` or `evidence` was not recorded.
 async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, archivedFile, track, slug, desk, trackFile, spawnGit, cardStatus, outcome, evidence }) {
-  const call = outcome === "cancelled" ? { status: "cancelled" } : { status: "done", evidence: evidence ?? { kind: "<kind>", ref: "<what shows it is done>" } }
+  const call = outcome === "cancelled" ? { status: "cancelled" } : { status: "done", evidence: evidence ?? EVIDENCE_BLANK }
   const links = linksReport(await staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit }), (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
   const base = defaultBranchLacking(archivedFile, spawnGit)
-  const args = JSON.stringify({ ...(desk === undefined ? {} : { desk }), track, slug, ...call })
+  const args = taskCall(desk, track, slug, call)
   const next = [
     base === null ? "Call" : `${mergeFirst(base)} Then call`,
     `task_update with ${args} to finish this card`,
@@ -1880,11 +1891,12 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     const lateCard = publication.status === "pending" && finished
       ? await publishRecordedCard({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit, message: `task_archive: ${track}/${slug}` }).catch(() => null) : null
     if (lateCard?.lacking) {
-      const step = `${mergeFirst(lateCard.lacking)} Then run task_archive again on the same track and slug.`
+      const args = taskCall(statusContext.desk, track, slug)
+      const step = `${mergeFirst(lateCard.lacking)} Then call task_archive with ${args}.`
       const waiting = publicationOf({ reason: `the archived card isn't saved yet, and ${lateCard.lacking} doesn't have the archived folder` })
-      return withArchiveFocus(statusContext, { track, slug }, {
-        next: step, ...archivePendingAnswer(relPath(deskRoot, archivedFile), waiting, archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: waiting })), next_action: step,
-      })
+      return withArchiveFocus(statusContext, { track, slug }, archiveAgainAnswer({
+        path: relPath(deskRoot, archivedFile), publication: waiting, route: archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: waiting }), step, args,
+      }))
     }
     if (lateCard?.commit) return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile),
       publicationOf(lateCard.commit), lateCard.commit.route_around, lateCard.commit)))
@@ -1899,10 +1911,15 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         readers = archiveReaders(parseMarkdownText(sourceCardBytes.toString("utf8"), archivedFile).data)
       }
     } else if (publication.status === "pending" || publication.status === "unknown") {
-      if (publication.status === "pending") publication.reason = `the folder has moved, but its card still says ${retainedStatus}; run task_archive again with this task's \`evidence\`, or \`outcome: "cancelled"\`, to finish the archive`
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
-      return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), publication,
-        archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication }))))
+      const route = archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication })
+      if (publication.status === "pending") {
+        publication.reason = `the folder has moved, but its card still says ${retainedStatus}, so the archive needs this task's \`evidence\`, or \`outcome: "cancelled"\``
+        const args = taskCall(statusContext.desk, track, slug, { evidence: EVIDENCE_BLANK })
+        const step = `Call task_archive with ${args} to finish this archive, or with \`outcome: "cancelled"\` instead of \`evidence\` if the work was dropped. The folder has moved, but its card still says ${retainedStatus}.`
+        return withArchiveFocus(statusContext, { track, slug }, archiveAgainAnswer({ path: relPath(deskRoot, archivedFile), publication, route, step, args }))
+      }
+      return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), publication, route)))
     } else {
       const refilled = !finished ? {} : await refillArchivedReport({ deskRoot, person, track, slug, env, archivedFile, search, spawnGit, schedulePush })
       if (refilled.commit) return withArchiveFocus(statusContext, { track, slug }, withNext({

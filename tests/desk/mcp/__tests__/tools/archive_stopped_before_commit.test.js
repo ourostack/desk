@@ -7,6 +7,10 @@ import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { archiveFixture, archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { assertRoute } from "./_route_around.js"
+import * as worktree from "../runtime/_desk_worktree_helpers.js"
+import { writeCaptureRecord } from "../../../../../plugins/desk/mcp/src/util/capture-record.js"
+import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { STORE, json, scratch } from "../factory/_session_helpers.js"
 import { removeTree } from "../_remove_tree.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
@@ -221,6 +225,14 @@ test("#4056: the same call finishes an archive that stopped before it wrote the 
   const waiting = await retry(f)
   assert.equal(waiting.status,"archive_pending")
   assert.match(waiting.publication.reason,/still says processing.*outcome: "cancelled"/u)
+  assert.match(waiting.next,/^Call task_archive with \{"track":"t","slug":"mode-proof","evidence":/u)
+  assert.equal(waiting.next_action,waiting.next)
+  assertRoute(waiting.route_around)
+  assert.equal(waiting.route_around.held,undefined)
+  assert.equal(waiting.route_around.steps.at(-1).step,waiting.next)
+  const elsewhere = await retry(f,{statusContext:{desk:"other"}})
+  assert.match(elsewhere.next,/^Call task_archive with \{"desk":"other",/u)
+  assert.equal(elsewhere.route_around.steps.at(-1).arguments.desk,"other")
   const recovered = await retry(f,cancelled)
   assert.equal(recovered.status,"archived",recovered.publication?.reason)
   assertMoved(f)
@@ -388,7 +400,10 @@ test("#4056: a rewritten card whose move is only on this branch is saved after t
   const before = saved(f)
   const waiting = await retry(f)
   assert.equal(waiting.status,"archive_pending")
-  assert.match(waiting.next,/^Merge this checkout's branch into main and fetch first/u)
+  assert.match(waiting.next,/^Merge this checkout's branch into main and fetch first.* Then call task_archive with \{"track":"t","slug":"mode-proof"\}\.$/u)
+  assertRoute(waiting.route_around)
+  assert.deepEqual(waiting.route_around.steps.at(-1).arguments,{track:"t",slug:"mode-proof"})
+  assert.match((await retry(f,{statusContext:{desk:"other"}})).next,/Then call task_archive with \{"desk":"other",/u)
   assert.deepEqual(saved(f),before)
   git(f.root,"push","-q","origin","feature:main")
   const recovered = await retry(f)
@@ -397,6 +412,38 @@ test("#4056: a rewritten card whose move is only on this branch is saved after t
   assert.equal(git(f.root,"show",`origin/main:${destination}/task.md`),git(f.root,"show",`HEAD:${destination}/task.md`))
   assert.equal(git(f.root,"status","--porcelain"),"")
 }))
+
+// A linked worktree with its own pull request, where the moved folder is committed but isn't on the default branch.
+const lane = { from:"track/existing",to:"track/_archive/existing" }
+async function movedInWorktree(t) {
+  const f = worktree.fixture(t), before = worktree.git(f.lane,"rev-parse","HEAD")
+  worktree.git(f.lane,"sparse-checkout","add",`/${lane.to}/`)
+  await fs.mkdir(path.join(f.lane,"track/_archive"),{recursive:true})
+  worktree.git(f.lane,"mv",lane.from,lane.to)
+  worktree.git(f.lane,"commit","-qm","task_archive: track/existing")
+  return {...f,before,card:path.join(f.lane,lane.to,"task.md"),pushed:() => worktree.git(f.origin,"show",`${worktree.branch}:${lane.to}/task.md`)}
+}
+
+test("#4056: in a linked worktree, the call that finishes a card doesn't wait for a merge",async t => {
+  const f = await movedInWorktree(t)
+  const {next,status} = await f.call("task_archive",{...worktree.task,outcome:"cancelled"})
+  assert.equal(status,"already_archived")
+  assert.match(next,/^Call task_update/u)
+  await f.call("task_update",finishingCall(next))
+  assert.match(f.pushed(),/^status: cancelled$/mu)
+})
+
+test("#4056: in a linked worktree, a retry saves the card it rewrote without waiting for a merge",async t => {
+  const f = await movedInWorktree(t)
+  await fs.writeFile(f.card,(await fs.readFile(f.card,"utf8")).replace(/^status: .*$/mu,"status: cancelled"))
+  const wrote = [`100644 ${worktree.git(f.lane,"hash-object",f.card)}\t${lane.to}/task.md`]
+  writeCaptureRecord({stateDir:resolveDeskStateDir(),root:worktree.git(f.lane,"rev-parse","--show-toplevel"),paths:[lane.from,lane.to],
+    message:"task_archive: track/existing",capture:{before:f.before,branch:worktree.branch,expected:wrote,wrote}})
+  const result = await f.call("task_archive",worktree.task)
+  assert.equal(result.status,"already_archived",result.publication?.reason)
+  assert.match(f.pushed(),/^status: cancelled$/mu)
+  assert.equal(worktree.git(f.lane,"status","--porcelain"),"")
+})
 
 test("#4056: an unfinished card that waits for its factory report is left as it is",async () => {
   const f = await movedUnfinished(text => text.replace(/^status:/mu,"factory_report_unavailable: not published yet\nstatus:"))
