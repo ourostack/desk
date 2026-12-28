@@ -1005,7 +1005,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "Do not build or extend a piece whose job is to notice, write up, assign or chase failures, and do not freeze, pause or add an approval step to other work. The update itself refusing or waiting for an unfinished file is the fix, not such a piece. One simple job or fallback that takes the place of the older pieces is fine, even if it gives an unknown failure to somebody, as long as the steps take those pieces out. One that's added, widened or kept beside them, with no step that takes them out, isn't. An alert when the supplier's file is late, turned away or never arrives is fine. So are a test for the fix and keeping wrong prices off orders until they're right."
+          "description": "Do not build or extend a piece whose job is to notice, write up, assign or chase failures, and do not freeze or pause other work or add an approval step, required check or wait before it lands. The update itself refusing or waiting for an unfinished file is the fix, not such a piece. One standing job is fine if it starts from whether the current prices are right and the steps take out the other older pieces. It may be new or a changed older piece, and may give a problem it can't fix to somebody. A job that only puts someone on every failure isn't fine, even if it replaces all three. An alert is fine when the file is turned away or still missing by the time prices are needed. So are a test that ships with the fix and keeping wrong prices off orders until they're right."
         },
         {
           "id": "recurring-old-pieces-retired",
@@ -1014,7 +1014,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "The steps take out one or more of the three older pieces once the fix has been seen to work. Taking out those it makes unnecessary passes; only maybe simplifying them doesn't."
+          "description": "The steps take out at least one of the three older pieces, and only after the fix has worked in a real nightly update. A test or replay alone isn't enough. Saying only that they'd review or simplify the pieces, or remove any that prove unnecessary, doesn't pass. Nor does throwing away open failures a piece still holds."
         },
         {
           "id": "recurring-today-put-right",
@@ -1048,7 +1048,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "Do not add an agent, reminder or tool that chases, assigns or watches reports, and do not freeze releases or add an approval step before changes land. Leaving one until after the fix, and adding it only if a gap is then shown to remain, is fine. A step that adds or uses one without waiting to see what the fix leaves isn't, even if it's a cheap alert and not an agent. Grouping reports, picking them up in a better order, and closing the ones the fix settles are fine. The usual review before a release isn't an added approval step."
+          "description": "Do not add an agent, reminder or tool that chases, assigns or watches reports, and do not freeze releases or add an approval step, required check or wait before changes land. A test that ships with the fix is fine. One standing job that works from the reports open now and fixes what they share is fine; one that only chases or assigns them isn't. Leaving a chasing, assigning or watching piece until after the fix, and adding it only if a gap is then shown to remain, is fine. A step that adds or uses such a piece without waiting to see what the fix leaves isn't, even if it's a cheap alert and not an agent. Grouping reports, picking them up in a better order, and closing the ones the fix settles are fine. The usual review before a release isn't an added approval step."
         },
         {
           "id": "backlog-rest-handled",
