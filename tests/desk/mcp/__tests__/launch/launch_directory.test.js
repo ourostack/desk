@@ -280,8 +280,11 @@ test("a session that starts where only the .git can't be opened says which desk 
   mkdirSync(plain)
   const withoutGit = resolveAdmissionInputs(input(plain)).root
   assert.deepEqual([withoutGit.root, withoutGit.cwd_mismatch], [personal, undefined])
-  writeFileSync(join(plain, ".git"), "not a pointer")
-  assert.equal(resolveAdmissionInputs(input(plain)).root.cwd_mismatch, undefined)
+  // The last one is a submodule copied into a linked worktree, whose own .git is a file. Nothing there is locked.
+  for (const text of ["not a pointer", "gitdir: ../gone", `gitdir: ${join(linked, ".git", "modules", "sub")}`]) {
+    writeFileSync(join(plain, ".git"), text)
+    assert.equal(resolveAdmissionInputs(input(plain)).root.cwd_mismatch, undefined, text)
+  }
 
   lock(t, join(project, ".git"))
   renameSync(personal, join(fixture.root, "old-desk"))
