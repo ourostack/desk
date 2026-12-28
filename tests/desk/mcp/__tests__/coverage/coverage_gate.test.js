@@ -1458,3 +1458,37 @@ test("Desk MCP CI uses the same local coverage command", async () => {
   )
   assert.doesNotMatch(workflow, /run:\s*npm test\b/)
 })
+
+test("a failing file names every uncovered line, however many there are", async (t) => {
+  const { evaluateCoverageReport } = await loadGate()
+  const root = makeTempDir()
+  t.after(() => removeTreeSync(root))
+  const file = "scripts/changed.cjs"
+  const at = (line) => ({ start: { line, column: 0 }, end: { line, column: 9 } })
+  // Odd lines run and even ones don't, so nothing collapses into a range until the last three.
+  const uncovered = [...Array.from({ length: 60 }, (_, i) => 2 * i + 2), 121, 122]
+  const statements = Array.from({ length: 122 }, (_, i) => i + 1)
+  const detailPath = writeFixture(root, "coverage-final.json", JSON.stringify({
+    [path.join(root, file)]: {
+      // Line 13 also holds a `catch` that never ran, after a `try` that did.
+      statementMap: { ...Object.fromEntries(statements.map((line) => [line, at(line)])), catch: at(13) },
+      s: { ...Object.fromEntries(statements.map((line) => [line, uncovered.includes(line) ? 0 : 1])), catch: 0 },
+      branchMap: { 0: { loc: at(5), locations: [at(5), { start: {}, end: {} }] }, 1: { loc: at(7), locations: [at(7), at(8)] } },
+      b: { 0: [1, 0], 1: [1, 0] },
+      fnMap: { 0: { decl: at(9) }, 1: { decl: at(11) } },
+      f: { 0: 0, 1: 3 },
+    },
+  }))
+  const evaluate = (pct) => evaluateCoverageReport({
+    repoRoot: root,
+    reportPath: writeCoverageSummary(root, { [path.join(root, file)]: metrics({ lines: pct }) }),
+    detailPath,
+    requiredFiles: [file],
+  }).issues
+  assert.deepEqual(evaluate(50), [
+    `${file} lines coverage 50 is below 100`,
+    `${file} uncovered lines: ${uncovered.slice(0, 59).join(", ")}, 120-122`,
+    `${file} statements, branches or functions never reached, on lines that partly ran: 5, 9, 13`,
+  ])
+  assert.deepEqual(evaluate(100), [])
+})

@@ -101,7 +101,7 @@ export function runCoverageCommand(options = {}) {
         return 1
       }
       shardIssues = merged.issues
-      if (shardIssues.length) io.stderr.write("[coverage-gate] coverage numbers may be incomplete because a shard failed; rerun the failed shard(s).\n")
+      if (shardIssues.length) io.stderr.write("[coverage-gate] coverage numbers may be incomplete because a shard failed: a line only its failed tests reach shows as uncovered too. Fix what failed in the shards named below.\n")
     } else {
       const testResult = runInstrumentedTests({
         repoRoot,
@@ -124,6 +124,7 @@ export function runCoverageCommand(options = {}) {
     const coverage = evaluateCoverageReport({
       repoRoot,
       reportPath,
+      detailPath: path.join(tmp, "coverage-final.json"),
       requiredFiles,
       exclusions: config.exclusions,
       thresholds: config.thresholds,
