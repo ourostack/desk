@@ -362,7 +362,9 @@ function readTextIfFile(file) {
 function gitCheckoutOf(dir) {
   for (let current = dir; ; current = path.dirname(current)) {
     const dot = path.join(current, ".git")
-    const stats = statSync(dot, { throwIfNoEntry: false })
+    let stats
+    // A folder that can't be opened may be a checkout of its own, so an outer repository's owner would be a guess.
+    try { stats = statSync(dot, { throwIfNoEntry: false }) } catch { return null }
     if (stats !== undefined) {
       if (stats.isDirectory()) return { top: current, commonDir: canonicalPath(dot) }
       const pointer = /^gitdir:\s*(.+?)\s*$/mu.exec(readTextIfFile(dot))

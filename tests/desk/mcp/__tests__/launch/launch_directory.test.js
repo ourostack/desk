@@ -140,6 +140,46 @@ test("the same session keeps the repository owner's desk across repeated recheck
   assert.equal(refused.path, work)
 })
 
+// Permission bits don't stop root, and Windows ignores them.
+const canLock = process.platform !== "win32" && process.getuid() !== 0
+
+test("a session keeps the repository owner's desk while its project folder can't be opened", { skip: !canLock }, async (t) => {
+  const { fixture, work, project } = await ownerDesk()
+  const inner = join(project, "src")
+  mkdirSync(inner)
+  t.after(() => chmodSync(project, 0o700))
+  for (const opened of [project, inner]) {
+    const input = { args: {}, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: opened }) }
+    const { launchBinding } = resolveAdmissionInputs(input)
+    chmodSync(project, 0)
+    const resumed = resolveAdmissionInputs({ ...input, launchBinding })
+    assert.equal(resumed.rootError, undefined)
+    assert.equal(resumed.root.root, work)
+    assert.equal(resumed.root.source, "repo_owner_desk")
+    assert.equal(resumed.root.cwd_mismatch, undefined)
+    const boot = resolveBootRoot({ ...input, launch: { cwd: opened, launchBinding } })
+    assert.deepEqual([boot.status, boot.path], ["ready", work])
+    chmodSync(project, 0o700)
+    assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).root.root, work)
+  }
+})
+
+test("a session that starts in a folder it can't open says its desk is a guess, and never takes an outer repository's desk", { skip: !canLock }, async (t) => {
+  const { fixture, work, personal, project } = await ownerDesk()
+  const inner = join(project, "vendor")
+  mkdirSync(inner)
+  chmodSync(inner, 0)
+  t.after(() => chmodSync(inner, 0o700))
+  const start = (env) => resolveAdmissionInputs({ args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: inner, ...env }) })
+  const { root } = start()
+  assert.equal(root.root, personal)
+  assert.equal(root.cwd_mismatch.kind, "project_unopenable")
+  assert.ok(root.cwd_mismatch.warning.includes(`cannot be opened (${inner})`))
+  const named = start({ DESK: work }).root
+  assert.equal(named.root, work)
+  assert.equal(named.cwd_mismatch, undefined)
+})
+
 // "running" alone can't tell a boot that hung from one that never got a process, so a timeout shows both files and processes.
 function bootProcesses(paths) {
   const record = readFileSync(paths.start, "utf8")
