@@ -1,0 +1,1 @@
+When edits stop Crew recovery, the refusal [says when Desk first saved those exact versions](./mcp/README.md) and whether each file's edit is staged, unstaged or both. It no longer presents a file's or the Git index's last-modified time as the age of an edit. Recovery still stops whenever it can't tell whether the author is still working.

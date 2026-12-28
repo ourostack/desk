@@ -50,14 +50,17 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
       // A staged deletion can leave an untracked replacement at the same name.
       const removed = line[0] === "D"
       const edit = removed ? null : contents(top, name)
-      const times = [line[0] !== " " && `index unchanged since ${index.at}`,
-        !removed && (edit ? `file modified since ${edit.at}` : `missing, observed since ${new Date().toISOString()}`)]
-      files.push({ name, edit, removed, staged: line[0] !== " ", description: `${JSON.stringify(name)} (${times.filter(Boolean).join("; ")})` })
+      const staged = line[0] !== " "
+      const kinds = [staged && "staged", line[1] !== " " && "unstaged"].filter(Boolean).join(" and ")
+      // A tool can keep or set a file's time, and git status alone can renew the index's, so neither dates an edit.
+      const seen = removed ? "deletion" : edit ? `unverified file time ${edit.at}` : "file missing"
+      files.push({ name, edit, removed, staged, description: `${JSON.stringify(name)} (${kinds}; ${seen})` })
     }
     const stable = () => current() && unchanged(index, contents(top, ".git/index")) &&
       files.every(file => file.removed || unchanged(file.edit, contents(top, file.name)))
     scratch = mkdtempSync(path.join(top, ".git", "desk-crew-drafts-"))
-    const env = { ...local, GIT_INDEX_FILE: path.join(scratch, "index") }
+    // The copy's date is what Desk later reports as the first sighting, so an inherited date must not set it.
+    const env = { ...local, GIT_INDEX_FILE: path.join(scratch, "index"), GIT_COMMITTER_DATE: `@${Math.floor(Date.now() / 1000)} +0000` }
     writeFileSync(env.GIT_INDEX_FILE, index.bytes, { flag: "wx" })
     const read = (args, input, raw = false) => {
       const result = git(["-C", top, ...args], undefined, env, input, raw)
@@ -109,11 +112,12 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
       }
       if (file.edit && !file.edit.bytes.equals(read(["cat-file", "blob", `${ref}:${file.name}`], undefined, true))) throw unverifiable()
     }
+    const firstSeen = new Date(Number(read(["for-each-ref", "--format=%(committerdate:unix)", ref])) * 1000).toISOString()
     if (!stable() || !verified()) throw unverifiable()
     const deleted = files.filter(file => file.removed).map(file => file.name)
     return {
       drafts: { ref, files: files.map(file => file.name) },
-      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${files.map(file => file.description).join(", ")}${deleted.length ? `. Any untracked replacement for ${JSON.stringify(deleted)} is not included in the backup and remains in the checkout` : ""}`,
+      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${files.map(file => file.description).join(", ")}. Desk first saved these exact staged and working versions at ${firstSeen}; it cannot tell when the edits were made${deleted.length ? `. Any untracked replacement for ${JSON.stringify(deleted)} is not included in the backup and remains in the checkout` : ""}`,
       fix: "preserve this checkout and use a separate checkout for current work. Have the owner reconcile the drafts before retrying recovery on a clean checkout",
     }
   } catch {
