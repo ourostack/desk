@@ -253,12 +253,12 @@ function emit(additionalContext) {
     emit(nodeRequired);
     return;
   }
-  // On a machine so busy that the rest is late, the agent gets this much (session-start.sh).
-  try {
-    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup is still running, because this machine is busy. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${plainLanguagePointer()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
-  } catch { /* The whole answer names a foundation that can't be read. */ }
   const memory = await nativeMemoryLine();
   const settings = await hostSettingLines();
+  // When the rest is late, the agent gets this much (session-start.sh).
+  try {
+    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
+  } catch { /* The whole answer names a foundation that can't be read. */ }
   try {
     const foundation = foundationText();
     const direction = await startupDirection();

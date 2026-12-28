@@ -238,8 +238,8 @@ function validateFactoryHooks(claude, copilot) {
   if (!sameJson(claude.hooks?.SessionEnd, sessionEnd.claude)) errors.push("factory-hooks SessionEnd must register only session-end.cjs, which runs the unpushed check (M4-6 Part 3)");
   if (!sameJson(copilot.hooks?.sessionEnd, sessionEnd.copilot)) errors.push("factory-hooks sessionEnd must register only session-end.cjs, which runs the unpushed check (M4-6 Part 3)");
   const turnEnd = {
-    claude: [{ hooks: [{ type: "command", command: 'desk_host=claude; desk_root="${CLAUDE_PLUGIN_ROOT}"; . "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh"', timeout: 10 }] }],
-    copilot: [{ type: "command", bash: 'desk_host=copilot; desk_root="${PLUGIN_ROOT}"; . "${PLUGIN_ROOT}/hooks/turn-end.sh"', powershell: 'node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot', timeoutSec: 10 }],
+    claude: [{ hooks: [{ type: "command", command: 'desk_host=claude; desk_root="${CLAUDE_PLUGIN_ROOT}"; if [ -r "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh" ]; then . "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh"; fi', timeout: 10 }] }],
+    copilot: [{ type: "command", bash: 'desk_host=copilot; desk_root="${PLUGIN_ROOT}"; if [ -r "${PLUGIN_ROOT}/hooks/turn-end.sh" ]; then . "${PLUGIN_ROOT}/hooks/turn-end.sh"; fi', powershell: 'node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot', timeoutSec: 10 }],
   };
   if (!sameJson(claude.hooks?.Stop, turnEnd.claude)) errors.push("factory-hooks Stop must register only the turn-end gate (turn-end.cjs): the factory has no per-turn hook (Epoch 3)");
   if (!sameJson(copilot.hooks?.agentStop, turnEnd.copilot)) errors.push("factory-hooks agentStop must register only the turn-end gate (turn-end.cjs): the factory has no per-turn hook (Epoch 3)");

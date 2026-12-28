@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
@@ -53,12 +53,15 @@ for (const host of ["copilot", "claude"]) {
     const result = host === "copilot"
       ? run(host, "agentStop", { sessionId: SESSION, cwd: home, transcriptPath: log, stopReason: "end_turn", timestamp: Date.now() })
       : run(host, "Stop", { session_id: SESSION, cwd: home, transcript_path: log, hook_event_name: "Stop", last_assistant_message: "Done." })
+    const ended = Date.now()
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stdout, "")
     assert.ok(result.ms < 4000, `answered after ${result.ms} ms`)
     const ledger = path.join(home, ".local/state/ouroboros-skills/desk/turn-ends", `${SESSION}.jsonl`)
     await until(() => existsSync(ledger), "the ending reached the ledger")
-    assert.match(readFileSync(ledger, "utf8"), /foreign_session/u)
+    const [entry] = readFileSync(ledger, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    assert.match(JSON.stringify(entry), /foreign_session/u)
+    assert.ok(Date.parse(entry.at) < ended, "recorded as of the turn's end, not of the check")
     assert.deepEqual(readdirSync(runs), [])
   })
 
@@ -84,9 +87,9 @@ for (const host of ["copilot", "claude"]) {
   })
 
   test(`${host}: a session start whose Node hasn't answered says what to read, and lets it finish`, { skip }, async (t) => {
-    const { home, runs, run } = machine(t, 'sleep 10; if [ -e "$DESK_HOOK_ANSWER.taken" ]; then echo given-up > "$HOME/late"; fi')
+    const { home, runs, run } = machine(t, 'sleep 14; if [ -e "$DESK_HOOK_ANSWER.taken" ]; then echo given-up > "$HOME/late"; fi')
     const result = run(host, event, { cwd: home })
-    assert.ok(result.ms < 9500, `answered after ${result.ms} ms`)
+    assert.ok(result.ms < 13500, `answered after ${result.ms} ms`)
     assert.match(contextOf(result), /skills\/using-desk\/SKILL\.md before anything else.*Call desk_status/u)
     await until(() => existsSync(path.join(home, "late")), "Node finished knowing its answer isn't read")
     await until(() => readdirSync(runs).length === 0, "the run's files are gone")
@@ -95,17 +98,50 @@ for (const host of ["copilot", "claude"]) {
 
 test("a session start gives the foundation when only that is ready", { skip }, (t) => {
   // The real hook writes its first answer, then stalls: its settings step waits on a module that never loads in time.
-  const { home, run } = machine(t, `echo 'process.on("exit", () => {}); const w = process.stdout.write; process.stdout.write = () => true; setTimeout(() => {}, 12000)' > "$HOME/stall.cjs"; exec "$REAL_NODE" --require "$HOME/stall.cjs" "$@"`)
+  const { home, run } = machine(t, `echo 'process.on("exit", () => {}); const w = process.stdout.write; process.stdout.write = () => true; setTimeout(() => {}, 15000)' > "$HOME/stall.cjs"; exec "$REAL_NODE" --require "$HOME/stall.cjs" "$@"`)
   const context = JSON.parse(run("copilot", "sessionStart", { sessionId: SESSION, cwd: home }).stdout).additionalContext
-  assert.match(context, /^Desk's startup is still running/u)
+  assert.match(context, /^Desk's startup was still running/u)
   assert.match(context, /worker\.agent\.md/u)
   assert.ok(context.length > 3000, "carries the foundation itself")
 })
 
 test("a session start waits for a Node that has already claimed the boot's result", { skip }, (t) => {
-  const { home, run } = machine(t, `echo '{"additionalContext":"early"}'; : > "$DESK_HOOK_ANSWER.taken"; sleep 9; echo '{"additionalContext":"with the boot"}'`)
+  const { home, run } = machine(t, `echo '{"additionalContext":"early"}'; : > "$DESK_HOOK_ANSWER.taken"; sleep 12; echo '{"additionalContext":"with the boot"}'`)
   assert.equal(JSON.parse(run("copilot", "sessionStart", { cwd: home }).stdout).additionalContext, "with the boot")
 })
+
+test("a session start whose Node fails still says what to read", { skip }, (t) => {
+  const { home, run } = machine(t, "exit 1")
+  const context = JSON.parse(run("copilot", "sessionStart", { cwd: home }).stdout).additionalContext
+  assert.match(context, /skills\/using-desk\/SKILL\.md.*Call desk_status.*add no AI co-author trailer/u)
+})
+
+test("a host that leaves its input open doesn't hold up a turn's end", { skip }, async (t) => {
+  const { home, env } = machine(t, 'cat > "$HOME/input"')
+  const started = Date.now()
+  const child = spawn("sh", ["-c", registered("claude", "Stop")], { env, cwd: home, stdio: ["pipe", "ignore", "ignore"] })
+  child.stdin.write('{"session_id":"open"}')
+  const code = await new Promise((resolve) => child.on("exit", resolve))
+  assert.equal(code, 0)
+  assert.ok(Date.now() - started < 9000, `answered after ${Date.now() - started} ms`)
+  await until(() => existsSync(path.join(home, "input")) && readFileSync(path.join(home, "input"), "utf8") !== "", "the check got the input")
+  child.stdin.end()
+})
+
+for (const [host, event] of [["copilot", "agentStop"], ["claude", "Stop"], ["copilot", "sessionStart"], ["claude", "SessionStart"]]) {
+  test(`${host}: ${event} ends quietly when the session's plugin folder is gone`, { skip }, (t) => {
+    const { home, run } = machine(t, "exit 1")
+    const result = run(host, event, {}, { PLUGIN_ROOT: path.join(home, "gone"), CLAUDE_PLUGIN_ROOT: path.join(home, "gone") })
+    // Exit 2 from a Stop hook would send Claude back to work.
+    assert.equal(result.status, 0, result.stderr)
+  })
+
+  test(`${host}: ${event} still runs Node when Desk's state folder can't be written`, { skip }, (t) => {
+    const { home, run } = machine(t, "echo ran")
+    writeFileSync(path.join(home, "file"), "")
+    assert.equal(run(host, event, {}, { XDG_STATE_HOME: path.join(home, "file") }).stdout, "ran\n")
+  })
+}
 
 test("a headless session start prints nothing", { skip }, (t) => {
   const { home, run } = machine(t, "echo '{\"additionalContext\":\"no\"}'")
@@ -122,6 +158,10 @@ test("a check that finishes late leaves no note about a turn before the last pro
   assert.equal(takeNote(env, SESSION), "newer")
   setNote(env, SESSION, "answered already", { endedAt: now - 1000 })
   assert.equal(takeNote(env, SESSION), null)
-  setNote(env, SESSION, "next", { endedAt: Date.now() + 1 })
+  const later = Date.now() + 1000
+  setNote(env, SESSION, null, { endedAt: later })
+  setNote(env, SESSION, "the turn before said nothing", { endedAt: later - 500 })
+  assert.equal(takeNote(env, SESSION), null)
+  setNote(env, SESSION, "next", { endedAt: later + 1000 })
   assert.equal(takeNote(env, SESSION), "next")
 })

@@ -2,37 +2,33 @@
 # `desk_host` (claude or copilot) and `desk_root` (the plugin folder) set. On a busy machine Node can need longer than the host allows, and a
 # host that stops the hook gives the agent nothing. So Node runs in the background and writes its answers to a file, one JSON line each: first
 # the foundation on its own, then the whole startup context. The shell hands over the last one after `desk_wait` seconds, or as soon as
-# Node ends, or a short line of its own when Node has not answered at all. Node carries on after that: it records the session and starts the boot.
+# Node ends, or a short text of its own when Node has not answered at all. Node carries on after that: it records the session and starts the boot.
 # Node takes `<file>.taken` before it claims the boot's result (lib/staged-answer.cjs), and the shell takes it before it gives up, so the
 # result is never claimed for an answer nobody reads.
-# On Windows a background process holds the host's pipe open, so Node runs in the foreground there.
+# Where that can't be done (lib/save-input.sh), Node runs in the foreground.
+# The waits below, with the time to save the input, stay inside the host's 20 s.
 # A headless evaluator session gets no startup output (mcp/src/factory/headless-flag.cjs).
 if [ -n "$DESK_FACTORY_HEADLESS" ] && [ "$DESK_FACTORY_HEADLESS" != 0 ]; then exit 0; fi
-desk_wait=7
+desk_wait=10
 desk_hook=$desk_root/hooks/$desk_host-session-start.cjs
-desk_runs=
-if [ "$OS" != Windows_NT ] && [ -z "$MSYSTEM" ]; then
-  case $XDG_STATE_HOME in /*) desk_runs=$XDG_STATE_HOME ;; *) if [ -n "$HOME" ]; then desk_runs=$HOME/.local/state; fi ;; esac
-fi
-if [ -z "$desk_runs" ]; then exec node "$desk_hook"; fi
-desk_runs=$desk_runs/ouroboros-skills/desk/hook-runs
-desk_out=$desk_runs/session-start-$$
-desk_umask=$(umask)
-umask 077
-if ! { { [ -d "$desk_runs" ] || mkdir -p "$desk_runs"; } && rm -f "$desk_out.taken" && : > "$desk_out"; } 2>/dev/null; then umask "$desk_umask"; exec node "$desk_hook"; fi
-if [ -t 0 ]; then : > "$desk_out.in"; else cat > "$desk_out.in"; fi
+desk_run=session-start-$$
+desk_read=3
+. "$desk_root/hooks/lib/save-input.sh"
+if [ -z "$desk_in" ]; then exec node "$desk_hook"; fi
+desk_out=$desk_runs/$desk_run
+if ! { rm -f "$desk_out" "$desk_out.taken" && true > "$desk_out"; } 2>/dev/null; then umask "$desk_umask"; exec node "$desk_hook" < "$desk_in"; fi
 exec 4< "$desk_out"
 {
   if [ -n "$BASH_VERSION" ]; then set -m; fi
   {
-    rm -f "$desk_out.in"
+    rm -f "$desk_in"
     umask "$desk_umask"
     DESK_HOOK_ANSWER=$desk_out node "$desk_hook" >> "$desk_out" 2> /dev/null 4<&-
     rm -f "$desk_out"
     rm -f "$desk_out.taken"
     echo done
-  } < "$desk_out.in" 2> /dev/null &
-  { sleep "$desk_wait"; echo late; sleep 7; echo last; } < /dev/null 2> /dev/null 4<&- &
+  } < "$desk_in" 2> /dev/null &
+  { sleep "$desk_wait"; echo late; sleep 5; echo last; } < /dev/null 2> /dev/null 4<&- &
 } | {
   read -r desk_end
   if [ "$desk_end" = late ]; then
@@ -47,7 +43,7 @@ exec 4< "$desk_out"
   while IFS= read -r desk_line; do desk_answer=$desk_line; done <&4
   if [ -n "$desk_answer" ]; then
     printf '%s\n' "$desk_answer"
-  elif [ "$desk_end" != done ]; then
+  else
     case $desk_root in
       *[\"\\]*) desk_text='Load the desk:using-desk skill before anything else.' ;;
       *) desk_text="Read $desk_root/skills/using-desk/SKILL.md before anything else" ;;
@@ -55,7 +51,9 @@ exec 4< "$desk_out"
     if [ "$desk_host" = copilot ]; then
       case $desk_root in *[\"\\]*) ;; *) desk_text="$desk_text, then, unless started with \`--agent\`, act as Desk's worker: read $desk_root/agents/worker.agent.md" ;; esac
     fi
-    desk_text="${desk_text%.}. This machine is too busy for Desk's startup to finish in time, so it carries on in the background. Call desk_status for the boot's result before you say anything about the desk's state. A child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores this."
+    desk_text="${desk_text%.}. Desk's startup hadn't answered when this session started. Call desk_status for its result before you say anything about the desk's state. A child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores this."
+    # Node may turn these off in Copilot's settings after this, and it only says so in the answer that wasn't ready.
+    if [ "$desk_host" = copilot ]; then desk_text="$desk_text Unless the person's Copilot settings turn them on, add no AI co-author trailer to commits, save nothing to Copilot's own memory, and ask questions in plain chat, never with the ask_user form."; fi
     if [ "$desk_host" = claude ]; then
       printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$desk_text"
     else

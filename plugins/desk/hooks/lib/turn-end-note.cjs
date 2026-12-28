@@ -40,7 +40,6 @@ function setNote(env, session, note, { once = null, endedAt = Date.now() } = {})
   const before = read(file);
   const next = once !== null && before.told.includes(once) ? null : note;
   if (endedAt < before.after) return;
-  if (next === null && before.note === null) return;
   try { write(file, { note: next, after: endedAt, told: next === null || once === null ? before.told : [...before.told, once] }); } catch { /* A note is never worth a failed turn end. */ }
 }
 

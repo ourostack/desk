@@ -61,7 +61,7 @@ function emit(additionalContext) {
 
 // Claude Code saves a hook's additionalContext to a file and shows the agent only a 2 KB preview once it passes 10,000 characters, and the foundation alone is most of that budget; so the hook carries only the head of the boot (its status, what needs the operator, the notes) and the rest comes with the first Desk tool reply.
 const BOOT_HEAD_CHARS = 1500;
-// The hook's limit is 10 s (hooks.json). The wait ends this long after the hook's process started, so a slow Node start shortens the wait instead of overrunning the limit.
+// The wait for the boot ends this long after the hook's process started, or sooner when the machine was slow to start it (lib/staged-answer.cjs).
 const BOOT_WAIT_UNTIL_MS = 7000;
 
 // Starts the session's boot (a new session in this folder, so afresh) and waits for it within the hook's budget. The boot runs
@@ -78,7 +78,7 @@ async function bootSection() {
     if (key === null) return "";
     const { paths } = boot.startBoot({ key, folder, env: process.env, fresh: true });
     if (paths === null) return "";
-    const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, BOOT_WAIT_UNTIL_MS - performance.now()) });
+    const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, require("./lib/staged-answer.cjs").readyWithin(BOOT_WAIT_UNTIL_MS) - performance.now()) });
     if (result.boot !== null) {
       const context = boot.bootContext({ boot: result.boot, maxChars: BOOT_HEAD_CHARS });
       return context.whole && !(require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths)) ? "" : context.text;
@@ -111,8 +111,8 @@ async function bootSection() {
     // A Windows plugin root keeps its backslash separators, so the separator follows the root's own spelling.
     const sep = pluginRoot.includes("\\") ? "\\" : "/";
     const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
-    // On a machine so busy that the rest is late, the agent gets this much (session-start.sh).
-    require("./lib/staged-answer.cjs").answerSoFar(contextJson(`Desk's startup is still running, because this machine is busy. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${rfc}\n`));
+    // When the rest is late, the agent gets this much (session-start.sh).
+    require("./lib/staged-answer.cjs").answerSoFar(contextJson(`Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${rfc}\n`));
     const bootResult = bootSection();
     let direction = await startupDirection();
     if (!direction) {

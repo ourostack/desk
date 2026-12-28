@@ -3,6 +3,7 @@
 // The only per-turn hook: it runs the turn-end gate and nothing else. No delivery check, no factory capture, no detached worker and no Desk MCP code,
 // so a turn's end costs one read of the session's own transcript. It never holds the turn: what the gate has to say is left for the agent's next prompt.
 const fs = require("node:fs");
+const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { setNote } = require("./turn-end-note.cjs");
 const DEADLINE_MS = 1500;
@@ -35,7 +36,19 @@ function leaveNote(env, session, { diagnostic, note = null, card = null, status 
 
 const sessionOf = (host, payload) => payload.agentId || payload.agent_id ? null : host === "copilot" ? payload.sessionId : payload.session_id;
 
-// The shell saved the host's input to the file that is this process's stdin, so its time is when the turn ended.
+// Deletes what a hook stopped halfway left in the folder where hooks save the host's input (save-input.sh). A run's own files live for seconds.
+function sweepRuns(env) {
+  try {
+    const folder = path.join(env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(env.HOME, ".local", "state"), "ouroboros-skills", "desk", "hook-runs");
+    for (const name of fs.readdirSync(folder)) {
+      const file = path.join(folder, name);
+      if (Date.now() - fs.lstatSync(file).mtimeMs > 10 * 60_000) fs.unlinkSync(file);
+    }
+  } catch { /* The next turn's end tries again. */ }
+}
+
+// The shell saved the host's input to the file that is this process's stdin, so its time is when the turn ended. The check judges and
+// records the ending as of then, however late it runs.
 async function background(host, env) {
   process.on("SIGHUP", () => {});
   const limit = setTimeout(() => process.exit(0), BACKGROUND_MS + 5000);
@@ -44,9 +57,10 @@ async function background(host, env) {
     const payload = JSON.parse(fs.readFileSync(0, "utf8"));
     const session = sessionOf(host, payload);
     let verdict;
-    try { verdict = await require("./turn-end-gate.cjs").checkTurnEnd({ host, payload, env, endedAt, giveUpAt: Date.now() + BACKGROUND_MS }); } catch { verdict = { diagnostic: "guard_unavailable" }; }
+    try { verdict = await require("./turn-end-gate.cjs").checkTurnEnd({ host, payload, env, endedAt, now: () => endedAt, giveUpAt: Date.now() + BACKGROUND_MS }); } catch { verdict = { diagnostic: "guard_unavailable" }; }
     leaveNote(env, session, verdict, endedAt);
   } catch { /* No payload means no turn to judge. */ }
+  sweepRuns(env);
   clearTimeout(limit);
 }
 

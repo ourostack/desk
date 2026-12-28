@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "desk_host=claude; desk_root=\"${CLAUDE_PLUGIN_ROOT}\"; . \"${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh\"",
+            "command": "desk_host=claude; desk_root=\"${CLAUDE_PLUGIN_ROOT}\"; if [ -r \"${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh\" ]; then . \"${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh\"; fi",
             "timeout": 10
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v node >/dev/null 2>&1; then desk_host=claude; desk_root=\"${CLAUDE_PLUGIN_ROOT}\"; . \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\"; else desk_host=claude; . \"${CLAUDE_PLUGIN_ROOT}/hooks/node-missing.sh\"; fi",
+            "command": "if command -v node >/dev/null 2>&1; then desk_host=claude; desk_root=\"${CLAUDE_PLUGIN_ROOT}\"; if [ -r \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\" ]; then . \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\"; fi; else desk_host=claude; . \"${CLAUDE_PLUGIN_ROOT}/hooks/node-missing.sh\"; fi",
             "timeout": 20
           }
         ]
