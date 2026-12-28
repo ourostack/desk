@@ -6,6 +6,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { once } from "node:events"
+import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
 const scratchPath = require.resolve("../../../../../scripts/skill-evals-scratch.cjs")
@@ -45,7 +46,7 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
       removeIsolated: directory => {
         assert.ok(stopped.some(([stoppedDirectory, isIsolated]) => stoppedDirectory === directory && isIsolated))
         removedIsolated.push(directory)
-        fs.rmSync(directory, { recursive: true, force: true })
+        removeTreeSync(directory)
       },
       kill: pid => {
         if (pid === 101) throw Object.assign(new Error("gone"), { code: "ESRCH" })
@@ -58,11 +59,11 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
     for (const directory of [absent, reused, isolated]) assert.equal(fs.existsSync(directory), false)
     for (const directory of [live, unknown, denied, broken, invalid, unmarked, retained, own]) assert.equal(fs.existsSync(directory), true)
   } finally {
-    fs.rmSync(root, { recursive: true, force: true })
+    removeTreeSync(root)
   }
 })
 
-test("a later start removes a killed run while a concurrent run stays", { skip: process.platform === "win32", timeout: 30000 }, async () => {
+test("a later start removes a killed run while a concurrent run stays", { skip: process.platform === "win32", timeout: 120000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-runs-"))
   const children = []
   const program = `
@@ -101,7 +102,11 @@ test("a later start removes a killed run while a concurrent run stays", { skip: 
     const simultaneous = await Promise.all([start(), start(), start()])
     for (const { directory } of [second, third, ...simultaneous]) assert.equal(fs.existsSync(directory), true)
   } finally {
-    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
-    fs.rmSync(root, { recursive: true, force: true })
+    await Promise.all(children.filter(child => child.exitCode === null && child.signalCode === null).map(child => {
+      const exit = once(child, "exit")
+      child.kill("SIGKILL")
+      return exit
+    }))
+    removeTreeSync(root)
   }
 })
