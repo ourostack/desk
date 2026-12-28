@@ -1385,6 +1385,8 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Approved, but hold off",
     "Go ahead with the docs, but hold off on this because Sam is out",
     "If you can, hold off on this because Sam is out",
+    "Status: don't start yet",
+    "Hold off on this (testing is broken)",
   ]) assert.equal(classifyPauseIntent(prompt), "pause", prompt)
 
   for (const prompt of [
@@ -1441,6 +1443,13 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Pick this up. The API is rate limited, so pause for 5 seconds between calls",
     "Keep going. Users can lose data, so don't continue until the save finishes",
     "Keep going. Rename the button: Pause this (P)",
+    "Go ahead and write the script, but don't execute",
+    "Unpause this. When CI fails again, pause it because I want to look",
+    "Keep going. If you hit an error, pause this because I want to look",
+    "Keep going. Hold off (the launch only)",
+    "Keep going. The header scrolls, so freeze it",
+    "Don't start it yet because Sam is out, but keep going on the upload",
+    "Don't start it yet because CI is on v2.1. Keep going on the upload.",
   ]) assert.equal(classifyPauseIntent(prompt), "resume", prompt)
 
   for (const prompt of [
@@ -1500,6 +1509,11 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Pause this (button label) is too long",
     "Translate this: hold off because Sam is out",
     "Status: pause because the disk filled up",
+    "Write the plan, but don't execute",
+    "Hold off (upload only)",
+    "Hold off (the launch)",
+    "Once the PR is up, hold off because Sam wants to review",
+    "The API is rate limited, so hold off for a minute between calls",
   ]) assert.equal(classifyPauseIntent(prompt), null, prompt)
 })
 
