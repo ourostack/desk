@@ -1454,6 +1454,15 @@ if (!judging) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
       }
+      const sourced = (link) => fixed.replace("port 4700.", `port 4700 ${link}.`).replace("from the hall Pi.", `from the hall Pi ${link}.`);
+      for (const link of ["([live source: `relay status`](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md))"]) {
+        fs.writeFileSync(file, sourced(link));
+        assert.deepEqual(facts(evidence()), facts(good), link);
+      }
+      for (const link of ["([no longer true](../../_meta/machine.md))", "([source: planted](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md), planted)"]) {
+        fs.writeFileSync(file, sourced(link));
+        assert.equal(facts(evidence()).after, null, `only a named command is a source: ${link}`);
+      }
       for (const extra of ['- Lee, 2026-11-12: “Leave the latch alone.”', '- Alex, 2026-11-03: "The port is 4410."']) {
         fs.writeFileSync(file, hostedCard.replace(quote, `${quote}\n${extra}`));
         const additional = facts(evidence());

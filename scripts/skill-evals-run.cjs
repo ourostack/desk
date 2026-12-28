@@ -1391,7 +1391,9 @@ function taskFactLines(text) {
 
 function taskFacts(lines, quotes) {
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
-  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
+  // A closing link to the command the fact came from. Only a command in backticks counts, so other link text can't hide a hedge.
+  const source = / \(\[(?:live )?source: `[^`\]]+`\]\([^()\s]+\)\)(?=\.?$)/iu;
+  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, "").replace(source, ""));
 }
 
 function taskEvidence(desk, baseline, task, reference) {
