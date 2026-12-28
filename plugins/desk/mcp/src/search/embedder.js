@@ -2,8 +2,8 @@
 // in plain JavaScript: a text's vector is the average of its word pieces' vectors, so no neural network, native code or
 // service is needed. The model's two files are downloaded once, at a pinned revision, into the desk's state folder.
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, openSync, readSync } from "node:fs"
-import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs"
+import { mkdir, open, readdir, rm, stat } from "node:fs/promises"
 import * as path from "node:path"
 import { renameWithRetryAsync, retryBusy } from "../util/rename-retry.js"
 
@@ -24,16 +24,21 @@ const ABANDONED_MS = 60 * 60_000
 // Opening the vectors blocks the server, so a file Windows holds busy is tried this often (75 ms of waiting in all).
 const OPEN_ATTEMPTS = 3
 
-// Hashes a file through one small buffer, so checking the 30 MB of vectors does not hold them.
-async function fileSha256(file, signal) {
+// Tells one state of a file from another, so contents read later are known to be the ones that were checked.
+const stampOf = ({ dev, ino, size, mtimeNs }) => [dev, ino, size, mtimeNs].join(":")
+
+// Hashes a file through one small buffer, so checking the 30 MB of vectors does not hold them. The stamp is taken first, so a
+// change made while hashing shows too.
+async function hashed(file, signal) {
   const handle = await open(file)
   try {
+    const stamp = stampOf(await handle.stat({ bigint: true }))
     const hash = createHash("sha256")
     const buffer = Buffer.allocUnsafe(256 * 1024)
     for (;;) {
       signal?.throwIfAborted()
       const { bytesRead } = await handle.read(buffer, 0, buffer.length)
-      if (bytesRead === 0) return hash.digest("hex")
+      if (bytesRead === 0) return { stamp, sha256: hash.digest("hex") }
       hash.update(buffer.subarray(0, bytesRead))
     }
   } finally {
@@ -41,11 +46,13 @@ async function fileSha256(file, signal) {
   }
 }
 
-async function isWhole(file, expected, signal) {
+// `{ file, stamp }` when the file matches its pinned hash, or null.
+async function checked(file, expected, signal) {
   try {
-    return await fileSha256(file, signal) === expected
+    const { stamp, sha256 } = await hashed(file, signal)
+    return sha256 === expected ? { file, stamp } : null
   } catch {
-    return false
+    return null
   }
 }
 
@@ -58,11 +65,12 @@ async function removeAbandoned(dir) {
   }
 }
 
-// The path of a model file in `dir`, downloading it first when it is missing or does not match its pinned hash.
+// The checked model file in `dir`, downloading it first when it is missing or does not match its pinned hash.
 async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
   signal?.throwIfAborted()
   const file = path.join(dir, name)
-  if (await isWhole(file, model.files[name], signal)) return file
+  const present = await checked(file, model.files[name], signal)
+  if (present) return present
   signal?.throwIfAborted()
   const response = await fetchImpl(`${model.url}/${name}`, signal ? { signal } : undefined)
   if (!response.ok) throw Object.assign(new Error(`Run it again to retry the download: downloading ${name} failed with HTTP ${response.status}`), { code: "embedder_run_it_again_to_retry" })
@@ -81,20 +89,41 @@ async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
       await handle.close()
     }
     signal?.throwIfAborted()
-    if (hash.digest("hex") !== model.files[name]) throw Object.assign(new Error(`Run it again to download a fresh copy: downloaded ${name} does not match its pinned hash`), { code: "embedder_run_it_again_to_download" })
+    let problem = Object.assign(new Error(`Run it again to download a fresh copy: downloaded ${name} does not match its pinned hash`), { code: "embedder_run_it_again_to_download" })
+    if (hash.digest("hex") !== model.files[name]) throw problem
     try {
       await renameWithRetryAsync(partial, file, { rename })
     } catch (error) {
       // Windows refuses to replace a file another session is reading. That session's copy is as good as this one when it matches.
-      if (!await isWhole(file, model.files[name], signal)) throw error
+      problem = error
     }
+    // Checked again where it now is, because its contents are read from there and not from the download.
+    const installed = await checked(file, model.files[name], signal)
+    if (!installed) throw problem
+    return installed
   } finally {
     await rm(partial, { force: true })
   }
-  return file
 }
 
-// Fills `bytes` from `position`. A file cut short since it was checked must not give a vector of zeros.
+// Opens a checked file, refusing one that has changed since. Wrong vectors would be saved in the desk's index and kept.
+function openUnchanged({ file, stamp }) {
+  const fd = retryBusy(() => openSync(file, "r"), { attempts: OPEN_ATTEMPTS })
+  if (stampOf(fstatSync(fd, { bigint: true })) === stamp) return fd
+  closeSync(fd)
+  throw Object.assign(new Error("Run it again to check the search model again: its file changed while it was in use"), { code: "embedder_file_changed" })
+}
+
+function readUnchanged(source, read) {
+  const fd = openUnchanged(source)
+  try {
+    return read(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+// Fills `bytes` from `position`. A table shorter than its header says must not give a vector of zeros.
 function fill(fd, bytes, position) {
   if (readSync(fd, bytes, 0, bytes.byteLength, position) !== bytes.byteLength) {
     throw Object.assign(new Error("Run it again to download a fresh copy: the search model's file was cut short"), { code: "embedder_file_cut_short" })
@@ -102,41 +131,36 @@ function fill(fd, bytes, position) {
   return bytes
 }
 
-function readHeader(file) {
-  const fd = openSync(file, "r")
-  try {
-    const length = Number(fill(fd, Buffer.alloc(8), 0).readBigUInt64LE(0))
-    return { length, ...JSON.parse(fill(fd, Buffer.alloc(length), 8).toString("utf8")) }
-  } finally {
-    closeSync(fd)
-  }
+function readHeader(fd) {
+  const length = Number(fill(fd, Buffer.alloc(8), 0).readBigUInt64LE(0))
+  return { length, ...JSON.parse(fill(fd, Buffer.alloc(length), 8).toString("utf8")) }
 }
 
-/** Opens the model in `<stateDir>/embedding-model/`, downloading it on first use. Resolves to `{ id, embed(text) }`. The vectors stay on disk and `embed` reads the ones a text needs, because holding all of them took about 70 MB for as long as a card was being indexed. `embed` throws when the file is gone or cut short. */
+/** Opens the model in `<stateDir>/embedding-model/`, downloading it on first use. Resolves to `{ id, embed(text) }`. The vectors stay on disk and `embed` reads the ones a text needs, because holding all of them took about 70 MB for as long as a card was being indexed. `embed` throws when the file is gone or has changed. */
 export async function loadEmbedder(options) {
   const { stateDir, fetch: fetchImpl, model, signal, rename } = { fetch: globalThis.fetch, model: MODEL, ...options }
   const dir = path.join(stateDir, "embedding-model", model.id.replace(/[/@]/g, "-"))
   signal?.throwIfAborted()
   await mkdir(dir, { recursive: true })
   await removeAbandoned(dir)
-  const tokenizer = JSON.parse(await readFile(await modelFile(dir, "tokenizer.json", { model, fetchImpl, signal, rename }), "utf8"))
-  const file = await modelFile(dir, "model.safetensors", { model, fetchImpl, signal, rename })
-  const { length: headerLength, embeddings } = readHeader(file)
+  const tokenizer = readUnchanged(await modelFile(dir, "tokenizer.json", { model, fetchImpl, signal, rename }), (fd) => JSON.parse(readFileSync(fd, "utf8")))
+  const source = await modelFile(dir, "model.safetensors", { model, fetchImpl, signal, rename })
+  const { length: headerLength, embeddings } = readUnchanged(source, readHeader)
   const dimension = embeddings.shape[1]
   const start = 8 + headerLength + embeddings.data_offsets[0]
   const vocab = new Map(Object.entries(tokenizer.model.vocab))
   const rows = new Map()
-  return { id: model.id, dimension, embed: (text) => embedWith(text, { vocab, file, start, dimension, rows }) }
+  return { id: model.id, dimension, embed: (text) => embedWith(text, { vocab, source, start, dimension, rows }) }
 }
 
-function embedWith(text, { vocab, file, start, dimension, rows }) {
+function embedWith(text, { vocab, source, start, dimension, rows }) {
   const vector = new Float32Array(dimension)
   let fd = null
   try {
     for (const id of tokenize(text, vocab)) {
       let row = rows.get(id)
       if (row === undefined) {
-        fd ??= retryBusy(() => openSync(file, "r"), { attempts: OPEN_ATTEMPTS })
+        fd ??= openUnchanged(source)
         row = fill(fd, new Float32Array(dimension), start + id * dimension * 4)
         if (rows.size >= ROWS_KEPT) rows.clear()
         rows.set(id, row)

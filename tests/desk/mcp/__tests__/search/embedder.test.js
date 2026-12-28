@@ -50,14 +50,37 @@ test("a damaged model file is downloaded again", async () => {
   assert.equal(readFileSync(path.join(dir, "tokenizer.json"), "utf8"), fixture.files["tokenizer.json"].toString("utf8"))
 })
 
-test("vectors are read from disk when a text needs them, and a file cut short is an error instead of a wrong vector (#3918)", async () => {
+test("vectors are read from disk when a text needs them, and a file changed since it was checked is an error instead of a wrong vector (#3918)", async () => {
   const stateDir = await mkTempRoot("desk-embedder-")
   const fixture = fixtureModel()
   const loaded = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model })
   const car = loaded.embed("car")
-  truncateSync(path.join(stateDir, "embedding-model", "fixture-model-1", "model.safetensors"), 200)
+  const file = path.join(stateDir, "embedding-model", "fixture-model-1", "model.safetensors")
+  writeFileSync(file, Buffer.alloc(readFileSync(file).length))
+  utimesSync(file, new Date(1_000_000), new Date(1_000_000))
   assert.deepEqual(loaded.embed("car"), car, "a vector already read is kept")
-  assert.throws(() => loaded.embed("garden"), { code: "embedder_file_cut_short" })
+  assert.throws(() => loaded.embed("garden"), { code: "embedder_file_changed" }, "other contents of the same length")
+  const again = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model })
+  assert.ok(Math.hypot(...again.embed("garden")) > 0.99, "the next load repairs the file")
+  truncateSync(file, 200)
+  assert.throws(() => again.embed("car"), { code: "embedder_file_changed" })
+})
+
+test("a download damaged on its way to disk is refused", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const damaging = async (partial, file) => writeFileSync(file, Buffer.alloc(readFileSync(partial).length))
+  await assert.rejects(loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model, rename: damaging }), { code: "embedder_run_it_again_to_download" })
+})
+
+test("a table shorter than its header says is an error instead of a vector of zeros", async () => {
+  const header = Buffer.from(JSON.stringify({ embeddings: { shape: [2, 2], data_offsets: [0, 16] } }))
+  const length = Buffer.alloc(8)
+  length.writeBigUInt64LE(BigInt(header.length))
+  const files = { "tokenizer.json": Buffer.from(JSON.stringify({ model: { vocab: { a: 0, b: 1 } } })), "model.safetensors": Buffer.concat([length, header, Buffer.alloc(8)]) }
+  const model = { id: "fixture/short@1", url: "https://models.invalid/short", files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])) }
+  const loaded = await loadEmbedder({ stateDir: await mkTempRoot("desk-embedder-"), model, fetch: async (url) => new Response(files[path.posix.basename(url)]) })
+  assert.throws(() => loaded.embed("b"), { code: "embedder_file_cut_short" })
 })
 
 test("a text with more word pieces than are kept in memory embeds the same", async () => {
