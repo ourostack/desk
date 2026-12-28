@@ -465,6 +465,34 @@ for (const repair of [false, true]) test(`#3802: a timed-out ${repair ? "repair"
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
+// A Git that is killed outright leaves the lock it took on the index it was writing.
+const killed = match => (cmd, args, opts) => {
+  const result = spawnSync(cmd, args, opts)
+  if (!match(args, opts)) return result
+  writeFileSync(`${opts.env.GIT_INDEX_FILE}.lock`, "")
+  return { ...timeout, signal: "SIGKILL", error: undefined }
+}
+
+for (const repair of [false, true]) test(`#4113: a sync whose Git was killed during a ${repair ? "repair" : "checkout"} can catch up in the same process`, async () => {
+  const desk = await usual()
+  if (repair) repairable(desk)
+  let moves = 0
+  const spawnGit = killed(args => args.includes("read-tree") && ++moves === (repair ? 2 : 1))
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "behind")
+  assert.equal(moves, repair ? 2 : 1)
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#4113: a Git killed while a refused move is put back leaves no lock behind", async () => {
+  const desk = await usual()
+  const refuse = intercept(branchUpdate, () => ({ status: 128, stdout: "", stderr: "fatal: refused" }))
+  const kill = killed((args, opts) => args.includes("write-tree") && opts.env.GIT_INDEX_FILE?.endsWith("-before"))
+  catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => (branchUpdate(args) ? refuse : kill)(cmd, args, opts) })
+  assert.deepEqual((await fs.readdir(path.join(desk, ".git"))).filter(name => name.endsWith(".lock")), [])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+})
+
 for (const full of [false, true]) test(`#3802: a failed repair rollback survives an upstream revert${full ? " even if the marker write fails" : ""}`, async t => {
   const desk = await usual()
   repairable(desk)
