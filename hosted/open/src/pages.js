@@ -3,6 +3,7 @@ import { account, failed } from "./account.js";
 import { count } from "./accounts.js";
 import { ACCOUNT, go, show, startAgain } from "./html.js";
 import { fromGithub, GITHUB } from "./move.js";
+import { newcomer } from "./newcomers.js";
 import { people } from "./people.js";
 import { ask, cameBack, front, start, toSignIn } from "./signin.js";
 
@@ -29,6 +30,8 @@ async function answer(request, env) {
       return cameBack(request, env);
     case `GET ${GITHUB}`:
       return fromGithub(request, env);
+    case "POST /newcomer":
+      return newcomer(request, env);
     case "POST /start":
       return start(request, env);
     default:
