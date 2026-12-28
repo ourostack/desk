@@ -11,18 +11,25 @@ let gitBash
 // Claude Code on Windows runs hook commands in Git Bash; the System32 bash.exe is the WSL relay, so it is skipped.
 function bashPath() {
   if (!WINDOWS) return "bash"
-  if (gitBash !== undefined) return gitBash
+  if (gitBash === undefined) {
+    gitBash = findGitBash()
+    // A fresh Windows machine takes seconds to launch a program the first time, and a host's own Git Bash and Node have run before.
+    spawnSync(gitBash, ["-c", "node --version"], { windowsHide: true })
+  }
+  return gitBash
+}
+
+function findGitBash() {
   const candidates = [
     path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe"),
     path.join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Git", "bin", "bash.exe"),
   ]
   const installed = () => candidates.find((file) => fs.existsSync(file))
-  gitBash = installed()
-  if (gitBash !== undefined) return gitBash
+  const found = installed()
+  if (found !== undefined) return found
   const where = spawnSync("where.exe", ["git.exe"], { encoding: "utf8", windowsHide: true })
   if (where.status === 0) for (const line of where.stdout.split(/\r?\n/u).filter(Boolean)) candidates.push(path.join(path.dirname(path.dirname(line)), "bin", "bash.exe"))
-  gitBash = installed() ?? "bash"
-  return gitBash
+  return installed() ?? "bash"
 }
 
 /** Hook entries of one event in a manifest, flattened to { command, shell, timeoutMs }. */
@@ -58,7 +65,7 @@ export function hookEntries({ host, pluginRoot, manifestPath, event }) {
 /** Run one hook command. Resolves to { code, stdout, stderr, ms, timedOut }. */
 export function runHook({ command, shell, timeoutMs }, { env, cwd, payload }) {
   return new Promise((resolve) => {
-    // Finding the shell can block for seconds and is the tester's own work, so the hook's clock starts after it.
+    // Finding and first launching the shell can block for seconds and is the tester's own work, so the hook's clock starts after it.
     const [file, args] = shell === "powershell"
       ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]]
       : [bashPath(), ["-c", command]]

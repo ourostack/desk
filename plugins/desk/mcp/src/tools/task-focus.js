@@ -11,8 +11,8 @@
 // session's main agent because a subagent shares the session's server.
 
 import * as path from "node:path"
-import { readMarkdown, pathExists } from "../util/fm.js"
-import { EFFECTIVE_ROOT_MISSING, deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
+import { readMarkdown } from "../util/fm.js"
+import { deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
 import { recentProgress } from "./task-body.js"
 import { nextStepOf } from "../desk/active-tasks.js"
 import { settledLinks } from "./settled-links.js"
@@ -22,6 +22,8 @@ import { archiveDueAnswer } from "./task-archive-due.js"
 import { committedReaders } from "./committed-card.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { logSummary } from "./task-log.js"
+import { findCard } from "./task-card-file.js"
+export { findCard }
 import { otherDeskHoldingCard } from "../util/desk-owner.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
@@ -97,24 +99,6 @@ function folderName(field, value) {
     throw Object.assign(new Error(`task_focus: Pass \`${field}\` as a task folder name: \`${field}\` is not a valid task folder name; ${ACCEPTED}`), { code: "task_focus_is_not_a_valid_task" })
   }
   return value
-}
-
-// The card at its live path, else under the track's `_archive`, else in a track that was archived whole into the desk's `_archive/`
-// (`trackArchived`; the track is archived once its tasks are terminal, often before the operator answers a delivery). A missing
-// person folder reads as a missing card.
-export async function findCard({ deskRoot, person, track, slug }) {
-  const layouts = [[track, slug, "task.md"], [track, "_archive", slug, "task.md"], ["_archive", track, slug, "task.md"], ["_archive", track, "_archive", slug, "task.md"]]
-  for (const segments of layouts) {
-    let file
-    try {
-      file = await resolveWriteTarget({ deskRoot, person, segments, createPersonRoot: false })
-    } catch (error) {
-      if (!String(error?.message).startsWith(EFFECTIVE_ROOT_MISSING)) throw error
-      return null
-    }
-    if (await pathExists(file)) return { file, archived: segments.includes("_archive"), trackArchived: segments[0] === "_archive" }
-  }
-  return null
 }
 
 /**

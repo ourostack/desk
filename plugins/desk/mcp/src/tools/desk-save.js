@@ -434,7 +434,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (unstaged.length > 0) {
     const staged = stagePaths(deskRoot, unstaged, spawnGit, undefined, { all: true })
     if (!staged.ok) {
-      return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, staged.stderr) }
+      const next = staged.clearsAt === undefined ? {} : { next: `The change is on disk but not committed: a Desk sync was killed here and its Git may still be writing. After ${new Date(staged.clearsAt).toISOString()}, call desk_save again with \`paths\`: ${JSON.stringify(paths)} and the same message; that save clears the lock and commits.` }
+      return { ...next, status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, staged.stderr) }
     }
   }
   // A staged move committed by one side only keeps both files (the new path listed) or deletes the file on the remote while its
@@ -461,7 +462,11 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, keepNewer: changes.flatMap((change) => change.paths).filter(isLiveCardPath) })
   if (!committed.ok) {
-    return commitNotMade(commitFailure({ root: deskRoot, paths: listed, message, committed }))
+    // Only what this save commits: Git holds an unchanged file already. The whole desk is named by its changed files.
+    const names = listed.filter((_, i) => changed.includes(paths[i]))
+    const files = names.includes("") ? [...new Set(changes.flatMap((change) => change.paths))] : names
+    if (names.includes("") && committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => files.includes(line.slice(line.indexOf("\t") + 1)))
+    return commitNotMade(commitFailure({ root: deskRoot, paths: files, message, committed }))
   }
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   const published = committed.published === true

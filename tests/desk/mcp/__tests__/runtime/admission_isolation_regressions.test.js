@@ -153,7 +153,7 @@ test("M1/M2/M3/M4: boot partial wording, annotation colons/backslashes, non-nest
   assert.equal(bootSync.unpushed.partial_delivery, true)
   const bootText = syncSummary({ sync: bootSync })
   assert.match(bootText, /partially delivered/u)
-  assert.doesNotMatch(bootText, /last push failed because/u)
+  assert.doesNotMatch(bootText, /last push failed/u)
 
   // M3a: sync-push.js stderr does not nest duplicate `sync-push.js --root` fix commands.
   const { out: cliOut, io: cliOutIo } = cliIo()

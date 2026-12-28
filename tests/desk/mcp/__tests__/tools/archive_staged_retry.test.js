@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
+import { writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
@@ -218,7 +219,7 @@ for (const fault of ["different log", "switched branch", "restored index"]) test
   assert.ok([4, 5].includes(runArgv(pending.route_around.steps[0].argv).status))
 })
 
-test("retry finishes the staged move after another writer commits just the archived log", async () => {
+test("retry finishes the staged move after other writers commit the archived log and unrelated work", async () => {
   const f = await archiveFixture()
   const old = "t/mode-proof", archived = "t/_archive/mode-proof"
   await fs.writeFile(path.join(f.source, "log.md"), "one copy\n")
@@ -235,6 +236,9 @@ test("retry finishes the staged move after another writer commits just the archi
   const pending = await retry(f, {
     spawnGit(command, args, options) {
       if (!logCommit && branchUpdate(args)) {
+        writeFileSync(path.join(f.root, "unrelated.md"), "another card\n")
+        git(f.root, "add", "--", "unrelated.md")
+        git(f.root, "commit", "-qm", "unrelated", "--", "unrelated.md")
         git(f.root, "commit", "-qm", "save log", "--", `${archived}/log.md`)
         logCommit = git(f.root, "rev-parse", "HEAD")
       }
