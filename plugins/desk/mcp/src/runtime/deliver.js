@@ -3115,8 +3115,13 @@ function treeBeforeMove(git, file, snapshot, head, tip) {
     const tree = run(["write-tree"])?.trim()
     return OBJECT_ID.test(tree ?? "") ? tree : null
   } finally {
-    removeWithRetry(file, { force: true })
+    removeScratchIndex(file)
   }
+}
+
+// A Git that was killed leaves its own lock beside the index it was writing, and that would refuse every later Git call on it.
+function removeScratchIndex(file) {
+  for (const left of [`${file}.lock`, file]) removeWithRetry(left, { force: true })
 }
 
 // No writer can stage a path between the rollback snapshot and read-tree.
@@ -3170,8 +3175,8 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
     return result
   } finally {
     if (!published && !keep) {
-      removeWithRetry(prepared, { force: true })
-      removeWithRetry(lock, { force: true })
+      try { removeScratchIndex(prepared) }
+      finally { removeWithRetry(lock, { force: true }) }
     }
   }
 }
