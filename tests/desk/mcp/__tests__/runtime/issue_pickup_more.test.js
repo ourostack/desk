@@ -1953,7 +1953,7 @@ test("a targeted check gives a sign-in failure its next step and keeps private e
   w.api.get = async () => { throw Object.assign(new Error("Sign in the GitHub CLI"), { code: "drains_sign_in_the_github_cli" }) }
   await refuses(2, "drains_sign_in_the_github_cli", /verified\. Sign in the GitHub CLI\. Keep the saved operation\.$/u)
   w.api.get = async () => { throw new Error("private diagnostic") }
-  await refuses(2, "drains_pickup_unverified", /^No pickup for example\/widgets#7 was verified\. Desk could not finish the check\. Check it again\. Keep the saved operation\.$/u)
+  await refuses(2, "drains_pickup_unverified", /^No pickup for example\/widgets#7 was verified\. Check it again: GitHub, Git or a local file failed during the check\. Its own words are left out because they may be private\. Keep the saved operation\.$/u)
 })
 
 test("a targeted check refuses a pickup whose close a poll records after the last journal read", async () => {

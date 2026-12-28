@@ -1819,9 +1819,10 @@ async function recheckPickup({ drains, paths, connect, now, env, openPickup, res
     return { ...result, resumed, pickupState: { [repo]: state.pickupState.filter(item => String(item.number) === key) } }
   } catch (error) {
     // Any other error may quote GitHub, Git or a local file.
-    const reason = CHECK_REASONS.has(error.code) ? error.message : "Desk could not finish the check. Check it again."
-    result.resumeNote = `No pickup for ${resume} was verified. ${reason.replace(/\.?$/u, ".")} Keep the saved operation.`
-    result.errors.push({ repo, code: error.code ?? "drains_pickup_unverified", error: error instanceof GhTokenError ? error.message : result.resumeNote })
+    const known = CHECK_REASONS.has(error.code) ? error
+      : Object.assign(new Error("Check it again: GitHub, Git or a local file failed during the check. Its own words are left out because they may be private."), { code: "drains_pickup_unverified" })
+    result.resumeNote = `No pickup for ${resume} was verified. ${known.message.replace(/\.?$/u, ".")} Keep the saved operation.`
+    result.errors.push({ repo, code: error.code ?? known.code, error: error instanceof GhTokenError ? error.message : result.resumeNote })
     return result
   }
 }
