@@ -167,12 +167,13 @@ export function recordLogEntry(root, rel, texts) {
 }
 
 /** The records in this checkout: `[{ file, path, at, texts }]`, `texts` as `logGit` reads bytes. */
-export function readLogRecords({ dir }, ids) {
+export function readLogRecords({ dir }, ids, unread) {
   const folder = path.join(dir, FOLDER)
   let names
   try {
     names = readdirSync(folder)
-  } catch {
+  } catch (error) {
+    if (unread && error.code !== "ENOENT") throw error
     return []
   }
   return names.filter((name) => name.endsWith(".json") && (!ids || ids.has(name))).flatMap((name) => {
@@ -180,8 +181,9 @@ export function readLogRecords({ dir }, ids) {
     try {
       const { path: log, at, texts } = JSON.parse(readFileSync(file, "utf8"))
       return [{ file, path: log, at, texts: texts.map((text) => Buffer.from(text, "utf8").toString("latin1")) }]
-    } catch {
+    } catch (error) {
       // Another process finished with it between the listing and the read.
+      if (error.code !== "ENOENT") unread?.add(name)
       return []
     }
   })
@@ -200,23 +202,25 @@ function logOnDisk(top, rel) {
 export function heldLogEntries(root, holds) {
   const checkout = checkoutOf(root)
   if (!checkout) return []
-  const records = readLogRecords(checkout, new Set(holds.flatMap(hold => hold.ids)))
+  const unread = new Set()
+  const records = readLogRecords(checkout, new Set(holds.flatMap(hold => hold.ids)), unread)
   const top = realpathSync.native(checkout.top)
   const desk = realpathSync.native(root)
   return holds.flatMap(hold => {
     try {
       if (path.relative(desk, path.resolve(top, hold.gitPath)).split(path.sep).join("/") !== hold.path) return []
+      if (hold.ids.some(id => unread.has(id))) return [{ ...hold, unavailable: true }]
       const matching = records.filter(record => hold.ids.includes(path.basename(record.file)) &&
         (record.path === hold.gitPath || samePlace(top, record.path, hold.gitPath)))
       if (!matching.length || !stillInPlace(checkout, hold.gitPath)) return []
       const disk = logOnDisk(checkout.top, hold.gitPath)
       if (disk === null) return []
       const normalized = lf(disk)
-      const ids = matching.filter(record => record.texts.some(text => text && !HEADER.test(lf(text)) && normalized.includes(lf(text)))).map(record => path.basename(record.file))
-      return ids.length ? [{ ...hold, ids }] : []
+      const entries = matching.flatMap(record => record.texts.filter(text => text && !HEADER.test(lf(text)) && normalized.includes(lf(text)))
+        .map(text => ({ id: path.basename(record.file), text })))
+      return entries.length ? [{ ...hold, ids: entries.map(entry => entry.id), entries, disk }] : []
     } catch {
-      process.stderr.write("Desk could not check a waiting log. Check file permissions in the desk.\n")
-      return []
+      return [{ ...hold, unavailable: true }]
     }
   })
 }

@@ -2447,6 +2447,62 @@ test("a slow status still shows current log holds and never replays a resolved o
   assert.equal((await status()).desk_log_conflicts, undefined)
 })
 
+test("status times out a log reader but disposal waits for that reader to exit", async (t) => {
+  let reader, close
+  const closed = new Promise(resolve => { close = resolve })
+  const runtime = fakeRuntime({
+    logConflictFields: ({ signal }) => { reader = signal; return closed.then(() => ({})) },
+    waitForStatusInspection: signal => signal === reader ? closed : Promise.resolve(),
+  })
+  const { session } = await makeSession(t, { runtime })
+  await session.admission.refresh()
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
+  const reply = payload(await session.callTool({ name: "desk_status" }))
+  assert.equal(reply.desk_log_conflicts[0].status, "unknown")
+  assert.equal(reader.aborted, true)
+  let done = false
+  const shutdown = session.dispose().then(() => { done = true })
+  await flush()
+  await session.lastStartWritten()
+  await flush()
+  const early = done
+  close()
+  await shutdown
+  assert.equal(early, false)
+})
+
+test("a stalled log check never holds the next write or changes a completed write into a retry", async (t) => {
+  let started, finish, firstCheck
+  const entered = new Promise(resolve => { started = resolve })
+  const stuck = new Promise(resolve => { finish = resolve })
+  const writes = []
+  const runtime = fakeRuntime({
+    logConflictFields: ({ signal }) => { firstCheck ??= signal; started(); return stuck },
+    callTool: async ({ input, statusContext }) => {
+      writes.push([input.note, firstCheck?.aborted ?? false])
+      const fields = await (statusContext.checkLogs ?? runtime.logConflictFields)({})
+      return { content: [{ type: "text", text: JSON.stringify({ status: "updated", ...fields }) }] }
+    },
+  })
+  const { session } = await makeSession(t, { runtime, git: async () => ({ ok: false, stdout: "" }) })
+  await session.admission.refresh()
+  const write = note => session.callTool({ name: "task_update", input: { note } }).then(payload)
+  const first = write("first")
+  await entered
+  const second = write("second")
+  let beforeExit, timer
+  try {
+    await t.waitFor(() => assert.equal(writes.length, 2), { timeout: 1200 })
+    beforeExit = await Promise.race([Promise.all([first, second]), new Promise(resolve => { timer = setTimeout(resolve, 1200) })])
+  } finally {
+    clearTimeout(timer)
+    finish({})
+  }
+  assert.deepEqual(writes, [["first", false], ["second", false]], "the second write starts before the first log check times out")
+  assert.deepEqual(beforeExit?.map(item => [item.status, item.desk_log_conflicts[0].status]), [["updated", "unknown"], ["updated", "unknown"]])
+})
+
 test("desk_status serves a fresh detail once no older computation is running, and a cached one after it", async (t) => {
   const runtime = fakeRuntime()
   const { session } = await makeSession(t, { runtime })

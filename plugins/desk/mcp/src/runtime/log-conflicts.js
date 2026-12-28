@@ -4,7 +4,7 @@ import { redactCredentialLikeText } from "../util/redact.js"
 import { attributeDeskPath } from "./admission-isolation.js"
 import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
-import { heldLogEntries } from "./log-entries.js"
+import { compareLog, heldLogEntries } from "./log-entries.js"
 import { commandArgument } from "./pr-publication.js"
 import { logsMayBePending, readLogGit, readSyncStatus } from "./sync-worker.js"
 
@@ -18,39 +18,73 @@ function validLog(record) {
   return task !== null && parts.join("/") === `${task}/log.md` && redactCredentialLikeText(file) === file
 }
 
-// Read only the two regular blobs Git marked as conflicting. Neither the working draft nor the log entry is part of the comparison.
-async function comparison(root, stages, signal) {
-  const sides = ["2", "3"].map(stage => stages.find(entry => entry[2] === stage))
-  if (sides.some(entry => !entry || !/^100(?:644|755)$/u.test(entry[0]))) return ""
-  const diff = await readLogGit(root, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", sides[0][1], sides[1][1], "--"], signal)
-  if (diff === null) return ""
-  const lines = diff.split(/^@@ .*@@.*$/mu).slice(1).join("\n").split("\n")
-  const excerpt = sign => lines.filter(line => line.startsWith(sign)).map(line => scrubPublicGitText(line.slice(1))).join("\n").trim().slice(0, 400)
-  const [ours, theirs] = ["-", "+"].map(excerpt)
-  return ours || theirs ? ` Current branch (Git stage 2): ${JSON.stringify(ours)}; incoming change (stage 3): ${JSON.stringify(theirs)}.` : ""
+// Compare both sides against the same base. A diff between sides also includes each writer's independent edits.
+function changes(diff) {
+  const result = []
+  for (const line of diff.split("\n")) {
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+/u.exec(line)
+    if (hunk) {
+      const start = Number(hunk[1])
+      result.push({ start, end: start + Math.max(1, Number(hunk[2] ?? 1)), lines: [] })
+    } else if (result.length && line.startsWith("+")) result.at(-1).lines.push(line.slice(1))
+  }
+  return result
 }
+
+async function comparison(root, stages, signal) {
+  const [base, ours, theirs] = ["1", "2", "3"].map(stage => stages.find(entry => entry[2] === stage))
+  if (!ours || !theirs || stages.some(([mode]) => !/^100(?:644|755)$/u.test(mode))) return ""
+  const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--inter-hunk-context=0"]
+  const diff = (before, after) => readLogGit(root, [...args, before[1], after[1], "--"], signal)
+  const diffs = await Promise.all([diff(base ?? theirs, ours), diff(base ?? ours, theirs)])
+  if (diffs.includes(null)) return null
+  const [left, right] = diffs.map(changes)
+  for (const a of left) {
+    const b = right.find(item => (!base || (a.start < item.end && item.start < a.end)) && item.lines.join("\n") !== a.lines.join("\n"))
+    if (!b) continue
+    const excerpt = hunk => JSON.stringify(hunk.lines.map(line => scrubPublicGitText(line)).join("\n").trim().slice(0, 400))
+    return ` Current branch (Git stage 2): ${excerpt(a)}; incoming change (stage 3): ${excerpt(b)}.`
+  }
+  return ""
+}
+
+const unavailable = record => ({ ...record, unavailable: true })
 
 // A log record can outlive the conflict, including when the next attempt fails for an unrelated reason.
 async function current(root, record, excerpts, signal) {
+  if (record.unavailable) return record
   const { path: file, cause, target } = record
-  if (cause === "staged") {
-    const added = await readLogGit(root, ["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z", "--", file], signal)
-    return added ? record : null
-  }
   if (cause === "link" || cause === "remote_type") {
     if (typeof target !== "string" || !/^[\w./-]+$/u.test(target) || target.includes("..")) return null
-    const remote = await readLogGit(root, ["ls-tree", "-z", `refs/remotes/origin/${target}`, "--", file], signal)
-    return remote && (cause === "link" ? remote.startsWith("120000 ") : !remote.startsWith("100")) ? record : null
+    const tree = ref => readLogGit(root, ["ls-tree", "-z", ref, "--", file], signal)
+    const [remote, local] = await Promise.all([tree(`refs/remotes/origin/${target}`), tree("HEAD")])
+    if (remote === null || local === null) return unavailable(record)
+    if (!remote || remote.startsWith("100")) return null
+    const result = { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
+    if (!local.startsWith("100")) return result
+    const head = await readLogGit(root, ["cat-file", "blob", local.split(" ")[2].split("\t")[0]], signal)
+    if (head === null) return unavailable(record)
+    const { missing } = compareLog(Buffer.from(head).toString("latin1"), record.disk, record.entries.map(entry => entry.text))
+    const ids = record.entries.filter(entry => missing.includes(entry.text)).map(entry => entry.id)
+    return ids.length ? { ...result, ids } : null
   }
   const listed = await readLogGit(root, ["ls-files", "-s", "-z", "--", file], signal)
+  if (listed === null) return unavailable(record)
   if (!listed) return null
   const stages = listed.split("\0").filter(Boolean).map(line => line.slice(0, line.indexOf("\t")).split(" "))
-  if (cause === "index_type") return stages.some(([mode]) => !mode.startsWith("100")) ? record : null
-  if (cause !== "unmerged" || !stages.some(entry => entry[2] !== "0")) return null
-  return { ...record, comparison: excerpts ? await comparison(root, stages, signal) : "" }
+  if (stages.some(entry => entry[2] !== "0")) {
+    const text = excerpts ? await comparison(root, stages, signal) : ""
+    return text === null ? unavailable(record) : { ...record, cause: "unmerged", comparison: text }
+  }
+  if (!stages[0][0].startsWith("100")) return { ...record, cause: "index_type" }
+  if (cause === "unmerged") return null
+  const added = await readLogGit(root, ["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z", "--", file], signal)
+  if (added === null) return unavailable(record)
+  return added ? { ...record, cause: "staged" } : null
 }
 
-function notice(root, { path: file, cause, target, comparison = "" }) {
+function notice(root, { path: file, cause, target, comparison = "", unavailable }) {
+  if (unavailable) return [{ path: file, status: "unknown", reason: `Desk could not verify whether ${file} still waits. Check access to the log and its Git folder, then call desk_ready before repeating any write.` }]
   const remote = typeof target === "string" && /^[\w./-]+$/u.test(target) && redactCredentialLikeText(target) === target
     ? `origin/${target}` : "the default branch"
   const instructions = {
@@ -81,10 +115,9 @@ async function active(root, env, include, excerpts, signal) {
   if (!scoped.length) return []
   try {
     const held = heldLogEntries(root, scoped)
-    return (await Promise.all(held.map(record => current(root, record, excerpts, signal)))).filter(Boolean)
+    return (await Promise.all(held.map(record => current(root, record, excerpts, signal).catch(() => unavailable(record))))).filter(Boolean)
   } catch {
-    process.stderr.write("Desk could not check the waiting log records. Check whether the desk and its Git folder are readable.\n")
-    return []
+    return scoped.map(unavailable)
   }
 }
 
@@ -94,9 +127,15 @@ export async function logConflictFields({ root, env, person = null, siblingLogs,
   const own = await active(root, env, record => attributeDeskPath(record.path).desk === person && (person || !isCrewWorkspace(root)), excerpts, signal)
   const conflicts = own.flatMap(record => notice(root, record))
   for (const [sibling, { name, ids }] of siblingLogs ?? []) {
+    if (signal?.aborted) break
     const ours = await active(sibling, env, record => record.ids.some(id => ids.has(id)), false, signal)
-    if (ours.some(record => record.ids.some(id => ids.has(id)))) {
-      conflicts.push({ status: "waiting", reason: `A log entry you queued in ${redactCredentialLikeText(name)} is still waiting. Open that desk and call desk_status to see why.` })
+    const ownRecords = ours.filter(record => record.ids.some(id => ids.has(id)))
+    if (ownRecords.length) {
+      const waiting = ownRecords.some(record => !record.unavailable)
+      const desk = redactCredentialLikeText(name)
+      conflicts.push({ status: waiting ? "waiting" : "unknown", reason: waiting
+        ? `A log entry you queued in ${desk} is still waiting. Open that desk and call desk_status to see why.`
+        : `Desk could not check the entry you queued in ${desk}. Open that desk and call desk_ready before repeating any write.` })
     } else if (!logsMayBePending({ root: sibling, env })) siblingLogs.delete(sibling)
   }
   return conflicts.length ? { desk_log_conflicts: conflicts } : {}

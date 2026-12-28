@@ -381,6 +381,8 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     if (stageStore?.summaries.length === 1) emitNativeStageSummary(stageStore.summaries[0], traceRequestId, traceWrite)
     // desk_skill answers with the skill's own text: its result is already an MCP answer.
     if (name === "desk_skill" && Array.isArray(result?.content)) return result
+    // Read the tool's other notices before releasing the operation queue for the log check.
+    result = withStuckSaves(result, { root: deskRoot, env, now: Date.now })
     // Doctor reports can leave this desk.
     if (name !== "desk_doctor" && !(name === "desk_status" && statusContext.separateLogCheck) && result !== null && typeof result === "object" && !Array.isArray(result)) {
       const { siblingLogs } = statusContext
@@ -388,11 +390,11 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
         if (!siblingLogs.has(target.deskRoot)) siblingLogs.set(target.deskRoot, { name: desk, ids: new Set() })
         for (const id of queued) siblingLogs.get(target.deskRoot).ids.add(id)
       }
-      result = { ...result, ...await logConflictFields({ root: target.deskRoot, env, person: targetPerson, signal, excerpts: name !== "desk_status", siblingLogs: target.deskRoot === deskRoot ? siblingLogs : undefined }) }
+      const check = statusContext.checkLogs ?? logConflictFields
+      result = { ...result, ...await check({ root: target.deskRoot, env, person: targetPerson, signal, excerpts: name !== "desk_status", siblingLogs: target.deskRoot === deskRoot ? siblingLogs : undefined }) }
     }
-    // A save that has waited past ten minutes in an unmerged publication PR is named in every reply of every session on this desk.
     return {
-      content: [{ type: "text", text: JSON.stringify(withStuckSaves(result, { root: deskRoot, env, now: Date.now })) }],
+      content: [{ type: "text", text: JSON.stringify(result) }],
     }
   } catch (thrown) {
     const err = await withCardElsewhere(thrown, { tool: name, deskRoot: target.deskRoot, person: target.person === undefined ? person : target.person, primary: target.statusContext.root?.worktree?.primary, writer: person, input: target.input, env })

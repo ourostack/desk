@@ -169,13 +169,20 @@ export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
         const next = new Map(kept.map(item => [item.path, item]))
         for (const item of held) {
           const concurrent = next.get(item.path)
-          next.set(item.path, concurrent ? { ...concurrent, ids: [...new Set([...(concurrent.ids ?? []), ...item.ids])] } : item)
+          next.set(item.path, concurrent ? { ...item, ids: [...new Set([...(concurrent.ids ?? []), ...item.ids])] } : item)
         }
         return { log_conflicts: next.size ? [...next.values()] : undefined }
       })
     }
   } catch {
-    process.stderr.write("Desk could not record the waiting logs. Check the Desk state folder permissions and run git status in the desk.\n")
+    const report = deskFailure({
+      code: "waiting_logs_status_failed", thing: "waiting logs",
+      probably: "Desk could not record which logs are waiting",
+      look: "check write access to the Desk state folder",
+      keepWorking: "keep the local entries and do not append them again",
+      fix: "Check the Desk state folder permissions and restart Desk to retry",
+    })
+    process.stderr.write(`${report}\n`)
   }
   return result
 }
