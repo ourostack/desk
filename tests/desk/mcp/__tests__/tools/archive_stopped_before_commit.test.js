@@ -445,6 +445,61 @@ test("#4056: in a linked worktree, a retry saves the card it rewrote without wai
   assert.equal(worktree.git(f.lane,"status","--porcelain"),"")
 })
 
+test("#4056: the blanks in a reply's example call are refused, and nothing changes",async () => {
+  const f = await taskWithLog()
+  const card = path.join(f.source,"task.md")
+  await fs.writeFile(card,(await fs.readFile(card,"utf8")).replace(/^status: done$/mu,"status: processing"))
+  git(f.root,"commit","-qam","processing")
+  await fs.rename(f.source,f.destination)
+  const waiting = await retry(f), before = saved(f)
+  const blank = waiting.route_around.steps.at(-1).arguments
+  await assert.rejects(retry(f,{input:blank}),/Pass the real kind in `evidence`.*nothing was changed/u)
+  await assert.rejects(retry(f,{input:{...blank,evidence:{kind:"other",ref:blank.evidence.ref}}}),/Pass the real ref/u)
+  assert.deepEqual(saved(f),before)
+  assert.match(git(f.root,"show","HEAD:t/mode-proof/task.md"),/^status: processing$/mu)
+})
+
+// A file Git ignores has no committed text to compare with.
+for (const [how,after,links] of [
+  ["the archive updated and someone then edited","plan.md","../../peer/task.md"],
+  ["the archive never reached",null,"../../peer/task.md"],
+]) test(`#4056: a retry never updates a link twice in an ignored file ${how}`,async () => {
+  const f = await taskWithLog(), name = "scratch.md"
+  await fs.writeFile(path.join(f.root,".gitignore"),`${name}\n`)
+  await fs.writeFile(path.join(f.root,"plan.md"),"[Proof](t/mode-proof/task.md)\n")
+  const card = path.join(f.source,"task.md")
+  await fs.writeFile(card,(await fs.readFile(card,"utf8")).replace(/^status: done$/mu,"status: processing"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","processing")
+  await fs.writeFile(path.join(f.source,name),"[Peer](../peer/task.md)\n")
+  const cancel = {track:"t",slug:"mode-proof",outcome:"cancelled"}
+  await assert.rejects(retry(f,{input:cancel,search:{noteChange(file) { if (after === null || file === after) throw new Error("stopped") }}}),/stopped/u)
+  const file = path.join(f.destination,name)
+  if (after !== null) await fs.appendFile(file,"Another writer\n")
+  const result = await retry(f,{input:cancel})
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.equal(await fs.readFile(file,"utf8"),`[Peer](${links})\n${after === null ? "" : "Another writer\n"}`)
+  const named = (result.links?.not_rewritten ?? []).filter(miss => miss.file.endsWith(name))
+  assert.equal(named.length,after === null ? 0 : 1)
+})
+
+for (const status of ["done","processing"])
+test(`#4056: a ${status} card that isn't UTF-8 keeps every byte`,async () => {
+  const f = await taskWithLog(), card = path.join(f.source,"task.md")
+  const bytes = Buffer.concat([Buffer.from(`---\nschema_version: 1\ntitle: Proof\nstatus: ${status}\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n[Plan](../../plan.md) caf`),Buffer.from([0xe9,0x0a])])
+  await fs.writeFile(card,bytes)
+  git(f.root,"commit","-qam","latin-1 card")
+  if (status === "processing") {
+    await assert.rejects(retry(f,{input:{track:"t",slug:"mode-proof",outcome:"cancelled"}}),/Save task\.md as UTF-8/u)
+    assert.ok((await fs.readFile(card)).equals(bytes))
+    return
+  }
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.ok((await fs.readFile(path.join(f.destination,"task.md"))).equals(bytes))
+  assert.equal(git(f.root,"rev-parse","HEAD:t/_archive/mode-proof/task.md"),git(f.root,"hash-object","--no-filters",path.join(f.destination,"task.md")))
+})
+
 test("#4056: an unfinished card that waits for its factory report is left as it is",async () => {
   const f = await movedUnfinished(text => text.replace(/^status:/mu,"factory_report_unavailable: not published yet\nstatus:"))
   const before = saved(f), text = readFileSync(path.join(f.destination,"task.md"),"utf8")

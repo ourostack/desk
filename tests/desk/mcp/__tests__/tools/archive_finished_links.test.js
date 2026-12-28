@@ -5,6 +5,7 @@ import fs from "node:fs/promises"
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
+import { movedTargets } from "../../../../../plugins/desk/mcp/src/util/archive-links.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`
 const trackText = (folder,peer = "processing") =>
@@ -99,4 +100,72 @@ test("#4091: a finished archive that only a Git lock stopped keeps its links as 
   assertLinks(f)
   for (const [file,text] of Object.entries(before)) assert.equal(committed(f,file).trimEnd(),text.trimEnd(),file)
   assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+const named = result => [...new Set((result.links?.not_rewritten ?? []).map(miss => miss.file))].sort()
+
+test("#4091: once someone commits the moved folder, a retry names every file whose links are still old",async () => {
+  const f = await linkedTask("done")
+  await stops["stopped after the move"](f)
+  git(f.root,"add","-A","--",source,destination)
+  git(f.root,"commit","-qm","another session's save")
+  const files = Object.keys(LINKS), before = files.map(file => read(f,file))
+  const result = await retry(f)
+  assert.equal(result.status,"already_archived")
+  assert.equal(result.links.not_rewritten_count,6)
+  assert.equal(result.links.not_rewritten.length,5,"the reply names up to five")
+  await fs.unlink(path.join(f.root,"other.md"))
+  assert.deepEqual(named(await retry(f)),["_shared/record.json",card,`${destination}/notes.md`,"plan.md","t/track.md"].sort())
+  git(f.root,"checkout","-q","--","other.md")
+  assert.deepEqual(files.map(file => read(f,file)),before,"nothing is changed")
+})
+
+test("#4091: a retry names links the stopped archive updated but nobody has committed, and is quiet once they are",async () => {
+  const f = await archiveWhileLocked(await linkedTask("done"))
+  git(f.root,"add","-A","--",source,destination)
+  git(f.root,"commit","-qm","another session's save")
+  const result = await retry(f)
+  assert.equal(result.status,"already_archived")
+  assert.deepEqual(named(result),["_shared/record.json","other.md","plan.md","t/track.md"])
+  assert.match(result.links.not_rewritten[0].reason,/aren't committed yet/u)
+  git(f.root,"commit","-qam","links")
+  assert.equal((await retry(f)).links,undefined)
+})
+
+test("#4091: in a desk without Git, a retry names the links the stopped archive left",async () => {
+  const f = await linkedTask("done")
+  await fs.rm(path.join(f.root,".git"),{recursive:true})
+  await stops["left only the moved folder"](f)
+  const result = await retry(f)
+  assert.equal(result.status,"already_archived")
+  assert.equal(result.links.not_rewritten_count,6)
+})
+
+test("#4091: a retry still names a link the stopped archive couldn't update, in the card and beside it",async () => {
+  const f = await linkedTask("done")
+  for (const name of ["task.md","notes.md"]) appendFileSync(path.join(f.source,name),"\n[Outside](../../../outside.md)\n")
+  git(f.root,"commit","-qam","outside links")
+  const stopped = await archiveWhileLocked(f)
+  const result = await retry(stopped)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.deepEqual(named(result),[`${destination}/notes.md`,card].sort())
+  assert.ok(result.links.not_rewritten.every(miss => miss.destination === "../../../outside.md"))
+})
+
+test("#4091: a linked file that can't be written keeps its text on disk and in the commit",{skip:process.platform === "win32" || process.getuid?.() === 0},async () => {
+  const f = await linkedTask("done")
+  await stops["stopped after the move"](f)
+  await fs.chmod(path.join(f.root,"plan.md"),0o444)
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.deepEqual(named(result),["plan.md"])
+  assert.match(result.links.not_rewritten[0].reason,/couldn't be written/u)
+  assert.equal(read(f,"plan.md"),"[Proof](t/mode-proof/task.md)\n")
+  assert.equal(committed(f,"plan.md"),"[Proof](t/mode-proof/task.md)\n")
+  assertLinks(f,["plan.md"])
+})
+
+test("#4091: a moved file's links are told apart by where they lead",() => {
+  const text = "[a](../../plan.md#x) [b](notes.md) [c](https://example.com/) [d](#here) [e](/root.md) [f]()\n"
+  assert.deepEqual(movedTargets({text,filePath:card,sourcePrefix:source,destinationPrefix:destination}),[{now:"t/plan.md",meant:"plan.md"}])
 })

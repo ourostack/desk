@@ -2,7 +2,7 @@
 // checked or rewritten is reported in the `links` report; it never stops the archive.
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
-import { rewriteForMove } from "../util/archive-links.js"
+import { movedTargets, rewriteForMove } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites, rewriteCitations } from "../util/citations.js"
@@ -15,6 +15,7 @@ const posixPath = (file) => file.split(path.sep).join("/")
 const deskPath = (root, file) => posixPath(path.relative(root, file))
 const under = (target, prefix) => target === prefix || target.startsWith(`${prefix}/`)
 const NOT_UTF8 = "the file is not UTF-8 text, so its links were not checked"
+const UNSURE = "Git ignores this file, so Desk can't tell whether the stopped archive already updated its links; check them by hand"
 
 async function markdownFiles(dir, out = []) {
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -27,7 +28,7 @@ async function markdownFiles(dir, out = []) {
 }
 
 // The text only when its bytes survive a UTF-8 round trip, so a rewrite can never change another byte.
-function utf8Text(buffer) {
+export function utf8Text(buffer) {
   const text = buffer.toString("utf8")
   return Buffer.from(text, "utf8").equals(buffer) ? text : null
 }
@@ -247,16 +248,42 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
   }
 }
 
-/** The files that still link to the task's old folder once its move is committed, as a link report. Only reads. */
+// Whether a moved file still holds a link written for the old folder: it leads nowhere from the new one, and somewhere from the old one.
+async function linksFromOldFolder({ text, rel, effectiveRoot, sourcePrefix, destinationPrefix }) {
+  if (text.includes(`\`${sourcePrefix}/`)) return true
+  const there = target => fs.access(path.join(effectiveRoot, target)).then(() => true, () => false)
+  for (const { now, meant } of movedTargets({ text, filePath: rel, sourcePrefix, destinationPrefix }))
+    if (!await there(now) && await there(meant)) return true
+  return false
+}
+
+/** What an archive left undone in the task's links once its move is committed, or where Git can't say, as a link report. Only reads. */
 export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit }) {
   const { plan, state } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true })
   /* istanbul ignore next -- see planFailed. */
   if (plan === null) return state
+  const moved = []
+  for (const name of plan.outbound) {
+    const rel = `${plan.destinationPrefix}/${name}`
+    const text = await fs.readFile(path.join(archiveDir, name), "utf8").catch(() => "")
+    if (await linksFromOldFolder({ text, rel, effectiveRoot, ...plan })) moved.push(rel)
+  }
   const stale = new Set(plan.inbound.filter((entry) => entry.rewritten > 0).map((entry) => entry.rel))
   const trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
   if (rewriteForMove({ text: trackText, filePath: `${track}/track.md`, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix }).rewritten > 0) stale.add(`${track}/track.md`)
   for (const file of stale) noteMiss(state, { file, reason: "it still links to the task's old folder, because the archive stopped before it updated this file" })
+  for (const file of moved) noteMiss(state, { file, reason: "its links are still written for the task's old folder, because the archive stopped before it updated this file" })
+  if (!isGitRepository(effectiveRoot, spawnGit)) return state
+  const { files } = changedLinks({ physicalRoot: await fs.realpath(effectiveRoot), head: "HEAD", scope: [], spawnGit }, slug, [])
+  for (const file of files) if (!stale.has(file) && !moved.includes(file))
+    noteMiss(state, { file, reason: `it has changes that name ${slug} and aren't committed yet, which the stopped archive may have made. Check them with git diff, then commit them.` })
   return state
+}
+
+// A file the stopped archive already updated no longer shows which links it had to leave, so its committed text is asked.
+function noteStillUnresolved({ plan, prepared, name, rel }) {
+  const text = prepared.committedText(name)
+  if (text !== null) noteUnresolved(plan.state, rel, rewriteForMove({ text, filePath: rel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix }).unresolved)
 }
 
 /**
@@ -266,9 +293,13 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
 export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChange }) {
   const { state, sourcePrefix, destinationPrefix } = plan
   for (const name of plan.outbound) {
-    if (name === "task.md" || prepared.rewrote(name)) continue
+    if (name === "task.md") continue
     const file = path.join(archiveDir, name)
     const rel = `${destinationPrefix}/${name}`
+    if (prepared.rewrote(name)) {
+      noteStillUnresolved({ plan, prepared, name, rel })
+      continue
+    }
     try {
       const buffer = await fs.readFile(file)
       if (!prepared.holds(name, buffer)) {
@@ -281,6 +312,10 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
         continue
       }
       const linked = rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix })
+      if (linked.rewritten > 0 && prepared.unsure(name)) {
+        noteMiss(state, { file: rel, reason: UNSURE })
+        continue
+      }
       noteUnresolved(state, rel, linked.unresolved)
       if (linked.rewritten === 0) continue
       await prepared.cardWriting(linked.text, name)
@@ -315,8 +350,16 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
   }
 }
 
-/** The task card's text, `text`, with its own links rewritten for the move. */
-export function relinkedCardText({ plan, text, cardRel }) {
+/** The task card's text, `text`, with its own links rewritten for the move. A card that isn't UTF-8 (`readable` false) stays as it is. */
+export function relinkedCardText({ plan, text, cardRel, readable, prepared }) {
+  if (prepared.rewrote("task.md")) {
+    noteStillUnresolved({ plan, prepared, name: "task.md", rel: cardRel })
+    return text
+  }
+  if (!readable) {
+    noteMiss(plan.state, { file: cardRel, reason: NOT_UTF8 })
+    return text
+  }
   const linked = rewriteForMove({ text, filePath: cardRel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
   noteUnresolved(plan.state, cardRel, linked.unresolved)
   if (linked.rewritten === 0) return text
