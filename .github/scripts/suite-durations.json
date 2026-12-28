@@ -483,6 +483,7 @@
   "runtime/unmerged_saves.test.js": 99.4,
   "runtime/unmerged_saves_more.test.js": 150.7,
   "runtime/unmerged_saves_recovery.test.js": 67.8,
+  "runtime/waiting_saves.test.js": 77,
   "runtime/workspace_tidy.test.js": 69.8,
   "runtime/workspace_tidy_boot.test.js": 25.1,
   "runtime/workspace_tidy_receipts.test.js": 50.2,

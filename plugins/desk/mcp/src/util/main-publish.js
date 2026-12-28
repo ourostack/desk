@@ -31,6 +31,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
 import { detailsAndPath, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { NEWER_TEXT_FILE, rememberVersion, saveEnded, takeNewerText } from "./newer-text.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
+import { isLinkedCheckout } from "./paths.js"
 import { redactCredentialLikeText } from "./redact.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -88,6 +89,11 @@ export function deliveryIsPublication(root, spawnGit = spawnSync) {
   const branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"]).stdout.trim()
   const merge = git(["config", `branch.${branch}.merge`]).stdout.trim()
   return merge !== `refs/heads/${branch}`
+}
+
+/** True when the push worker can finish a save that was cut off here. It never runs for a linked worktree, and on a checkout that publishes each save, a commit made later would stay on that branch. */
+export function finishesSavesLater(root, spawnGit = spawnSync) {
+  return !isLinkedCheckout(root) && !deliveryIsPublication(root, spawnGit)
 }
 
 /** The commit the remote's default branch holds when it contains `commit`, else null. Reads the remote, so a cut-off call is judged by what landed. */
