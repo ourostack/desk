@@ -616,12 +616,14 @@ async function legacyCopies() {
   const slot = { ...JSON.parse(readFileSync(file, "utf8")), observation: randomUUID() }
   writeFileSync(file, JSON.stringify(slot))
   const state = path.join(dir, "schedules-state.json")
-  const schedule = { name, session, prompt, everyMinutes: 10, when: [process.execPath, "-e", "console.log('fresh')"], alertOnly: true }
+  const report = path.join(dir, "report")
+  writeFileSync(report, "during the hold")
+  const schedule = { name, session, prompt, everyMinutes: 10, when: [process.execPath, "-e", `console.log(require("fs").readFileSync(${JSON.stringify(report)}, "utf8"))`], alertOnly: true }
   writeFileSync(path.join(dir, "schedules.json"), JSON.stringify({ schedules: [schedule] }))
   const debt = { nextAt, everyMinutes: 10, owedAt: seenAt, offered: id, owedKey: id, offeredSession: session, offeredMessage: message, receipt: "missing" }
   writeFileSync(state, JSON.stringify({ example: debt }))
   commit("4")
-  return { ...fixture, file, slot, pin, held, state, debt, occurrence }
+  return { ...fixture, file, slot, pin, held, state, debt, occurrence, report }
 }
 
 test("only a complete terminal no-credit record can free the exact legacy callbacks", async () => {
@@ -651,9 +653,9 @@ test("only a complete terminal no-credit record can free the exact legacy callba
   assert.deepEqual(present(), [false, false])
 })
 
-// Point DESK_TEST_SHEPHERD at the paired checkout's bin/shepherd.mjs. Only the local libraries and fake home are used.
+// Point DESK_TEST_SHEPHERD at the paired checkout's bin/shepherd.mjs, as CI's "Paired Shepherd tests" job does. Only the local libraries and fake home are used.
 test("the paired CLI retires one legacy landing and the next gate produces a fresh offer", { skip: !process.env.DESK_TEST_SHEPHERD }, async () => {
-  const { root, dir, refresh, file, slot, pin, held, state, debt, occurrence } = await legacyCopies()
+  const { root, dir, refresh, file, slot, pin, held, state, debt, occurrence, report } = await legacyCopies()
   const config = path.join(root, ".config", "shepherd")
   mkdirSync(config, { recursive: true })
   writeFileSync(path.join(config, "remote.json"), JSON.stringify({ sessions: { [pin.session]: { host: pin.host } } }))
@@ -662,7 +664,16 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
   const cli = (...args) => spawnSync(process.execPath, [script, "schedule", ...args], { env, encoding: "utf8" })
   const args = ["retire", "--occurrence", occurrence, "--offer", pin.offerId]
+  // A held schedule keeps checking: something new is offered once, as its own run, and the held one stays as it was.
+  const { wakes: [during, ...others] } = JSON.parse(cli("poll").stdout)
+  assert.deepEqual(others, [])
+  assert.equal(during.receipt, "desk-schedule-v1")
+  assert.notEqual(during.occurrence, occurrence)
+  assert.match(during.message, /Condition: during the hold/u)
   assert.deepEqual(JSON.parse(cli("poll").stdout).wakes, [])
+  const polled = readFileSync(state, "utf8")
+  assert.deepEqual(JSON.parse(polled).example, debt)
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), slot)
   const refuse = (...request) => {
     const before = [file, state].map(path => readFileSync(path, "utf8"))
     assert.equal(cli(...request).status, 1)
@@ -674,7 +685,7 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   writeFileSync(file, JSON.stringify(slot))
   writeFileSync(state, JSON.stringify({ example: { ...debt, lastSentAt: debt.owedAt } }))
   refuse(...args)
-  writeFileSync(state, JSON.stringify({ example: debt }))
+  writeFileSync(state, polled)
   mkdirSync(path.dirname(pin.done[1]), { recursive: true })
   writeFileSync(pin.done[1], "throw Error('the callback must not run')")
   refuse(...args)
@@ -715,6 +726,7 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   assert.deepEqual(held.map(copy => existsSync(copy.done[1])), [false, false])
   const { pollSchedules } = await import("../../../../../plugins/desk/mcp/src/runtime/schedules.js")
   const paths = { state, config: path.join(dir, "schedules.json") }
+  writeFileSync(report, "fresh")
   const { wakes: [fresh] } = await pollSchedules({ paths, now: Date.parse(result.nextAt), ackCommand: ["node", script] })
   assert.equal(fresh.receipt, "desk-schedule-v1")
   assert.notEqual(fresh.occurrence, occurrence)
