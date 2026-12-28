@@ -240,7 +240,8 @@ function emit(additionalContext) {
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
   // first; the timer does not itself keep the process alive. Every repair and delivery it started is detached.
-  process.stdout.write(`${JSON.stringify({ additionalContext })}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
+  // session-start.sh takes only whole lines, so there the answer ends with a newline.
+  process.stdout.write(`${JSON.stringify({ additionalContext })}${process.env.DESK_HOOK_ANSWER ? "\n" : ""}`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
 }
 
 (async () => {

@@ -1,12 +1,13 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { setTimeout as pause } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { removeTree } from "../_remove_tree.js"
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../../plugins/desk")
 const { setNote, takeNote } = createRequire(import.meta.url)(path.join(PLUGIN, "hooks/lib/turn-end-note.cjs"))
@@ -22,7 +23,7 @@ const registered = (host, event) => {
 // A `node` first on PATH that runs `script`, with $REAL_NODE for the real one, stands in for a machine where Node is slow.
 function machine(t, script) {
   const home = mkdtempSync(path.join(tmpdir(), "busy-hooks-"))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  t.after(() => removeTree(home))
   const bin = path.join(home, "bin")
   mkdirSync(bin)
   writeFileSync(path.join(bin, "node"), `#!/bin/sh\n${script}\n`)
@@ -150,7 +151,7 @@ test("a headless session start prints nothing", { skip }, (t) => {
 
 test("a check that finishes late leaves no note about a turn before the last prompt or the last turn", (t) => {
   const home = mkdtempSync(path.join(tmpdir(), "late-note-"))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  t.after(() => removeTree(home))
   const env = { HOME: home }
   const now = Date.now()
   setNote(env, SESSION, "newer", { endedAt: now })

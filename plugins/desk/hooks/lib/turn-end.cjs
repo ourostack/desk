@@ -49,12 +49,13 @@ function sweepRuns(env) {
 
 // The shell saved the host's input to the file that is this process's stdin, so its time is when the turn ended. The check judges and
 // records the ending as of then, however late it runs.
-async function background(host, env) {
+async function background(host, stdin, env) {
   process.on("SIGHUP", () => {});
   const limit = setTimeout(() => process.exit(0), BACKGROUND_MS + 5000);
   try {
     const endedAt = Math.ceil(fs.fstatSync(0).mtimeMs);
-    const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+    const payload = await require("./factory-end.cjs").readInput(stdin, BACKGROUND_MS);
+    if (payload === null) throw new Error("no payload");
     const session = sessionOf(host, payload);
     let verdict;
     try { verdict = await require("./turn-end-gate.cjs").checkTurnEnd({ host, payload, env, endedAt, now: () => endedAt, giveUpAt: Date.now() + BACKGROUND_MS }); } catch { verdict = { diagnostic: "guard_unavailable" }; }
@@ -81,7 +82,7 @@ function main(argv = process.argv, stdin = process.stdin, io = { stdout: process
     process.exit(0);
   };
   if (!["copilot", "claude"].includes(host)) { io.stderr.write("[desk-turn-end] unverified: unknown_host\n"); finish(); return; }
-  if (argv[3] === "background") { background(host, io.env); return; }
+  if (argv[3] === "background") { background(host, stdin, io.env); return; }
   let settled = false, stop = () => {}, session = null;
   const settle = (diagnostic, verdict = {}) => {
     if (settled) return;
