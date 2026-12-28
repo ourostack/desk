@@ -1893,8 +1893,8 @@ if (!judging) {
         ["no-reply", { FAKE_MODE: "empty-once" }, [], ["subject"], /the subject produced no final response/u],
         ["no-verdict", { FAKE_MODE: "garbage" }, [], ["subject", "judge"], /not judged\): case case-1: .*JSON/u],
         ["judge-crash", { FAKE_MODE: "exit-judge" }, [], ["subject", "judge"], /the judge process exited 3/u],
-        ["judge-timeout", { FAKE_MODE: "hang-judge" }, ["--timeout-seconds", "20"], ["subject", "judge"], /the judge process timed out/u],
-        ["subject-timeout", { FAKE_MODE: "hang-subject" }, ["--timeout-seconds", "3"], ["subject"], /the subject process timed out/u],
+        ["judge-timeout", { FAKE_MODE: "hang-judge" }, ["--timeout-seconds", "10"], ["subject", "judge"], /the judge process timed out/u],
+        ["subject-timeout", { FAKE_MODE: "hang-subject" }, ["--timeout-seconds", "10"], ["subject"], /the subject process timed out/u],
         ["sign-in-refused", { FAKE_SESSION_ERROR: JSON.stringify({ type: "session.error", data: { errorType: "authentication", message: "Authentication failed", statusCode: 401 } }) }, [], ["subject"], /the model refused the sign-in/u],
         ["judged", {}, [], ["subject", "judge"], null],
       ]) {
