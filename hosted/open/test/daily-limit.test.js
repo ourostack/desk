@@ -19,7 +19,7 @@ const arrive = async (who) => {
   return { web, page: await web.press(await web.visit((await client(service)).address), "Continue") };
 };
 const told = async (what) => (await service.tick(), service.ouro.news.filter((one) => one.what === what));
-const WHEN = /New places open (in about \d+ hours|within an hour)\./;
+const WHEN = /Places open again (in about \d+ hours|within an hour)\./;
 const titleOf = async (answer) => (await answer.json()).data.actions[0].title;
 
 test("once the day's new people or new desks are reached, newcomers are told when to come back and people with desks still get in", async () => {
@@ -29,7 +29,7 @@ test("once the day's new people or new desks are reached, newcomers are told whe
     await fill(name);
     const late = person();
     const { html } = (await arrive(late)).page;
-    assert.match(html, /^That's all the new people for today/);
+    assert.match(html, /^Desk is full for today/);
     assert.match(html, WHEN);
     assert.ok(!service.ouro.signedUp.has(late.oid), "no sign-in was made for them, so Microsoft bills nothing");
     await connect(service, sam);
@@ -39,11 +39,16 @@ test("once the day's new people or new desks are reached, newcomers are told whe
     assert.match(adding.html, /The way you sign in now still works/);
 
     const [first] = await told(what);
-    assert.match(first.event, /^100 new (people came to sign up|desks were made), which is the daily limit/);
+    assert.match(first.event, /^100 new (sign-ins|desks) in one day, the daily limit/);
     const { length } = await told(what);
     assert.equal((await told(what)).length, length, "said once");
     await service.rows(`DELETE FROM counts WHERE name = '${name}'`);
   }
+});
+
+test("a full day makes room again the next", async () => {
+  for (const name of ["new_person", "desk_made"]) await service.rows(`INSERT OR REPLACE INTO counts VALUES ('${day(-1)}', 0, '${name}', ${NEW_A_DAY})`);
+  await connect(service, person());
 });
 
 test("someone who has a sign-in but no desk is told when to come back, and can make one when there is room", async () => {
@@ -79,12 +84,13 @@ test("a new person counts once however often they sign in, and many at once can'
 test("one network can't take every place, and someone Microsoft doesn't name still counts", async () => {
   const ip = "2001:db8:1:2::7";
   for (let one = 0; one < NEW_DESKS; one += 1) assert.equal(await titleOf(await service.ouro.askAbout({ ...person(), ip })), undefined);
-  assert.match(await titleOf(await service.ouro.askAbout({ ...person(), ip: "2001:db8:1:2::8" })), /from your network/);
+  assert.match(await titleOf(await service.ouro.askAbout({ ...person(), ip: "2001:db8:1:ff::8" })), /from your connection/);
+  assert.equal(await titleOf(await service.ouro.askAbout({ ...person(), ip: "2001:db8:1:100::8" })), undefined, "the next home along");
   assert.equal(await titleOf(await service.ouro.askAbout(person())), undefined);
-  assert.equal(await counted("new_person"), NEW_DESKS + 1);
+  assert.equal(await counted("new_person"), NEW_DESKS + 2);
   await service.ouro.askAbout({});
   await service.ouro.askAbout({});
-  assert.equal(await counted("new_person"), NEW_DESKS + 3);
+  assert.equal(await counted("new_person"), NEW_DESKS + 4);
 });
 
 test("newcomers turned away don't look like a sign-in that stopped working", async () => {
@@ -108,9 +114,7 @@ test("only Microsoft can ask about a newcomer", async () => {
   assert.equal(await status({ azp: "someone-else" }), 401);
   assert.equal(await status({ tid: "another-tenant" }), 401);
   assert.equal(await status({}, "00000000-0000-4000-8000-000000000002"), 401);
-  service.ouro.forged = true;
-  assert.equal(await status(), 401);
-  service.ouro.forged = false;
+  assert.equal(await status({}, undefined, true), 401);
   assert.equal((await fetch(`${service.url}/newcomer`, { method: "POST", body: "{}" })).status, 401);
   assert.equal(await counted("new_person"), 1);
 });

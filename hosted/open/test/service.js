@@ -121,10 +121,10 @@ async function outside(store) {
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
   const signedUp = new Set();
-  const sign = (claims, audience) => new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(audience).setIssuedAt().setExpirationTime("5m").sign(state.forged ? stranger : privateKey);
+  const sign = (claims, audience, forged) => new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(audience).setIssuedAt().setExpirationTime("5m").sign(forged ? stranger : privateKey);
   /** Asks the Worker about someone new, as Microsoft does before it makes their sign-in. */
-  const askAbout = async ({ email, ip = `10.${[...randomBytes(3)].join(".")}` }, claims = {}, audience = NEWCOMERS) =>
-    fetch(`${state.desk}/newcomer`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await sign({ tid: TENANT, azp: "99045fe1-7639-4a75-9d4a-577b6ca3810f", ...claims }, audience)}` }, body: JSON.stringify({ type: "microsoft.graph.authenticationEvent.attributeCollectionStart", data: { authenticationContext: { client: { ip } }, userSignUpInfo: { identities: email ? [{ signInType: "federated", issuer: "mail", issuerAssignedId: email }] : [] } } }) });
+  const askAbout = async ({ email, ip = `10.${[...randomBytes(3)].join(".")}` }, claims = {}, audience = NEWCOMERS, forged = false) =>
+    fetch(`${state.desk}/newcomer`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await sign({ tid: TENANT, azp: "99045fe1-7639-4a75-9d4a-577b6ca3810f", ...claims }, audience, forged)}` }, body: JSON.stringify({ type: "microsoft.graph.authenticationEvent.attributeCollectionStart", data: { authenticationContext: { client: { ip } }, userSignUpInfo: { identities: email ? [{ signInType: "federated", issuer: "mail", issuerAssignedId: email }] : [] } } }) });
   const state = { askAbout, signedUp, person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
@@ -155,7 +155,7 @@ async function outside(store) {
       codes.delete(sent.get("code"));
       if (!asked || createHash("sha256").update(sent.get("code_verifier")).digest("base64url") !== asked.code_challenge) return json({ error: "invalid_grant" }, 400);
       const claims = { tid: TENANT, nonce: asked.nonce, oid: asked.person.oid, email: asked.person.email, auth_time: Math.floor(Date.now() / 1000) - (state.remembers && asked.prompt !== "login" ? 60 : 0), ...state.wrong };
-      const token = await sign(claims, CLIENT);
+      const token = await sign(claims, CLIENT, state.forged);
       return json({ id_token: token });
     }
     const signed = request.headers["x-hub-signature-256"] === `sha256=${createHmac("sha256", NEWS_SECRET).update(body).digest("hex")}`;

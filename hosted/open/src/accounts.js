@@ -42,10 +42,13 @@ export const placesOpen = () => {
   return hours === 1 ? "within an hour" : `in about ${hours} hours`;
 };
 
-// A phone network or an office shares one address, and an IPv6 home has 2^64 of them.
-function networkOf(ip) {
+// A phone network or an office shares one address. An IPv6 home often has 256 networks of its own (a /56), so those count as one.
+function networkOf(address) {
+  const ip = address.replace(/^::ffff:(?=\d+\.)/i, "");
+  if (!ip.includes(":")) return ip;
   const [start, end] = ip.split("::").map((half) => half.split(":").filter(Boolean));
-  return ip.includes(":") ? [...start, ...Array(end ? 8 - start.length - end.length : 0).fill("0"), ...(end ?? [])].slice(0, 4).join(":") : ip;
+  const groups = [...start, ...Array(end ? 8 - start.length - end.length : 0).fill("0"), ...(end ?? [])];
+  return groups.slice(0, 4).map((group) => group.padStart(4, "0")).join("").slice(0, 14);
 }
 
 const FULL = "EXISTS (SELECT 1 FROM counts WHERE day = ?1 AND name IN ('new_person', 'desk_made') GROUP BY name HAVING sum(count) >= ?2)";

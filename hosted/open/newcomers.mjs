@@ -2,11 +2,10 @@
 //
 //   node newcomers.mjs app          makes the app the question is addressed to and prints its id, for ENTRA_NEWCOMERS
 //   node newcomers.mjs on           starts the question, once that is deployed
-//   node newcomers.mjs off          stops it, so newcomers get in without a daily limit
-//   node newcomers.mjs show         says what is set
+//   node newcomers.mjs off          stops it: new sign-ins then have no daily limit, and new desks still do
 //
 // It works on the tenant and app in wrangler.jsonc, unless TENANT, CLIENT and SERVICE name others. It needs `az` signed in as the tenant's admin.
-// az may not write Microsoft's event settings, so each run makes its own admin app and deletes it at the end.
+// az may not write Microsoft's event settings, so `on` and `off` make their own admin app and delete it at the end. Any of them is safe to run again.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
@@ -21,13 +20,13 @@ const GRAPH_APP = "00000003-0000-0000-c000-000000000000";
 const RIGHTS = ["CustomAuthenticationExtension.ReadWrite.All", "EventListener.ReadWrite.All", "Application.Read.All"];
 const RECEIVE = "CustomAuthenticationExtension.Receive.Payload";
 
-// Something made a moment ago can be missing for a while, so a call that uses it is tried again.
+// Something made a moment ago can be missing for a while, so a call that uses it is tried again. A POST that failed on Microsoft's side may have worked, so it isn't.
 async function call(token, method, path, body, tries = 1) {
   for (;;) {
     const response = await fetch(`${GRAPH}/${path}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
     const text = await response.text();
     if (response.ok) return text ? JSON.parse(text) : null;
-    if (--tries <= 0) throw new Error(`${method} ${path}: ${response.status} ${text.slice(0, 500)}`);
+    if (--tries <= 0 || (method === "POST" && response.status >= 500)) throw new Error(`${method} ${path}: ${response.status} ${text.slice(0, 500)}`);
     await wait(12_000);
   }
 }
@@ -51,8 +50,18 @@ const addressed = () =>
 
 // Runs `work` with a token that may write event settings.
 async function asAdmin(work) {
-  const app = await makeApp(HELPER, undefined, RIGHTS);
+  // By name, so that one an interrupted run left behind goes too.
+  const remove = async () => {
+    const app = await named("applications", HELPER);
+    if (!app) return;
+    await call(az, "DELETE", `v1.0/applications/${app.id}`, undefined, 5);
+    await call(az, "DELETE", `v1.0/directory/deletedItems/${app.id}`, undefined, 10);
+  };
+  const tidy = () => remove().catch((error) => { console.error(`The app "${HELPER}" may still be there, and it can change sign-in events. Run this again, or delete it.\n${error.message}`); process.exitCode = 1; });
+  process.once("SIGINT", () => tidy().finally(() => process.exit(130)));
+  console.error("Setting up. This can take a few minutes.");
   try {
+    const app = await makeApp(HELPER, undefined, RIGHTS);
     const { secretText } = await call(az, "POST", `v1.0/applications/${app.id}/addPassword`, { passwordCredential: { displayName: "one hour", endDateTime: new Date(Date.now() + 3_600_000).toISOString() } }, 5);
     const body = new URLSearchParams({ client_id: app.appId, client_secret: secretText, scope: `${GRAPH}/.default`, grant_type: "client_credentials" });
     for (let tries = 25; tries; tries -= 1) {
@@ -63,57 +72,56 @@ async function asAdmin(work) {
     }
     throw new Error("The setup app never got its rights. Run this again.");
   } finally {
-    await call(az, "DELETE", `v1.0/applications/${app.id}`, undefined, 5);
-    await call(az, "DELETE", `v1.0/directory/deletedItems/${app.id}`, undefined, 10);
+    await tidy();
   }
 }
 
 const EXTENSIONS = "beta/identity/customAuthenticationExtensions";
 const LISTENERS = "beta/identity/authenticationEventListeners";
-const found = async (token) => {
+async function found(token) {
   const extension = (await call(token, "GET", EXTENSIONS)).value.find(({ displayName }) => displayName === NAME);
   const listeners = (await call(token, "GET", LISTENERS)).value;
   return { extension, listener: extension && listeners.find(({ handler }) => handler?.customExtension?.id === extension.id) };
-};
+}
 
-async function show(token) {
-  const { extension, listener } = await found(token);
-  const apps = listener?.conditions?.applications?.includeApplications?.map(({ appId }) => appId) ?? [];
-  console.log(listener ? `On. Microsoft asks ${extension.endpointConfiguration.targetUrl} about newcomers to ${apps.join(", ")}.` : "Off. Newcomers get in without a daily limit.");
+async function remove(token, { extension, listener }) {
+  if (listener) await call(token, "DELETE", `${LISTENERS}/${listener.id}`);
+  if (extension) await call(token, "DELETE", `${EXTENSIONS}/${extension.id}`, undefined, 5);
 }
 
 async function on(token) {
   const { appId } = (await named("applications", NAME)) ?? {};
   if (!appId) throw new Error("Run `node newcomers.mjs app` first, set ENTRA_NEWCOMERS and deploy.");
-  // Until the service answers here, Microsoft would turn every newcomer away.
-  const { status } = await fetch(`${SERVICE}/newcomer`, { method: "POST" });
-  if (status !== 401) throw new Error(`${SERVICE}/newcomer answered ${status}, not 401. Deploy it first.`);
-  let { extension, listener } = await found(token);
-  extension ??= await call(token, "POST", EXTENSIONS, {
+  // Until the service there expects this app, Microsoft would turn every newcomer away.
+  const answer = await fetch(`${SERVICE}/newcomer`, { method: "POST" });
+  const expects = /resource="([^"]*)"/.exec(answer.headers.get("www-authenticate") ?? "")?.[1];
+  if (answer.status !== 401 || expects !== appId) throw new Error(`${SERVICE}/newcomer answered ${answer.status} and expects ${expects ?? "no app"}, not ${appId}. Set ENTRA_NEWCOMERS to that and deploy.`);
+  const resourceId = `api://${host}/${appId}`;
+  const now = await found(token);
+  if (now.listener && now.extension.authenticationConfiguration?.resourceId === resourceId && now.listener.conditions?.applications?.includeApplications?.some((app) => app.appId === CLIENT)) return console.log("Already on.");
+  await remove(token, now);
+  const extension = await call(token, "POST", EXTENSIONS, {
     "@odata.type": "#microsoft.graph.onAttributeCollectionStartCustomExtension",
     displayName: NAME,
     description: "Asks Hosted Desk whether there is room for someone new today.",
     endpointConfiguration: { "@odata.type": "#microsoft.graph.httpRequestEndpoint", targetUrl: `${SERVICE}/newcomer` },
-    authenticationConfiguration: { "@odata.type": "#microsoft.graph.azureAdTokenAuthentication", resourceId: `api://${host}/${appId}` },
+    authenticationConfiguration: { "@odata.type": "#microsoft.graph.azureAdTokenAuthentication", resourceId },
     clientConfiguration: { timeoutInMilliseconds: 2000, maximumRetries: 1 },
   }, 5);
-  if (!listener)
-    await call(token, "POST", LISTENERS, {
-      "@odata.type": "#microsoft.graph.onAttributeCollectionStartListener",
-      conditions: { applications: { includeApplications: [{ appId: CLIENT }] } },
-      handler: { "@odata.type": "#microsoft.graph.onAttributeCollectionStartCustomExtensionHandler", customExtension: { id: extension.id } },
-    }, 5);
-  await show(token);
+  await call(token, "POST", LISTENERS, {
+    "@odata.type": "#microsoft.graph.onAttributeCollectionStartListener",
+    conditions: { applications: { includeApplications: [{ appId: CLIENT }] } },
+    handler: { "@odata.type": "#microsoft.graph.onAttributeCollectionStartCustomExtensionHandler", customExtension: { id: extension.id } },
+  }, 5);
+  console.log(`On. Microsoft asks ${SERVICE}/newcomer about each newcomer to the app ${CLIENT}.`);
 }
 
 async function off(token) {
-  const { extension, listener } = await found(token);
-  if (listener) await call(token, "DELETE", `${LISTENERS}/${listener.id}`);
-  if (extension) await call(token, "DELETE", `${EXTENSIONS}/${extension.id}`, undefined, 5);
-  await show(token);
+  await remove(token, await found(token));
+  console.log("Off. New sign-ins have no daily limit.");
 }
 
-const commands = { app: async () => console.log((await addressed()).appId), on: () => asAdmin(on), off: () => asAdmin(off), show: () => asAdmin(show) };
+const commands = { app: async () => console.log((await addressed()).appId), on: () => asAdmin(on), off: () => asAdmin(off) };
 const command = commands[process.argv[2]];
-if (!command) throw new Error("Say app, on, off or show.");
+if (!command) throw new Error("Say app, on or off.");
 await command();

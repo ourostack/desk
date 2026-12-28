@@ -160,9 +160,9 @@ export async function start(request, env) {
   if (refused === "closed") return show("Desk isn't open yet", "<p>We're still trying it out, so new desks aren't available. Nothing was connected.</p>", { status: 403, headers });
   if (refused === "full") {
     const again = !data.back ? "Connect Desk again then, from the same app." : data.back === ACCOUNT ? `Come back to <a href="${ACCOUNT}">your account page</a> then.` : "Open the link you were sent again then.";
-    return show("That's all the new desks for today", `<p>Desk makes a limited number each day, and yours wasn't made. New places open ${placesOpen()}. ${again}</p>`, { status: 429, headers });
+    return show("Desk is full for today", `<p>Your desk wasn't made, because Desk makes a limited number each day. Places open again ${placesOpen()}. ${again}</p>`, { status: 429, headers });
   }
-  if (refused) return show("Too many new desks today", "<p>A lot of desks were made from your network today. Try again tomorrow, or from another connection. Nothing was connected.</p>", { status: 429, headers });
+  if (refused) return show("Too many new desks today", `<p>A lot of desks were made from your connection today, so yours wasn't. Try again ${placesOpen()}, or use another connection, such as your phone's.</p>`, { status: 429, headers });
   return finish(env, wanted, data.back, made, headers);
 }
 
