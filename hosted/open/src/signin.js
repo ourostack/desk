@@ -59,7 +59,7 @@ export const byPerson = (request) => request.headers.get("sec-fetch-dest") === "
 export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again, person = true } = {}) {
   if (!(await answers(env))) return notWorking(env, headers, back);
   // Microsoft would turn them away as a newcomer (newcomers.js), though they have a desk.
-  if (change?.step === "new" && (await fullToday(env))) return show("You can't add a way to sign in right now", `<p>Desk takes a limited number of new sign-ins each day, and today's are taken. Try again ${placesOpen()}. The way you sign in now still works.</p>${goBack}`, { status: 429, headers });
+  if (change?.step === "new" && (await fullToday(env))) return show("You can't add a way to sign in right now", `<p>Desk takes a limited number of new sign-ins each day, and there's no room for more today. Places open again ${placesOpen()}. The way you sign in now still works.</p>${goBack}`, { status: 429, headers });
   if (person) await sentToSignIn(env);
   const verifier = random();
   const nonce = random();
@@ -159,10 +159,10 @@ export async function start(request, env) {
   const { refused } = made;
   if (refused === "closed") return show("Desk isn't open yet", "<p>We're still trying it out, so new desks aren't available. Nothing was connected.</p>", { status: 403, headers });
   if (refused === "full") {
-    const again = !data.back ? "Connect Desk again then, from the same app." : data.back === ACCOUNT ? `Come back to <a href="${ACCOUNT}">your account page</a> then.` : "Open the link you were sent again then.";
+    const again = !data.back ? "Then connect Desk again from the same app." : data.back === ACCOUNT ? `Then go back to <a href="${ACCOUNT}">your account page</a>.` : "Then open the same link again.";
     return show("Desk is full for today", `<p>Your desk wasn't made, because Desk makes a limited number each day. Places open again ${placesOpen()}. ${again}</p>`, { status: 429, headers });
   }
-  if (refused) return show("Too many new desks today", `<p>A lot of desks were made from your connection today, so yours wasn't. Try again ${placesOpen()}, or use another connection, such as your phone's.</p>`, { status: 429, headers });
+  if (refused) return show("Too many new desks today", `<p>A lot of desks were made from your connection today, so yours wasn't. Places open again ${placesOpen()}. Try again then, or use another connection, such as your phone's.</p>`, { status: 429, headers });
   return finish(env, wanted, data.back, made, headers);
 }
 

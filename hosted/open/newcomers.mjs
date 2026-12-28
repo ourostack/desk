@@ -51,9 +51,10 @@ const addressed = () =>
 // Runs `work` with a token that may write event settings.
 async function asAdmin(work) {
   // By name, so that one an interrupted run left behind goes too.
+  let made;
   const remove = async () => {
-    const app = await named("applications", HELPER);
-    if (!app) return;
+    const app = made ?? (await named("applications", HELPER));
+    if (!app) throw new Error("It wasn't found, but Microsoft can take a while to list a new app.");
     await call(az, "DELETE", `v1.0/applications/${app.id}`, undefined, 5);
     await call(az, "DELETE", `v1.0/directory/deletedItems/${app.id}`, undefined, 10);
   };
@@ -61,7 +62,7 @@ async function asAdmin(work) {
   process.once("SIGINT", () => tidy().finally(() => process.exit(130)));
   console.error("Setting up. This can take a few minutes.");
   try {
-    const app = await makeApp(HELPER, undefined, RIGHTS);
+    const app = await makeApp(HELPER, (app) => ((made = app), {}), RIGHTS);
     const { secretText } = await call(az, "POST", `v1.0/applications/${app.id}/addPassword`, { passwordCredential: { displayName: "one hour", endDateTime: new Date(Date.now() + 3_600_000).toISOString() } }, 5);
     const body = new URLSearchParams({ client_id: app.appId, client_secret: secretText, scope: `${GRAPH}/.default`, grant_type: "client_credentials" });
     for (let tries = 25; tries; tries -= 1) {
@@ -118,7 +119,7 @@ async function on(token) {
 
 async function off(token) {
   await remove(token, await found(token));
-  console.log("Off. New sign-ins have no daily limit.");
+  console.log("Off. New sign-ins have no daily limit. On a day that reaches 100, people with a desk still can't add another way to sign in.");
 }
 
 const commands = { app: async () => console.log((await addressed()).appId), on: () => asAdmin(on), off: () => asAdmin(off) };

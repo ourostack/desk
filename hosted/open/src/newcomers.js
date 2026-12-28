@@ -37,6 +37,6 @@ export async function newcomer(request, env) {
   if (may === "yes") return say({ "@odata.type": "microsoft.graph.attributeCollectionStart.continueWithDefaultBehavior" });
   // Being turned away here shows that signing in works.
   await finishedSignIn(env);
-  if (may === "busy") return refuse("Too many sign-ups from your connection today", `Try again ${placesOpen()}, or use another connection, such as your phone's. ${DESK}`);
+  if (may === "busy") return refuse("Too many sign-ups from your connection today", `Places open again ${placesOpen()}. Try again then, or use another connection, such as your phone's. ${DESK}`);
   return refuse("Desk is full for today", `Desk takes a limited number of new people each day. Places open again ${placesOpen()}. Come back then from the app or link you used. ${DESK}`);
 }
