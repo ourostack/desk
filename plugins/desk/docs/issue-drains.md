@@ -158,7 +158,16 @@ Upgrade the runner first. Refresh `run.mjs` with the updated Desk’s `drains.js
 3. Accept only `{"ok":true,"changed":true,"reason":"saved"}` or `{"ok":true,"changed":false,"reason":"already_saved"}`. `stale_or_wrong_observer` refuses an obsolete or foreign receipt. `unverified`, a failed command or any other reply means keep the operation and check again. Exit status alone gives no permission to dispatch.
 4. Immediately before first dispatch or recovery, including after a restart, run `node <drains>/run.mjs poll --pickup-receipts --resume example/widgets#7` with the original paths. The winner’s `pickupState` shows these arguments, including `--config` and `--state`, in `resume`. This checks only that issue, the account, config, journal and local owner.
 
-**Require both the successful save reply in step 3 and a fresh, exact match in step 4.** Even a pending offer can match `resumed`. Proceed only if `resumed` matches the entire saved pickup, the matching repository and issue in `pickupState` report `runnerSave: "saved"`, and `errors` is empty. A missing result, hold or error grants no dispatch and does not prove the operation is obsolete. Use an ordinary receipt poll to reconcile changes.
+**Require both the successful save reply in step 3 and a fresh, exact match in step 4.** Even a pending offer can match `resumed`. Proceed only if `resumed` matches the entire saved pickup, the matching repository and issue in `pickupState` report `runnerSave: "saved"`, and `errors` is empty. A missing result, hold or error grants no dispatch. Keep the saved operation and follow the reason in `errors`:
+
+| Code | What happened | What to do |
+| --- | --- | --- |
+| `drains_pickup_moved` | This pickup or the drain settings changed while the check ran. | Check it again. |
+| `drains_pickup_obsolete` | The issue closed or changed, or a newer change or a claim replaced this pickup. | Don't dispatch it. An ordinary receipt poll offers any new work, including after a reopen. |
+| `drains_pickup_not_saved` | This observer has no saved pickup for that issue. | Dispatch only what an ordinary receipt poll offers. |
+| `drains_pickup_changed` | The pickup was saved under different settings. | Restore the original config, state path, account, filters and `pickupJournal`, then check again. |
+
+Polls and updates to other issues during the check don't affect it. `pickupState` keeps listing a saved pickup as `unconfirmed` after its issue closes, without `resume` arguments.
 
 On the winner, `pickupState` shows `runnerSave: "pending"` or `"saved"` while the issue is `unconfirmed`. Other observers may not know the save state. Only an ordinary poll that reads back the marked comment can confirm the claim or answer. Receipt polls verify the account afresh and recheck open issues while a save is pending.
 

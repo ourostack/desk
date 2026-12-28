@@ -1838,3 +1838,107 @@ test("shared pickup keeps the cadence and callback boundary, checks same-second 
   assert.deepEqual(closed.pickups, [])
   assert.equal(closed.pickupState[repo][0].status, "answered")
 })
+
+async function savedPickup() {
+  const { w, offer } = await pendingPickup()
+  assert.deepEqual(await w.ack(offer.pickupId), saved)
+  const during = change => {
+    const get = w.api.get
+    w.api.get = async route => {
+      w.api.get = get
+      const read = await get(route)
+      await change()
+      return read
+    }
+  }
+  const refuses = async (minute, code, reason) => {
+    const prior = readFileSync(w.paths.state)
+    const result = await w.poll(minute, check)
+    assert.equal(result.errors[0]?.code, code)
+    assert.match(result.errors[0].error, reason)
+    assert.equal(result.resumeNote, result.errors[0].error)
+    assert.equal(result.resumed, undefined)
+    assert.deepEqual(result.pickups, [])
+    assert.deepEqual(readFileSync(w.paths.state), prior)
+  }
+  return { w, offer, during, refuses }
+}
+
+test("another issue's update and an ordinary poll during a targeted check leave a saved pickup valid", async () => {
+  const { w, offer, during } = await savedPickup()
+  const before = w.current
+  during(async () => {
+    w.issues.push({ ...w.issues[0], number: 8, title: "Another request", updated_at: at(2) })
+    assert.deepEqual((await w.poll(2, receipts)).pickups.map(item => item.number), [8])
+  })
+  const checked = await w.poll(3, check)
+  assert.notDeepEqual(w.current, before)
+  assert.deepEqual(checked.errors, [])
+  assert.deepEqual(checked.resumed, offer)
+  during(() => w.poll(4, receipts))
+  assert.deepEqual((await w.poll(5, check)).resumed, offer)
+})
+
+test("a saved pickup whose issue closed stays listed and says why it cannot be dispatched, until a reopen offers new work", async () => {
+  const { w, offer, refuses } = await savedPickup()
+  const [issue] = w.issues
+  w.issues = []
+  w.actual = { ...issue, state: "closed", closed_at: at(2), updated_at: at(2) }
+  const ordinary = await w.poll(2, receipts)
+  assert.deepEqual(ordinary.errors, [])
+  assert.equal(ordinary.pickupState[repo][0].status, "unconfirmed")
+  assert.equal(ordinary.pickupState[repo][0].runnerSave, "saved")
+  await refuses(3, "drains_pickup_obsolete", /closed or gone, so there is nothing to dispatch.*If it reopens.*Keep the saved operation/u)
+  delete w.actual
+  w.issues = [{ ...issue, updated_at: at(4) }]
+  w.events = [{ id: 1, event: "reopened", created_at: at(4), actor: { login: "reader" } }]
+  const [reopened] = (await w.poll(4, receipts)).pickups
+  assert.notEqual(reopened.pickupId, offer.pickupId)
+})
+
+test("a targeted check names a change to its own pickup while the check runs", async () => {
+  for (const change of [
+    w => {
+      w.issues[0] = { ...w.issues[0], title: "A different request", updated_at: at(2) }
+      return w.poll(2, { ...receipts, peer: true })
+    },
+    w => w.configure(repo, { ...w.binding, clone: `${w.binding.clone}/other` }),
+  ]) {
+    const { w } = await savedPickup()
+    await w.poll(1, { ...receipts, peer: true })
+    let reads = 0
+    const result = await w.poll(3, { ...check, open: async () => {
+      if (++reads === 2) await change(w)
+      return w.openPickup()
+    } })
+    assert.equal(result.errors[0]?.code, "drains_pickup_moved")
+    assert.match(result.resumeNote, /changed during the check\. Check it again/u)
+    assert.equal(result.resumed, undefined)
+  }
+})
+
+test("a targeted check tells a replaced, changed or unsaved pickup from different settings", async () => {
+  const replaced = await savedPickup()
+  replaced.w.issues[0] = { ...replaced.w.issues[0], title: "A different request", updated_at: at(2) }
+  assert.equal((await replaced.w.poll(2, { ...receipts, peer: true })).pickups.length, 1)
+  await replaced.refuses(3, "drains_pickup_obsolete", /newer change or a claim replaced this pickup.*ordinary poll --pickup-receipts/u)
+  await replaced.w.poll(4, receipts)
+  await replaced.refuses(5, "drains_pickup_not_saved", /no saved pickup.*ordinary poll --pickup-receipts/u)
+
+  const changed = await savedPickup()
+  changed.w.current = structuredClone(changed.w.current)
+  changed.w.current.seen[7].change = "a".repeat(64)
+  await changed.refuses(2, "drains_pickup_obsolete", /issue changed after this pickup was offered/u)
+
+  const settings = await savedPickup()
+  settings.w.configure(repo, { ...settings.w.binding, trustedCommit: "b".repeat(40) })
+  await settings.refuses(2, "drains_pickup_changed", /different drain settings\. Restore the original config/u)
+  settings.w.configure()
+  assert.deepEqual((await settings.w.poll(3, check)).resumed, settings.offer)
+})
+
+test("a targeted check keeps private error text out of its reason", async () => {
+  const { w, refuses } = await savedPickup()
+  w.api.get = async () => { throw new Error("private diagnostic") }
+  await refuses(2, "drains_pickup_unverified", /^No pickup for example\/widgets#7 was verified\. Desk could not finish the check\. Check it again\. Keep the saved operation\.$/u)
+})
