@@ -388,10 +388,8 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment"), [
     /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
-    // #3376: agents correctly named a limit on the evidence, then added a confirmation and a new status.
     /Before explaining or advising on a product, open it or its code, not just notes\./u,
-    /If it reports a result, show where and state its limits\./u,
-    /For doubt alone, clarify it; add no step or status\./u,
+    /For feature ideas, first answer as if you could add nothing \(`evidence-discipline`\)\./u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.
@@ -401,6 +399,11 @@ function main() {
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
     /Grants lift only named gates/u,
   ]);
+  // #3376: the proposed extra step can miss a real event and still report one that never happened.
+  const recommendations = section(owned("evidence-discipline"), "Primary sources before recommendations");
+  assert.match(recommendations, /What decision can someone make with the change that they can't make today\?/u);
+  assert.match(recommendations, /Could it say yes when the event never happened\? Could it say no when it did\?/u);
+  assert.match(recommendations, /If the job really is missing, fit it into the step people already take\./u);
   for (const phrase of [
     "the last message's first sentence is \"I need nothing from you for this.\" or the list of everything you need",
     "No jargon menus, reapproval or imagined future gates.",

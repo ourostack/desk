@@ -1,1 +1,1 @@
-[Desk's startup guidance](skills/using-desk/SKILL.md#alignment) asks agents to show where a product reports a result and explain what it can and cannot prove. Uncertainty alone calls for clarifying that result, not adding another confirmation or status.
+[Desk's product advice](skills/using-desk/SKILL.md#alignment) starts with what people can do today. Before suggesting another confirmation, agents [check whether it could still report an event that never happened or miss one that did](skills/evidence-discipline/SKILL.md#primary-sources-before-recommendations).

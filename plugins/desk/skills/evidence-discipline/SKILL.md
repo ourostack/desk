@@ -39,6 +39,12 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 
 **Do not hand back while material evidence remains readable.** Reading, verification and synthesis are agent work, not decision points. Before returning a research-backed recommendation, pull every reasonably available primary-source thread that could change the answer, verify each load-bearing claim directly and name the remaining unknowns, so the human receives a decision rather than an invitation to authorize more research.
 
+**For a feature idea, first answer with today's product.** Trace what each person does and sees. If they ask how to tell whether something happened, show where to look, what triggers that record and what it proves. The question alone doesn't show that the record is wrong.
+
+**Test the proposed change against the same doubt.** What decision can someone make with the change that they can't make today? Could it say yes when the event never happened? Could it say no when it did? Someone can click "I read it" without reading a document, or read it and forget to click. The click proves acknowledgement, not reading.
+
+If the extra confirmation wouldn't help them decide, recommend keeping the current flow. Check whether people can find the existing answer. If the job really is missing, fit it into the step people already take.
+
 ## Evidence precedence
 
 **One-sentence statement.** Decide which evidence answers a claim by the kind of claim, not by a fixed ranking of sources.
