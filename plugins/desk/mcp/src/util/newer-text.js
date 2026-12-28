@@ -404,8 +404,8 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   const version = entryIn(onto)
   const commit = remembered(git, file)
   const from = entryIn(commit || "HEAD")
-  const [there, made] = [version, from].map((entry) => (entry && REGULAR.test(entry.mode) ? read(entry) : { status: entry ? null : 0, out: "" }))
-  if (!version || there.status !== 0 || made.status !== 0 || !lstatSync(live, { throwIfNoEntry: false })?.isFile()) return null
+  const [there, made] = [version, from].map((entry) => (entry ? read(entry) : { status: 0, out: "" }))
+  if (!REGULAR.test(version?.mode) || there.status !== 0 || made.status !== 0 || !lstatSync(live, { throwIfNoEntry: false })?.isFile()) return null
   // Where Git writes every line with a carriage return, Desk's own lines have none until the next checkout.
   const converts = there.out.includes("\r\n") && !/(?:^|[^\r])\n/u.test(there.out)
   const plain = (text) => (converts ? text.replaceAll("\r\n", "\n") : text)
