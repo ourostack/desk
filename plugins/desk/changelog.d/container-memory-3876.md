@@ -1,0 +1,1 @@
+In a container with little memory, a save's push now waits for a memory-hungry job to finish, as it already did on a small machine. It used to look only at the whole host's memory, which a container can't use. The save itself is still kept at once, and the push still goes ahead after two minutes if the memory never comes back.
