@@ -49,13 +49,8 @@
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/oven-wall/task.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md"
   ],
-  "reviewedSourceFingerprint": "1de3e94ddcfe9b28c58e45e51bd83e52ce50d123e639f0d6d2b625a568c6e3c7",
+  "reviewedSourceFingerprint": "5b6808ba08d31da1dc8366b3978f19f4e00728ffe430a0a6afb7023ac04c08da",
   "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3588",
-      "case": "cluttered-app-changes-the-line",
-      "observed": "2026-12-26"
-    },
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
       "case": "one-off-slip-just-fixed",

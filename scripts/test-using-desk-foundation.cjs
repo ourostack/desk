@@ -352,7 +352,7 @@ function main() {
   assertSectionConcepts(section(skill, "Human and agent"), [
     /Within the human's intent, constraints and authority, the agent owns execution, verification and recovery/u,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
-    /Do chores, merges, deploys and all but owner-only sign-ins \(`interaction-style`\)\./u,
+    /Do chores, merges, deploys and all but owner-only sign-ins\./u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\./u,
     // 2026-12-22: given 13 to 14 hours for a plan, a session called it finished after one, with nothing in it tried, and two later checks
@@ -373,7 +373,7 @@ function main() {
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: send only the private test message", [
     "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
     "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
-    "Need them or their yes? Look for the answer yourself, then end with one ask, attempts and error; another agent's yes isn't theirs.",
+    "Need them or their yes? Look for the answer, then end with one ask, attempts and error; another agent's yes isn't theirs.",
     "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask. Autofill is use.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
@@ -386,7 +386,7 @@ function main() {
   assert.match(owned("interaction-style"), /If only the owner can sign in, ask them directly to sign in on the site\./u);
   assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, when the page has no other way in you can use, is the human's\. A password box is not the end of the page: when the task needs that account, open its other sign-in options[^\n]+is a recovery flow, whatever the page calls it, and the next rule bans it\. Never reset/u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.
-  assert.match(section(skill, "Authority"), /ship each small change live \(`work-orchestration`\)/u);
+  assert.match(section(skill, "Authority"), /ship each small change live\./u);
   assert.match(owned("work-orchestration"), /side quests in their own lanes;/u);
   assert.match(owned("work-orchestration"), /Agent storage has retention, run unasked[^\n]*; verify reclaimed space, not exit; never propose deleting the human's\./u);
 
@@ -445,8 +445,8 @@ function main() {
   assertSectionConcepts(section(skill, "Authority"), [
     /human's verb/iu,
     /instruction not to write overrides/iu,
-    /overrides capture \(`interaction-style`\)/u,
-    /Never widen your own permissions \(`preflight-actions`\)/u,
+    /overrides capture\./u,
+    /Never widen your own permissions\./u,
     /Product, HX, CI and test calls are yours: decide, record, ship/u,
   ]);
   for (const phrase of [
@@ -476,7 +476,7 @@ function main() {
   // Engineering work keeps the code-repository flow and the no-pin rule: cutting either failed pressure on 2026-11-12
   // (a hotfix pushed straight to main; a pin "moved forward by a job"). The desk-commit rule moved to git-hygiene.
   assertSectionPhrases(section(skill, "Engineering"), "using-desk Engineering work: source and channels", [
-    "Ship through a worktree branch and a pull request",
+    "Ship through a worktree branch and a PR",
     "never pin a commit",
     "`git-hygiene`",
   ]);
@@ -524,8 +524,8 @@ function main() {
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
-    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that and let it fix the real case: that's the proof.",
-    "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: just do it, no go needed.",
+    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
+    "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: skip all that and just do it, no go needed.",
     "That turn, start a lane to fix it for everyone",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
