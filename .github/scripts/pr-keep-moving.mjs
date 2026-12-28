@@ -91,7 +91,7 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
     const kind = decision.action
     const comments = JSON.parse(gh("api", `repos/${repo}/issues/${pr.number}/comments`, "--paginate", "--slurp")).flat()
     if (alreadySent(comments, kind, sha)) continue
-    // The job queue serializes sweeps of one kind, not pushes. Recheck after the merge and comment reads.
+    // The workflow's queue serializes sweeps of one kind, not pushes. Recheck after the merge and comment reads.
     const current = view(pr.number)
     if (current.state !== "OPEN" || current.isCrossRepository || current.headRefOid !== sha || current.baseRefName !== pr.baseRefName) continue
     // Leave the marker for the next conflict sweep if this checkout tested an older base.

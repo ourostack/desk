@@ -591,6 +591,7 @@
   "tests/desk/mcp/__tests__/scripts/refresh_superpowers.test.js": 13.4,
   "tests/desk/mcp/__tests__/scripts/release_desk.test.js": 18.2,
   "tests/desk/mcp/__tests__/scripts/release_integrity.test.js": 3.4,
+  "tests/desk/mcp/__tests__/scripts/rerun_lost_machine.test.js": 0.3,
   "tests/desk/mcp/__tests__/scripts/skill_eval_busy.test.js": 16.2,
   "tests/desk/mcp/__tests__/scripts/skill_eval_runner_checks.test.js": 0.6,
   "tests/desk/mcp/__tests__/scripts/skill_eval_runtime.test.js": 14.8,

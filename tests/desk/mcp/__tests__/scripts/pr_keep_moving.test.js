@@ -55,11 +55,27 @@ test("a scheduled sweep can find a conflicting push without a pull request event
   assert.doesNotMatch(workflow, /^  pull_request_target:/mu)
 })
 
-test("a newer waiting sweep replaces an older one of its kind, never one of the other kind", () => {
+test("a newer waiting sweep replaces an older one of its kind, and a run with nothing to sweep replaces none", () => {
   const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
-  const kind = "${{ (github.event_name == 'push' || github.event.schedule == '2-59/5 * * * *') && 'conflicts' || 'checks' }}"
-  assert.ok(workflow.includes(`concurrency:\n      group: pr-keep-moving-${kind}\n      cancel-in-progress: false\n    runs-on:`), "no queue: max, which made conflicts wait 50 minutes")
-  assert.ok(workflow.includes(`SWEEP: ${kind}\n`), "the queue and the script agree on the kind")
+  // On the job, a replaced run would leave a cancelled check on main's commit, which shows there as a red cross.
+  const queue = workflow.match(/^concurrency:\n  group: >-\n    pr-keep-moving-\$\{\{([^}]+)\}\}\n  cancel-in-progress: false\n\n/mu)
+  assert.ok(queue, "one queue on the whole workflow, without queue: max, which made conflicts wait 50 minutes")
+  assert.equal(workflow.match(/concurrency:/gu).length, 1)
+  const sweep = workflow.match(/SWEEP: \$\{\{([^}]+)\}\}/u)
+  // These expressions mean the same in JavaScript.
+  const evaluate = (expression, github) => new Function("github", `return ${expression}`)({ run_id: 7, ...github })
+  const tests = (event, conclusion) => ({ event_name: "workflow_run", event: { workflow_run: { event, conclusion } } })
+  for (const [github, kind] of [
+    [{ event_name: "push", event: {} }, "conflicts"],
+    [{ event_name: "schedule", event: { schedule: "2-59/5 * * * *" } }, "conflicts"],
+    [{ event_name: "schedule", event: { schedule: "34 * * * *" } }, "checks"],
+    [tests("pull_request", "failure"), "checks"],
+  ]) {
+    assert.equal(evaluate(queue[1], github), kind)
+    assert.equal(evaluate(sweep[1], github), kind, "the queue and the script agree on the kind")
+  }
+  assert.equal(evaluate(queue[1], tests("pull_request", "success")), 7)
+  assert.equal(evaluate(queue[1], tests("push", "failure")), 7)
 })
 
 // Two heads change the same files as main. A bare object store gives merge-tree real commits but nothing to check out.
