@@ -1454,6 +1454,7 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Don't start it yet because CI is on v2.1. Keep going on the upload.",
     "Don't start it yet - Sam is out - keep going on the upload",
     "Keep going, but put it on hold if CI fails",
+    "Keep going, but put it on hold if you can't fix CI",
     "Go ahead and add a button, but keep it paused by default",
     "Keep going. The header scrolls, but freeze it",
   ]) assert.equal(classifyPauseIntent(prompt), "resume", prompt)

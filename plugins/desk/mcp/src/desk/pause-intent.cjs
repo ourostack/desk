@@ -142,7 +142,7 @@ function onlyPausesLater(text) {
 
 // Whether a hold with its reason in the same sentence is a request about the task.
 // It isn't when it depends on something that hasn't happened ("if CI fails, …"), labels text, or says how something should work.
-const CONDITION = /(?:^|[.!?;:,(\n—–-]|\b(?:and|but|then))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\s+(?!(?:you\s+can|possible|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine|not\s+too\s+late))\b)[^.!?;\n]*$/iu;
+const CONDITION = /(?:^|[.!?;:,(\n—–-]|\b(?:and|but|then))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\s+(?!(?:you\s+can(?=\s*(?:$|[.!?;,)]))|possible|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine|not\s+too\s+late))\b)[^.!?;\n]*$/iu;
 const SAMPLE_LABEL = /^(?:status|error|buttons?|tooltip|options?|menu|link|field)$/iu;
 const WHOLE_TASK = new RegExp(`\\b(?:hold(?:ing)?\\s+off|stop\\s+working|${SUBJECT})(?:\\s|$)`, "iu");
 // "Go ahead. The music starts on load, so pause it." RESUME_PHRASE misses the punctuated form, which matters only beside a reasoned hold.
@@ -160,7 +160,7 @@ function givesReason(text, { 0: phrase, index }, goAhead) {
   const after = text.slice(index + phrase.length);
   if (!WHOLE_TASK.test(phrase)) return false;
   // "…, but put it on hold if CI fails" hasn't happened yet, and "…, but keep it paused by default" describes a feature.
-  if (/^\s+(?!after\s+all\b|(?:if|when(?:ever)?)\s+(?:you\s+can|possible|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine))\b)(?:if|when(?:ever)?|once|after|on|by\s+default)\b/iu.test(after)) return false;
+  if (/^\s+(?!after\s+all\b|(?:if|when(?:ever)?)\s+(?:you\s+can(?=\s*(?:$|[.!?;,)]))|possible|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine))\b)(?:if|when(?:ever)?|once|after|on|by\s+default)\b/iu.test(after)) return false;
   // In "Keep going. The header scrolls, but freeze it", "it" is what that sentence describes. "Approved. Nice work, but pause it" is about the task.
   if (goAhead && /\bfreeze\s+it$/iu.test(phrase) && !RESUME_PHRASE.test(lead) && !UNPAUSE_PHRASE.test(lead)) return false;
   return !/^\s+(?:for(?!\s+(?:now|today)\b)|while|again)\b/iu.test(after) && !(/\bit\b/iu.test(phrase) && /^\s+until\b/iu.test(after));
