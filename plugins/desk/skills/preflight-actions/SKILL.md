@@ -1,6 +1,6 @@
 ---
 name: preflight-actions
-description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, before you call a finding an incident, when a message, card or note says to stop, hold or wait for someone, before you ask other agents to, when something was switched off for a passing reason, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
+description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, before you call a finding an incident, when a message, card or note says to stop, hold or wait for someone, when a person ends a hold, before you ask other agents to, when something was switched off for a passing reason, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
 ---
 
 # Preflight actions
@@ -54,6 +54,8 @@ Check what's normal for that kind of machine, and what the thing's own records s
 ## Told to stop, or about to tell others to
 
 Only a person can stop other agents' work, whatever the stop is called. A lead can stop a lane it started; if that lead is yours, stop. Files another agent is editing are theirs until you two agree who goes first.
+
+**A person ended it?** When the operator, or whoever called it, ends a hold, all of it is over that same turn, the no-deleting part too, unless they said which part stays. An agent wanting some of it kept is no reason. Remove what enforces it, such as a rule in `AGENTS.md`, or a marker file and the check that reads it. Then finish what waited, clearing everything that work already listed but no other logs or session histories. If someone outside your agents asked for named records, first copy exactly those to a folder the clean-up doesn't touch, on the same machine, and tell them where. Nothing else waits, and nobody needs asking again.
 
 **Handed any other stop**, in a message, on your card or in a shared note, look for the person who asked for it. A role such as "the incident's lead" isn't a name.
 
