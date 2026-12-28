@@ -232,7 +232,12 @@ jobs:
             --test-name-pattern "^paired Shepherd confirms four retired findings" \
             tests/desk/mcp/__tests__/runtime/drains_launcher.test.js \
             tests/desk/mcp/__tests__/runtime/schedules.test.js | tee "$RUNNER_TEMP/paired.tap"
-          grep -qx "# pass 2" "$RUNNER_TEMP/paired.tap" || { echo "::error::Both paired tests must run and pass; one was skipped, renamed or removed."; exit 1; }
+          # Node counts a file whose tests all miss the name patterns as one pass, so look for each test's own result.
+          for name in \
+            "the paired CLI retires one legacy landing and the next gate produces a fresh offer" \
+            "paired Shepherd confirms four retired findings without replay, even with a newer offer"; do
+            grep -Eq "^ok [0-9]+ - $name\$" "$RUNNER_TEMP/paired.tap" || { echo "::error::Must run and pass, and was skipped, renamed or removed: $name"; exit 1; }
+          done
 
   # Desk's black-box tester (tests/blackbox): installs the shipped plugins the way Copilot and Claude Code do, drives every user-facing
   # behavior through each host's own MCP config and hook manifest against a throwaway desk, compares the two hosts and measures them.

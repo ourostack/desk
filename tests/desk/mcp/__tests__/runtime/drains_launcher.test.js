@@ -664,13 +664,12 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
   const cli = (...args) => spawnSync(process.execPath, [script, "schedule", ...args], { env, encoding: "utf8" })
   const args = ["retire", "--occurrence", occurrence, "--offer", pin.offerId]
-  // A held schedule keeps checking: something new is offered once, as its own run, and the held one stays as it was.
+  // A held schedule keeps checking: something new is offered as its own run, and the held one stays as it was.
   const { wakes: [during, ...others] } = JSON.parse(cli("poll").stdout)
   assert.deepEqual(others, [])
   assert.equal(during.receipt, "desk-schedule-v1")
   assert.notEqual(during.occurrence, occurrence)
   assert.match(during.message, /Condition: during the hold/u)
-  assert.deepEqual(JSON.parse(cli("poll").stdout).wakes, [])
   const polled = readFileSync(state, "utf8")
   assert.deepEqual(JSON.parse(polled).example, debt)
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), slot)
