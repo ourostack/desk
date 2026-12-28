@@ -53,6 +53,7 @@ import {
   writeVisibilityCache,
   ownDeskVersion,
 } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { MAX_MARKER_BYTES } from "../../../../../plugins/desk/mcp/src/factory/marker.js"
 import { fakeRealPath } from "../_fake_real_root.js"
 import { osEnv } from "../_os_env.js"
 import { isWindows } from "../_platform.js"
@@ -419,6 +420,60 @@ test("a marker replaced while its Windows access rules are checked is read again
   await updateMarker(winEnv, name, (current) => { met.push(current?.proof); return null }, once)
   assert.deepEqual(met, [true])
   await assert.rejects(readMarker(winEnv, file, refusing(() => {})), /owned by another user/, "one nobody replaced is refused")
+}))
+
+test("a marker that other captures keep replacing is read until it settles, and a damaged one that sits still is refused", () => scratch(async (env, base) => {
+  const winEnv = fakeWindowsEnv(env, base)
+  const marker = validMarker()
+  const plain = { platform: "win32", runner: fakeWindowsRunner([]) }
+  await writeMarker(winEnv, marker, plain)
+  const name = `${marker.host}-${marker.session_id}.json`
+  const file = path.join(await factoryStateRoot(winEnv, plain), "markers", name)
+  const ended = { ...marker, end_reason: "other", ended_at: marker.updated_at }
+  let replaced = 0
+  const busy = { platform: "win32", runner: async (request) => {
+    if (JSON.parse(request.payload).paths[0].path === file && replaced < 25) {
+      replaced += 1
+      writeFileSync(`${file}.new`, JSON.stringify(ended), { mode: 0o600 })
+      renameSync(`${file}.new`, file)
+    }
+    return fakeWindowsRunner([])(request)
+  } }
+  const met = []
+  const look = (current) => { met.push(current); return null }
+  await updateMarker(winEnv, name, look, busy)
+  assert.equal(replaced, 25)
+  assert.deepEqual(met, [ended])
+
+  writeFileSync(file, "x".repeat(MAX_MARKER_BYTES + 1))
+  await updateMarker(winEnv, name, look, plain)
+  writeFileSync(file, "{}")
+  await updateMarker(winEnv, name, look, plain)
+  assert.deepEqual(met.slice(1), [undefined, undefined])
+}))
+
+test("a marker Windows briefly refuses to open is read again, and one it goes on refusing is not taken for a missing one", (t) => scratch(async (env, base) => {
+  const winEnv = fakeWindowsEnv(env, base)
+  const marker = validMarker()
+  const name = `${marker.host}-${marker.session_id}.json`
+  const plain = { platform: "win32", runner: fakeWindowsRunner([]) }
+  await writeMarker(winEnv, marker, plain)
+  const file = path.join(await factoryStateRoot(winEnv, plain), "markers", name)
+  const lstat = fs.lstat.bind(fs)
+  let refusals = 3
+  t.mock.method(fs, "lstat", async (target, ...rest) => {
+    if (target === file && refusals > 0) {
+      refusals -= 1
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" })
+    }
+    return lstat(target, ...rest)
+  })
+  const met = []
+  const look = (current) => { met.push(current); return null }
+  await updateMarker(winEnv, name, look, plain)
+  refusals = Infinity
+  await updateMarker(winEnv, name, look, plain)
+  assert.deepEqual(met, [marker, undefined])
 }))
 
 test("an outbox listing error cannot be reported as an empty pending queue", () => scratch(async (env) => {

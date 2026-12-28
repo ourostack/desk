@@ -118,9 +118,6 @@ function compareChecked(github, repository, base, head) {
   return comparison;
 }
 
-// GitHub caps a compare's changed-file list at 300, so a list that long may be missing files.
-const COMPARE_FILE_LIMIT = 300;
-
 // A release commit is made on top of its parent but kept off the default branch, so the next release commit branches
 // from that parent and the older release reads as "diverged". When the locked commit has one parent, that parent is
 // the merge base with the candidate, and the locked commit's own change vendors nothing, the locked commit is part of
@@ -133,18 +130,15 @@ function releaseLineAncestry(github, source, comparison) {
   if (comparison.merge_base_commit.sha !== parent.sha) {
     return rejected("the merge base with the candidate is not the locked commit's parent");
   }
-  const own = compareChecked(github, source.repository, parent.sha, source.commit);
-  if (own.status !== "ahead" || own.files.length >= COMPARE_FILE_LIMIT) {
-    return rejected("the locked commit's own change could not be listed completely");
-  }
   const vendored = new Set(source.files.map((file) => file.sourcePath));
   const skills = source.files.map((file) => skillDirectory(file.sourcePath)).filter(Boolean);
   const touchesVendored = (name) => vendored.has(name) || skills.some((skill) => name.startsWith(skill));
-  for (const file of own.files) {
-    // A renamed file leaves its previous path too, so that path counts as changed.
-    const changedPath = [file.filename, file.previous_filename].find((name) => name !== undefined && touchesVendored(name));
-    if (changedPath !== undefined) return rejected(`the locked commit's own change touches vendored path ${changedPath}`);
-  }
+  // Whole trees, because GitHub's compare lists at most 300 changed files and a release commit can change more (#4000).
+  const before = github.tree(source.repository, parent.sha);
+  const after = github.tree(source.repository, source.commit);
+  const changedPath = [...new Set([...before.keys(), ...after.keys()])].filter(touchesVendored).sort()
+    .find((name) => before.get(name)?.sha !== after.get(name)?.sha || before.get(name)?.mode !== after.get(name)?.mode);
+  if (changedPath !== undefined) return rejected(`the locked commit's own change touches vendored path ${changedPath}`);
   return { ancestry: "ahead", basis: "release-line", note: null };
 }
 

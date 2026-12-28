@@ -5,6 +5,7 @@
 import { statSync } from "node:fs"
 import * as path from "node:path"
 import { EXACT } from "../util/file-identity.js"
+import { CANNOT_BE_OPENED, folderProblem } from "../util/folder-problem.js"
 import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
 import { readCopilotSession } from "./copilot-session.js"
 import {
@@ -48,12 +49,30 @@ function resolveProjectRoot({ args, env, homeDir, cwd, readActivationConfig, hos
     boundRoot: resolved.root,
     boundSource: resolved.source,
   })
-  return cwdMismatch === null ? resolved : { ...resolved, cwd_mismatch: cwdMismatch }
+  const mismatch = uncheckedProject(hostProjectRoot === undefined ? cwd : hostProjectRoot, resolved) ?? cwdMismatch
+  return mismatch === null ? resolved : { ...resolved, cwd_mismatch: mismatch }
 }
 
+// The host opened this desk, or the launch named it, so an unopenable project leaves nothing in doubt.
+const CERTAIN_SOURCES = new Set(["explicit-root", "host-session-root", "host-project"])
+
+// A project that can't be opened may be a desk of its own, or belong to another one. Desk goes on, and says what it could not check.
+function uncheckedProject(project, { root, source }) {
+  if (CERTAIN_SOURCES.has(source) || folderProblem(project) !== CANNOT_BE_OPENED) return null
+  return {
+    kind: "project_unopenable",
+    cwd: project,
+    bound_root: root,
+    bound_source: source,
+    warning: `The project folder ${CANNOT_BE_OPENED} (${project}), so Desk could not check which desk it belongs to; reads and writes target ${root} (via ${source}). Allow access to that folder and call desk_status, or pass --root <path> to name another desk.`,
+  }
+}
+
+// null for a folder that can't be opened, like one that is gone: neither can show it is still the folder the host opened.
 function directoryId(folder) {
-  const stat = statSync(folder, { ...EXACT, throwIfNoEntry: false })
-  return stat?.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null
+  if (folderProblem(folder) !== null) return null
+  const stat = statSync(folder, EXACT)
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
 }
 
 // The proxy remembers only destination evidence. A new child must still read the current policy, verify the checkout and admit its own write authority.
