@@ -1,1 +1,1 @@
-Your agent now writes [every message to you so it makes sense on its own](./skills/preflight-actions/SKILL.md#before-you-call-it-an-incident). It names each file and says what it is, and explains any finding, list or hold you were never told about, or leaves it out.
+When your agent writes to you about a finding, a hold or work that waited on one, [each message now has to make sense by itself](./skills/preflight-actions/SKILL.md#before-you-call-it-an-incident). It explains anything you were never told about, or leaves it out.
