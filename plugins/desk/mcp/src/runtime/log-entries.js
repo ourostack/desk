@@ -68,6 +68,15 @@ function stillInPlace({ top }, file) {
   })
 }
 
+/**
+ * Where an archived task's log was before the move, or null when `file` is no archived log or its old folder is still on disk. Until an archive
+ * that stopped is finished, commits hold the log only there, and an entry added since belongs after that text (#4143).
+ */
+export function movedFrom(top, file) {
+  const [, track, task] = /^(.+)\/_archive\/([^/]+\/log\.md)$/u.exec(file) ?? []
+  return track !== undefined && !existsSync(path.join(top, track, path.dirname(task))) ? `${track}/${task}` : null
+}
+
 /** The default branch as last fetched, when this checkout is on another branch and publishes there. Null when it commits to its own branch. */
 function publishesTo(top, spawnGit) {
   const target = defaultBranchForPublication(top, spawnGit)
@@ -81,7 +90,9 @@ function publishesTo(top, spawnGit) {
 function knownVersions(top, file, spawnGit) {
   const onto = publishesTo(top, spawnGit)
   const commits = onto === null ? ["HEAD"] : ["HEAD", textMadeFrom({ top, file, onto, spawnGit }), onto]
-  return commits.map((commit) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]))
+  const read = (commit, at) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${at}`])
+  const before = movedFrom(top, file)
+  return commits.map((commit) => read(commit, file) ?? (before === null ? null : read(commit, before)))
 }
 
 const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
@@ -268,7 +279,7 @@ function otherTextIn(checkout, place, spawnGit) {
 
 /**
  * The recorded entries and what the commit `head` (`""` for an unborn branch) holds of them, one item per log:
- * `[{ path, disk, entry, inHead, base, records, missing, whole }]`. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
+ * `[{ path, before, disk, entry, inHead, base, records, missing, whole }]`. `before` is where `movedFrom` finds an archived log that no commit has there yet, else null. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
  * (HEAD's, or the default branch's when this checkout publishes there), and `base` its text as a
  * checkout would write it. Null when Git could not read them. Drops the records that are finished with: that version holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
@@ -279,16 +290,19 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const records = spelledRecords(checkout, spawnGit)
   if (records === null) return null
   const paths = [...new Set(records.map((record) => record.path))]
-  const entries = entriesAt(git, head, paths)
+  const before = new Map(paths.map((file) => [file, movedFrom(checkout.top, file)]))
+  const places = [...new Set([...paths, ...[...before.values()].filter((file) => file !== null)])]
+  const entries = entriesAt(git, head, places)
   const ignored = entries === null ? null : ignoredLogs(checkout.top, paths, spawnGit)
   if (ignored === null) return null
   const logs = []
   const onto = publishesTo(checkout.top, spawnGit)
-  const published = onto === null ? entries : entriesAt(git, onto, paths)
+  const published = onto === null ? entries : entriesAt(git, onto, places)
   if (published === null) return null
   for (const file of paths) {
-    const inHead = entries.get(file) ?? null
-    const entry = published.get(file) ?? null
+    const at = (known) => known.get(file) ?? known.get(before.get(file)) ?? null
+    const inHead = at(entries)
+    const entry = at(published)
     const base = logText(git, file, entry)
     const committed = onto === null ? "" : logText(git, file, inHead)
     if ([base, committed].includes(null)) return null
@@ -304,7 +318,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
       if (done || gone) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, disk, entry, inHead, base, records: own, missing: compared.missing, whole: compared.whole })
+    logs.push({ path: file, before: entries.has(file) ? null : before.get(file), disk, entry, inHead, base, records: own, missing: compared.missing, whole: compared.whole })
   }
   return logs
 }

@@ -18,7 +18,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEn
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { takeInLog } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
-import { checkoutOf, compareLog, entriesAt, logGit, logText, readLogRecords, readWaitingLogs, writeLogBlob } from "./log-entries.js"
+import { checkoutOf, compareLog, entriesAt, logGit, logText, movedFrom, readLogRecords, readWaitingLogs, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -79,7 +79,7 @@ function planLog(git, log, indexed) {
   if (sha === null) return null
   const wanted = { mode, sha, stage: "0", path: log.path }
   // HEAD's log is not in the index when somebody staged its removal, which stays theirs.
-  if (indexed === undefined) return log.entry === null ? { wanted, staged: wanted } : { wanted }
+  if (indexed === undefined) return log.entry === null || log.before !== null ? { wanted, staged: wanted } : { wanted }
   if (indexed.stage !== "0" || !plainFile(indexed.mode)) return null
   if ([log.entry?.sha, sha].includes(indexed.sha)) return { wanted, staged: { ...wanted, mode: indexed.mode } }
   // A log somebody is renaming waits for their commit, or the new place would first hold Desk's entry alone.
@@ -97,8 +97,8 @@ function planLog(git, log, indexed) {
 // The entry that puts a log's waiting texts on top of the default branch's version in `commit`, or `undefined` when it must wait. A log that branch
 // doesn't have goes out whole, as this branch has committed it.
 function publishedLog(git, log, commit) {
-  const there = entriesAt(git, commit, [log.path])
-  const from = there?.get(log.path) ?? log.inHead
+  const there = entriesAt(git, commit, [log.path, ...(log.before === null ? [] : [log.before])])
+  const from = there?.get(log.path) ?? there?.get(log.before) ?? log.inHead
   const base = there === null || (from !== null && !plainFile(from.mode)) ? null : logText(git, log.path, from)
   if (base === null) return undefined
   // Another worker may have published some of them since they were listed.
@@ -209,19 +209,20 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
  * Commits the waiting entries now, for an archive of the task in `taskDir` that can't wait for the worker (#3877). Call it before reading anything
  * the archive relies on: it can bring newer files in. A checkout on another branch publishes the entries to the default branch, which leaves its own
  * HEAD without them, so the log is then committed here too: the version the default branch holds, and only when the file is exactly that. Anything
- * else in the log stays uncommitted, for the archive to refuse. Throws when this task's own entries still wait, for example with the remote offline.
+ * else in the log stays uncommitted, for the archive to refuse. `moved` says an earlier archive already moved the folder. Throws when this task's own entries still wait, for example with the remote offline.
  */
-export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync) {
+export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync, { moved = false } = {}) {
   const top = checkoutNow(root)?.top
   if (top === undefined) return
   const file = [...path.relative(realpathSync.native(top), realpathSync.native(taskDir)).split(path.sep), "log.md"].join("/")
   const target = defaultBranchForPublication(root, spawnGit)
+  const place = moved ? "the folder stays where the archive moved it" : "nothing was moved"
   let reason = "Git gave no reason"
   let unconfirmed = false
   if (commitWaitingLogs(root, spawnGit, { onRefused: (why, maybeLanding) => { reason = why.trim(); unconfirmed = maybeLanding === true } }) === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
     const refusal = unconfirmed
-      ? `task_archive: Check whether Desk's own entry in ${JSON.stringify(file)} has reached ${target} before you archive again: Desk tried to publish it and couldn't confirm the result. If it was never sent, fix the cause below first; if it's in a pull request, wait for that to merge. The entry is safe in the file, and nothing was moved. ${reason}`
-      : `task_archive: Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}. The entry is safe in the file, and nothing was moved. ${reason}`
+      ? `task_archive: Check whether Desk's own entry in ${JSON.stringify(file)} has reached ${target} before you archive again: Desk tried to publish it and couldn't confirm the result. If it was never sent, fix the cause below first; if it's in a pull request, wait for that to merge. The entry is safe in the file, and ${place}. ${reason}`
+      : `task_archive: Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}. The entry is safe in the file, and ${place}. ${reason}`
     throw Object.assign(new Error(refusal), { code: "task_archive_own_log_still_waiting" })
   }
   if (target === null) return
@@ -232,7 +233,8 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync)
   const own = entryIn(`${head}`)?.sha
   if (published === undefined || own === published.sha || git(["hash-object", "--path", file, "--", file])?.trim() !== published.sha) return
   const staged = indexEntries(top, [file], spawnGit)
-  if (staged === null || staged.some((entry) => ![own, published.sha].includes(entry.sha))) return
+  const before = moved ? entriesAt(git, head, [movedFrom(top, file)].filter(Boolean))?.values().next().value?.sha : undefined
+  if (staged === null || staged.some((entry) => ![own, published.sha, before].includes(entry.sha))) return
   const entry = { ...published, stage: "0", path: file }
   if (setIndexEntries(top, [entry], spawnGit)) commitIndexPaths(top, [file], [entry], commitMessage([file]), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
 }

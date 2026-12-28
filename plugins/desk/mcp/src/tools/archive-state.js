@@ -401,6 +401,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   let destinationIndex = new Map()
   let stagedRelocation = false
   const ignoredNames = new Set()
+  const still = relocated ? "the folder has already moved" : "nothing was moved"
+  // A change in the moved folder that nobody has saved, named with the step that lets the retry go on: once it is committed, the retry takes it in.
+  const unsaved = (file) => Object.assign(new Error(`task_archive: Save ${JSON.stringify(file)} with desk_save if its changes should stay, then run it again: it holds something the stopped archive didn't write and Git doesn't have, so the archive waits; ${still}`), { code: "task_archive_moved_file_not_saved", save: file })
   let recoveredTrack = false
   let trackLeft = false
   const retryLinks = relocated ? await planRetryTrackLinks({ effectiveRoot, srcDir, archiveDir, trackFile, trackPlan, spawnGit }) : null
@@ -443,6 +446,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     sourceIndex = byPath(entries)
     if (relocated) {
       stagedRelocation = entries.length === 0
+      if (!baseline.size && snapshot.has("task.md")) throw unsaved(`${destination}/task.md`)
       if (!baseline.size || (!stagedRelocation && !indexMatches(entries, baseline)))
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move has no unchanged source HEAD/index to reconcile"), { code: "task_archive_the_interrupted_move_has_no" })
       const moved = new Map([...baseline].map(([file, entry]) =>
@@ -465,8 +469,20 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         // Desk records what it writes to a file Git ignores too, but that file never enters the index.
         if (moved.has(key)) moved.set(key, own)
       }
-      // Another writer may have committed part of the move, such as log.md. The index must hold the whole move or match HEAD on both sides.
+      // What is committed at the new place, and unchanged on disk since, is nobody's unsaved work: a log entry or note Desk saved after the stop, or a change someone committed.
       const published = headEntries(git, archiveDir)
+      for (const entry of published) {
+        const name = entry.path.slice(destination.length + 1), held = snapshot.get(name)
+        if (held?.kind !== "file" || rewritten.has(name) || entriesAgree([entry], moved)) continue
+        const bytes = await admittedBytes(path.join(archiveDir, name), held)
+        if (cleanHash(git, path.join(archiveDir, name), bytes) !== entry.sha || gitMode(held, entry, git) !== entry.mode) continue
+        held.bytes = bytes
+        rewritten.add(name)
+        moved.set(entry.path, entry)
+        // The next retry can find this version in HEAD under one the archive has written on top of it.
+        wrote.add(`${entry.mode} ${entry.sha}\t${entry.path}`)
+      }
+      // Another writer may have committed part of the move, such as log.md. The index must hold the whole move or match HEAD on both sides.
       destinationIndex = stagedRelocation ? moved : byPath(published)
       // A retry can have rewritten the card after an earlier run staged it, so the index may hold any version Desk recorded writing.
       if (stagedRelocation && recorded) destinationIndex = new Map([...moved, ...(indexEntries(git.root, [destination], spawnGit) ?? [])
@@ -474,7 +490,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       // It may also have staged log.md without committing it yet.
       const log = `${destination}/log.md`
       if (!stagedRelocation && moved.has(log) && !destinationIndex.has(log) && !destinationIndexMatches()) destinationIndex.set(log, { ...moved.get(log), path: log })
-      if (!entriesAgree(published, moved) || !destinationIndexMatches())
+      const known = (entry) => entriesAgree([entry], moved) || recorded?.get(entry.path)?.some(version => entriesAgree([entry], byPath([version])))
+      if (!published.every(known) || !destinationIndexMatches())
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: archived entries must match the source in HEAD and the move must be fully staged or fully unstaged"), { code: "task_archive_the_interrupted_staged_move_does" })
     } else destinationVacant(git, archiveDir)
     originals = stagedRelocation ? baseline : sourceIndex
@@ -483,14 +500,14 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     // A file Git tracks at the source stays tracked: after an interrupted move it reads as ignored at the destination.
     // Git is asked only when the folder holds an untracked file, so a clean folder spawns nothing before the rename (#2657).
     const folder = relocated ? destination : source
-    const loose = [...snapshot].some(([name, entry]) => entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`))
+    const loose = [...snapshot].some(([name, entry]) => entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !rewritten.has(name))
     for (const file of loose ? readGit(git.root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", folder], spawnGit).split("\0").filter(Boolean) : []) {
       const name = file.slice(folder.length + 1)
       if (!originals.has(`${source}/${name}`)) ignoredNames.add(name)
     }
     for (const [name, entry] of snapshot) {
-      if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !ignoredNames.has(name))
-        throw Object.assign(new Error(`task_archive: Commit or move ${JSON.stringify(`${folder}/${name}`)} out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved`), { code: "task_archive_an_untracked_companion_is_not" })
+      if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !ignoredNames.has(name) && !rewritten.has(name))
+        throw relocated ? unsaved(`${folder}/${name}`) : Object.assign(new Error(`task_archive: Commit or move ${JSON.stringify(`${folder}/${name}`)} out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved`), { code: "task_archive_an_untracked_companion_is_not" })
     }
     if (relocated) {
       let verified = 0
@@ -499,7 +516,11 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         const file = `${source}/${key}`
         const held = baseline.get(file)
         const mode = gitMode(entry, held, git)
-        if (!held || held.mode !== mode ||
+        // A file added since the stop counts only once it is committed.
+        if (!held && rewritten.has(key)) continue
+        if (!held) throw unsaved(`${destination}/${key}`)
+        if (!rewritten.has(key) && held.mode === mode && held.sha !== hashRelocated(file, await admittedBytes(path.join(archiveDir, key), entry), mode)) throw unsaved(`${destination}/${key}`)
+        if (held.mode !== mode ||
             (!rewritten.has(key) && held.sha !== hashRelocated(file, await admittedBytes(path.join(archiveDir, key), entry), mode)))
           throw Object.assign(new Error("task_archive: Keep the archive and resolve the discrepancy, then run it again: relocated bytes differ from the source HEAD/index; preserve the archive and resolve the discrepancy before retrying"), { code: "task_archive_relocated_bytes_differ_from_the" })
         verified++
