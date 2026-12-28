@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert"
 import { promises as fs, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { removeTree } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, intercept, mkDiverged, requireLinear, write, card } from "./_sync_delivery.js"
@@ -14,7 +15,7 @@ import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
 // Runs a catch-up in its own process that dies, without unwinding, at a Git call: `when` is before or after that call.
-function dieAt(desk, call, when) {
+function dieAt(desk, call, when, kill = false) {
   const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
   const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { spawnSync } from "node:child_process"
@@ -23,11 +24,12 @@ function dieAt(desk, call, when) {
       const now = ${JSON.stringify(call)}.every(word => args.includes(word))
       if (now && ${when === "before"}) process.exit(79)
       const result = spawnSync(cmd, args, opts)
-      if (now && result.status === 0) process.exit(79)
+      if (now && result.status === 0) ${kill ? 'process.kill(process.pid, "SIGKILL")' : "process.exit(79)"}
       return result
     } })
   `], { cwd: desk, encoding: "utf8", timeout: 60_000 })
-  assert.equal(stopped.status, 79, stopped.stderr)
+  if (kill) assert.equal(stopped.signal, "SIGKILL", stopped.stderr)
+  else assert.equal(stopped.status, 79, stopped.stderr)
 }
 
 const indexFiles = async desk => (await fs.readdir(path.join(desk, ".git"))).filter(name => name.startsWith("index"))
@@ -53,6 +55,54 @@ const reshape = async elsewhere => {
   await fs.mkdir(path.join(elsewhere, "old"), { recursive: true })
   git(elsewhere, ["mv", "old.txt", "old/moved.txt"])
 }
+
+test("#3995: a save blocked by a killed sync names the recovery and can be saved after sync", { skip: process.platform === "win32" }, async () => {
+  const { desk, elsewhere } = await behindBy(root => write(root, "z.txt", "two\n"))
+  dieAt(desk, ["read-tree"], "after", true)
+  const lock = path.join(desk, ".git", "index.lock")
+  assert.ok(existsSync(lock))
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
+
+  const input = { files: [{ path: "saved.md", content: "saved\n" }], message: "save after interrupted sync" }
+  const first = await desk_save({ deskRoot: desk, input, schedulePush: () => {} })
+  assert.equal(first.commit.status, "failed")
+  assert.match(first.next, /session-sync\.js/u)
+  assert.match(first.next, /desk_save/u)
+  assert.equal(await fs.readFile(path.join(desk, "saved.md"), "utf8"), "saved\n")
+  assert.equal(existsSync(lock), true)
+  assert.notEqual(git(desk, ["log", "-1", "--format=%s"]).trim(), input.message)
+
+  const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/session-sync.js", import.meta.url))
+  const synced = spawnSync(process.execPath, [script, "--root", desk], { encoding: "utf8", timeout: 60_000 })
+  assert.equal(synced.status, 0, synced.stderr)
+  assert.equal(synced.stdout.trim(), "")
+  assert.equal(existsSync(lock), false)
+  const retried = await desk_save({ deskRoot: desk, input: { paths: ["saved.md"], message: input.message }, schedulePush: () => {} })
+  assert.equal(retried.status, "committed", JSON.stringify(retried))
+  assert.equal(git(desk, ["show", "HEAD:saved.md"]), "saved\n")
+  assert.equal(git(desk, ["show", "HEAD:z.txt"]), "two\n")
+  assert.equal(deliver({ root: desk }).state, "delivered")
+  assert.equal(git(elsewhere, ["fetch", "-q"]), "")
+  assert.equal(git(elsewhere, ["show", "origin/main:saved.md"]), "saved\n")
+})
+
+for (const owner of ["live Desk", "another Git"]) test(`#3995: save and sync preserve the index lock of ${owner}`, { skip: process.platform === "win32" }, async () => {
+  const { desk } = await behindBy(root => write(root, "z.txt", "two\n"))
+  dieAt(desk, ["read-tree"], "after", true)
+  const lock = path.join(desk, ".git", "index.lock")
+  const original = await fs.readFile(lock, "utf8")
+  const held = owner === "live Desk"
+    ? Buffer.from(original.replace(/Desk process (\d+)/u, `Desk process ${process.pid}`).replace(/index\.desk-\d+/u, `index.desk-${process.pid}`))
+    : await fs.readFile(path.join(desk, ".git", "index"))
+  await fs.writeFile(lock, held)
+  const first = await desk_save({ deskRoot: desk, input: { files: [{ path: "saved.md", content: "saved\n" }], message: "save" }, schedulePush: () => {} })
+  assert.equal(first.status, "commit_failed", JSON.stringify(first))
+  assert.match(first.next, /Do not remove any lock/u)
+  assert.deepEqual(await fs.readFile(lock), held)
+  await syncWorkspace({ root: desk, scheduleDelivery: () => {} })
+  assert.deepEqual(await fs.readFile(lock), held)
+  assert.equal(await fs.readFile(path.join(desk, "saved.md"), "utf8"), "saved\n")
+})
 
 async function passedByUpstream(latest = "three\n") {
   const { desk, elsewhere } = await behindBy(reshape)
