@@ -148,4 +148,3 @@ for (const first of ["repairing"]) test(`#3802: retries after a Desk died while 
     assert.deepEqual(await indexFiles(root), ["index"])
   })
 })
-
