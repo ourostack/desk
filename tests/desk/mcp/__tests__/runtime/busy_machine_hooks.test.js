@@ -1,0 +1,127 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { setTimeout as pause } from "node:timers/promises"
+import { fileURLToPath } from "node:url"
+
+const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../../plugins/desk")
+const { setNote, takeNote } = createRequire(import.meta.url)(path.join(PLUGIN, "hooks/lib/turn-end-note.cjs"))
+const SESSION = "11111111-2222-4333-8444-555555555555"
+const skip = process.platform === "win32" ? "Windows runs these hooks in the foreground" : false
+
+const registered = (host, event) => {
+  const file = path.join(PLUGIN, "hooks", host === "copilot" ? "copilot-hooks.json" : "hooks.json")
+  const entry = JSON.parse(readFileSync(file, "utf8")).hooks[event][0]
+  return host === "copilot" ? entry.bash : entry.hooks[0].command
+}
+
+// A `node` first on PATH that runs `script`, with $REAL_NODE for the real one, stands in for a machine where Node is slow.
+function machine(t, script) {
+  const home = mkdtempSync(path.join(tmpdir(), "busy-hooks-"))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  const bin = path.join(home, "bin")
+  mkdirSync(bin)
+  writeFileSync(path.join(bin, "node"), `#!/bin/sh\n${script}\n`)
+  chmodSync(path.join(bin, "node"), 0o755)
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: home, REAL_NODE: process.execPath, PLUGIN_ROOT: PLUGIN, CLAUDE_PLUGIN_ROOT: PLUGIN, DESK_AUTO_BOOT: "0", DESK_HOOKS_CURRENT: "0" }
+  const run = (host, event, payload, extra = {}) => {
+    const started = Date.now()
+    const result = spawnSync(host === "copilot" ? "bash" : "sh", ["-c", registered(host, event)], { env: { ...env, ...extra }, cwd: home, input: JSON.stringify(payload), encoding: "utf8", timeout: 30_000 })
+    return { ...result, ms: Date.now() - started }
+  }
+  return { home, env, runs: path.join(home, ".local/state/ouroboros-skills/desk/hook-runs"), run }
+}
+
+async function until(check, what) {
+  for (let i = 0; i < 150; i += 1) {
+    if (check()) return
+    await pause(200)
+  }
+  assert.fail(`never happened: ${what}`)
+}
+
+for (const host of ["copilot", "claude"]) {
+  test(`${host}: a turn's end doesn't wait for a slow Node, and is still recorded`, { skip }, async (t) => {
+    const { home, runs, run } = machine(t, 'sleep 5; exec "$REAL_NODE" "$@"')
+    const log = host === "copilot" ? path.join(home, ".copilot/session-state", SESSION, "events.jsonl") : path.join(home, ".claude/projects/p", `${SESSION}.jsonl`)
+    mkdirSync(path.dirname(log), { recursive: true })
+    writeFileSync(log, `${JSON.stringify({ type: "other", timestamp: new Date().toISOString() })}\n`)
+    const result = host === "copilot"
+      ? run(host, "agentStop", { sessionId: SESSION, cwd: home, transcriptPath: log, stopReason: "end_turn", timestamp: Date.now() })
+      : run(host, "Stop", { session_id: SESSION, cwd: home, transcript_path: log, hook_event_name: "Stop", last_assistant_message: "Done." })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, "")
+    assert.ok(result.ms < 4000, `answered after ${result.ms} ms`)
+    const ledger = path.join(home, ".local/state/ouroboros-skills/desk/turn-ends", `${SESSION}.jsonl`)
+    await until(() => existsSync(ledger), "the ending reached the ledger")
+    assert.match(readFileSync(ledger, "utf8"), /foreign_session/u)
+    assert.deepEqual(readdirSync(runs), [])
+  })
+
+  const event = host === "copilot" ? "sessionStart" : "SessionStart"
+  const contextOf = (result) => {
+    assert.equal(result.status, 0, result.stderr)
+    const answer = JSON.parse(result.stdout)
+    return host === "copilot" ? answer.additionalContext : answer.hookSpecificOutput.additionalContext
+  }
+
+  test(`${host}: a session start hands over the last answer as soon as Node ends`, { skip }, (t) => {
+    const { home, runs, run } = machine(t, `echo '{"additionalContext":"early"}'; echo '{"additionalContext":"whole"}'`)
+    const result = run(host, event, { cwd: home })
+    assert.equal(result.stdout, '{"additionalContext":"whole"}\n', result.stderr)
+    assert.ok(result.ms < 6000, `answered after ${result.ms} ms`)
+    assert.deepEqual(readdirSync(runs), [])
+  })
+
+  test(`${host}: the session-start hook ends its answer with a newline, which the shell needs to know it is whole`, (t) => {
+    const { home, env } = machine(t, "")
+    const { stdout } = spawnSync(process.execPath, [path.join(PLUGIN, "hooks", `${host}-session-start.cjs`)], { env, cwd: home, input: JSON.stringify({ cwd: home }), encoding: "utf8" })
+    assert.match(stdout, /^\{.*\}\n$/u)
+  })
+
+  test(`${host}: a session start whose Node hasn't answered says what to read, and lets it finish`, { skip }, async (t) => {
+    const { home, runs, run } = machine(t, 'sleep 10; if [ -e "$DESK_HOOK_ANSWER.taken" ]; then echo given-up > "$HOME/late"; fi')
+    const result = run(host, event, { cwd: home })
+    assert.ok(result.ms < 9500, `answered after ${result.ms} ms`)
+    assert.match(contextOf(result), /skills\/using-desk\/SKILL\.md before anything else.*Call desk_status/u)
+    await until(() => existsSync(path.join(home, "late")), "Node finished knowing its answer isn't read")
+    await until(() => readdirSync(runs).length === 0, "the run's files are gone")
+  })
+}
+
+test("a session start gives the foundation when only that is ready", { skip }, (t) => {
+  // The real hook writes its first answer, then stalls: its settings step waits on a module that never loads in time.
+  const { home, run } = machine(t, `echo 'process.on("exit", () => {}); const w = process.stdout.write; process.stdout.write = () => true; setTimeout(() => {}, 12000)' > "$HOME/stall.cjs"; exec "$REAL_NODE" --require "$HOME/stall.cjs" "$@"`)
+  const context = JSON.parse(run("copilot", "sessionStart", { sessionId: SESSION, cwd: home }).stdout).additionalContext
+  assert.match(context, /^Desk's startup is still running/u)
+  assert.match(context, /worker\.agent\.md/u)
+  assert.ok(context.length > 3000, "carries the foundation itself")
+})
+
+test("a session start waits for a Node that has already claimed the boot's result", { skip }, (t) => {
+  const { home, run } = machine(t, `echo '{"additionalContext":"early"}'; : > "$DESK_HOOK_ANSWER.taken"; sleep 9; echo '{"additionalContext":"with the boot"}'`)
+  assert.equal(JSON.parse(run("copilot", "sessionStart", { cwd: home }).stdout).additionalContext, "with the boot")
+})
+
+test("a headless session start prints nothing", { skip }, (t) => {
+  const { home, run } = machine(t, "echo '{\"additionalContext\":\"no\"}'")
+  assert.equal(run("copilot", "sessionStart", { cwd: home }, { DESK_FACTORY_HEADLESS: "1" }).stdout, "")
+})
+
+test("a check that finishes late leaves no note about a turn before the last prompt or the last turn", (t) => {
+  const home = mkdtempSync(path.join(tmpdir(), "late-note-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { HOME: home }
+  const now = Date.now()
+  setNote(env, SESSION, "newer", { endedAt: now })
+  setNote(env, SESSION, "older", { endedAt: now - 1000 })
+  assert.equal(takeNote(env, SESSION), "newer")
+  setNote(env, SESSION, "answered already", { endedAt: now - 1000 })
+  assert.equal(takeNote(env, SESSION), null)
+  setNote(env, SESSION, "next", { endedAt: Date.now() + 1 })
+  assert.equal(takeNote(env, SESSION), "next")
+})

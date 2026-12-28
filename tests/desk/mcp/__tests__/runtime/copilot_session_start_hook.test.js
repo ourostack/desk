@@ -151,7 +151,7 @@ test("the plugin registers only Desk's own boundary hooks for Copilot", () => {
   assert.equal(hooks.preToolUse[2].matcher, "bash|powershell|Bash|PowerShell")
   assert.deepEqual(commands("postToolUse"), ['node "${PLUGIN_ROOT}/hooks/copilot-intake-context.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-skill-current.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-safety-net.cjs"', 'node "${PLUGIN_ROOT}/hooks/git-guard.cjs" copilot post'])
   assert.deepEqual(hooks.postToolUse.map((entry) => entry.matcher), ["skill", "skill", "task|create_session|open_issue_session|open_pr_session|read_agent|get_session|get_sessions_status|save_session_automation|get_session_automation", "bash|powershell|Bash|PowerShell"])
-  assert.deepEqual(commands("agentStop"), ['node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot'], "the only per-turn hook is the gate-only turn-end entrypoint: the factory runs nothing after a turn")
+  assert.deepEqual(commands("agentStop"), ['desk_host=copilot; desk_root="${PLUGIN_ROOT}"; . "${PLUGIN_ROOT}/hooks/turn-end.sh"'], "the only per-turn hook is the gate-only turn-end entrypoint: the factory runs nothing after a turn")
   assert.deepEqual(commands("userPromptSubmitted"), ['node "${PLUGIN_ROOT}/hooks/copilot-boot-prompt.cjs"'])
 })
 

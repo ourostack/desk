@@ -172,7 +172,7 @@ async function bootSection({ folder, sessionId, source }) {
     const { paths } = boot.startBoot({ key, folder, sessionId, env: process.env, fresh: source === "resume" });
     if (paths === null || boot.wasDelivered(paths)) return "";
     const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, optionalLinesDeadlineMs() - performance.now()) });
-    if (result.boot !== null) return boot.claimDelivery(paths) ? boot.bootContext({ boot: result.boot }).text : "";
+    if (result.boot !== null) return require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths) ? boot.bootContext({ boot: result.boot }).text : "";
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
     return "";
@@ -224,6 +224,13 @@ async function startupDirection() {
   }
 }
 
+// The frontmatter only names and describes the skill for the host's skill list; dropping it here pays for the worker pointer
+// inside the startup context budget.
+function foundationText() {
+  const foundation = fs.readFileSync(foundationPath, "utf8").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\s*/u, "").trimEnd();
+  return foundation;
+}
+
 // The pointer to the on-demand Plain Language skill, with its blank line; a copy of the hook without the library adds nothing.
 function plainLanguagePointer() {
   try { return `${require("./lib/child-agent.cjs").PLAIN_LANGUAGE_POINTER}\n\n`; } catch { return ""; }
@@ -233,7 +240,7 @@ function emit(additionalContext) {
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
   // first; the timer does not itself keep the process alive. Every repair and delivery it started is detached.
-  process.stdout.write(JSON.stringify({ additionalContext }), () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
+  process.stdout.write(`${JSON.stringify({ additionalContext })}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
 }
 
 (async () => {
@@ -246,12 +253,14 @@ function emit(additionalContext) {
     emit(nodeRequired);
     return;
   }
+  // On a machine so busy that the rest is late, the agent gets this much (session-start.sh).
+  try {
+    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup is still running, because this machine is busy. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${plainLanguagePointer()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
+  } catch { /* The whole answer names a foundation that can't be read. */ }
   const memory = await nativeMemoryLine();
   const settings = await hostSettingLines();
   try {
-    // The frontmatter only names and describes the skill for the host's skill list; dropping it here pays for the worker pointer
-    // inside the startup context budget.
-    const foundation = fs.readFileSync(foundationPath, "utf8").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\s*/u, "").trimEnd();
+    const foundation = foundationText();
     const direction = await startupDirection();
     // The startup line leads, as in the Claude hook: a host that keeps only a preview of a long context still shows the boot imperative.
     // The boot names the RFC itself; the foundation's pointer to it needs a line only when the boot has not arrived.

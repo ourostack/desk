@@ -46,13 +46,17 @@ function plainLanguagePointer() {
   try { return `${require("./lib/child-agent.cjs").PLAIN_LANGUAGE_POINTER}\n\n`; } catch { return ""; }
 }
 
+function contextJson(additionalContext) {
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
+}
+
 function emit(additionalContext) {
   // A host that closes its end of the pipe early would raise an uncaught EPIPE and fail the hook; the hook has nothing left to do then.
   process.stdout.on("error", () => {});
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
   // first; the timer does not itself keep the process alive. Every repair and delivery it started is detached.
-  process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } })}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
+  process.stdout.write(`${contextJson(additionalContext)}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
 }
 
 // Claude Code saves a hook's additionalContext to a file and shows the agent only a 2 KB preview once it passes 10,000 characters, and the foundation alone is most of that budget; so the hook carries only the head of the boot (its status, what needs the operator, the notes) and the rest comes with the first Desk tool reply.
@@ -77,7 +81,7 @@ async function bootSection() {
     const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, BOOT_WAIT_UNTIL_MS - performance.now()) });
     if (result.boot !== null) {
       const context = boot.bootContext({ boot: result.boot, maxChars: BOOT_HEAD_CHARS });
-      return context.whole && !boot.claimDelivery(paths) ? "" : context.text;
+      return context.whole && !(require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths)) ? "" : context.text;
     }
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
@@ -103,16 +107,18 @@ async function bootSection() {
       emit(`desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}`);
       return;
     }
+    // The foundation points at the RFC through this line: the installed copy, which the agent can open from any repository.
+    // A Windows plugin root keeps its backslash separators, so the separator follows the root's own spelling.
+    const sep = pluginRoot.includes("\\") ? "\\" : "/";
+    const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
+    // On a machine so busy that the rest is late, the agent gets this much (session-start.sh).
+    require("./lib/staged-answer.cjs").answerSoFar(contextJson(`Desk's startup is still running, because this machine is busy. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${rfc}\n`));
     const bootResult = bootSection();
     let direction = await startupDirection();
     if (!direction) {
       direction = `Desk startup: Desk could not resolve its root in this hook, so the hook did not start the boot. Desk starts it with your first Desk tool reply; desk_status reports the root Desk actually bound. ${BOOT_STAND_DOWN}`;
     }
     const bootText = await bootResult;
-    // The foundation points at the RFC through this line: the installed copy, which the agent can open from any repository.
-    // A Windows plugin root keeps its backslash separators, so the separator follows the root's own spelling.
-    const sep = pluginRoot.includes("\\") ? "\\" : "/";
-    const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
     // The startup line goes first, then the head of the boot: they have to sit inside the 2 KB preview, so the foundation and the RFC line come after them.
     emit(`${direction}\n\n${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
   } catch {

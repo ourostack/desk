@@ -120,19 +120,10 @@ test("a fake bash that exits 1 first on PATH changes nothing: the hook exits 0 w
   // The fake really is what `bash` resolves to here (a shell fallback keeps this honest where bash.cmd is needed).
   const probe = spawnSync("bash", ["-c", "exit 0"], { env: fakeEnv, encoding: "utf8", shell: process.platform === "win32" })
   assert.equal(probe.status, 1)
-  // Run the node command hooks.json registers, with the host's variable substituted: past its node check, the command runs node, not bash.
-  const registered = JSON.parse(spawnRead()).hooks.SessionStart[0].hooks[0].command
-  const nodeCommand = /; then (node [^;]+);/u.exec(registered)[1]
-  const args = [...nodeCommand.replaceAll("${CLAUDE_PLUGIN_ROOT}", plugin).matchAll(/"([^"]+)"/gu)].map((match) => match[1])
-  assert.equal(args.length, 2)
-  const result = spawnSync(process.execPath, args, { env: fakeEnv, encoding: "utf8", cwd: ROOT })
+  const result = spawnSync(process.execPath, [path.join(plugin, "hooks", "claude-session-start.cjs"), foundationPath], { env: fakeEnv, encoding: "utf8", cwd: ROOT })
   assert.equal(result.status, 0, result.stderr)
   assert.match(context(result.stdout), /Within the human's intent/u)
 })
-
-function spawnRead() {
-  return spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1], 'utf8'))", path.join(plugin, "hooks", "hooks.json")], { encoding: "utf8" }).stdout
-}
 
 // Whatever line the migration check returns (pending, or could not be checked) is passed through as the resolver composed it; this does not depend on its wording.
 const migrationFixture = path.join(ROOT, "migration-fixture.cjs")

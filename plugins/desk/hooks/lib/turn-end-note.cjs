@@ -16,12 +16,12 @@ function noteFile(env, session) {
 
 // What the file holds goes to the agent, so only a small, plain file nobody else can write is read.
 function read(file) {
-  const none = { note: null, told: [] };
+  const none = { note: null, told: [], after: 0 };
   try {
     const info = fs.lstatSync(file);
     if (!info.isFile() || info.size > MAX_BYTES || (process.platform !== "win32" && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) return none;
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
-    return { note: typeof value?.note === "string" ? value.note : null, told: Array.isArray(value?.told) ? value.told : [] };
+    return { note: typeof value?.note === "string" ? value.note : null, told: Array.isArray(value?.told) ? value.told : [], after: Number.isFinite(value?.after) ? value.after : 0 };
   } catch { return none; }
 }
 
@@ -32,24 +32,25 @@ function write(file, value) {
   fs.renameSync(draft, file);
 }
 
-/** Makes `note` the one the session's next prompt carries, or with null, leaves none. With `once`, a note of that kind is left only the first time in a session. */
-function setNote(env, session, note, { once = null } = {}) {
+/** Makes `note` the one the session's next prompt carries, or with null, leaves none. With `once`, a note of that kind is left only the first time in a session.
+ *  A check runs in the background and can finish late, so a turn that ended (`endedAt`) before a later turn's end, or before the prompt that followed it, changes nothing. */
+function setNote(env, session, note, { once = null, endedAt = Date.now() } = {}) {
   const file = noteFile(env, session);
   if (file === null) return;
   const before = read(file);
   const next = once !== null && before.told.includes(once) ? null : note;
+  if (endedAt < before.after) return;
   if (next === null && before.note === null) return;
-  try { write(file, { note: next, told: next === null || once === null ? before.told : [...before.told, once] }); } catch { /* A note is never worth a failed turn end. */ }
+  try { write(file, { note: next, after: endedAt, told: next === null || once === null ? before.told : [...before.told, once] }); } catch { /* A note is never worth a failed turn end. */ }
 }
 
-/** Returns the note left for this session and clears it, or null. */
+/** Returns the note left for this session and clears it, or null. Either way it records when, so a check still running can't leave a note about a turn before this prompt. */
 function takeNote(env, session) {
   const file = noteFile(env, session);
   if (file === null) return null;
   const { note, told } = read(file);
-  if (note === null) return null;
   // A note that can't be cleared would come back with every prompt, so it isn't shown.
-  try { write(file, { note: null, told }); return note; } catch { return null; }
+  try { write(file, { note: null, after: Date.now(), told }); return note; } catch { return null; }
 }
 
 module.exports = { setNote, takeNote };

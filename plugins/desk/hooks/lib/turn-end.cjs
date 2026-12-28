@@ -1,12 +1,15 @@
 "use strict";
 
 // The only per-turn hook: it runs the turn-end gate and nothing else. No delivery check, no factory capture, no detached worker and no Desk MCP code,
-// so a turn's end costs one bounded read of the session's own transcript. It never holds the turn: what the gate has to say is left for the agent's next prompt.
+// so a turn's end costs one read of the session's own transcript. It never holds the turn: what the gate has to say is left for the agent's next prompt.
+const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 const { setNote } = require("./turn-end-note.cjs");
 const DEADLINE_MS = 1500;
 // The gate gives up this long before the deadline, so it still has time to say in the ledger that it ran out of it.
 const RESERVE_MS = 300;
+// In the background (turn-end.sh) nobody waits, so the check gets time to finish on a machine where starting Node takes seconds.
+const BACKGROUND_MS = 60_000;
 
 // Why the gate couldn't judge an open card's ending, in the agent's terms. The codes marked `report` mean a host changed what it writes.
 const CAUSES = {
@@ -21,6 +24,30 @@ const CAUSES = {
 function unjudgedNote(card, diagnostic) {
   const { why = diagnostic, report = false } = CAUSES[diagnostic] ?? {};
   return `Keep your open card's next step and log current yourself. Desk couldn't record how your last turn left ${card}, because ${why}, and it may not be able to again in this session.${report ? ` Report it once with friction_add (${diagnostic}): other sessions may be missing their endings too.` : ""} Answer the new message first, and keep this note out of your reply.`;
+}
+
+// Every ending replaces the note the one before it left, so the agent is never told about a card it has since dealt with. A turn end
+// the gate doesn't judge, such as a child agent's, leaves the note alone.
+function leaveNote(env, session, { diagnostic, note = null, card = null, status }, endedAt) {
+  if (status === "excluded") return;
+  setNote(env, session, note ?? (card && diagnostic ? unjudgedNote(card, diagnostic) : null), { once: note ? null : diagnostic ?? null, endedAt });
+}
+
+const sessionOf = (host, payload) => payload.agentId || payload.agent_id ? null : host === "copilot" ? payload.sessionId : payload.session_id;
+
+// The shell saved the host's input to the file that is this process's stdin, so its time is when the turn ended.
+async function background(host, env) {
+  process.on("SIGHUP", () => {});
+  const limit = setTimeout(() => process.exit(0), BACKGROUND_MS + 5000);
+  try {
+    const endedAt = Math.ceil(fs.fstatSync(0).mtimeMs);
+    const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+    const session = sessionOf(host, payload);
+    let verdict;
+    try { verdict = await require("./turn-end-gate.cjs").checkTurnEnd({ host, payload, env, endedAt, giveUpAt: Date.now() + BACKGROUND_MS }); } catch { verdict = { diagnostic: "guard_unavailable" }; }
+    leaveNote(env, session, verdict, endedAt);
+  } catch { /* No payload means no turn to judge. */ }
+  clearTimeout(limit);
 }
 
 // The gate's transcript parse and ledger append are synchronous, so a timer in this process cannot interrupt them, and a worker thread blocked in a
@@ -40,21 +67,20 @@ function main(argv = process.argv, stdin = process.stdin, io = { stdout: process
     process.exit(0);
   };
   if (!["copilot", "claude"].includes(host)) { io.stderr.write("[desk-turn-end] unverified: unknown_host\n"); finish(); return; }
+  if (argv[3] === "background") { background(host, io.env); return; }
   let settled = false, stop = () => {}, session = null;
-  const settle = (diagnostic, { note = null, card = null, status } = {}) => {
+  const settle = (diagnostic, verdict = {}) => {
     if (settled) return;
     settled = true;
     stop();
-    // Every ending replaces the note the one before it left, so the agent is never told about a card it has since dealt with. A turn end
-    // the gate doesn't judge, such as a child agent's, leaves the note alone.
-    if (status !== "excluded") setNote(io.env, session, note ?? (card && diagnostic ? unjudgedNote(card, diagnostic) : null), { once: note ? null : diagnostic ?? null });
+    leaveNote(io.env, session, { ...verdict, diagnostic });
     finish(diagnostic);
   };
   // The deadline counts from process start, so a slow node boot spends it too.
   setTimeout(() => settled ? finish("deadline") : settle("deadline"), Math.max(0, deadlineMs - process.uptime() * 1000));
   require("./factory-end.cjs").readInput(stdin, 500).then(payload => {
     if (payload === null) return settle("input_unavailable");
-    session = payload.agentId || payload.agent_id ? null : host === "copilot" ? payload.sessionId : payload.session_id;
+    session = sessionOf(host, payload);
     const child = spawn(process.execPath, ["-e", CHILD], { stdio: ["pipe", "pipe", "ignore"], env: io.env, windowsHide: true });
     stop = () => { try { child.kill("SIGKILL"); } catch { /* already gone */ } };
     let out = "";

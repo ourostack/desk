@@ -471,19 +471,20 @@ for (const host of ["copilot", "claude"]) {
   })
 }
 
-// The real hook, run with the command each host's manifest registers, against isolated session fixtures.
+// The real hook against isolated session fixtures. The command each host's manifest registers runs it in the background on macOS and Linux, where its diagnostics
+// go nowhere, so these tests run it in the foreground, as Windows does, unless they pass `registered` (runtime/busy_machine_hooks.test.js covers the rest).
 const PLUGIN = fileURLToPath(new URL("../../../../../plugins/desk", import.meta.url))
 const manifest = async name => JSON.parse(await fs.readFile(path.join(PLUGIN, "hooks", name), "utf8"))
 // Two node processes start inside the hook's 1.5 s deadline, and a busy CI runner can spend all of it on that. So a test of what the hook decides gives
-// the registered command a minute, and only a test of the deadline itself passes `realDeadline`.
+// it a minute, and only a test of the deadline itself passes `realDeadline`.
 const PATIENT = path.join(mkdtempSync(path.join(os.tmpdir(), "desk-turn-end-patient-")), "patient.cjs")
 writeFileSync(PATIENT, `const hook = require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}), main = hook.main;
 hook.main = (argv, stdin, io) => main(argv, stdin, io, 60000);
 `)
 after(() => removeTree(path.dirname(PATIENT)))
-async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false, nodeOptions = "" } = {}) {
+async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false, registered = false, nodeOptions = "" } = {}) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.agentStop[0] : (await manifest("hooks.json")).hooks.Stop[0].hooks[0]
-  const command = (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
+  const command = registered ? (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN) : `node "${PLUGIN}/hooks/turn-end.cjs" ${host}`
   const started = Date.now()
   return new Promise(resolve => {
     const env = { ...f.env, CLAUDE_CONFIG_DIR: undefined }
@@ -541,7 +542,7 @@ test("a deadline reached inside a long line never accepts a valid prefix", t => 
   assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
 }))
 
-test("the registered Stop hook records a complete turn without require(esm) or Object.hasOwn", () => scratch(async ctx => {
+test("the Stop hook records a complete turn without require(esm) or Object.hasOwn", () => scratch(async ctx => {
   const f = await fixture(ctx, "claude", { reply: done(PR), steps: [FOCUS_STEP, CREATE] })
   const legacy = path.join(ctx.base, "node16.cjs")
   await fs.writeFile(legacy, "Object.hasOwn = undefined;\n")
@@ -679,8 +680,11 @@ for (const host of ["copilot", "claude"]) {
     assert.deepEqual((await ledger(ctx)).map(e => e.ending.kind), ["done", "unverified"])
   }))
   test(`${host}: the registered turn-end command lets an open task's turn end, and the next prompt shows the note once`, () => scratch(async ctx => {
-    const first = await runHook(host, await fixture(ctx, host, { reply: "Working on it, more soon." }))
-    assert.deepEqual([first.code, first.stdout, first.stderr, first.timeout], [0, "", "", 3])
+    const registered = process.platform !== "win32"
+    const first = await runHook(host, await fixture(ctx, host, { reply: "Working on it, more soon." }), { registered })
+    assert.deepEqual([first.code, first.stdout, first.stderr, first.timeout], [0, "", "", 10])
+    // The note is the last thing the check writes.
+    for (let i = 0; i < 300 && !(await stateFiles(ctx)).some(x => x.includes("turn-end-notes")); i += 1) await new Promise(resolve => setTimeout(resolve, 100))
     assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
     assert.match(await promptNote(host, ctx), /^Record where your open card stands.*desk-plugin\/keep-moving open/u)
     assert.equal(await promptNote(host, ctx), null)
@@ -715,7 +719,7 @@ for (const host of ["copilot", "claude"]) {
     await runHook(host, f)
     assert.equal(await promptNote(host, ctx), null)
   }))
-  test(`${host}: the registered turn-end command reports unreadable input, a foreign transcript and a missed deadline as unverified, never as a block`, () => scratch(async ctx => {
+  test(`${host}: the turn-end hook reports unreadable input, a foreign transcript and a missed deadline as unverified, never as a block`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "x" })
     const junk = await runHook(host, f, { stdin: "not json" })
     assert.deepEqual([junk.code, junk.stdout], [0, ""])

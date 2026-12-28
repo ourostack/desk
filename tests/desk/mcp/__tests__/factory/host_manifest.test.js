@@ -24,8 +24,8 @@ test("host manifests register the session-end events and only the turn-end gate 
   assert.equal(verifier.validateFactoryHooks(claude, copilot).length, 2)
   for (const [m, hook] of [[claude, "factory-end.cjs"], [copilot, "factory-end.cjs"]]) {
     const c = read("hooks.json"), p = read("copilot-hooks.json")
-    if (m === claude) c.hooks.Stop[0].hooks[0].command = c.hooks.Stop[0].hooks[0].command.replace("turn-end.cjs", hook)
-    else p.hooks.agentStop[0].bash = p.hooks.agentStop[0].bash.replace("turn-end.cjs", hook)
+    if (m === claude) c.hooks.Stop[0].hooks[0].command = c.hooks.Stop[0].hooks[0].command.replace("turn-end.sh", hook)
+    else p.hooks.agentStop[0].bash = p.hooks.agentStop[0].bash.replace("turn-end.sh", hook)
     assert.equal(verifier.validateFactoryHooks(c, p).length, 1)
   }
 })
