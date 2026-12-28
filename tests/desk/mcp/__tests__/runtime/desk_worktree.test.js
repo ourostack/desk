@@ -15,6 +15,7 @@ import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { withWorktreePublication } from "../../../../../plugins/desk/mcp/src/runtime/worktree-publication.js"
 import { git, branch, url, task, card, fixture } from "./_desk_worktree_helpers.js"
+import { osEnv } from "../_os_env.js"
 
 async function wireUpdate({ cwd, env, homeDir }, lane, update) {
   const input = new PassThrough()
@@ -169,7 +170,8 @@ test("boot and fresh MCP sessions use the sparse desk worktree and one PR from i
 })
 
 for (const race of ["none", "edit", "retry"]) test(`a linked task merge sends the edit and move in one PR head or neither (racing edit: ${race})`, async t => {
-  const { lane, origin, provider, call } = fixture(t)
+  const { lane, origin, provider, call, options } = fixture(t)
+  if (race === "none") Object.assign(options.env, osEnv({ COPILOT_AGENT_SESSION_ID: "synthetic-merge-chat" }))
   git(lane, "sparse-checkout", "add", "/track/keeper/")
   mkdirSync(join(lane, "track/keeper"), { recursive: true })
   writeFileSync(join(lane, "track/keeper/task.md"), readFileSync(join(lane, card)))
@@ -211,6 +213,7 @@ for (const race of ["none", "edit", "retry"]) test(`a linked task merge sends th
   assert.equal(git(origin, "rev-parse", `${branch}^`), parent)
   assert.match(git(origin, "show", `${branch}:${merged}`), /One change\./u)
   assert.match(git(origin, "show", `${branch}:track/keeper/_iterations/2026-01-01-existing/log.md`), /A log entry/u)
+  assert.match(git(origin, "ls-tree", "--name-only", `${branch}:track/keeper/_iterations/2026-01-01-existing`), /^\.desk-place-log-/mu)
   assert.equal(git(origin, "ls-tree", branch, "--", card), "")
   assert.equal(git(lane, "status", "--porcelain"), "")
 })

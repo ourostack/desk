@@ -1,0 +1,1 @@
+New cards, log entries, lessons and friction notes keep [where they came from](README.md#where-a-record-came-from) in separate Git files. Anyone with the repository can see the time and link records by chat and machine, without the raw chat ID. Older records stay unknown. This does not change what Desk shows, searches or allows.

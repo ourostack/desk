@@ -32,6 +32,12 @@ export const COMMIT_RETRY_TIMEOUT_MS = 60_000
 export const QUALIFY_AGAIN = 3
 const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT" // the same name `desk/card-commit-guard.js` exports; card_commit_guard.test.js checks they match
 
+/** `from` without the chat IDs, which installed prepare-commit-msg hooks copy verbatim into the commit. */
+export function withoutChatIds({ COPILOT_AGENT_SESSION_ID, AGENCY_SESSION_ID, ...from }) {
+  return from
+}
+const commitEnvironment = () => ({ ...withoutChatIds(process.env), [TOOL_COMMIT_ENV]: "1" })
+
 /**
  * Why Desk must not stage or commit in `root` right now, or null when it may. A detached HEAD is always refused. Beyond that, `stateBranch` says what the caller knows:
  * - a branch name: the checkout must be on it (the host configured a state branch);
@@ -405,7 +411,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   const operation = operationAnswer(step, root)
   if (operation) return failed(operation.reason, false)
   if (sameEntries(before === "" ? [] : treeEntries(root, before, relPaths, step), expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
-  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
+  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
   // Another writer moved the branch while this commit was being qualified. Nothing was changed, so it is qualified again on the branch as it now is, here, within the same budget, rather than handed back.
   for (let again = 0; answer.state === "held" && answer.moved === true && again < QUALIFY_AGAIN; again += 1) {
     const now = headOf(root, step)
@@ -417,7 +423,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     if (overtaken && !inHead) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
     before = now
     if (inHead) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead }
-    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
+    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
@@ -556,7 +562,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
-  const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
+  const env = commitEnvironment()
   let result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
   // Git takes the index lock before any hook runs, so a commit refused for it did nothing and is made again.
   const lockDeadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)

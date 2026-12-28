@@ -63,6 +63,7 @@ import { isHosted } from "../runtime/hosted.js"
 import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
 import { tableNotes } from "../desk/table-notes.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
+import { chatPlace, savePlace } from "../desk/record-place.js"
 import { onlyDispositions, recordArchivedDisposition } from "./task-archived-resource.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer, archivedReadersAnswer, archiveMessage, archiveReaders, validLiveReaders } from "./task-archive-due.js"
@@ -1011,10 +1012,12 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   if (data.repos !== undefined) data.repos = withLocalOnlyRecorded(data.repos, { spawnGit, homeDir: env.HOME, deskRoot })
 
   if (bornDone.length > 0) setDone(data, { evidence: null, gaps: bornDone }, ts)
+  const place = await chatPlace(env, deskRoot)
   await writeMarkdown(filePath, data, body)
+  const companions = savePlace(place, filePath, "task", { lane: worktreePublication() })
   const result = { status: "created", path: relPath(deskRoot, filePath) }
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
-    const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
+    const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     if (commit) result.commit = commit
     else {
       const hash = headSha(path.dirname(filePath), spawnGit, ref)
@@ -1229,11 +1232,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   let logText = values.log === undefined ? undefined : requiredText(values.log, "log")
   const lane = worktreePublication()
-  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env })
+  const logCompanions = []
+  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     logged = (await prepareLog())()
     if (lane) {
-      const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
+      const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, logCompanions, `${track}/${slug}`, deskRoot)
       if (failure) return withNext({ status: failure.status === "unknown" ? "commit_unknown" : "commit_failed", commit: failure })
     }
     if (contentAdmission !== null) logged.content_admission = contentAdmission
@@ -1545,7 +1549,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
   const trackRow = statusChanged ? await updateTrackRow({ trackFile, slug, status: merged.status, spawnGit }) : null
   const companions = trackRow === null ? [] : [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")]
-  if (lane && logged) companions.push("log.md")
+  if (lane && logged) companions.push("log.md", ...logCompanions)
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.

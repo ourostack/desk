@@ -7,12 +7,13 @@
 // behind (`runtime/session-sync.js`). A commit Git refuses leaves the entries written and waiting for the next worker or start.
 //
 // The commit is HEAD's log plus those entries, never the file: text or edits anyone else has in a log stay in the file, and what they
-// staged stays staged, until they commit it (#3644). A checkout on another branch publishes to the default branch: there the commit is that
+// staged stays staged, until they commit it (#3644). Each entry goes with its place, the file beside the log that says which chat wrote it. A checkout on another branch publishes to the default branch: there the commit is that
 // branch's newest log plus those entries, whatever the file here holds, and the file is brought up to date afterwards.
 
 import { spawnSync } from "node:child_process"
 import { statSync } from "node:fs"
 import * as path from "node:path"
+import { ensurePlace } from "../desk/record-place.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
@@ -24,6 +25,18 @@ const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
 // How often a commit is built again because another writer committed the same log first, or a call was cut off.
 const COMMIT_AGAIN = 3
+
+const isWaiting = (log) => log.missing.length > 0 || log.places.length > 0
+
+// The index entries of the places that go with a log's entries, or null when one is ignored or not as Desk wrote it: then the log waits.
+function placeEntries(git, top, log) {
+  const entries = log.places.map(({ path: file, place, ignored }) => {
+    if (ignored || !ensurePlace(path.join(top, log.path), place)) return null
+    const sha = git(["hash-object", "-w", "--path", file, "--stdin"], place.text)?.trim()
+    return sha ? { mode: "100644", sha, stage: "0", path: file } : null
+  })
+  return entries.includes(null) ? null : entries
+}
 
 // HEAD's commit, `""` for an unborn branch, or null when Git cannot say.
 function headOf(top, spawnGit) {
@@ -48,7 +61,7 @@ export function waitingLogs(root, spawnGit = spawnSync) {
   if (records.length === 0) return []
   const head = headOf(checkout.top, spawnGit)
   const logs = head === null ? null : readWaitingLogs(checkout, head, spawnGit)
-  return logs === null ? [...new Set(records.map((record) => record.path))] : logs.filter((log) => log.missing.length > 0).map((log) => log.path)
+  return logs === null ? [...new Set(records.map((record) => record.path))] : logs.filter(isWaiting).map((log) => log.path)
 }
 
 /** Waits until no waiting log has changed for `quietMs`, at most `maxWaitMs`. `sleep` is the caller's clock. */
@@ -121,19 +134,25 @@ function publishLogs({ top, dir }, logs, message, target, spawnGit) {
   const sent = new Set()
   const staged = []
   const published = publishCardCommit({
-    root: top, relPaths: logs.map((log) => log.path), message, defaultBranch: target, spawnGit,
+    root: top, relPaths: logs.flatMap((log) => [log.path, ...log.saved.map((entry) => entry.path)]), message, defaultBranch: target, spawnGit,
     logs: {
       build(commit) {
-        const there = entriesAt(git, commit, logs.map((log) => log.path))
+        const there = entriesAt(git, commit, logs.flatMap((log) => [log.path, ...log.saved.map((entry) => entry.path)]))
         if (there === null) return null
         for (const log of logs) {
           const entry = publishedLog(git, log, commit)
           sent[entry === undefined ? "delete" : "add"](log.path)
-          if (entry !== undefined) there.set(log.path, entry)
+          if (entry === undefined) continue
+          there.set(log.path, entry)
+          for (const { path: file, mode, sha } of log.saved) there.set(file, { mode, sha })
         }
         return there
       },
       takeIn(commit) {
+        // In the index as they are in `commit`, or Git would refuse to move the checkout there over an untracked file.
+        const places = logs.filter((log) => sent.has(log.path)).flatMap((log) => log.saved)
+        if (places.length > 0) setIndexEntries(top, places, spawnGit)
+        staged.push(...places.map(({ path: file, sha }) => ({ path: file, sha, was: { mode: "0", sha: "0".repeat(sha.length) } })))
         for (const file of sent) staged.push(takeInLog({ top, gitDir: dir, file, onto: commit, spawnGit }))
       },
     },
@@ -154,7 +173,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
     const { top } = checkout
     for (let again = 0; ; again += 1) {
       const head = headOf(top, spawnGit)
-      const waiting = head === null ? null : readWaitingLogs(checkout, head, spawnGit)?.filter((log) => log.missing.length > 0)
+      const waiting = head === null ? null : readWaitingLogs(checkout, head, spawnGit)?.filter(isWaiting)
       if (!waiting) return "commit_failed"
       if (waiting.length === 0) return "empty"
       const index = indexEntries(top, waiting.map((log) => log.path), spawnGit)
@@ -167,13 +186,16 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
       if (target === null) {
         // Checked before anything is staged: during a merge or rebase, a staged entry would go into somebody's own commit or stop them from undoing it.
         if (commitBranchRefusal(top, spawnGit) !== null || operationAnswer(spawnGit, top)) return "commit_failed"
-        const built = waiting.map((log) => ({ log, plan: planLog(git, log, indexed(log)) })).filter(({ plan }) => plan !== null)
-        const plans = built.map(({ plan }) => plan)
-        if (plans.length === 0 || !setIndexEntries(top, plans.flatMap((plan) => plan.staged ?? []), spawnGit)) return "stage_failed"
+        const built = waiting.map((log) => ({ log, plan: planLog(git, log, indexed(log)), places: placeEntries(git, top, log) }))
+          .filter(({ plan, places }) => plan !== null && places !== null)
+        const places = built.flatMap((item) => item.places)
+        const wanted = [...built.map(({ plan }) => plan.wanted), ...places]
+        if (built.length === 0 || !setIndexEntries(top, [...built.flatMap(({ plan }) => plan.staged ?? []), ...places], spawnGit)) return "stage_failed"
         logs = built.map(({ log }) => log)
-        committed = commitIndexPaths(top, logs.map((log) => log.path), plans.map((plan) => plan.wanted), commitMessage(logs.map((log) => log.path)), spawnGit, undefined, { budgetMs, head })
+        committed = commitIndexPaths(top, wanted.map((entry) => entry.path), wanted, commitMessage(logs.map((log) => log.path)), spawnGit, undefined, { budgetMs, head })
       } else {
         const ready = waiting.filter((log) => !mustWait(git, log, indexed(log)))
+          .map((log) => ({ ...log, saved: placeEntries(git, top, log) })).filter((log) => log.saved !== null)
         if (ready.length === 0) return "stage_failed"
         committed = publishLogs(checkout, ready, commitMessage(ready.map((log) => log.path)), target, spawnGit)
         logs = committed.ok ? ready.filter((log) => committed.sent.has(log.path)) : ready
@@ -185,7 +207,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
       const left = after === null ? null : readWaitingLogs(checkout, after, spawnGit, landed)
       if (committed.ok) return "committed"
       // A commit reported as failed or unknown may have landed (a timeout on a slow machine): when HEAD holds every entry, it did.
-      if (left !== null && !left.some((log) => rels.includes(log.path) && log.missing.length > 0)) {
+      if (left !== null && !left.some((log) => rels.includes(log.path) && isWaiting(log))) {
         recordToolCommit(top)
         return "committed"
       }

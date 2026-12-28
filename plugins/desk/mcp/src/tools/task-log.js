@@ -5,6 +5,8 @@
 
 import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
+import { chatPlace, ensurePlace, newPlace, savePlace } from "../desk/record-place.js"
+import { updateFileSync } from "../util/update-file.js"
 import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
@@ -14,7 +16,7 @@ import { stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
-import { holdsOtherText, logHeader, recordLogEntry } from "../runtime/log-entries.js"
+import { holdsOtherText, logHeader, logPlaces, recordLogEntry } from "../runtime/log-entries.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -34,7 +36,9 @@ export function logAlreadyDirty(root, rel, spawnGit) {
 // withPublicationMode, as task-signoff does, so a direct call whose deferral is in env still stays local.
 export function commitDeskLogLocally(root, rel, spawnGit, env = process.env) {
   const scope = path.posix.dirname(rel).split("/").slice(-2).join("/")
-  const run = () => stagePaths(root, [rel], spawnGit).ok && commitPaths(root, [rel], `task_update: log ${scope}`, spawnGit).ok === true
+  const places = logPlaces(root, rel)
+  if (places === null) return false
+  const run = () => stagePaths(root, [rel, ...places], spawnGit).ok && commitPaths(root, [rel, ...places], `task_update: log ${scope}`, spawnGit).ok === true
   return publicationDeferred() ? run() : withPublicationMode(env, run)
 }
 
@@ -61,7 +65,7 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
 /**
  * Prepare the log entry without writing it. The caller checks the card again before applying the returned append.
  */
-export async function prepareCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, env, now = new Date() }) {
+export async function prepareCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, env, now = new Date(), logCompanions = [] }) {
   if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
     throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
   }
@@ -70,20 +74,46 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const card = found.file
   const file = await resolveWriteTarget({ deskRoot, person, segments: [...path.relative(personPrefix(deskRoot, person), path.dirname(card)).split(path.sep), LOG_FILE] })
   const rel = deskRelativePath(deskRoot, file)
+  const place = await chatPlace(env, deskRoot)
   assertCleanContentTarget(deskRoot, rel, admission, "task_update", written.get(file))
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
   const entry = `\n## ${stamp(now)}\n\n${owner}${text.trim()}\n`
-  const exists = existsSync(file)
   const header = logHeader(track, slug)
-  worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
+  worktreePublication()?.capture(file, `${existsSync(file) ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
     const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
-    const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
-    const otherText = onGit && exists && holdsOtherText(deskRoot, rel, spawnGit)
-    // Recorded first: the push worker commits only text it can tell is Desk's (`runtime/log-entries.js`).
-    const recorded = onGit && recordLogEntry(deskRoot, rel, exists ? [entry] : [header, entry])
-    if (exists) appendFileSync(file, entry)
-    else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
+    // Read again: another chat may have started the log since this entry was prepared.
+    const exists = existsSync(file)
+    const lane = worktreePublication()
+    const append = () => exists ? appendFileSync(file, entry) : writeFileSync(file, `${header}${entry}`, { flag: "wx" })
+    // Which copy of this text the entry is, so an identical one keeps its own writer.
+    const copy = (whole) => whole.replaceAll("\r\n", "\n").split(entry.replaceAll("\r\n", "\n")).length - 1
+    let [commitNow, otherText, recorded] = [false, false, null]
+    if (onGit || lane) {
+      const occurrence = copy(`${exists ? readFileSync(file, "utf8") : header}${entry}`)
+      if (onGit) {
+        commitNow = publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
+        otherText = exists && holdsOtherText(deskRoot, rel, spawnGit)
+        const made = newPlace(place, file, "log", { part: entry, occurrence })
+        // Recorded first: the push worker commits only text it can tell is Desk's (`runtime/log-entries.js`).
+        recorded = recordLogEntry(deskRoot, rel, exists ? [entry] : [header, entry], { place: made, occurrence })
+        try {
+          append()
+        } catch (error) {
+          recorded?.()
+          throw error
+        }
+        // The worker writes it from the record when this process stops first.
+        if (recorded && made) ensurePlace(file, made)
+      } else {
+        append()
+        logCompanions.push(...savePlace(place, file, "log", { part: entry, occurrence, lane }))
+      }
+    } else {
+      // No checkout or worker. The swap returns this writer's bytes even if another writer appends before we read the file again.
+      const whole = updateFileSync(file, (current) => `${current ?? header}${entry}`, { mode: 0o666, newestWins: true })
+      savePlace(place, file, "log", { part: entry, occurrence: copy(whole.toString()) })
+    }
     written.set(file, digest(file))
     search?.noteChange(rel)
     const scratch = scratchPathWarning(text, "This entry")

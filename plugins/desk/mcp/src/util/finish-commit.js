@@ -34,7 +34,7 @@
 
 import { spawnSync } from "node:child_process"
 
-import { indexEntries, QUALIFY_AGAIN, readBackCommit } from "./git-stage.js"
+import { indexEntries, QUALIFY_AGAIN, readBackCommit, withoutChatIds } from "./git-stage.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 import { commitCaptured, detailsAndPath, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
@@ -63,7 +63,7 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   // Keep the original capture for every read-back, including the shared index check. Only the private index gets a new parent.
   for (let again = 0; ; again++) {
     const { head } = checked
-    const answer = commitCaptured({ ...capture, head, env: recorded ? { ...env, [TOOL_COMMIT_ENV]: "1" } : env, toolCommit: recorded })
+    const answer = commitCaptured({ ...capture, head, env: { ...withoutChatIds(env), ...(recorded ? { [TOOL_COMMIT_ENV]: "1" } : {}) }, toolCommit: recorded })
     if (recorded && answer.state === "finished") recordToolCommit(root, env, answer.commit)
     if (answer.state !== "held" || !answer.moved || again === QUALIFY_AGAIN) return answer
     checked = qualify(capture, head)

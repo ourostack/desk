@@ -8,6 +8,7 @@
 import { randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { ensurePlace } from "../desk/record-place.js"
 import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { textMadeFrom } from "../util/newer-text.js"
@@ -19,6 +20,8 @@ const GIT_MAX_OUTPUT = 64 * 1024 * 1024
 const SETTLED_MS = 60_000
 // An entry somebody took out of the file before its commit is not put back. Its record goes after this long.
 const FORGET_MS = 24 * 60 * 60_000
+// How long a place waits for the branch that has its entry. A squash merge or an archived task can look unpublished for good.
+const BRANCH_MS = 30 * 24 * 60 * 60_000
 
 /** Git at `root`, with bytes kept as they are (`latin1`), so a log is never re-encoded. Its answer's stdout, or null when it did not succeed. */
 export function logGit(root, spawnGit) {
@@ -141,8 +144,8 @@ function spelledRecords(checkout, spawnGit) {
 /** The first lines of a new task log. */
 export const logHeader = (track, slug) => `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
 
-/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that takes the record back. Null when it could not be recorded. A log in another repository needs no record. */
-export function recordLogEntry(root, rel, texts) {
+/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own. `place`, `{ name, text }`, is the file beside the log that says which chat wrote the entry, and `occurrence` which copy of that text it is. Returns a function that takes the record back. Null when it could not be recorded. A log in another repository needs no record. */
+export function recordLogEntry(root, rel, texts, { place, occurrence } = {}) {
   try {
     const checkout = checkoutOf(root)
     const log = placeInCheckout(checkout, root, rel)
@@ -151,7 +154,7 @@ export function recordLogEntry(root, rel, texts) {
     const takeBack = () => rmSync(`${name}.json`, { force: true })
     if (log === null) return takeBack
     mkdirSync(folder, { recursive: true })
-    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), texts }))
+    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), texts, place, occurrence }))
     renameSync(`${name}.new`, `${name}.json`)
     return takeBack
   } catch {
@@ -159,7 +162,7 @@ export function recordLogEntry(root, rel, texts) {
   }
 }
 
-/** The records in this checkout: `[{ file, path, at, texts }]`, `texts` as `logGit` reads bytes. */
+/** The records in this checkout: `[{ file, path, at, texts, place, occurrence }]`, `texts` as `logGit` reads bytes. */
 export function readLogRecords({ dir }) {
   const folder = path.join(dir, FOLDER)
   let names
@@ -171,8 +174,8 @@ export function readLogRecords({ dir }) {
   return names.filter((name) => name.endsWith(".json")).flatMap((name) => {
     const file = path.join(folder, name)
     try {
-      const { path: log, at, texts } = JSON.parse(readFileSync(file, "utf8"))
-      return [{ file, path: log, at, texts: texts.map((text) => Buffer.from(text, "utf8").toString("latin1")) }]
+      const { path: log, at, texts, place, occurrence } = JSON.parse(readFileSync(file, "utf8"))
+      return [{ file, path: log, at, texts: texts.map((text) => Buffer.from(text, "utf8").toString("latin1")), place, occurrence }]
     } catch {
       // Another process finished with it between the listing and the read.
       return []
@@ -193,6 +196,30 @@ function placesOf(text, part) {
   const places = []
   for (let at = text.indexOf(part); at !== -1; at = text.indexOf(part, at + part.length)) places.push(at)
   return places
+}
+
+const placePath = (record) => path.posix.join(path.posix.dirname(record.path), record.place.name)
+
+/**
+ * The records of one log whose entry is on `disk` as their writer left it, so its place can be saved with it. A writer that stopped before its
+ * entry was in the file leaves a record that a later identical entry would fit. Of two records of the same copy, only one whose writer got as far
+ * as its place counts, which `placed(record)` tells.
+ */
+function recordsWithPlace(records, disk, placed) {
+  const copy = (record) => JSON.stringify([record.occurrence, lf(record.texts.at(-1))])
+  return records.filter((record) => record.place && placesOf(lf(disk), lf(record.texts.at(-1))).length >= record.occurrence &&
+    (placed(record) || records.filter((other) => copy(other) === copy(record)).length === 1))
+}
+
+/** The place files that belong in a commit of the whole log at `rel`, relative to `root` as `rel` is. Null when one is not as Desk wrote it, or outside Git. */
+export function logPlaces(root, rel) {
+  const checkout = checkoutOf(root)
+  if (checkout === null) return null
+  const log = placeInCheckout(checkout, root, rel)
+  const file = path.join(root, rel)
+  const own = recordsWithPlace(readLogRecords(checkout).filter((record) => record.path === log), readFileSync(file, "latin1"),
+    (record) => existsSync(path.join(path.dirname(file), record.place.name)))
+  return own.every((record) => ensurePlace(file, record.place)) ? own.map((record) => path.posix.join(path.posix.dirname(rel), record.place.name)) : null
 }
 
 /**
@@ -268,23 +295,25 @@ function otherTextIn(checkout, place, spawnGit) {
 
 /**
  * The recorded entries and what the commit `head` (`""` for an unborn branch) holds of them, one item per log:
- * `[{ path, disk, entry, inHead, base, records, missing, whole }]`. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
+ * `[{ path, disk, entry, inHead, base, records, missing, whole, places }]`. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
  * (HEAD's, or the default branch's when this checkout publishes there), and `base` its text as a
  * checkout would write it. Null when Git could not read them. Drops the records that are finished with: that version holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
  * another repository, has nothing missing: Desk never publishes it. Neither has one whose entries the default branch has already had: what is gone from there now was taken out. An entry somebody has committed on another branch goes to the default branch with that branch: published on its own too, it could come back there after someone took it out. `landed` names records this process has just committed, which need no settling time.
+ * `places` are the place files that go in the same commit as the entries, `[{ path, place, ignored }]`, also for an entry somebody committed without its place.
  */
 export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const git = logGit(checkout.top, spawnGit)
   const records = spelledRecords(checkout, spawnGit)
   if (records === null) return null
   const paths = [...new Set(records.map((record) => record.path))]
-  const entries = entriesAt(git, head, paths)
-  const ignored = entries === null ? null : ignoredLogs(checkout.top, paths, spawnGit)
+  const all = [...paths, ...records.filter((record) => record.place).map(placePath)]
+  const entries = entriesAt(git, head, all)
+  const ignored = entries === null ? null : ignoredLogs(checkout.top, all, spawnGit)
   if (ignored === null) return null
   const logs = []
   const onto = publishesTo(checkout.top, spawnGit)
-  const published = onto === null ? entries : entriesAt(git, onto, paths)
+  const published = onto === null ? entries : entriesAt(git, onto, all)
   if (published === null) return null
   for (const file of paths) {
     const inHead = entries.get(file) ?? null
@@ -298,13 +327,18 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     const from = onto === null ? "HEAD" : textMadeFrom({ top: checkout.top, file, onto, spawnGit })
     const had = from === "HEAD" ? "" : git(["cat-file", "--filters", `${from}:${file}`]) ?? ""
     const compared = compareLog([base, had, committed], disk, own.flatMap((record) => record.texts))
+    const unsaved = recordsWithPlace(own, disk, (record) => existsSync(path.join(checkout.top, placePath(record)))).filter((record) => !published.has(placePath(record)))
+    const places = unsaved.filter((record) => record.texts.every((text) => compared.missing.includes(text) || lf(base).includes(lf(text))))
+      .map((record) => ({ path: placePath(record), place: record.place, ignored: ignored.has(placePath(record)) }))
     for (const record of own) {
       const age = Date.now() - record.at
-      const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS)
+      // Somebody committed this entry on a branch that isn't published yet. Its place can go out only once the entry has.
+      const waits = age < BRANCH_MS && unsaved.includes(record) && !places.some((item) => item.path === placePath(record))
+      const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS) && (age > FORGET_MS || !unsaved.includes(record))
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
-      if (done || gone) rmSync(record.file, { force: true })
+      if (!waits && (done || gone)) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, disk, entry, inHead, base, records: own, missing: compared.missing, whole: compared.whole })
+    logs.push({ path: file, disk, entry, inHead, base, records: own, missing: compared.missing, whole: compared.whole, places })
   }
   return logs
 }
@@ -314,7 +348,7 @@ export function logText(git, file, entry) {
   return entry === null ? "" : git(["cat-file", "--filters", `--path=${file}`, entry.sha])
 }
 
-/** The logs at `paths` in the commit `head` (`""` for an unborn branch), as a map of path to `{ mode, sha }`. Null when Git could not say. */
+/** The files at `paths` in the commit `head` (`""` for an unborn branch), as a map of path to `{ mode, sha }`. Null when Git could not say. */
 export function entriesAt(git, head, paths) {
   if (head === "" || paths.length === 0) return new Map()
   const listed = git(["ls-tree", "-z", head, "--", ...paths])
