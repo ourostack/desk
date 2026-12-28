@@ -25,6 +25,7 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
     const record = (pid, started = start, isolated = false) => JSON.stringify({ pid, start: started, isolated })
     const absent = make("absent", record(101))
     const reused = make("reused", record(102))
+    const isolated = make("isolated", record(101, start, true))
     const live = make("live", record(103))
     const unknown = make("unknown", record(104))
     const denied = make("denied", record(105))
@@ -37,18 +38,24 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
     const own = make("own")
     markScratch(own, false)
     const stopped = []
+    const removedIsolated = []
     await removeAbandoned(root, {
       keep,
-      stop: async directory => stopped.push(directory),
-      removeIsolated: () => assert.fail("not isolated"),
+      stop: async (directory, isIsolated) => stopped.push([directory, isIsolated]),
+      removeIsolated: directory => {
+        assert.ok(stopped.some(([stoppedDirectory, isIsolated]) => stoppedDirectory === directory && isIsolated))
+        removedIsolated.push(directory)
+        fs.rmSync(directory, { recursive: true, force: true })
+      },
       kill: pid => {
         if (pid === 101) throw Object.assign(new Error("gone"), { code: "ESRCH" })
         if (pid === 105) throw Object.assign(new Error("denied"), { code: "EPERM" })
       },
       startOf: pid => ({ 102: later, 103: start, 104: null, [process.pid]: JSON.parse(fs.readFileSync(path.join(own, ".skill-eval-runner.json"))).start })[pid],
     })
-    assert.deepEqual(new Set(stopped), new Set([absent, reused]))
-    for (const directory of [absent, reused]) assert.equal(fs.existsSync(directory), false)
+    assert.deepEqual(new Set(stopped.map(([directory]) => directory)), new Set([absent, reused, isolated]))
+    assert.deepEqual(removedIsolated, [isolated])
+    for (const directory of [absent, reused, isolated]) assert.equal(fs.existsSync(directory), false)
     for (const directory of [live, unknown, denied, broken, invalid, unmarked, retained, own]) assert.equal(fs.existsSync(directory), true)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
@@ -91,6 +98,8 @@ test("a later start removes a killed run while a concurrent run stays", { skip: 
     assert.equal(fs.existsSync(second.directory), true)
     assert.equal(fs.existsSync(third.directory), true)
     await readerExit
+    const simultaneous = await Promise.all([start(), start(), start()])
+    for (const { directory } of [second, third, ...simultaneous]) assert.equal(fs.existsSync(directory), true)
   } finally {
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
     fs.rmSync(root, { recursive: true, force: true })
