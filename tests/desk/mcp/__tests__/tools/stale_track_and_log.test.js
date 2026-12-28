@@ -512,6 +512,7 @@ test("a line the branch committed is shown when main has the same words under an
   await commitOwn(mine, TRACK, (text) => `${text}\n## Risks\n\nNone yet.\n`)
   await theirs(TRACK, (text) => `${text}\n## Risks\n\nTheir risk.\n\n## Asks\n\nNone yet.\n`)
   const before = main(TRACK)
+  await fs.appendFile(path.join(mine, TRACK), "\nSaved later\n")
   const answer = await again(mine, TRACK)
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, /text this branch committed.*## Risks\\nNone yet\..*nothing was published/su)
