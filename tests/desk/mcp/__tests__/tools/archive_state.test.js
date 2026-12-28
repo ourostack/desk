@@ -8,6 +8,7 @@ import { archiveFixture,git,interrupted,retry,assertPendingUnchanged } from "./_
 import { argvsOf,assertRoute } from "./_route_around.js"
 import { runFinishCommitCli } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 async function unstagedMove(commitLog) {
@@ -93,6 +94,7 @@ async function lockedArchive({fault,large = false,unrelated = false,batch = fals
   }
   if (batch) {
     await fs.writeFile(path.join(f.root,"t/other/log.md"),"other entry\n")
+    for (const rel of [log,"t/other/log.md"]) assert.ok(recordLogEntry(f.root,rel,[await fs.readFile(path.join(f.root,rel),"utf8")]))
     assert.equal(commitWaitingLogs(f.root),"committed")
     assert.equal(git(f.root,"log","-1","--format=%s"),"task_update: log 2 cards")
   } else {
