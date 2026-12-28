@@ -71,7 +71,7 @@ function github({
   topLevel = null,
   lockedParents = [],
   mergeBase = parentCommit,
-  lockedFiles = [],
+  lockedChange = {},
 } = {}) {
   return {
     repository() {
@@ -94,10 +94,6 @@ function github({
       return { sha: release && ref === release.tag_name ? releaseCandidate : candidate };
     },
     compare(_repository, base, head) {
-      if (head === lockedCommit) {
-        assert.equal(base, lockedParents[0], "the locked commit's own change is compared with its parent");
-        return { status: "ahead", files: lockedFiles };
-      }
       assert.equal(base, lockedCommit);
       if (release && head === releaseCandidate) {
         return { status: releaseCompareStatus, merge_base_commit: { sha: mergeBase } };
@@ -111,9 +107,16 @@ function github({
       assert.equal(ref, candidate);
       return topLevel;
     },
-    tree() {
-      return new Map(["skills/example/SKILL.md", ...Object.keys(files)]
-        .map((file) => [file, { type: "blob", mode: "100644" }]));
+    tree(_repository, ref) {
+      const entries = new Map(["skills/example/SKILL.md", ...Object.keys(files)]
+        .map((file) => [file, { type: "blob", mode: "100644", sha: "a" }]));
+      if (ref === lockedCommit) {
+        for (const [file, entry] of Object.entries(lockedChange)) {
+          if (entry === null) entries.delete(file);
+          else entries.set(file, { type: "blob", mode: "100644", sha: "a", ...entry });
+        }
+      }
+      return entries;
     },
     file(_repository, sourcePath, ref) {
       assert.equal(ref, candidate);
@@ -445,7 +448,7 @@ function releaseLine(options = {}) {
 }
 
 {
-  const result = inspectSource(source(), releaseLine({ lockedFiles: [{ filename: "docs/RELEASE-NOTES.md" }] }));
+  const result = inspectSource(source(), releaseLine({ lockedChange: { "docs/RELEASE-NOTES.md": {} } }));
   assert.equal(result.classification, "candidate-no-selected-payload-change");
   assert.equal(result.ancestry, "ahead");
   assert.equal(result.ancestry_basis, "release-line");
@@ -454,12 +457,13 @@ function releaseLine(options = {}) {
   assert.equal(result.tracking.release_considered.ancestry_basis, "release-line");
 }
 
-for (const [lockedFile, expected] of [
-  [{ filename: "skills/example/SKILL.md" }, /touches vendored path skills\/example\/SKILL\.md/u],
-  [{ filename: "skills/example/references/new.md" }, /touches vendored path skills\/example\/references\/new\.md/u],
-  [{ filename: "docs/moved.md", previous_filename: "skills/example/SKILL.md" }, /touches vendored path skills\/example\/SKILL\.md/u],
+for (const [lockedChange, expected] of [
+  [{ "skills/example/SKILL.md": { sha: "b" } }, /touches vendored path skills\/example\/SKILL\.md/u],
+  [{ "skills/example/SKILL.md": { mode: "100755" } }, /touches vendored path skills\/example\/SKILL\.md/u],
+  [{ "skills/example/references/new.md": {} }, /touches vendored path skills\/example\/references\/new\.md/u],
+  [{ "docs/moved.md": {}, "skills/example/SKILL.md": null }, /touches vendored path skills\/example\/SKILL\.md/u],
 ]) {
-  const result = inspectSource(source(), releaseLine({ lockedFiles: [lockedFile] }));
+  const result = inspectSource(source(), releaseLine({ lockedChange }));
   assert.equal(result.classification, "blocked");
   assert.equal(result.ancestry, "diverged");
   assert.equal(result.ancestry_basis, "compare");
@@ -486,16 +490,20 @@ for (const [lockedFile, expected] of [
 }
 
 {
-  const truncated = Array.from({ length: 300 }, (_, index) => ({ filename: `docs/file-${index}.md` }));
-  const result = inspectSource(source(), releaseLine({ lockedFiles: truncated }));
-  assert.equal(result.classification, "blocked");
-  assert.match(result.reason, /could not be listed completely/u);
+  // GitHub's compare lists at most 300 changed files, and Ouro UI's v1.3.1416 release commit changed more (#4000).
+  const large = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => [`docs/file-${index}.md`, {}]));
+  const result = inspectSource(source(), releaseLine({ lockedChange: large }));
+  assert.equal(result.classification, "candidate-no-selected-payload-change");
+  assert.equal(result.ancestry_basis, "release-line");
+  const hidden = inspectSource(source(), releaseLine({ lockedChange: { ...large, "skills/example/SKILL.md": { sha: "b" } } }));
+  assert.equal(hidden.classification, "blocked");
+  assert.match(hidden.reason, /touches vendored path skills\/example\/SKILL\.md/u);
 }
 
 {
   const result = inspectSource(source(), releaseLine({
     actualContent: "changed",
-    lockedFiles: [{ filename: "docs/RELEASE-NOTES.md" }],
+    lockedChange: { "docs/RELEASE-NOTES.md": {} },
   }));
   assert.equal(result.classification, "needs-human-approval");
   assert.equal(result.ancestry_basis, "release-line");
