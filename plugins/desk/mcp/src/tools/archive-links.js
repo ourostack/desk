@@ -15,6 +15,7 @@ const posixPath = (file) => file.split(path.sep).join("/")
 const deskPath = (root, file) => posixPath(path.relative(root, file))
 const under = (target, prefix) => target === prefix || target.startsWith(`${prefix}/`)
 const NOT_UTF8 = "the file is not UTF-8 text, so its links were not checked"
+const UNSURE = "Git ignores this file, so Desk can't tell whether the stopped archive already updated its links; check them by hand"
 
 async function markdownFiles(dir, out = []) {
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -27,7 +28,7 @@ async function markdownFiles(dir, out = []) {
 }
 
 // The text only when its bytes survive a UTF-8 round trip, so a rewrite can never change another byte.
-function utf8Text(buffer) {
+export function utf8Text(buffer) {
   const text = buffer.toString("utf8")
   return Buffer.from(text, "utf8").equals(buffer) ? text : null
 }
@@ -280,6 +281,10 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
         continue
       }
       const linked = rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix })
+      if (linked.rewritten > 0 && prepared.unsure(name)) {
+        noteMiss(state, { file: rel, reason: UNSURE })
+        continue
+      }
       noteUnresolved(state, rel, linked.unresolved)
       if (linked.rewritten === 0) continue
       await prepared.cardWriting(linked.text, name)
@@ -314,8 +319,12 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
   }
 }
 
-/** The task card's text, `text`, with its own links rewritten for the move. */
-export function relinkedCardText({ plan, text, cardRel }) {
+/** The task card's text, `text`, with its own links rewritten for the move. A card that isn't UTF-8 (`readable` false) stays as it is. */
+export function relinkedCardText({ plan, text, cardRel, readable }) {
+  if (!readable) {
+    noteMiss(plan.state, { file: cardRel, reason: NOT_UTF8 })
+    return text
+  }
   const linked = rewriteForMove({ text, filePath: cardRel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
   noteUnresolved(plan.state, cardRel, linked.unresolved)
   if (linked.rewritten === 0) return text
