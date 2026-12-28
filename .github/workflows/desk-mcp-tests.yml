@@ -19,7 +19,7 @@ name: desk MCP tests
 
 on:
   pull_request:
-  # `ready_for_review` starts the Windows suite a draft went without. The other three are the default.
+    # `ready_for_review` starts the Windows suite a draft went without. The other three are the default.
     types: [opened, synchronize, reopened, ready_for_review]
   # main-tests.yml calls this for a push to main, with `base` the last commit it tested before this one, or empty when it could not tell.
   workflow_call:

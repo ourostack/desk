@@ -1080,7 +1080,8 @@ test("desk MCP CI path filters include every host-facing freshness input", () =>
   // filter skipped would never report (required_ci_gate.test.js). A push to main starts it through
   // main-tests.yml, which skips only the docs no test reads (paths-ignore),
   // so no freshness input may be on that list.
-  assert.match(loadText(".github", "workflows", "desk-mcp-tests.yml"), /^on:\n  pull_request:\n  #/mu, "desk MCP CI runs on every pull request")
+  const { pull_request: pullRequest } = matter(`---\n${loadText(".github", "workflows", "desk-mcp-tests.yml")}\n---\n`).data.on
+  assert.deepEqual(pullRequest, { types: ["opened", "synchronize", "reopened", "ready_for_review"] }, "desk MCP CI runs on every pull request")
 
   const { data } = matter(`---\n${workflow}\n---\n`)
   assert.deepEqual(workflowPathFilters(workflow, "push"), [], "a push to main is not narrowed to a list of paths")
