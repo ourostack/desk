@@ -2093,7 +2093,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     Object.assign(result, replacedStepAnswer(replacedNextStep))
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
     const linkState = linkWork ? linkWork.state : prepared.stagedLinks
-    const links = linkState ? linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel))) : null
+    const links = linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
     if (links) result.links = links
     Object.assign(result, archivedReadersAnswer([...readers, ...prepared.git?.published?.readers ?? []], { track, slug, from: relPath(deskRoot, srcDir), pending: commit !== undefined }))
     if (evidence !== undefined && outcome !== undefined) {

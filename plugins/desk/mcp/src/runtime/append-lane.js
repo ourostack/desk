@@ -218,7 +218,7 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync)
   const target = defaultBranchForPublication(root, spawnGit)
   let reason = "Git gave no reason"
   if (commitWaitingLogs(root, spawnGit, { onRefused: (why) => { reason = why.trim() } }) === "commit_failed" && waitingLogs(root, spawnGit).includes(file))
-    throw Object.assign(new Error(`task_archive: Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}, which is safe in the file; nothing was moved. ${reason}`), { code: "task_archive_own_log_still_waiting" })
+    throw Object.assign(new Error(`task_archive: Fix what stopped this commit, then run it again: Git refused to commit Desk's own waiting entry in ${JSON.stringify(file)}, which is safe in the file; nothing was moved. ${reason}`), { code: "task_archive_own_log_still_waiting" })
   if (target === null) return
   const git = logGit(top, spawnGit)
   const head = headOf(top, spawnGit)
