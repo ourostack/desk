@@ -2231,8 +2231,11 @@ for (const [name, body, wakes] of [
   ["a worker's marker-only answer", `From another worker: here is the answer.\n${DRAIN_STATUS_MARKER}`, true],
   ["another drain's named status", `Working.\n<!-- ouro-drain-status: peer -->\n${DRAIN_STATUS_MARKER}`, true],
   ["the drain's named status", `Working.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}`, false],
+  ["the drain's named status with CRLF", `Working.\r\n<!-- ouro-drain-status: widget-drain -->\r\n${DRAIN_STATUS_MARKER}`, false],
   ["the drain's legacy claim status", `Working.\n<!-- ouro-claim: widget-drain -->\n${DRAIN_STATUS_MARKER}`, false],
   ["another worker's legacy claim status", `Working.\n<!-- ouro-claim: peer -->\n${DRAIN_STATUS_MARKER}`, true],
+  ["a quoted claim", `Example:\n\`\`\`\n<!-- ouro-claim: widget-drain -->\n\`\`\`\n${DRAIN_STATUS_MARKER}`, true],
+  ["conflicting names", `<!-- ouro-claim: widget-drain -->\n<!-- ouro-drain-status: peer -->\n${DRAIN_STATUS_MARKER}`, true],
 ]) {
   test(`named drain: ${name}`, async () => {
     const w = await world([{ ...issue(1, T(0)), comments: 0 }], { drain: owner })
@@ -2244,6 +2247,45 @@ for (const [name, body, wakes] of [
     assert.equal((await w.poll()).wakes.length, 0)
   })
 }
+
+test("a named drain ignores edits to its status, but wakes for a later worker answer", async () => {
+  const w = await world([{ ...issue(1, T(0)), comments: 0 }], { drain: owner })
+  w.api.claimChecks = async () => new Map([[1, false]])
+  await w.poll()
+  const note = { id: 11, body: `Working.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}`, created_at: T(1), updated_at: T(5), user: { login: "maintainer" } }
+  w.issues[0] = { ...issue(1, T(5)), comments: 1 }
+  w.comments = async () => [note]
+  assert.deepEqual((await w.poll()).wakes, [])
+  note.updated_at = T(7)
+  w.issues[0].updated_at = T(7)
+  assert.deepEqual((await w.poll()).wakes, [])
+  w.issues[0] = { ...issue(1, T(9)), comments: 2 }
+  w.comments = async () => [note, { id: 12, body: `From a worker: the answer.\n${DRAIN_STATUS_MARKER}`, created_at: T(9), updated_at: T(9), user: { login: "maintainer" } }]
+  assert.equal((await w.poll()).wakes[0].events[0].why, "comment 12 by maintainer")
+})
+
+test("a named drain distinguishes its own and a peer's cross-reference comments", async () => {
+  for (const [name, wakes] of [["widget-drain", false], ["peer", true]]) {
+    const w = await world([{ ...issue(1, T(0)), comments: 0 }], { drain: owner })
+    w.api.claimChecks = async () => new Map([[1, false]])
+    await w.poll()
+    w.issues[0].updated_at = T(5)
+    w.timeline = async () => [crossReference(T(5), sourceIssue(50, { pull_request: {} }))]
+    w.comments = async (_repo, n) => n === 50
+      ? [{ id: 70, body: `Fixes #1.\n<!-- ouro-drain-status: ${name} -->\n${DRAIN_STATUS_MARKER}`, created_at: T(5), updated_at: T(5), user: { login: "maintainer" } }]
+      : []
+    assert.equal((await w.poll()).wakes.length, wakes ? 1 : 0, name)
+  }
+})
+
+test("a peer's named status cannot replace a legacy claim's progress", async () => {
+  const bare = { ...claim(71, ""), body: `Working.\n<!-- ouro-claim: ${owner.claimAs} -->` }
+  const w = await acceptedWorld({ 7: bare })
+  w.notes[7] = [bare, { ...statusComment(72, T(1)), body: `Review accepted\n<!-- ouro-drain-status: peer -->\n${DRAIN_STATUS_MARKER}` }]
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(1) })
+  await w.poll()
+  assert.notEqual(w.state().seen[7].claim?.id, 72)
+})
 
 test("a named claim drain checkpoints quiet rows but rechecks ownership before offering new work", async t => {
   const w = await world(Array.from({ length: 100 }, (_, i) => issue(i + 1, T(1))), { drain: owner })
@@ -2680,7 +2722,7 @@ for (const [name, first] of [["a new issue", null], ["a first claim", "Working o
 test("an older claim that says it is blocked stays waiting when a later progress report does not say so", async () => {
   const bare = { ...claim(71, ""), body: `Blocked: the runner is off.\n<!-- ouro-claim: ${owner.claimAs} -->` }
   const w = await acceptedWorld({ 7: bare })
-  w.notes[7] = [bare, statusComment(72, T(1))]
+  w.notes[7] = [bare, { ...statusComment(72, T(1)), body: `Progress.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}` }]
   Object.assign(w.issues[0], { comments: 2, updated_at: T(1) })
   assert.deepEqual(await w.carried(NOW), [])
   assert.match((await w.wake(NOW + 24 * HOUR)).message, /#7 \(blocked or waiting, with no time to look again;/u)
@@ -2794,7 +2836,8 @@ test("a 304 cannot repeat a withdrawn wait or lose a newly due wait on the hando
 test("an omitted claim costs nothing on idle or routine updates and must be readable before an unrelated wake", async () => {
   const rows = [7, 8].map(number => ({ ...issue(number, T(0)), comments: 1, state: "open", labels: [] }))
   const w = await causeWorld(rows, owner)
-  const notes = { 7: claim(71, "Working."), 8: statusComment(81, T(0)) }
+  const namedStatus = at => ({ ...statusComment(81, at), body: `Working.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}` })
+  const notes = { 7: claim(71, "Working."), 8: namedStatus(T(0)) }
   w.comments = async (_, n) => [notes[n]]
   w.api.claimChecks = async () => new Map([[7, false]])
   await w.run("poll", 0)
@@ -2806,7 +2849,7 @@ test("an omitted claim costs nothing on idle or routine updates and must be read
   w.api.changedIssues = async () => ({ notModified: true })
   assert.deepEqual((await w.run("poll", 60)).wakes, [])
   rows[1].updated_at = T(1)
-  notes[8] = statusComment(81, T(1))
+  notes[8] = namedStatus(T(1))
   w.api.changedIssues = async () => ({ issues: [rows[1]] })
   assert.deepEqual((await w.run("poll", 120)).wakes, [])
   assert.deepEqual(reads, [])
@@ -2935,7 +2978,7 @@ test("pending new work cannot be reassigned after a failed listing or incomplete
   assert.deepEqual((await w.run("poll", 4)).wakes, [wake])
 })
 
-test("a pending new assignment becomes review only when its live deadline survives a peer claim", async () => {
+test("a pending new assignment retains its live review when a peer claim is news", async () => {
   const w = await causeWorld([], owner)
   await w.run("poll", 0)
   const row = { ...issue(7, T(0), "Waiting", "Look again by: 2026-11-13T06:01Z"), comments: 0 }
@@ -2946,8 +2989,9 @@ test("a pending new assignment becomes review only when its live deadline surviv
   row.updated_at = T(1)
   w.comments = async () => [claim(71, "Working.", T(1), "peer")]
   const [retry] = (await w.run("poll", 120)).wakes
-  assert.deepEqual(retry?.events.map(event => event.why), ["look-again time passed"])
-  assert.match(retry.message, /a reminder to check/u)
+  assert.deepEqual(retry?.events.map(event => event.why), ["comment 71 by maintainer"])
+  assert.deepEqual(retry.events[0].lookAgain, ["2026-11-13T06:01Z"])
+  assert.match(retry.message, /Passed times are reminders to review/u)
   assert.notEqual(mixed.id, retry.id)
 })
 
@@ -2990,7 +3034,9 @@ test("an unread assignment stays pending while a sibling lands; a peer claim rep
   assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: partial.wakes[0].id, now: NOW }).changed, true)
   assert.deepEqual(w.state().pending.map(event => event.number), [7])
   w.comments = async () => [claim(71, "Working.", T(1), "peer")]
-  assert.deepEqual((await w.run("poll", 3)).wakes, [])
+  const [wake] = (await w.run("poll", 3)).wakes
+  assert.deepEqual(wake.events.map(event => event.why), ["comment 71 by maintainer"])
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: wake.id, now: NOW }).changed, true)
   assert.deepEqual(w.state().pending, [])
 })
 
@@ -3013,7 +3059,8 @@ test("a counted comment without readable claim evidence cannot release a pending
   w.comments = async () => [peer]
   const read = await w.run("poll", 3)
   assert.deepEqual(read.errors, [])
-  assert.deepEqual(read.wakes, [])
+  assert.deepEqual(read.wakes[0].events.map(event => event.why), ["comment 71 by maintainer"])
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: read.wakes[0].id, now: NOW }).changed, true)
   assert.deepEqual(w.state().pending, [])
 })
 
@@ -3333,7 +3380,7 @@ test("the original claim and its later status carry forward until a blocker, wit
   const w = await causeWorld([old], owner)
   const replies = [
     { ...statusComment(71, T(1)), body: "Working on it.\n<!-- ouro-claim: widget-drain -->" },
-    { ...statusComment(72, T(5)), body: `Passed replay on ${work}. Review pending.\n${DRAIN_STATUS_MARKER}` },
+    { ...statusComment(72, T(5)), body: `Passed replay on ${work}. Review pending.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}` },
   ]
   w.comments = async () => replies
   w.api.claimChecks = async () => new Map([[7, false]])
@@ -3343,7 +3390,7 @@ test("the original claim and its later status carry forward until a blocker, wit
   assert.deepEqual(first.events.map(event => event.number), [7, 19])
   assert.ok(first.message.includes(work))
   assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, error: "lost", now: NOW }).changed, true)
-  replies[1] = { ...statusComment(72, T(7)), body: `Blocked: release owner must approve.\n${DRAIN_STATUS_MARKER}` }
+  replies[1] = { ...statusComment(72, T(7)), body: `Blocked: release owner must approve.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}` }
   old.updated_at = T(7)
   const [retry] = (await w.run("poll", 120)).wakes
   assert.deepEqual(retry.events.map(event => event.number), [19])
