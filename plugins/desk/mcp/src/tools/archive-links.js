@@ -135,10 +135,10 @@ export async function planRetryTrackLinks({ effectiveRoot, srcDir, archiveDir, t
   return { state, trackPlan: await composeTrackLinks({ plan, trackPlan, trackFile, trackRel: deskPath(effectiveRoot, trackFile), trackText, effectiveRoot, spawnGit }) }
 }
 
-/** The link report of a retry: what its plan found, corrected by what `prepared` let it do, plus the links another writer has staged. */
-export function retryLinkState({ state, prepared, trackRel }) {
-  const { trackLeft, stagedLinks } = prepared
+/** The link report of a retry: what its plan found, corrected when the recovery left the card alone, plus the links another writer has staged. */
+export function retryLinkState({ state, trackLeft, stagedLinks, effectiveRoot, trackFile }) {
   if (trackLeft) {
+    const trackRel = deskPath(effectiveRoot, trackFile)
     state.rewritten = []
     if (!state.not_rewritten.some(miss => miss.file === trackRel && !miss.destination))
       noteMiss(state, { file: trackRel, reason: "the recovered move left the track card alone; update its links to the task by hand" })

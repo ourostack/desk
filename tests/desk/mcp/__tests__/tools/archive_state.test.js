@@ -379,6 +379,17 @@ test(`#3865: a retry leaves and reports the ${where} plain links of a track anot
   assert.equal(git(f.root,"diff","--cached","--name-only"),"")
 })
 
+test("#3865: a retry leaves and reports a track another writer deleted after the lock",async () => {
+  const f = await lockedTrackArchive()
+  await fs.unlink(f.track)
+  const recovered = await retry(f,{input:f.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["t/track.md"])
+  assert.equal(git(f.root,"show","HEAD:t/track.md"),(trackHead + trackLinks["a plain list"]).trimEnd())
+  assert.equal(git(f.root,"diff","--name-status"),"D\tt/track.md")
+  assert.equal(git(f.root,"diff","--cached","--name-only"),"")
+})
+
 test("#3865: a retry of a staged move reports the plain links a clean track still holds",async () => {
   const f = await taskWithLog(), track = path.join(f.root,"t/track.md")
   await fs.writeFile(track,trackHead + trackLinks["a plain list"])

@@ -11,7 +11,7 @@ import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
-import { archivedTrackTexts, stagedArchiveLinks } from "./archive-links.js"
+import { archivedTrackTexts, planRetryTrackLinks, retryLinkState, stagedArchiveLinks } from "./archive-links.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
@@ -382,6 +382,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   const ignoredNames = new Set()
   let recoveredTrack = false
   let trackLeft = false
+  const retryLinks = relocated ? await planRetryTrackLinks({ effectiveRoot, srcDir, archiveDir, trackFile, trackPlan, spawnGit }) : null
+  if (retryLinks) trackPlan = retryLinks.trackPlan
   let trackEntry = null
   // Files outside the moved folder that the archive rewrote, keyed by Git path; they join the archive commit.
   const inbound = new Map()
@@ -469,7 +471,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
           // An archive leaves links outside the Tasks table alone when another writer has edits in the card, and so does its retry.
           // More links to the archived task than HEAD has mean the archive did write here, so the card may mix its edit with another writer's.
           const archived = text => text.split(`_archive/${slug}`).length
-          const staged = () => (indexEntries(git.root, [key], spawnGit) ?? []).map(entry => readGit(git.root, ["cat-file", "blob", entry.sha], spawnGit))
+          const staged = () => readGit(git.root, ["ls-files", "-s", "--", key], spawnGit).split("\n").filter(Boolean)
+            .map(entry => readGit(git.root, ["cat-file", "blob", entry.split(" ")[1]], spawnGit))
           trackLeft = row === null && [written, ...staged()].every(text => archived(text) <= archived(before))
           if (trackLeft) trackPlan = null
           else {
@@ -538,7 +541,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   }
   return {
     git, snapshot, fence, trackPlan: recoveredTrack ? null : trackPlan, stagedRelocation,
-    trackLeft, stagedLinks: stagedRelocation ? stagedArchiveLinks(git, path.basename(srcDir)) : null,
+    stagedLinks: retryLinks && retryLinkState({
+      state: retryLinks.state, trackLeft, effectiveRoot, trackFile,
+      stagedLinks: stagedRelocation ? stagedArchiveLinks(git, path.basename(srcDir)) : null,
+    }),
     async atUse() {
       await fence.assert()
       await assertTrack()
