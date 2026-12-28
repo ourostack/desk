@@ -4,9 +4,9 @@ import { env as settings } from "cloudflare:workers";
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
 import { createRedirectPolicy } from "../../src/auth/redirects.js";
 import { failed, signedInFor } from "./account.js";
-import { code, count, finishedSignIn, makeDesk, openAccount, sentToSignIn, whoIs } from "./accounts.js";
+import { code, count, finishedSignIn, fullToday, makeDesk, newPerson, openAccount, sentToSignIn, whoIs } from "./accounts.js";
 import { use } from "./move.js";
-import { ACCOUNT, addToClaude, ALWAYS_ALLOW, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
+import { ACCOUNT, addToClaude, ALWAYS_ALLOW, back as goBack, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
 const SCOPE = "openid profile email";
 const random = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: "base64url", omitPadding: true });
@@ -56,24 +56,38 @@ async function notWorking(env, headers, back) {
 export const byPerson = (request) => request.headers.get("sec-fetch-dest") === "document";
 
 // To Ouro's sign-in, for an app's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js). `person` is false when it may be a program that asked.
+// Microsoft bills for each new person before we know who they are, so once a day's worth have signed in, everyone goes to an app of ours that takes only people who already have an Ouro sign-in, and newcomers are told first.
 export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again, person = true } = {}) {
   if (!(await answers(env))) return notWorking(env, headers, back);
+  const full = await fullToday(env, "new_person");
+  if (full && change?.step === "new") return show("Try again tomorrow", `<p>Desk has reached today's limit for new sign-ins, so you can't add one now. Nothing changed, and the way you sign in today still works.</p>${goBack}`, { status: 429, headers });
+  if (full && prompt === "create") return comeBackTomorrow(env, wanted, headers, back);
   if (person) await sentToSignIn(env);
+  const client = full ? env.ENTRA_CLIENT_KNOWN : env.ENTRA_CLIENT;
   const verifier = random();
   const nonce = random();
-  const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, back, change, again, sent: Date.now() }, headers });
-  const query = { client_id: env.ENTRA_CLIENT, response_type: "code", response_mode: "query", redirect_uri: `${env.PUBLIC_URL}/callback`, scope: SCOPE, prompt, state, nonce, code_challenge: await sha256(verifier), code_challenge_method: "S256" };
+  const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, client, back, change, again, sent: Date.now() }, headers });
+  const query = { client_id: client, response_type: "code", response_mode: "query", redirect_uri: `${env.PUBLIC_URL}/callback`, scope: SCOPE, prompt, state, nonce, code_challenge: await sha256(verifier), code_challenge_method: "S256" };
   return go(`${env.ENTRA_URL}/oauth2/v2.0/authorize?${new URLSearchParams(query)}`, sent);
 }
 
-let verifier = null;
-async function identity(env, code, { verifier: proof, nonce }) {
-  const body = new URLSearchParams({ client_id: env.ENTRA_CLIENT, grant_type: "authorization_code", code, redirect_uri: `${env.PUBLIC_URL}/callback`, code_verifier: proof, scope: SCOPE });
+async function comeBackTomorrow(env, wanted, headers, back) {
+  const next = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { back, at: Date.now() }, headers });
+  return show(
+    "Come back tomorrow for a new desk",
+    `<p>Only so many people can start in a day, and today's places are taken. Nothing was connected.</p><p>If you already have a desk, you can still sign in.</p>${form(`/start?state=${encodeURIComponent(next.state)}`, [], button("I already have a desk", "other") + (wanted ? button("Not now", "no", true) : ""))}`,
+    { status: 429, headers: next.headers },
+  );
+}
+
+const verifiers = new Map();
+async function identity(env, code, { verifier: proof, nonce, client = env.ENTRA_CLIENT }) {
+  const body = new URLSearchParams({ client_id: client, grant_type: "authorization_code", code, redirect_uri: `${env.PUBLIC_URL}/callback`, code_verifier: proof, scope: SCOPE });
   const response = await fetch(`${env.ENTRA_URL}/oauth2/v2.0/token`, { method: "POST", body, signal: AbortSignal.timeout(10_000) });
   const { id_token: token } = await response.json();
   const tenantId = env.ENTRA_TENANT;
-  verifier ??= createIdTokenVerifier({ issuer: `https://${tenantId}.ciamlogin.com/${tenantId}/v2.0`, clientId: env.ENTRA_CLIENT, tenantId, jwksUri: `${env.ENTRA_URL}/discovery/v2.0/keys`, fetch: (...args) => fetch(...args) });
-  const person = await verifier.verify(token, { nonce });
+  if (!verifiers.has(client)) verifiers.set(client, createIdTokenVerifier({ issuer: `https://${tenantId}.ciamlogin.com/${tenantId}/v2.0`, clientId: client, tenantId, jwksUri: `${env.ENTRA_URL}/discovery/v2.0/keys`, fetch: (...args) => fetch(...args) }));
+  const person = await verifiers.get(client).verify(token, { nonce });
   // When they last really signed in: coming back from Microsoft doesn't show that, because it lets a browser it remembers straight through.
   const { auth_time: signedIn } = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(token.split(".")[1], { alphabet: "base64url" })));
   return { ...person, signedIn: signedIn * 1000 };
@@ -100,6 +114,8 @@ export async function cameBack(request, env) {
     return toSignIn(env, wanted, headers, back, { change, prompt: "login", again: true });
   }
   await finishedSignIn(env);
+  const known = await whoIs(env, person);
+  if (!known.account) await newPerson(env, known.newcomer?.ours, person);
   if (change) {
     return signedInFor(request, env, person, change, headers).catch(async (error) => {
       console.error(error);
@@ -107,7 +123,6 @@ export async function cameBack(request, env) {
       return failed(headers);
     });
   }
-  const known = await whoIs(env, person);
   // Asked now, because someone else can have connected an app of theirs and left Ouro's sign-in waiting on this screen.
   const app = wanted && appOf(wanted);
   const yours = `If you didn't just ${app ? `press Connect in your own ${app}` : "connect an app on this computer"}, choose Not now.`;
@@ -156,6 +171,7 @@ export async function start(request, env) {
   const made = await makeDesk(env, data.newcomer, request);
   const { refused } = made;
   if (refused === "closed") return show("Desk isn't open yet", "<p>We're still trying it out, so new desks aren't available. Nothing was connected.</p>", { status: 403, headers });
+  if (refused === "full") return show("Come back tomorrow for a new desk", "<p>Only so many desks can be made in a day, and today's are taken. Nothing was connected.</p>", { status: 429, headers });
   if (refused) return show("Too many new desks today", "<p>A lot of desks were made from your network today. Try again tomorrow, or from another connection. Nothing was connected.</p>", { status: 429, headers });
   return finish(env, wanted, data.back, made, headers);
 }

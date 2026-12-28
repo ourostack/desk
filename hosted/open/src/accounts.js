@@ -3,6 +3,8 @@ const text = new TextEncoder();
 const day = (at = Date.now()) => new Date(at).toISOString().slice(0, 10);
 const DAY = 86_400_000;
 export const NEW_DESKS = 20;
+/** How many new people can sign in, and how many new desks can be made, in a day. README.md says what that costs at most. */
+export const NEW_A_DAY = 100;
 
 // An address as a code that only this Worker's KEY makes, so it can be compared and never read back.
 export async function code(env, value) {
@@ -34,7 +36,15 @@ export async function whoIs(env, { tid, oid, email }) {
 // A sign-in that opens a desk again is not one to delete, for the job or for whoever looks through what it kept.
 const stays = (env, tid, oid) => ["leaving WHERE tenant = ?1 AND", "kept WHERE"].map((where) => env.DB.prepare(`DELETE FROM ${where} person = ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE tenant = ?1 AND person = ?2)`).bind(tid, oid));
 
-/** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open) or `busy` (too many new desks from one network today). */
+/** Whether today's `new_person` or `desk_made` has reached the day's limit, whoever they are. */
+export const fullToday = async (env, name) => (await env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND name = ?").bind(day(), name).first()).n >= NEW_A_DAY;
+
+/** Counts someone whose sign-in opens no desk, once a day however often they sign in, because that's how Microsoft bills: for each person. */
+export async function newPerson(env, ours, { tid, oid }) {
+  if ((await timesToday(env, `new ${tid} ${oid}`)) === 1) await count(env, ours, "new_person");
+}
+
+/** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open), `busy` (too many new desks from one network today) or `full` (too many from everyone). */
 export async function makeDesk(env, { tid, oid, email, ours }, request) {
   if (env.SIGN_UPS !== "open" && !ours) return { refused: "closed" };
   // A phone network or an office shares one address, and an IPv6 home has 2^64 of them.
@@ -42,6 +52,7 @@ export async function makeDesk(env, { tid, oid, email, ours }, request) {
   const [start, end] = ip.split("::").map((half) => half.split(":").filter(Boolean));
   const network = ip.includes(":") ? [...start, ...Array(end ? 8 - start.length - end.length : 0).fill("0"), ...(end ?? [])].slice(0, 4).join(":") : ip;
   if ((await timesToday(env, `network ${network}`)) > NEW_DESKS) return { refused: "busy" };
+  if (await fullToday(env, "desk_made")) return { refused: "full" };
   const account = crypto.randomUUID();
   const [added] = await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO ways_in VALUES (?, ?, ?, ?)").bind(tid, oid, account, email),

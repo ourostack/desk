@@ -4,6 +4,8 @@ import { count, listed } from "./accounts.js";
 const MICROSOFT = "https://graph.microsoft.com";
 const GRAPH = `${MICROSOFT}/v1.0`;
 const HOUR = 3_600_000;
+// Desk has two apps there: one for everyone, and one for people who already have an Ouro sign-in (signin.js).
+const toDesk = (env, appId) => appId === env.ENTRA_CLIENT || appId === env.ENTRA_CLIENT_KNOWN;
 const DAY = 24 * HOUR;
 // Microsoft keeps its list of sign-ins for seven days, and may add to it late, so nobody is deleted sooner than that.
 const READ = 7 * DAY - 2 * HOUR;
@@ -45,14 +47,14 @@ async function watch(env, { all }, now) {
   const lists = await Promise.all([all(from), all(`${MICROSOFT}/beta${from} and signInEventTypes/any(t: t eq 'nonInteractiveUser')`)]);
   const times = (list) => list.map(({ createdDateTime }) => Date.parse(createdDateTime));
   const people = new Map();
-  for (const { userId, appId } of lists.flat()) if (userId) people.set(userId, people.get(userId) || appId !== env.ENTRA_CLIENT);
+  for (const { userId, appId } of lists.flat()) if (userId) people.set(userId, people.get(userId) || !toDesk(env, appId));
   await env.DB.prepare("INSERT INTO seen SELECT value ->> 0, value ->> 1 FROM json_each(?) WHERE true ON CONFLICT DO UPDATE SET elsewhere = max(elsewhere, excluded.elsewhere)").bind(JSON.stringify([...people].map(([person, elsewhere]) => [person, Number(elsewhere)]))).run();
   // An empty list may be one that has stopped working, so it doesn't count as having looked.
   if (lists.some((list) => !list.length)) return { since: now, visits: [] };
   // A new record starts with the oldest sign-in on both lists: nothing shows that Microsoft was keeping one before that.
   const since = last && now - last.until < LOOK_BACK - LATE ? last.since : Math.max(now - LOOK_BACK, ...lists.map((list) => times(list).reduce((a, b) => Math.min(a, b))));
   await env.DB.prepare("INSERT OR REPLACE INTO watched VALUES (?, ?, ?)").bind(env.ENTRA_TENANT, since, now).run();
-  return { since, visits: lists.map((list) => times(list.filter(({ appId }) => appId === env.ENTRA_CLIENT))) };
+  return { since, visits: lists.map((list) => times(list.filter(({ appId }) => toDesk(env, appId)))) };
 }
 
 const hasDesk = (env, person) => env.DB.prepare("SELECT 1 FROM ways_in WHERE tenant = ? AND person = ?").bind(env.ENTRA_TENANT, person).first();

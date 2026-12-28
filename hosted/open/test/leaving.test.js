@@ -18,7 +18,7 @@ function world() {
   const folder = new URL("../migrations/", import.meta.url);
   for (const file of readdirSync(folder).sort()) db.exec(readFileSync(new URL(file, folder), "utf8"));
   const prepare = (sql) => ({ bind: (...values) => ({ first: async () => db.prepare(sql).get(...values) ?? null, all: async () => ({ results: db.prepare(sql).all(...values) }), run: async () => db.prepare(sql).run(...values) }) });
-  const env = { DB: { prepare, batch: (all) => Promise.all(all.map((one) => one.run())) }, ENTRA_TENANT: TENANT, ENTRA_CLIENT: "desk", LEAVING_CLIENT: "job", LEAVING_SECRET: "made-up", KEEP_PEOPLE: "family@example.com,@ours.example" };
+  const env = { DB: { prepare, batch: (all) => Promise.all(all.map((one) => one.run())) }, ENTRA_TENANT: TENANT, ENTRA_CLIENT: "desk", ENTRA_CLIENT_KNOWN: "desk for people it knows", LEAVING_CLIENT: "job", LEAVING_SECRET: "made-up", KEEP_PEOPLE: "family@example.com,@ours.example" };
   const people = new Map();
   const signIns = [];
   const deleted = new Set();
@@ -34,7 +34,7 @@ function world() {
       const [, since, silent] = /^createdDateTime ge (\S+)( and signInEventTypes.any.t: t eq 'nonInteractiveUser'.)?$/.exec(url.searchParams.get("$filter"));
       if (Boolean(silent) !== url.pathname.startsWith("/beta/")) return json({}, 400);
       const from = Date.parse(since);
-      const found = (silent && state.silence ? [] : [state.before, ...signIns]).filter(({ app, at, listed = 0, on = app === "desk" ? "both" : "typed" }) => (on === "both" || on === (silent ? "silent" : "typed")) && listed <= now + state.ahead && at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app, at }) => ({ userId: person, appId: app, createdDateTime: new Date(at).toISOString() }));
+      const found = (silent && state.silence ? [] : [state.before, ...signIns]).filter(({ app, at, listed = 0, on = app.startsWith("desk") ? "both" : "typed" }) => (on === "both" || on === (silent ? "silent" : "typed")) && listed <= now + state.ahead && at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app, at }) => ({ userId: person, appId: app, createdDateTime: new Date(at).toISOString() }));
       // One a page, so that a job reading only the first page fails here.
       const at = Number(url.searchParams.get("page") ?? 0);
       url.searchParams.set("page", at + 1);
@@ -73,7 +73,8 @@ function world() {
 
 test("A sign-in used only for a desk that is gone is deleted, two days after", async () => {
   const w = world();
-  const [gone, fresh] = [w.leaver(), w.leaver({ left: HOUR })];
+  // One also signed in on a day when Desk took only people it knew, which is still Desk.
+  const [gone, fresh] = [w.leaver({ app: "desk for people it knows" }), w.leaver({ left: HOUR })];
   await w.run();
   assert.deepEqual([...w.deleted], [gone]);
   assert.deepEqual(w.rows("SELECT person FROM leaving"), [{ person: fresh }]);
