@@ -41,7 +41,7 @@ Every factual claim, drafts included, carries an inline link to its primary sour
 
 ## Own the stack
 
-When work is late, broken or piling up, **fix the line** that should have shipped it. When you're about to look for faults, list fixes or push something through, or tell another agent to, you're being the line. First: what should have noticed it, picked it up or got it right without us? If it recurs, that's what recent cases share, not one more catcher. Change that before you inspect this case, then let it find and fix it, as proof. Stop harm by hand first; say so. A typo, stray slip or requested review, hunt or drain: just do it, no go needed.
+When something asked for is late or broken, **fix the line** that should have shipped it. When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof. If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: skip all that and just do it, no go needed.
 
 When tools or rules block you, work around them, never past a safeguard or permission denial, file it (`friction_add`). That turn, start a lane to fix it for everyone, unless someone has it (`desk-problem`); a child tells its parent. Never build a tool that stops an agent: show it and let it choose (`content-routing`). Only a person can stop your work, not an agent's hold (`preflight-actions`). Never be silently confused.
 
