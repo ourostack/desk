@@ -219,10 +219,10 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync)
   let reason = "Git gave no reason"
   let unconfirmed = false
   if (commitWaitingLogs(root, spawnGit, { onRefused: (why, maybeLanding) => { reason = why.trim(); unconfirmed = maybeLanding === true } }) === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
-    const what = unconfirmed
-      ? `Check whether Desk's own entry in ${JSON.stringify(file)} has reached ${target} before you archive again: Desk tried to publish it and couldn't confirm the result. If it was never sent, fix the cause below first; if it's in a pull request, wait for that to merge.`
-      : `Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}.`
-    throw Object.assign(new Error(`task_archive: ${what} The entry is safe in the file, and nothing was moved. ${reason}`), { code: "task_archive_own_log_still_waiting" })
+    const refusal = unconfirmed
+      ? `task_archive: Check whether Desk's own entry in ${JSON.stringify(file)} has reached ${target} before you archive again: Desk tried to publish it and couldn't confirm the result. If it was never sent, fix the cause below first; if it's in a pull request, wait for that to merge. The entry is safe in the file, and nothing was moved. ${reason}`
+      : `task_archive: Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}. The entry is safe in the file, and nothing was moved. ${reason}`
+    throw Object.assign(new Error(refusal), { code: "task_archive_own_log_still_waiting" })
   }
   if (target === null) return
   const git = logGit(top, spawnGit)
