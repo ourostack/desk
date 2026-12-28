@@ -35,6 +35,8 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
     const broken = make("broken", "{")
     const invalid = make("invalid", record(101, "unreadable"))
     const unmarked = make("unmarked")
+    const markedByFolder = make("marked-by-folder")
+    fs.mkdirSync(path.join(markedByFolder, ".skill-eval-runner.json"))
     const retained = make("retained", record(101))
     const keep = path.join(retained, "results")
     fs.mkdirSync(keep)
@@ -62,7 +64,7 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
     assert.deepEqual(new Set(stopped.map(([directory]) => directory)), new Set([absent, reused, isolated]))
     assert.deepEqual(removedIsolated, [isolated])
     for (const directory of [absent, reused, isolated]) assert.equal(fs.existsSync(directory), false)
-    for (const directory of [live, unknown, denied, otherForm, broken, invalid, unmarked, retained, own]) assert.equal(fs.existsSync(directory), true)
+    for (const directory of [live, unknown, denied, otherForm, broken, invalid, unmarked, markedByFolder, retained, own]) assert.equal(fs.existsSync(directory), true)
   } finally {
     removeTreeSync(root)
   }
