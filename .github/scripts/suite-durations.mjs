@@ -7,7 +7,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { suiteFiles } from "./suite-files.mjs"
-import { assignShards, defaultTablePath, WINDOWS_SHARDS } from "./suite-shards.mjs"
+import { assignShards, defaultTablePath, shardsNeeded } from "./suite-shards.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const defaultTests = path.resolve(here, "..", "..", "tests", "desk", "mcp", "__tests__")
@@ -88,16 +88,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (command === "refresh") {
     const table = refreshTable(positional.map((p) => path.resolve(p)), testsRoot, previous)
     fs.writeFileSync(tablePath, JSON.stringify(table, null, 1) + "\n")
-    const plan = assignShards(suiteFiles(testsRoot), WINDOWS_SHARDS, table)
-    console.log(`wrote ${Object.keys(table.files).length} files from ${table.inputs} results files; default ${table.defaultSeconds}s; ${WINDOWS_SHARDS}-shard plan (minutes): ${plan.map((s) => Math.round(s.seconds / 60)).join(" ")}`)
+    const files = suiteFiles(testsRoot)
+    const plan = assignShards(files, shardsNeeded(files, table), table)
+    console.log(`wrote ${Object.keys(table.files).length} files from ${table.inputs} results files; default ${table.defaultSeconds}s; ${plan.length}-shard plan (minutes): ${plan.map((s) => Math.round(s.seconds / 60)).join(" ")}`)
   } else if (command === "check") {
     const { stale, unlisted, invalid } = checkTable(previous, testsRoot)
     for (const f of stale) console.log(`::warning::${f}: in the duration table but not a test file; harmless, and the next refresh drops it`)
     for (const f of invalid) console.log(`::error::${f}: not a positive number of seconds`)
     for (const f of unlisted) console.log(`::${args.includes("--strict") ? "error" : "warning"}::${f}: not in the duration table, so it gets the default weight`)
     process.exit(invalid.length + (args.includes("--strict") ? unlisted.length : 0) > 0 ? 1 : 0)
+  } else if (command === "shards") {
+    const total = shardsNeeded(suiteFiles(testsRoot), previous)
+    console.log(`shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}`)
   } else {
-    console.log("usage: suite-durations.mjs refresh <folder>... | check [--strict]")
+    console.log("usage: suite-durations.mjs refresh <folder>... | check [--strict] | shards")
     process.exit(2)
   }
 }

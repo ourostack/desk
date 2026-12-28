@@ -74,6 +74,18 @@ test("sync-push asks Git, not a sibling's stale record, before it says the check
   assert.match(said, /checkout is still behind: the checkout changed during sync/u)
   assert.equal(await cli({ result: "behind", reason: "index_unverified" }), 1)
   assert.match(said, /may not have finished installing the checkout index[\s\S]*Preserve the index, index\.lock/u)
+
+  // #4057: a slow Git is named, whether or not a sibling has since replaced the record that holds the command.
+  said = ""
+  assert.equal(await cli({ result: "behind", reason: "git_timed_out" }), 1)
+  assert.match(said, /a Git command did not answer in time[\s\S]*desk_doctor/u)
+  const checkout = { state: "behind", reason: "git_timed_out", detail: "`git merge-base` did not answer within 600 seconds" }
+  updateSyncStatus(desk, process.env, { checkout })
+  assert.equal(await cli({ result: "behind", reason: "git_timed_out" }), 1)
+  assert.match(said, /`git merge-base` did not answer within 600 seconds/u)
+  assert.match(staleCheckoutWarning({ root: desk, env: process.env }), /out of date/u)
+  git(desk, ["merge", "-q", "--ff-only", "origin/main"])
+  assert.equal(staleCheckoutWarning({ root: desk, env: process.env }), null)
 })
 
 test("#3731: the stale checkout warning ends once Git shows the checkout is current, and says so when Git named no file", async () => {

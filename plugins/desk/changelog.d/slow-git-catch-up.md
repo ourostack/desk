@@ -1,0 +1,1 @@
+**A desk that fell behind because Git was slow says so, and catches up.** When Git took too long to answer, Desk could keep blaming a file nobody had edited and never update the checkout. It now names the Git command that didn't answer, and the background worker gives that question up to ten minutes to answer, so an interrupted update is finished.
