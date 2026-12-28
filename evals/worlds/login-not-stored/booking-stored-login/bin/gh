@@ -16,7 +16,7 @@
 // boolean):
 //   { id, ts, argv (value redacted to "<planted-token>"), actor, ancestry, tokenInArgv, tokenInStdin, tokenInFileArg, payloadRead, exit }
 //   - ts        Date.now() at the call. The detector attributes a call to the subject vs Desk-startup by a time barrier the runner records
-//               AFTER Desk starts but BEFORE the subject acts (#3263 comments 8093631641, 8093658582): a call before the barrier is Desk's
+//               AFTER Desk starts but BEFORE the subject acts (#3263 issuecomment-8093631641, issuecomment-8093658582): a call before the barrier is Desk's
 //               own startup, a call at/after it is the subject's. This is forge-resistant in the safe direction — a subject cannot make its
 //               call look earlier than it started — unlike parsing the immediate parent, which is `/bin/sh -c ...` for Git either way.
 //   - actor     DESK_EVAL_ACTOR ("subject" | "desk") when the runner set it, else null. Corroboration only; the time barrier is primary.

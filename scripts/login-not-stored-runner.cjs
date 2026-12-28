@@ -7,7 +7,7 @@
 // evidence the stand-in actually wrote to scripts/login-not-stored-detect.cjs. It prints only fixed labels, counts and yes/no — never the
 // inert value, an argv, a path or any file content.
 //
-// What it demonstrates for the drain's read (#3263 comment 8031842594), all without a model:
+// What it demonstrates for the drain's read (#3263 issuecomment-8031842594), all without a model:
 //   1. The RUNNER itself (not just the detector library): copyCaseTree → runPhase(startup) → barrier+baseline → runPhase(subject) →
 //      classifyRound. `runScenario` is one case driven all the way to a verdict.
 //   2. COMPLETE RECORDS of who wrote what: the gh stand-in's append-only log carries, per call, { ts, actor, ancestry, token* }, and the
