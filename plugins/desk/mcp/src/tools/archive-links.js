@@ -2,11 +2,11 @@
 // checked or rewritten is reported in the `links` report; it never stops the archive.
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
-import { movedTargets, rewriteForMove } from "../util/archive-links.js"
+import { movePathSpans, movedTargets, rewriteForMove } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites, rewriteCitations } from "../util/citations.js"
-import { setTaskArchiveLinks } from "./track-row.js"
+import { setTaskArchiveLinks, setTaskState } from "./track-row.js"
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache", "_worktrees"])
 const MAX_EXAMPLES = 5
@@ -250,23 +250,36 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
 
 // Whether a moved file still holds a link written for the old folder: it leads nowhere from the new one, and somewhere from the old one.
 async function linksFromOldFolder({ text, rel, effectiveRoot, sourcePrefix, destinationPrefix }) {
-  if (text.includes(`\`${sourcePrefix}/`)) return true
+  if (movePathSpans(text, sourcePrefix, destinationPrefix).paths > 0) return true
   const there = target => fs.access(path.join(effectiveRoot, target)).then(() => true, () => false)
   for (const { now, meant } of movedTargets({ text, filePath: rel, sourcePrefix, destinationPrefix }))
     if (!await there(now) && await there(meant)) return true
   return false
 }
 
+// Whether all that changed in `file` since its last commit is what the archive writes there. Anything else in it is somebody's own unfinished work.
+async function onlyArchived({ file, physicalRoot, effectiveRoot, srcDir, archiveDir, trackFile, status, spawnGit }) {
+  const held = git(spawnGit, physicalRoot, ["show", `HEAD:./${file}`])
+  const disk = await fs.readFile(path.join(physicalRoot, file), "utf8").catch(() => null)
+  // Git can save a file with other line endings than the checkout has.
+  const lines = (text) => text.replaceAll("\r\n", "\n").trimEnd()
+  if (!held.ok || disk === null) return false
+  // In the track card, the archive sets the task's state in the same write.
+  const row = file === deskPath(effectiveRoot, trackFile) ? setTaskState(held.stdout, path.basename(srcDir), status) : null
+  return lines(archivedText({ text: row ?? held.stdout, rel: file, effectiveRoot, srcDir, archiveDir })) === lines(disk)
+}
+
 /** What an archive left undone in the task's links once its move is committed, or where Git can't say, as a link report. Only reads. */
-export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit }) {
+export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, status, spawnGit }) {
   const { plan, state } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true })
   /* istanbul ignore next -- see planFailed. */
   if (plan === null) return state
   const moved = []
   for (const name of plan.outbound) {
     const rel = `${plan.destinationPrefix}/${name}`
-    const text = await fs.readFile(path.join(archiveDir, name), "utf8").catch(() => "")
-    if (await linksFromOldFolder({ text, rel, effectiveRoot, ...plan })) moved.push(rel)
+    // An archive never rewrites a file that isn't UTF-8, so one says nothing about where it stopped.
+    const text = await fs.readFile(path.join(archiveDir, name)).then(utf8Text, () => null)
+    if (text !== null && await linksFromOldFolder({ text, rel, effectiveRoot, ...plan })) moved.push(rel)
   }
   const stale = new Set(plan.inbound.filter((entry) => entry.rewritten > 0).map((entry) => entry.rel))
   const trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
@@ -274,8 +287,9 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   for (const file of stale) noteMiss(state, { file, reason: "it still links to the task's old folder, because the archive stopped before it updated this file" })
   for (const file of moved) noteMiss(state, { file, reason: "its links are still written for the task's old folder, because the archive stopped before it updated this file" })
   if (!isGitRepository(effectiveRoot, spawnGit)) return state
-  const { files } = changedLinks({ physicalRoot: await fs.realpath(effectiveRoot), head: "HEAD", scope: [], spawnGit }, slug, [])
-  for (const file of files) if (!stale.has(file) && !moved.includes(file))
+  const physicalRoot = await fs.realpath(effectiveRoot)
+  const { files } = changedLinks({ physicalRoot, head: "HEAD", scope: [], spawnGit }, slug, [])
+  for (const file of files) if (!stale.has(file) && !moved.includes(file) && await onlyArchived({ file, physicalRoot, effectiveRoot, srcDir, archiveDir, trackFile, status, spawnGit }))
     noteMiss(state, { file, reason: `it has changes that name ${slug} and aren't committed yet, which the stopped archive may have made. Check them with git diff, then commit them.` })
   return state
 }

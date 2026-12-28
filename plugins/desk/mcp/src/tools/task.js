@@ -1145,7 +1145,7 @@ async function staleLinksAnswer({ deskRoot, effectiveRoot, spawnGit, ...task }) 
 // archive's own `outcome` or `evidence` was not recorded.
 async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, archivedFile, track, slug, desk, trackFile, spawnGit, cardStatus, outcome, evidence }) {
   const call = outcome === "cancelled" ? { status: "cancelled" } : { status: "done", evidence: evidence ?? EVIDENCE_BLANK }
-  const { links } = await staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit })
+  const { links } = await staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile, status: cardStatus, spawnGit })
   const base = defaultBranchLacking(archivedFile, spawnGit)
   const args = taskCall(desk, track, slug, call)
   // task_update writes the card back as text, which would change every byte that isn't UTF-8.
@@ -1955,7 +1955,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
       search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
-      const open = finished ? await staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile: await target([track, "track.md"]), spawnGit }) : await unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, archivedFile, track, slug, desk: statusContext.desk, trackFile: await target([track, "track.md"]), spawnGit, cardStatus: retainedStatus, outcome, evidence })
+      const open = finished ? await staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile: await target([track, "track.md"]), status: retainedStatus, spawnGit }) : await unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, archivedFile, track, slug, desk: statusContext.desk, trackFile: await target([track, "track.md"]), spawnGit, cardStatus: retainedStatus, outcome, evidence })
       return withArchiveFocus(statusContext, { track, slug }, {
         ...open,
         status: "already_archived",

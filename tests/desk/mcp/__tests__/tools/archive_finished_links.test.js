@@ -132,6 +132,33 @@ test("#4091: a retry names links the stopped archive updated but nobody has comm
   assert.equal((await retry(f)).links,undefined)
 })
 
+test("#4091: once someone commits the moved folder, a retry names a track card where the archive also changed the task's state",async () => {
+  const f = await archiveWhileLocked(await linkedTask("processing"),{input:{track:"t",slug:"mode-proof",outcome:"cancelled"}})
+  git(f.root,"add","-A","--",source,destination,"plan.md","other.md","_shared")
+  git(f.root,"commit","-qm","another session's save")
+  assert.deepEqual(named(await retry(f)),["t/track.md"])
+})
+
+test("#4091: a finished archive is quiet about text it would never change and about someone else's draft",async () => {
+  const f = await linkedTask("done")
+  await fs.writeFile(path.join(f.source,"run.md"),"Run `t/mode-proof/run.sh --all` to repeat.\n")
+  await fs.writeFile(path.join(f.source,"latin.md"),Buffer.from("[Plan](../../plan.md) caf\u00e9\n","latin1"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","notes")
+  assert.equal((await retry(f)).status,"archived")
+  assert.equal((await retry(f)).links,undefined)
+  appendFileSync(path.join(f.root,"plan.md"),"A draft about [the proof](t/_archive/mode-proof/task.md)\n")
+  assert.equal((await retry(f)).links,undefined)
+})
+
+test("#4091: a retry never asks for a file to be committed when someone else's draft is in it",async () => {
+  const f = await archiveWhileLocked(await linkedTask("done"))
+  git(f.root,"add","-A","--",source,destination)
+  git(f.root,"commit","-qm","another session's save")
+  appendFileSync(path.join(f.root,"plan.md"),"A draft\n")
+  assert.deepEqual(named(await retry(f)),["_shared/record.json","other.md","t/track.md"])
+})
+
 test("#4091: in a desk without Git, a retry names the links the stopped archive left",async () => {
   const f = await linkedTask("done")
   await fs.rm(path.join(f.root,".git"),{recursive:true})

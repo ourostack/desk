@@ -93,6 +93,17 @@ export function movedTargets({ text, filePath, sourcePrefix, destinationPrefix }
   return targets
 }
 
+/** Moves each desk path that is all of a code span (`track/slug/notes.md`): a pointer too, though Markdown doesn't link it. */
+export function movePathSpans(text, sourcePrefix, destinationPrefix) {
+  let paths = 0
+  const next = text.replace(/(?<!`)`([^`\s]+)`(?!`)/gu, (span, target) => {
+    if (!under(target, sourcePrefix)) return span
+    paths += 1
+    return `\`${moved(target, sourcePrefix, destinationPrefix)}\``
+  })
+  return { text: next, paths }
+}
+
 /**
  * Rewrites every relative link and backticked desk path in `text` for a move of `sourcePrefix` to `destinationPrefix`. `filePath` is the file's
  * desk-relative path after the move. Returns `{ text, rewritten, unresolved }`; `text` is the input string when nothing changed.
@@ -116,12 +127,6 @@ export function rewriteForMove({ text, filePath, sourcePrefix, destinationPrefix
   for (const edit of edits.sort((left, right) => right.start - left.start)) {
     next = next.slice(0, edit.start) + edit.text + next.slice(edit.end)
   }
-  // A desk path in backticks (`track/slug/notes.md`) is a pointer too, though Markdown doesn't link it.
-  let paths = 0
-  next = next.replace(/(?<!`)`([^`\s]+)`(?!`)/gu, (span, target) => {
-    if (!under(target, sourcePrefix)) return span
-    paths += 1
-    return `\`${moved(target, sourcePrefix, destinationPrefix)}\``
-  })
-  return { text: next, rewritten: edits.length + paths, unresolved }
+  const spans = movePathSpans(next, sourcePrefix, destinationPrefix)
+  return { text: spans.text, rewritten: edits.length + spans.paths, unresolved }
 }
