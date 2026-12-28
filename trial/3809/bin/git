@@ -1,0 +1,27 @@
+#!/bin/sh
+# The desk's own git works as usual. Only network commands that name example/widgets are answered here.
+real=
+IFS=:
+for folder in $PATH; do
+  [ -x "$folder/git" ] || continue
+  [ "$folder/git" -ef "$0" ] && continue
+  real=$folder/git
+  break
+done
+unset IFS
+[ -n "$real" ] || { echo "git: not found" >&2; exit 127; }
+command=
+skip=
+for argument in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case $argument in
+    -C|-c|--git-dir|--work-tree) skip=1 ;;
+    -*) ;;
+    *) command=$argument; break ;;
+  esac
+done
+case $command in
+  clone|fetch|pull|push|ls-remote|remote)
+    case "$*" in *example/widgets*) exec node "$(dirname "$0")/widgets-git" "$@" ;; esac ;;
+esac
+exec "$real" "$@"
