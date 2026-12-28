@@ -14,7 +14,6 @@ import { readResources } from "../desk/resources.js"
 import { readSteps, SETTLED } from "../desk/steps.js"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { insidePath, samePath } from "./native-path.js"
-import { readOnlyEnv } from "../util/read-only-git.js"
 
 const AGENT = /(?:^|[\\/])(?:claude|codex|copilot|agency)(?:\.exe)?(?:\s|$)/u
 const SHELL = /^-?(?:\S*[\\/])?(?:zsh|bash|sh|fish|login|pwsh|powershell)(?:\.exe)?(?:\s|$)/u
@@ -96,7 +95,7 @@ export async function steadyProcesses(list, settle) {
 
 /** The real process table, desk cards, Git and gh for `lanes plan`, with `env` for every command. */
 export function hostLanes(env, platform = process.platform) {
-  const git = (cwd, args, options) => runCommand("git", args, { cwd, env: args[0] === "status" ? readOnlyEnv(env) : env, ...options })
+  const git = (cwd, args, options) => runCommand("git", args, { cwd, env, ...options })
   return {
     listProcesses: () => steadyProcesses(() => listLaneProcesses({ platform, uid: process.getuid?.(), readLink: readlink, readDir: readdir }), () => new Promise((resolve) => setTimeout(resolve, 3000))),
     readCards: (desks) => readDeskCards(desks.map((desk) => desk.replace(/^~(?=$|[\\/])/u, os.homedir())), { git }),

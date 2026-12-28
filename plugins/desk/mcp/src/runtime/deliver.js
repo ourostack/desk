@@ -53,7 +53,6 @@ import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, pinCrewReplay, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, retireCrewReplays, savesFor } from "./unmerged-saves.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
-import { readOnlyEnv } from "../util/read-only-git.js"
 
 const GIT_TIMEOUT_MS = 10_000
 const NETWORK_TIMEOUT_MS = 60_000
@@ -95,8 +94,7 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
   const ask = (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
     const fast = !raw && spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
     if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: fast.stderr, signal: null, error: null, retried: false }
-    const reads = args.includes("status") || args.includes("diff")
-    const env = remoteIdentityEnv({ root: cwd, args, env: { ...(reads ? readOnlyEnv(gitEnv()) : gitEnv()), ...extraEnv, ...(originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, spawn: spawnGit })
+    const env = remoteIdentityEnv({ root: cwd, args, env: { ...gitEnv(), ...extraEnv, ...(originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, spawn: spawnGit })
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: raw ? "buffer" : "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
     let limit = timeout
     let result = once(limit)
@@ -1435,6 +1433,9 @@ function crewCheckout(git, local, ref, recovering) {
       if (!recovering && !rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
       if (!rollback?.release) copyFileSync(index, lock, constants.COPYFILE_EXCL)
       owned = true
+      // A Git killed while it used index.lock as its index leaves its own lock beside it. Holding index.lock, and
+      // starting no Git until this is gone, means no running Git of Desk's can own that file.
+      removeWithRetry(`${lock}.lock`, { force: true })
       copyIndex(index, lock)
       scratch = mkdtempSync(path.join(dir, "desk-crew-"))
       proposal = path.join(scratch, "index")
