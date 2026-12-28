@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { commitWaitingLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
-import { adoptOlderEntries, holdsOtherText, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { adoptOlderEntries, otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { clearLogsPending, commitPendingLogs, logsMayBePending, markLogsPending, readSyncStatus, syncStatusPath } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { bootOnce } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
@@ -789,7 +789,7 @@ test("text only this branch has committed is neither called uncommitted nor take
   const { mine, main } = await fixture({ diverged: true })
   await fs.appendFile(path.join(mine, LOG), entry(3, "Committed by hand"))
   git(mine, "commit", "-qam", "By hand")
-  assert.equal(holdsOtherText(mine, LOG, spawnSync), false)
+  assert.equal(otherTextState(mine, LOG, spawnSync), false)
   await fs.appendFile(path.join(mine, LOG), entry(4, "Older server's entry"))
   adoptOlderEntries(mine, spawnSync)
   assert.equal(commitWaitingLogs(mine), "committed")
