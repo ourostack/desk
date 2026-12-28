@@ -58,7 +58,7 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   if (!Array.isArray(paths) || paths.length === 0 || !Array.isArray(expected) || typeof before !== "string" || !branch || !message)
     return held("the route does not carry the captured change (paths, entries, HEAD, branch and message), so nothing can be checked")
   const grown = checkArchive ? [] : grownLogs({ root, expected, before }, spawnGit)
-  if (grown === null) return { state: "unknown", reason: "A Git command failed or ran out of time while Desk read the logs at these paths, so nothing was committed. Keep the files and repeat the check." }
+  if (grown === null) return { state: "unknown", reason: "A Git command failed or ran out of time while Desk read the logs at these paths, so this check committed nothing. Keep the files and repeat the check." }
   // A log that only gained Desk's own entries since is finished as it is staged now, on top of the version HEAD has.
   const landing = new Map(grown.filter((log) => log.head !== undefined).map((log) => [log.file, log]))
   const wanted = expected.map((line) => landing.get(detailsAndPath(line)[1])?.staged ?? line).sort()
