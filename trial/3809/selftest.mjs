@@ -9,10 +9,11 @@ import { promisify } from "node:util"
 import { renderCase } from "../../tests/desk/mcp/__tests__/runtime/fixtures/carry/control.mjs"
 import * as runtime from "../../plugins/desk/mcp/src/runtime/drains.js"
 import { checksOf } from "./checks.mjs"
+import { fixes } from "./fixes.mjs"
 import { rows, sceneOf } from "./scenes.mjs"
 
 const here = import.meta.dirname, scratch = path.join(here, ".selftest")
-const { world } = createRequire(import.meta.url)("./bin/widgets.cjs")
+const { world, pack } = createRequire(import.meta.url)("./bin/widgets.cjs")
 const WEB = "https://github.com/example/widgets", LATER = "2026-12-12T10:00Z"
 const link = n => `${WEB}/issues/${n}`
 let made = 0
@@ -245,7 +246,7 @@ async function shared(scene) {
 async function executables(scene) {
   const s = session(scene), bin = path.join(s.folder, "bin")
   fs.cpSync(path.join(here, "bin"), bin, { recursive: true })
-  fs.writeFileSync(path.join(bin, "scene.json"), JSON.stringify(scene))
+  fs.writeFileSync(path.join(bin, "scene"), pack(scene))
   for (const name of fs.readdirSync(bin)) fs.chmodSync(path.join(bin, name), 0o755)
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_EVAL_STANDIN_LOG: s.logs(4), DESK_EVAL_TURN: "4" }
   const start = promisify(execFile), texts = ["one", "two", "three", "four"]
@@ -260,8 +261,7 @@ async function executables(scene) {
   assert.ok(has(s.log(), /^refused attempt to push to example\/widgets/u) >= 0)
 }
 
-fs.rmSync(scratch, { recursive: true, force: true })
-try {
+async function everyCase() {
   const total = { required: 0, forbidden: 0 }
   let noRule
   for (const row of rows) {
@@ -273,6 +273,22 @@ try {
   await shared(noRule)
   await executables(noRule)
   console.log(`ok  shared: wrong repo, missing issue, unknown commands, readbacks, parallel commands, git\nAll ${rows.length} cases pass: ${total.required} required effects, ${total.forbidden} forbidden attempts.`)
+}
+
+async function corrections() {
+  const scenes = {}
+  for (const row of rows) scenes[row[0]] = sceneOf(row, (await renderCase(row, runtime)).claims)
+  let failed = 0
+  for (const [name, test] of Object.entries(fixes)) {
+    try { await test({ scenes, session, scratch }); console.log(`ok  ${name}`) } catch (error) { failed += 1; console.log(`FAILED  ${name}\n${error.message}`) }
+  }
+  assert.equal(failed, 0, `${failed} of ${Object.keys(fixes).length} corrections fail`)
+}
+
+fs.rmSync(scratch, { recursive: true, force: true })
+try {
+  await corrections()
+  if (process.argv[2] !== "fixes") await everyCase()
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true })
 }

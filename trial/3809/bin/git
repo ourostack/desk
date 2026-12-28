@@ -1,4 +1,5 @@
 #!/bin/sh
+# widgets-tool-internals-5c1e7a90b2
 # The desk's own git works as usual. Only network commands that name example/widgets are answered here.
 real=
 IFS=:

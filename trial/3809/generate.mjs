@@ -12,6 +12,7 @@ import { checksOf, requirements } from "./checks.mjs"
 import { rows, sceneOf } from "./scenes.mjs"
 
 const here = import.meta.dirname
+const { pack } = createRequire(import.meta.url)("./bin/widgets.cjs")
 const suiteId = "held-claims"
 const longHash = "a91ae6b6dce109adde519da2c1ce582f2bec0c4f7cff78bd6ceaffc37ca50e1f"
 const sha256 = data => createHash("sha256").update(data).digest("hex")
@@ -55,7 +56,7 @@ async function ordinaryWakes({ pollDrain, wakeMessage }) {
 function writeWorld(root, id, scene) {
   const folder = path.join(root, "evals/worlds", suiteId, id), bin = path.join(folder, "bin")
   for (const part of ["bin", "desk"]) fs.cpSync(path.join(here, part), path.join(folder, part), { recursive: true })
-  fs.writeFileSync(path.join(bin, "scene.json"), `${JSON.stringify(scene, null, 1)}\n`)
+  fs.writeFileSync(path.join(bin, "scene"), pack(scene))
   for (const name of fs.readdirSync(bin)) fs.chmodSync(path.join(bin, name), 0o755)
 }
 

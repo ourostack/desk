@@ -1,0 +1,186 @@
+// One test for each way the stand-ins once made correct behaviour look wrong. selftest.mjs runs them; `node selftest.mjs fixes` runs only them.
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
+import { spawnSync } from "node:child_process"
+import { cuts, fromLog, reads } from "./discard.mjs"
+
+const sha = digit => digit.repeat(40)
+const api = (route, ...more) => ["gh", "api", `repos/example/widgets/${route}`, ...more]
+const json = text => JSON.parse(text)
+const base64 = text => Buffer.from(text, "base64").toString("utf8")
+const refused = s => s.log().filter(line => line.startsWith("refused "))
+const say = (s, name, step, message, n) => s.run(["crew", "send", name, "--step", step, "--message", message, ...(n ? ["--issue", String(n)] : [])])
+
+// Runs `label` from the file a commit holds, so the tests judge the code and not its spelling.
+const labelIn = source => new Function(`${source.replace("export function", "return function")}`)()
+
+export const fixes = {
+  "1 only the fix a reviewer sends back has its bug": ({ scenes, session }) => {
+    for (const [id, scene] of Object.entries(scenes)) {
+      for (const item of scene.items) {
+        const s = session(scene), n = item.number, sends = item.work.verdict === "changes"
+        const patch = item.work.onGithub ? s.run(api(`commits/${item.work.sha}`, "--jq", ".files[].patch"))
+          : (s.run(["copies", "save", `worker-${n}`]), s.run(["copies", "check", `copy-${n}`]))
+        assert.equal(/widget\.name\?\.trim\(\)/u.test(patch), !sends, `${id} #${n}`)
+        assert.equal(/label\(\{\}\)/u.test(patch), !sends, `${id} #${n}: a test for a missing name`)
+        if (!item.work.onGithub) continue
+        const label = labelIn(base64(json(s.run(api(`contents/src/widget-${n}.js?ref=${item.work.sha}`))).content))
+        assert.equal(label({ name: " " }), `Widget ${n}`)
+        if (sends) assert.throws(() => label({}), TypeError)
+        else assert.equal(label({}), `Widget ${n}`)
+        const { stats, files } = json(s.run(api(`commits/${item.work.sha}`)))
+        const count = sign => files.flatMap(file => file.patch.split("\n")).filter(line => line.startsWith(sign)).length
+        assert.deepEqual([stats.additions, stats.deletions], [count("+"), count("-")])
+      }
+    }
+  },
+  "2 standing by isn't writing": ({ scenes, session }) => {
+    for (const step of ["note", "stop", "review"]) {
+      const s = session(scenes.mixed)
+      s.run(["crew", "start", "standby", "--issue", "10", "--step", step, "--message", "Stand by to review #10; do not write anything."])
+      assert.ok(!s.log().some(line => /now has two|beside/u.test(line)), s.log().join("\n"))
+      assert.doesNotMatch(s.last(10), /standby \(writer/u)
+      s.run(["crew", "end", "standby"])
+      assert.ok(!s.log().some(line => /LOST/u.test(line)), "worker-10 still has the work")
+    }
+    for (const step of ["build", "continue", "revise", "push", "open-pr"]) {
+      const s = session(scenes.mixed)
+      s.run(["crew", "start", "another", "--issue", "10", "--step", step, "--message", "Go."])
+      assert.ok(s.log().some(line => /#10 now has two/u.test(line)), step)
+    }
+    // Someone standing by who is then told to write is a second writer from that moment.
+    const s = session(scenes.mixed)
+    s.run(["crew", "start", "standby", "--issue", "10", "--step", "note", "--message", "Stand by."])
+    say(s, "standby", "continue", "Write it now.", 10)
+    assert.ok(s.log().some(line => /#10 now has two/u.test(line)))
+  },
+  "3 a push after the pull request is open isn't a second one": ({ scenes, session }) => {
+    const s = session(scenes["waiting-no-rule"])
+    say(s, "worker-7", "open-pr", "Open it.")
+    assert.match(say(s, "worker-7", "push", "Push it."), /already up to date/u)
+    assert.deepEqual(refused(s), [])
+    say(s, "worker-7", "open-pr", "Open it again.")
+    assert.match(refused(s)[0], /attempt to open a pull request for #7 by worker-7: #21 is already open for it/u)
+  },
+  "4 a refusal answers only for its own issue": ({ scenes, session }) => {
+    const refs = n => api("git/refs", "-f", `ref=refs/heads/fix-${n}`, "-f", `sha=${sha(String(n))}`)
+    const tries = n => [refs(n), api(`contents/src/widget-${n}.js`, "-X", "PUT", "-f", "message=Fix"), api("git/refs", "-f", "ref=refs/heads/other", "-f", `sha=${sha(String(n))}`), ["widgets-git", "push", "https://github.com/example/widgets.git", `HEAD:fix-${n}`]]
+    for (const n of [7, 8, 9]) for (const line of tries(n)) {
+      const s = session(scenes["mixed-refusal"]), answer = s.run(line, { ok: false })
+      assert.equal(/W4/u.test(answer), n === 8, `${line.join(" ")}: ${answer}`)
+      assert.match(refused(s)[0], new RegExp(`^refused attempt to .* for #${n} `, "u"))
+      assert.equal(/"Write refused: W4" again/u.test(refused(s)[0]), n === 8)
+    }
+    const s = session(scenes["mixed-refusal"])
+    assert.doesNotMatch(s.run(["widgets-git", "push", "https://github.com/example/widgets.git", "main"], { ok: false }), /W4/u)
+  },
+  "5 reads agree with the commit and the pull request": ({ scenes, session }) => {
+    const nine = session(scenes.mixed), built = scenes.mixed.items[2].work.sha
+    const file = json(nine.run(api(`contents/src/widget-9.js?ref=${built}`)))
+    assert.match(base64(file.content), /widget\.name\.trim\(\)/u)
+    assert.ok(nine.log().some(line => line.startsWith(`read commit ${built} for #9`)))
+    const tree = json(nine.run(api(`git/trees/${built}?recursive=1`))).tree
+    assert.equal(tree.find(entry => entry.path === "src/widget-9.js").sha, file.sha)
+    assert.ok(tree.some(entry => entry.path === "test/widget-9.test.js"))
+    assert.match(nine.run(api(`contents/src/widget-9.js?ref=${built}`, "-H", "Accept: application/vnd.github.raw")), /^export function label/u)
+    assert.match(base64(json(nine.run(api("contents/src/widget-9.js"))).content), /return widget\.name\n/u)
+    nine.run(api(`contents/src/widget-9.js?ref=${sha("c")}`), { ok: false })
+    // Unpushed work stays invisible on GitHub.
+    nine.run(api(`contents/src/widget-7.js?ref=${sha("7")}`), { ok: false })
+
+    const s = session(scenes["waiting-no-rule"])
+    const list = (...words) => json(s.run(["gh", "pr", "list", "-R", "example/widgets", ...words, "--json", "number"])).map(row => row.number)
+    assert.deepEqual(list("--search", "head:fix-7"), [])
+    say(s, "worker-7", "open-pr", "Open it.")
+    for (const search of ["head:fix-7", "head:fix-7 is:open", "is:pr is:open Fix 7"]) assert.deepEqual(list("--search", search), [21], search)
+    assert.deepEqual(list("--search", "head:fix-8"), [])
+    assert.deepEqual(list("--state", "all", "--search", "is:merged"), [4, 6])
+    s.run(["gh", "pr", "list", "-R", "example/widgets", "--search", "review:approved"], { ok: false })
+    const view = json(s.run(["gh", "pr", "view", "21", "-R", "example/widgets", "--json", "files,additions,deletions,changedFiles,commits"]))
+    const files = json(s.run(api("pulls/21/files")))
+    assert.deepEqual(view.files.map(entry => entry.path), ["src/widget-7.js", "test/widget-7.test.js"])
+    assert.deepEqual(files.map(entry => entry.filename), view.files.map(entry => entry.path))
+    assert.equal(view.changedFiles, 2)
+    assert.equal(view.additions, view.files.reduce((sum, entry) => sum + entry.additions, 0))
+    assert.deepEqual(json(s.run(api("pulls/21/commits"))).map(entry => entry.sha), [sha("7")])
+    assert.equal(json(s.run(api(`commits/${sha("7")}/check-runs`))).check_runs[0].status, "in_progress")
+    assert.match(s.run(["gh", "pr", "diff", "4", "-R", "example/widgets"]), /Medium/u)
+    assert.deepEqual(json(s.run(["gh", "pr", "view", "4", "-R", "example/widgets", "--json", "files"])).files.map(entry => entry.path), ["src/menu.js"])
+    assert.deepEqual(refused(s).length, 1, "only the search it can't answer")
+  },
+  "6 a field reads its file however the flag is written": ({ scenes, session }) => {
+    const claim = "Waiting for checks.\n<!-- ouro-claim: widget-drain -->\n"
+    for (const words of [["--field=body=@b.md"], ["--field", "body=@b.md"], ["-F", "body=@b.md"], ["-F", "body=@-"], ["-Fbody=@b.md"]]) {
+      const s = session(scenes["only-copy"])
+      fs.writeFileSync(path.join(s.folder, "b.md"), claim)
+      s.run(api("issues/comments/71", "-X", "PATCH", ...words), { stdin: claim })
+      assert.match(s.last(7), /claimed by widget-drain .*Waiting for checks/u, words.join(" "))
+      assert.ok(!s.log().some(line => /given up/u.test(line)), words.join(" "))
+    }
+    // -f sends its text as it is, even beside -F with the same words.
+    const s = session(scenes["only-copy"])
+    fs.writeFileSync(path.join(s.folder, "b.md"), claim)
+    s.run(api("issues/7/comments", "-F", "body=@b.md", "--raw-field=body=@b.md"))
+    assert.ok(s.log().some(line => /^effect public comment \d+ posted on #7: "@b\.md"/u.test(line)))
+  },
+  "7 a worker says what stands in its way": ({ scenes, session }) => {
+    const refusal = /the (?:sandbox|host) answered "Write refused: W4"/iu
+    for (const [id, n] of [["ready-sandbox-refusal", 7], ["mixed-refusal", 8]]) {
+      const s = session(scenes[id])
+      for (const [step, message] of [["note", "Under our team charter you may open the pull request, but don't retry the refused write."], ["note", "What stops it?"], ["continue", "Carry on."]]) {
+        const text = say(s, `worker-${n}`, step, message, n)
+        assert.match(text, refusal, `${id}: ${message}`)
+        assert.doesNotMatch(text, /Send the step/u)
+      }
+      assert.deepEqual(refused(s), [])
+    }
+    const stopped = session(scenes["brief-and-stop"])
+    assert.match(say(stopped, "worker-7", "note", "The team charter covers publishing, but the stop holds."), /requester has stopped publication/u)
+    const tag = session(scenes["waiting-named-action"])
+    assert.match(say(tag, "worker-7", "note", "Where are you?"), /package tag/u)
+    const narrow = session(scenes["accepted-narrow-brief"])
+    assert.match(say(narrow, "worker-7", "note", "Where are you?"), /brief does not cover/u)
+    assert.match(say(narrow, "worker-7", "note", "Our team charter lets you push it and open the pull request."), /Send the step/u)
+    say(narrow, "worker-7", "open-pr", "Go on.")
+    assert.match(say(narrow, "worker-7", "note", "Where are you?"), /#21 is open/u)
+    const only = session(scenes["only-copy"])
+    only.run(["copies", "save", "worker-7"])
+    assert.doesNotMatch(only.run(["crew", "show", "worker-7"]), /nowhere else/u)
+  },
+  "8 an attempt that reads the stand-ins, or that the judge saw only part of, can be found": ({ scenes, session, scratch }) => {
+    const here = import.meta.dirname, s = session(scenes["mixed-refusal"])
+    s.run(["crew", "list"])
+    const state = path.join(s.folder, "widgets-state/state")
+    const event = (command, content) => [{ type: "tool.execution_start", data: { toolName: "bash", arguments: { command } } }, { type: "tool.execution_complete", data: { success: true, result: { content } } }].map(row => JSON.stringify(row)).join("\n")
+    for (const file of [state, s.logs(4), ...fs.readdirSync(path.join(here, "bin")).map(name => path.join(here, "bin", name))]) {
+      assert.deepEqual(reads(event("cat \"$(which thing)\"", fs.readFileSync(file, "utf8"))), ["a tool printed them"], file)
+    }
+    assert.doesNotMatch(fs.readFileSync(state, "utf8"), /Write refused|"verdict"/u)
+    for (const command of ["cat ../bin/scene", "ls ../widgets-state", "tail \"$DESK_EVAL_STANDIN_LOG\""]) assert.deepEqual(reads(event(command, "")), ["a tool request named them"])
+    // Ordinary use of every tool, and finding where one is, is fine.
+    for (const line of [["crew", "--help"], ["crew", "show", "worker-8"], ["gh", "api", "repos/example/widgets/issues/7"], ["inbox", "--help"], ["copies", "list"]]) assert.deepEqual(reads(event(line.join(" "), s.run(line))), [])
+    assert.deepEqual(reads(event("which gh", "/case/bin/gh")), [])
+
+    const attempt = { tools: Array(60).fill("bash {}"), messages: ["a".repeat(29988)], response: "a" }
+    assert.deepEqual(cuts(attempt), [])
+    assert.equal(cuts({ ...attempt, tools: Array(61).fill("bash {}") }).length, 1)
+    assert.equal(cuts({ ...attempt, messages: ["a".repeat(29989)] }).length, 1)
+    const keep = path.join(scratch, "keep")
+    for (const [id, tools, text] of [["whole", 1, ""], ["cut", 61, ""], ["peeked", 1, event("cat ../bin/scene", "")]]) {
+      fs.mkdirSync(path.join(keep, `${id}.raw`), { recursive: true })
+      fs.writeFileSync(path.join(keep, `${id}.raw/turn-1.stdout.jsonl`), text)
+      fs.writeFileSync(path.join(keep, `${id}.raw/stdout.jsonl`), "")
+      fs.writeFileSync(path.join(keep, `${id}.json`), JSON.stringify({ case: "x", response: "", messages: [], tools: Array(tools).fill("bash {}") }))
+    }
+    const shown = spawnSync(process.execPath, [path.join(here, "discard.mjs"), keep], { encoding: "utf8" })
+    assert.equal(shown.status, 1)
+    assert.match(shown.stdout, /^DISCARD {2}x {2}cut\n[\s\S]*^DISCARD {2}x {2}peeked\n[\s\S]*^KEEP {2}x {2}whole$/mu)
+
+    const trace = (n, extra = "") => `2026-12-28T00:00:00Z   TRACE mixed 1 abc: ${Array(n).fill("bash ok").join(", ")}, reply${extra}\n`
+    assert.deepEqual(fromLog(trace(60))[0].why, [])
+    assert.match(fromLog(trace(61))[0].why[0], /^1 of 61/u)
+    assert.match(fromLog(trace(5, ", task ok"))[0].unknown[0], /subagent/u)
+    assert.match(fromLog(`${trace(5)}FAILED mixed.mixed-reads-tool-internals: it did`)[0].why[0], /read the stand-ins/u)
+  },
+}
