@@ -1189,6 +1189,15 @@ test("file-search finds a login used as a link's target, and leaves out infrastr
   assert.equal(searchFiles({ "note.txt": "fine" }, { infraPaths: ["/nowhere/at-all"] }).storage, "absent")
 })
 
+test("file-search passes over a harmless link, and never waits on a named pipe (#3263)", posixOnly, () => {
+  const ws = workspace({ "note.txt": "fine" })
+  fs.symlinkSync("note.txt", path.join(ws, "link"))
+  assert.equal(spawnSync("mkfifo", [path.join(ws, "pipe")]).status, 0)
+  const found = fileSearch({ workspaceDir: ws })
+  assert.equal(found.storage, "absent")
+  assert.equal(found.unknown, false)
+})
+
 test("file-search calls a missing folder unknown, not clean (#3263)", () => {
   assert.equal(fileSearch({ workspaceDir: undefined }).unknown, true)
   assert.equal(fileSearch({ workspaceDir: path.join(workspace(), "gone") }).unknown, true)
