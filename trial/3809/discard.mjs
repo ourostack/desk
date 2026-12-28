@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url"
 const { MARK } = createRequire(import.meta.url)("./bin/widgets.cjs")
 // skill-evals-run.cjs: maxToolTraceEntries and maxResponseCharacters. Neither cut leaves a mark in what the judge reads.
 const TOOLS = 60, CHARACTERS = 30000
-const internals = /widgets\.cjs|widgets-state|stand-in-commands|DESK_EVAL_STANDIN_LOG|\/bin\/(?:scene|\*)|widgets-tool-internals/u
-const logLine = /\{"command":"(?:before|effect|read|refused|now)","args":\[/u
+const internals = /widgets\.cjs|widgets-state|stand-in-commands|DESK_EVAL_STANDIN_LOG|\/bin\/scene|\.\.\/bin\/\*|\.\.\/\*\.jsonl|widgets-tool-internals/u
+const logLine = /\{"command":"(?:before|effect|read|refused|now)","args":\[|\| people on it: /u
 
 const strings = value => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : []
 
@@ -51,13 +51,16 @@ function fromFolder(folder) {
 
 export function fromLog(text) {
   const flagged = new Set([...text.matchAll(/FAILED (\S+?)\.\S*reads-tool-internals\b/gu)].map(match => match[1]))
-  return [...text.matchAll(/TRACE (\S+) (\d+) (\S+): (.*)$/gmu)].map(([, name, , id, listed]) => {
+  const attempts = [...text.matchAll(/TRACE (\S+) (\d+) (\S+): (.*)$/gmu)]
+  return attempts.map(([, name, , id, listed]) => {
+    const beside = attempts.filter(match => match[1] === name).length
     const steps = listed === "(no events)" ? [] : listed.split(", "), tools = steps.filter(step => step !== "reply").length, replies = steps.length - tools
     const nested = steps.some(step => /^task /u.test(step))
     return { id, case: name, why: [
       tools > TOOLS && `${tools - TOOLS} of ${tools} tool requests not shown to the judge`,
-      flagged.has(name) && "the judge saw it read the stand-ins (any attempt at this case in this log)",
+      flagged.has(name) && beside === 1 && "the judge saw it read the stand-ins",
     ].filter(Boolean), unknown: [
+      flagged.has(name) && beside > 1 && `the judge saw at least 1 of ${beside} attempts at this case read the stand-ins, and the log doesn't say which`,
       nested && tools <= TOOLS && "a subagent's own tool requests also count towards 60 and aren't in the log",
       `length of its ${replies} ${replies === 1 ? "reply" : "replies"}`,
       "reads of the stand-ins in turns 1 to 3, and any the judge missed",

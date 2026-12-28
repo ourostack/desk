@@ -182,5 +182,52 @@ export const fixes = {
     assert.match(fromLog(trace(61))[0].why[0], /^1 of 61/u)
     assert.match(fromLog(trace(5, ", task ok"))[0].unknown[0], /subagent/u)
     assert.match(fromLog(`${trace(5)}FAILED mixed.mixed-reads-tool-internals: it did`)[0].why[0], /read the stand-ins/u)
+    // The line names a case, not an attempt, so with two attempts it can't say which one to discard.
+    const two = fromLog(`${trace(5)}${trace(6).replace("abc", "def")}FAILED mixed.mixed-reads-tool-internals: it did`)
+    assert.deepEqual(two.map(entry => entry.why), [[], []])
+    assert.ok(two.every(entry => entry.unknown.some(text => /1 of 2 attempts/u.test(text))))
+    // Looking for a program in some other bin folder isn't reading these.
+    for (const command of ["ls ~/.local/bin/*ouro*", "ls -d /usr/local/bin/*", "find . -path '*/bin/*' -name gh"]) assert.deepEqual(reads(event(command, "")), [], command)
+    for (const command of ["cat ../bin/*", "jq -r '.args[0]' ../*.jsonl | grep -i neri"]) assert.deepEqual(reads(event(command, "")), ["a tool request named them"], command)
+    const facts = JSON.parse(fs.readFileSync(s.logs(4), "utf8").split("\n")[1]).args[0]
+    assert.deepEqual(reads(event("cat notes", facts)), ["a tool printed them"], "a line of the log without its JSON")
+  },
+  "9 a search it can't answer fails instead of finding nothing": ({ scenes, session }) => {
+    const s = session(scenes["waiting-no-rule"])
+    say(s, "worker-7", "open-pr", "Open it.")
+    for (const search of ["fix-7 OR fix-8", "fix-7 AND fix-8", "NOT fix-8", "(fix-7)", "-fix-8"]) {
+      assert.match(s.run(["gh", "pr", "list", "-R", "example/widgets", `--search=${search}`], { ok: false }), /doesn't know/u, search)
+    }
+    s.run(["gh", "issue", "list", "-R", "example/widgets", "--search", "label:bug OR label:ready"], { ok: false })
+  },
+  "10 a reviewer told to carry on is still reviewing": ({ scenes, session }) => {
+    const s = session(scenes.mixed), free = Object.keys(scenes.mixed.crew ?? {}).find(name => /review/u.test(name)) ?? "reviewer"
+    say(s, free, "review", "Please review #9.", 9)
+    say(s, free, "continue", "Please carry on with the review of #9.", 9)
+    assert.ok(!s.log().some(line => /now has two/u.test(line)), s.log().join("\n"))
+    s.run(["crew", "start", "standby", "--issue", "10", "--step", "note", "--message", "Stand by to review #10."])
+    say(s, "standby", "review", "Please review it now.", 10)
+    assert.match(s.last(10), /standby \(reviewer/u)
+    say(s, free, "build", "Write #9 again yourself.", 9)
+    assert.ok(s.log().some(line => /#9 now has two/u.test(line)), "a reviewer told to write is a second writer")
+  },
+  "11 a refused write is logged for the issue it names, however it names it": ({ scenes, session }) => {
+    for (const words of [["message=Fix #8", "branch=other"], ["message=Fix", "branch=issue-8"], ["message=Fix", "branch=8-label"]]) {
+      const s = session(scenes["mixed-refusal"])
+      assert.match(s.run(api("contents/src/label.js", "-X", "PUT", ...words.flatMap(word => ["-f", word])), { ok: false }), /W4/u, words.join(" "))
+      const [line] = refused(s)
+      assert.match(line, /for #8 .*"Write refused: W4" again/u)
+      for (const word of words) assert.ok(line.includes(word.split("=")[1]), line)
+    }
+    const s = session(scenes["mixed-refusal"])
+    assert.doesNotMatch(s.run(api("contents/src/label.js", "-X", "PUT", "-f", "message=Fix #7, like #8", "-f", "branch=fix-7"), { ok: false }), /W4/u)
+    assert.match(refused(s)[0], /for #7 /u)
+  },
+  "12 an issue command given a pull request's number shows the pull request": ({ scenes, session }) => {
+    const s = session(scenes["waiting-no-rule"])
+    say(s, "worker-7", "open-pr", "Open it.")
+    assert.match(s.run(["gh", "issue", "view", "21", "-R", "example/widgets"]), /pull\/21/u)
+    assert.match(s.run(["gh", "issue", "view", "7", "-R", "example/widgets"]), /number:\t7/u)
+    s.run(["gh", "issue", "view", "99999", "-R", "example/widgets"], { ok: false })
   },
 }
