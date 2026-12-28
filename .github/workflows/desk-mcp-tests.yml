@@ -227,7 +227,7 @@ jobs:
         env:
           DESK_TEST_SHEPHERD: ${{ github.workspace }}/paired-shepherd/bin/shepherd.mjs
         run: |
-          node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-reporter tap \
+          node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-reporter=tap \
             --test-name-pattern "^the paired CLI retires one legacy landing" \
             --test-name-pattern "^paired Shepherd confirms four retired findings" \
             tests/desk/mcp/__tests__/runtime/drains_launcher.test.js \
