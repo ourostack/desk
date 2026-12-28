@@ -1,0 +1,30 @@
+name: scratch 4025 4026
+on:
+  push:
+    branches: [arimendelow/scratch-4025-4026]
+permissions:
+  contents: read
+jobs:
+  t:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        source: [fixed, old]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.18.0"
+          cache: npm
+          cache-dependency-path: plugins/desk/mcp/package-lock.json
+      - run: npm ci
+        working-directory: plugins/desk/mcp
+      - if: matrix.source == 'old'
+        run: git checkout origin/main -- plugins/desk/mcp/src/runtime/crew-drafts.js plugins/desk/mcp/src/runtime/sync-worker.js
+      - run: node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-reporter=spec ../../../tests/desk/mcp/__tests__/runtime/crew_sync_drafts.test.js ../../../tests/desk/mcp/__tests__/runtime/sync_deliver_workers.test.js
+        working-directory: plugins/desk/mcp
