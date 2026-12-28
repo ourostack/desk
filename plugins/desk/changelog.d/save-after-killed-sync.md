@@ -1,1 +1,1 @@
-- **A save works right after a sync was killed.** The save clears the lock that Desk's own dead sync left behind, then commits. A lock held by a running Desk or by any other Git process is left alone. (#3995)
+**A save right after a sync was killed is committed.** If Desk was killed partway through a sync, the lock it left stopped every save until the next sync. A save now clears that lock itself, then commits. A lock held by a running Desk or by any other Git process is left alone ([#3995](https://github.com/ourostack/desk/issues/3995)).
