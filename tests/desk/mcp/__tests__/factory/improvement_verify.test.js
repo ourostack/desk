@@ -15,6 +15,7 @@ import {
   CHECK_GAP_HOURS, CONFIRMED_COMMENT, DESK_PROBLEM_QUIET_DAYS, MAX_CHECKS_PER_RUN, MAX_READING_AGE_HOURS, RECURRING_VERIFYING_CHECKS, THIN_CHECKS_BEFORE_ESCALATION, UNVERIFIED_COMMENT,
   githubAccess, reading, runVerifyStep, withFields,
 } from "../../../../../plugins/desk/mcp/src/factory/improvement-verify.js"
+import { issuesElsewhere } from "../../../../../plugins/desk/mcp/src/factory/kaizen-desks.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const NOW = new Date("2026-10-05T12:00:00.000Z")
@@ -898,4 +899,113 @@ test("no issue is closed for a closed card until every card has been read, and t
   await fs.writeFile(path.join(folder, ".DS_Store"), "")
   await fs.mkdir(`${cardFile(ctx.deskRoot, ctx.personPrefix, key)}.0123.tmp`)
   assert.deepEqual(await go(ctx, w), { ok: true, result: "verified", counts: { issue_closed: 1 } })
+}))
+
+// A second desk on the same machine, known from the receipt its sessions leave, whose card has the same issue.
+const secondDesk = async (ctx, state = "open") => {
+  const deskRoot = path.join(ctx.base, "other-desk")
+  mkdirSync(path.join(deskRoot, "_meta"), { recursive: true })
+  const other = { ...ctx, deskRoot }
+  other.key = await make(other, "andon", ANDON, state, mirrored)
+  other.status = { derivations: { "claude-code__00000000.json": { desk_root: deskRoot } } }
+  return other
+}
+const closeByAgent = (ctx, key) => updateCard({ deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, key, patch: wontFix, now: NOW })
+
+test("two desks' cards share one issue: an agent's close on one leaves it open until the other desk's card is closed too", () => scratch(async (ctx) => {
+  const other = await secondDesk(ctx)
+  const key = await make(ctx, "friction_candidate", FR, "open", mirrored)
+  await closeByAgent(ctx, key)
+  const w = world({ issues: { 11: { body: BODY() } }, status: other.status })
+  await go(ctx, w)
+  assert.deepEqual([w.writes, w.comments], [[], []])
+  assert.equal((await byKey(ctx, key)).last_check_result, "issue_open")
+  await closeByAgent(other, other.key)
+  assert.deepEqual((await go(ctx, w)).counts, { issue_closed: 1 })
+  assert.deepEqual([w.writes, w.comments], [[NOT_PLANNED], [[11, UNVERIFIED_COMMENT]]])
+}))
+
+test("two desks' cards share one issue: the check's own closes close the card and leave the issue for the other desk", async () => {
+  const confirmed = { source: "friction_candidate", id: FR, state: "verifying", labels: ["confirmed"], reason: "confirmed", comment: CONFIRMED_COMMENT }
+  const recovered = { source: "andon", id: "ourostack/factory#6", state: "open", labels: [], reason: "source_recovered", comment: UNVERIFIED_COMMENT }
+  for (const kind of [confirmed, recovered]) {
+    await scratch(async (ctx) => {
+      const other = await secondDesk(ctx)
+      const key = await make(ctx, kind.source, kind.id, kind.state, mirrored)
+      const w = world({ issues: { 11: { body: BODY(PR, "3.2.0"), labels: kind.labels } }, status: { ...other.status, ...conditions(cond(key)) } })
+      const first = await go(ctx, w)
+      assert.deepEqual([w.writes, w.comments], [[], []], kind.reason)
+      assert.equal(first.counts.issue_shared, 1)
+      const card = await byKey(ctx, key)
+      assert.deepEqual([card.state.startsWith("closed_"), card.close_reason, card.last_check_result], [true, kind.reason, "issue_open"])
+      await closeByAgent(other, other.key)
+      assert.deepEqual((await go(ctx, w, { now: days(1) })).counts, { issue_closed: 1 })
+      assert.deepEqual(w.comments, [[11, kind.comment]])
+    })
+  }
+})
+
+test("while another desk can't be read, a card closes and its issue doesn't, and the run says so", () => scratch(async (ctx) => {
+  const other = await secondDesk(ctx, "closed_unverified")
+  const folder = path.join(other.deskRoot, "_meta", "improvement")
+  await fs.rename(folder, `${folder}-away`)
+  await fs.writeFile(folder, "")
+  const agent = await make(ctx, "friction_candidate", FR, "open", mirrored)
+  await closeByAgent(ctx, agent)
+  const own = await make(ctx, "friction_candidate", FR2, "verifying", { ...mirrored, kaizen_url: "https://github.com/ourostack/factory/issues/12" })
+  const w = world({ issues: { 11: { body: BODY() }, 12: { body: BODY(PR, "3.2.0"), labels: ["confirmed"] } }, status: other.status })
+  assert.deepEqual(await go(ctx, w), { ok: false, result: "desks_not_all_read", counts: { closed_confirmed: 1, confirmed: 1, issue_held: 1 } })
+  assert.deepEqual([w.writes, w.comments, (await byKey(ctx, own)).last_check_result], [[], [], "issue_open"])
+  await fs.unlink(folder)
+  await fs.rename(`${folder}-away`, folder)
+  assert.deepEqual(await go(ctx, w, { now: days(1) }), { ok: true, result: "verified", counts: { issue_closed: 2 } })
+}))
+
+test("the check's own close leaves the issue for an unfinished card on the same desk, and the last card to close closes it", () => scratch(async (ctx) => {
+  const recovering = await make(ctx, "andon", ANDON, "open", mirrored)
+  const other = await make(ctx, "andon", "ourostack/factory#7", "open", mirrored)
+  const w = world({ issues: { 11: { body: BODY() } }, status: conditions(cond(recovering)) })
+  assert.deepEqual((await go(ctx, w)).counts, { closed_unverified: 1, source_recovered: 1, issue_shared: 1 })
+  assert.deepEqual(w.writes, [])
+  assert.deepEqual((await readStatus(ctx.env)).kaizen_desks, { [ctx.deskRoot]: [mirrored.kaizen_url] })
+  w.status = conditions(cond(other))
+  await go(ctx, w)
+  assert.deepEqual([w.writes, w.comments], [[NOT_PLANNED], [[11, UNVERIFIED_COMMENT]]])
+}))
+
+test("another desk's use of an issue is found however the desk is known, and not knowing is never free", () => scratch(async (ctx) => {
+  const { deskRoot: root } = await secondDesk(ctx)
+  const url = mirrored.kaizen_url
+  const use = async (status, { env = {}, scope = ctx } = {}) => (await issuesElsewhere({ ...ctx.env, ...env }, { ...scope, status: status === null ? null : { last_flush: {}, ...status } }))(url)
+  const receipt = (folder) => ({ derivations: { a: { desk_root: folder } } })
+  const registry = path.join(ctx.base, "desks.md")
+  const list = (folder) => fs.writeFile(registry, `| Desk | Repo | Local path |\n| --- | --- | --- |\n| other | example/desk | ${folder} |\n`)
+
+  assert.equal(await use({}), "free")
+  assert.equal(await use(null), "unknown")
+  assert.equal(await use(receipt(root)), "used")
+  assert.equal(await use({ kaizen_desks: { [root]: [] } }), "used")
+  assert.equal(await use({}, { env: { DESK_REGISTRY: registry } }), "unknown", "the registry the machine names isn't there")
+  await list(root)
+  assert.equal(await use({}, { env: { DESK_REGISTRY: registry } }), "used")
+
+  // A teammate's cards on a crew desk, seen from another folder of the same desk.
+  const crew = path.join(ctx.base, "crew")
+  for (const person of ["ari", "sam"]) mkdirSync(path.join(crew, "desks", person, "_meta"), { recursive: true })
+  await make({ ...ctx, deskRoot: crew, personPrefix: "desks/sam" }, "andon", ANDON, "open", mirrored)
+  assert.equal(await use({}, { scope: { deskRoot: crew, personPrefix: "desks/ari" } }), "used")
+  assert.equal(await use({}, { scope: { deskRoot: crew, personPrefix: "desks/sam" } }), "free")
+
+  // A desk that is gone holds only the issues it was last seen using.
+  const gone = path.join(ctx.base, "gone")
+  assert.equal(await use(receipt(gone)), "free")
+  assert.equal(await use({ kaizen_desks: { [gone]: ["https://github.com/ourostack/factory/issues/12"] } }), "free")
+  assert.equal(await use({ kaizen_desks: { [gone]: [url] } }), "unknown")
+  if (process.platform !== "win32") assert.equal(await use(receipt("/Volumes/desk-test-not-attached/desk")), "unknown")
+
+  // One card file that can't be read may be the one that uses the issue.
+  const bad = path.join(ctx.base, "bad")
+  mkdirSync(path.join(bad, "_meta", "improvement"), { recursive: true })
+  await fs.writeFile(cardFile(bad, "", cardKey("andon", ANDON)), "not a card")
+  assert.equal(await use(receipt(bad)), "unknown")
 }))
