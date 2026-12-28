@@ -66,6 +66,7 @@ test("a log committed on the branch keeps each entry once, here and on main, and
   const here = await fs.readFile(path.join(mine, LOG), "utf8")
   for (const text of ["Seed entry", "Entry A", "Their entry", "Entry B"]) assert.deepEqual([count(here, `\n${text}\n`), count(main(LOG), `\n${text}\n`)], [1, 1], text)
   assert.doesNotMatch(main(LOG), /My own paragraph/u)
+  assert.equal(count(here, "My own paragraph"), 1)
 })
 
 test("text staged on the branch and committed there is not published by the worker", async () => {

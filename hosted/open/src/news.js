@@ -1,4 +1,6 @@
 // What Slugger is told: the first people to turn up, saves that stop landing, signing in that stops working, and what the month costs. A number, never who.
+import { NEW_A_DAY } from "./accounts.js";
+
 const GB = 1e9;
 const MONEY = [10, 25, 50];
 const PEOPLE = [1, 2, 3, 5, 10, 25, 50, 100];
@@ -11,6 +13,8 @@ const SAID = {
   sign_in_down: (n) => `Ouro sign-in did not answer ${n} times today`,
   sign_in_old: () => "a sign-in was refused as too old, even after asking again: a browser that can't get in, or someone using another person's",
   sign_in_unfinished: (n) => `${n} sign-ins in a row were started and none finished`,
+  new_people_full: (n) => `${n} new sign-ins in one day, the daily limit. Newcomers are turned away until midnight UTC; people with a desk still get in`,
+  new_desks_full: (n) => `${n} new desks in one day, the daily limit. Newcomers are turned away until midnight UTC; people with a desk still get in`,
   not_erased: (n) => `${n} deleted ${n === 1 ? "desk was" : "desks were"} not erased within the hour`,
   sign_ins_left: (n) => `${n} Ouro ${n === 1 ? "sign-in has" : "sign-ins have"} waited over three days to be deleted`,
   sign_ins_kept: (n) => `${n} Ouro ${n === 1 ? "sign-in was" : "sign-ins were"} kept after a desk was deleted, because nobody could tell what else uses ${n === 1 ? "it" : "them"}`,
@@ -35,7 +39,7 @@ export async function tellSlugger(env) {
   const today = new Date().toISOString().slice(0, 10);
   const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   const month = today.slice(0, 7);
-  const [people, landed, late, cut, down, old, unfinished, saves, looks, bytes, signIns, stuck, left, kept, lastKept, lost] = (
+  const [people, landed, late, cut, down, old, unfinished, full, saves, looks, bytes, signIns, stuck, left, kept, lastKept, lost] = (
     await env.DB.batch([
       env.DB.prepare("SELECT (SELECT count(*) FROM accounts WHERE ours = 0) + (SELECT coalesce(sum(count), 0) FROM counts WHERE ours = 0 AND name = 'desk_deleted') AS n"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name = 'save'").bind(today),
@@ -44,6 +48,7 @@ export async function tellSlugger(env) {
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND name = 'error_sign_in_down'").bind(today),
       env.DB.prepare("SELECT max(day) AS n FROM counts WHERE day >= ? AND name = 'error_sign_in_old'").bind(yesterday),
       env.DB.prepare("SELECT iif(max(day) = ?, sum(count), 0) AS n FROM counts WHERE name = 'unfinished'").bind(today),
+      env.DB.prepare("SELECT json_group_array(json_array(day, name, n)) AS n FROM (SELECT day, name, sum(count) AS n FROM counts WHERE day >= ? AND name IN ('new_person', 'desk_made') GROUP BY day, name HAVING n >= ?)").bind(yesterday, NEW_A_DAY),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'save'").bind(`${month}-01`),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'looked_in'").bind(`${month}-01`),
       env.DB.prepare("SELECT sum(bytes) AS n FROM (SELECT bytes FROM accounts UNION ALL SELECT bytes FROM spaces)"),
@@ -66,6 +71,8 @@ export async function tellSlugger(env) {
   if (old) news.push([`old-${old}`, "sign_in_old", 1]);
   // Some people give up, so it takes a run of them.
   if (unfinished >= 6) news.push([`unfinished-${today}`, "sign_in_unfinished", unfinished]);
+  // Yesterday too, so that a limit reached just before midnight is still told.
+  for (const [at, name, n] of JSON.parse(full)) news.push([`full-${name}-${at}`, name === "desk_made" ? "new_desks_full" : "new_people_full", n]);
   if (stuck) news.push([`not-erased-${today}`, "not_erased", stuck]);
   if (left) news.push([`sign-ins-left-${today}`, "sign_ins_left", left]);
   if (lost) news.push([`sign-in-lost-${today}`, "sign_in_lost", lost]);
