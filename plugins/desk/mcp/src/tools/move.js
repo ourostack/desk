@@ -319,15 +319,16 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
   if (allowDirty || !isGitRepository(root, spawnGit)) return
   if (hasUnstagedWork(root, paths.map((p) => relPath(root, p)), spawnGit)) {
+    const logs = unstagedLogs(root, paths, spawnGit).map((rel) => `, in ${shown(rel)}`).join("")
     throw Object.assign(new Error(
-      `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files${unstagedLogs(root, paths, spawnGit).map((rel) => `, in ${shown(rel)}`).join("")}, so another session may be working there; ` +
+      `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files${logs}, so another session may be working there; ` +
         "commit or finish that work first, or pass allow_dirty: true to move it anyway"), { code: "move_commit_or_finish_that_work" })
   }
   const log = otherStagedLog(root, paths, spawnGit)
   if (log === null) return
   const why = log.other
     ? [`${shown(log.rel)} has staged text that Desk did not write`, "save it with desk_save `paths` if it is yours, or pass allow_dirty: true to commit it with the move"]
-    : [`Git could not say whose text is staged in ${log.rel === null ? "the logs there" : shown(log.rel)}`, "run the move again, or pass allow_dirty: true to commit what is staged there with the move"]
+    : [`a check failed or was cut off, so Desk can't tell whose text is staged in ${log.rel === null ? "the logs there" : shown(log.rel)}`, "run the move again, or pass allow_dirty: true to commit what is staged there with the move"]
   throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
 }
 

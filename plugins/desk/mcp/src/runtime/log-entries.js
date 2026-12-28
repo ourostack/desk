@@ -84,10 +84,13 @@ function knownVersions(top, file, spawnGit, { sure = false } = {}) {
   return commits.map((commit) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]) ?? (sure ? missingFrom(top, commit, file, spawnGit) : null))
 }
 
+// Thrown when Git gave no answer. It has no text, because `otherTextState` turns it into null and nobody reads it.
+class Unanswered extends Error {}
+
 // Null when `commit` has no `file`. Throws when Git doesn't say so: the text it holds could then not be read.
 function missingFrom(top, commit, file, spawnGit) {
   const found = spawnGit("git", ["-C", top, "rev-parse", "--verify", "--quiet", `${commit}:${file}`], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
-  if (found.status !== 1) throw new Error(`Git could not read ${file}`)
+  if (found.status !== 1) throw new Unanswered()
   return null
 }
 
@@ -265,8 +268,8 @@ function ignoredLogs(top, files, spawnGit) {
 export function otherTextState(root, rel, spawnGit) {
   // Text looks like somebody else's when Git can't say where it came from, so that answer counts only when no call was cut off.
   let cutOff = false
-  const asked = (...call) => {
-    const answer = spawnGit(...call)
+  const asked = (command, args, options) => {
+    const answer = spawnGit(command, args, { ...options, windowsHide: true })
     if (answer.error || answer.status === null) cutOff = true
     return answer
   }
@@ -304,10 +307,10 @@ function movedFrom(top, file, recorded, spawnGit) {
   for (let at = 0; at + 2 < fields.length; at += 3) if (fields[at + 2] === file) return [fields[at + 1]]
   // Git sees no move when Desk's entry is much longer than the log was. Desk's record of the entry still names the old place.
   const removed = git(["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z"])
-  if (removed === null) throw new Error("Git could not list the staged removals")
+  if (removed === null) throw new Unanswered()
   const gone = new Set(utf8Paths(removed))
   const from = [...new Set(recorded)].filter((was) => gone.has(was))
-  if (renames === null && from.length === 0) throw new Error("Git could not list the staged moves")
+  if (renames === null && from.length === 0) throw new Unanswered()
   return from
 }
 
