@@ -549,6 +549,7 @@
   "tools/archive_state_boundaries_part2.test.js": 78.8,
   "tools/archive_state_boundaries_part3.test.js": 19.3,
   "tools/archive_state_index_lock.test.js": 99.0,
+  "tools/archive_state_recorded_writes.test.js": 167.3,
   "tools/card_commit.test.js": 10.8,
   "tools/card_elsewhere.test.js": 11.3,
   "tools/card_tool_workflows.test.js": 42.8,

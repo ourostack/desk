@@ -75,6 +75,22 @@ export async function taskWithLog() {
   git(f.root,"commit","-qm","task and log")
   return f
 }
+// A real index.lock that outlasts task_archive's wait, and the steps the reply returns.
+export async function archiveWhileLocked(f,extra) {
+  const original = git(f.root,"rev-parse",`HEAD:${source}`)
+  const lock = path.join(f.root,".git","index.lock")
+  await fs.writeFile(lock,"other writer",{flag:"wx"})
+  process.env.DESK_GIT_YIELD = "1"
+  const pending = await retry(f,extra).finally(() => { delete process.env.DESK_GIT_YIELD })
+  assert.equal(pending.status,"archive_pending")
+  assert.match(pending.commit.reason,/index\.lock/u)
+  assert.equal(await fs.readFile(lock,"utf8"),"other writer")
+  await fs.unlink(lock)
+  assertRoute(pending.route_around)
+  const [check,recover] = pending.route_around.steps
+  const read = () => spawnSync(check.argv[0],check.argv.slice(1),{encoding:"utf8"})
+  return {...f,original,read,recover}
+}
 // An archive stopped by another writer's index lock, after which that writer committed the matching log.
 export async function lockedArchive({fault,large = false,unrelated = false,batch = false} = {}) {
   const f = await taskWithLog()
