@@ -25,14 +25,12 @@ export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
 
 const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
-const fromCommand = /^(?:Claimed|Taken over) by /u
 const LAPSE_MS = 2 * 3_600_000
 
 // `gh ouro-pr` adds a comment for every claim, renewal, takeover and release, so an issue can hold several claims.
 // Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
 // its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
-// has made since taking the issue. While nobody else has it, an owner that edits a claim it wrote itself after releasing it has
-// it again: drains took issues back that way before they used the command, whose own comments don't count here.
+// has made since taking the issue. Only a new claim takes a released issue back: an edit to the old one is a note.
 function standingClaims(claims, comments) {
   const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
     .map(([, name]) => ({ comment, name, release: true })))
@@ -41,17 +39,14 @@ function standingClaims(claims, comments) {
   const events = [...claims, ...releases]
   if (events.some(event => Number.isNaN(at(event)))) return []
   let held = []
-  let edited = []
   for (const event of events.sort((a, b) => at(a) - at(b) || a.comment.id - b.comment.id)) {
     const last = held.at(-1)
     if (event.release) {
-      if (last?.name !== event.name) continue
-      edited = held.filter(({ comment }) => !fromCommand.test(comment.body) && Date.parse(comment.updated_at) > at(event))
-      held = []
+      if (last?.name === event.name) held = []
     } else if (last?.name === event.name) held.push(event)
     else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) held = [event]
   }
-  return held.length ? held : edited
+  return held
 }
 
 // The comment `gh ouro-pr` posts when this drain claims, takes over or releases an issue is the drain's own doing.
