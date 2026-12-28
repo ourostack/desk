@@ -73,6 +73,38 @@ jobs:
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
 
+  # A copy of the full checkout for a shard whose own checkout stalls (#3966). Shards don't wait for it, and its failure alone doesn't turn the run red.
+  checkout-copy:
+    name: Keep a checkout copy for stalled Windows shards
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bundle every branch and tag with the tested commit
+        run: |
+          set -euo pipefail
+          git update-ref refs/remotes/tested/commit "$GITHUB_SHA"
+          git bundle create --quiet checkout.bundle --remotes --tags
+      - name: Keep the copy
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-suite-checkout-copy
+          path: checkout.bundle
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          # A rerun of every job replaces the copy its first attempt kept.
+          overwrite: true
+
   windows-suite:
     name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/64)
     needs: scope
@@ -101,13 +133,28 @@ jobs:
           fetch-depth: 0
           # The standard user can read the checkout's .git/config, so it must not hold the job token.
           persist-credentials: false
-      - name: Check out repository (retry)
+      # Asking the git server again stalled twice in a row on one runner, so a stalled shard takes the copy the checkout-copy job kept, which comes from artifact storage.
+      - name: Download the kept copy after a stalled checkout
         if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
         timeout-minutes: 2
-        uses: actions/checkout@v4
+        uses: actions/download-artifact@v4
         with:
-          fetch-depth: 0
-          persist-credentials: false
+          name: windows-suite-checkout-copy
+          path: ${{ runner.temp }}/checkout-copy
+      - name: Check out the kept copy
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BUNDLE_DIR: ${{ runner.temp }}/checkout-copy
+        run: |
+          set -euo pipefail
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          git init --quiet .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --no-tags "$BUNDLE_DIR/checkout.bundle" '+refs/remotes/*:refs/remotes/*' '+refs/tags/*:refs/tags/*'
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='Checked out %H from the kept copy'
 
       - name: Set up Node
         uses: actions/setup-node@v4

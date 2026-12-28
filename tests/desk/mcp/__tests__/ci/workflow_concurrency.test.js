@@ -1,15 +1,17 @@
 // A new push to a pull request cancels the runs still going for its older commits, and nothing that must finish is ever cancelled.
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import * as fs from "node:fs"
 import { createRequire } from "node:module"
+import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
 const workflows = path.resolve(fileURLToPath(new URL("../../../../../.github/workflows", import.meta.url)))
-const read = (name) => load(readFileSync(path.join(workflows, name), "utf8"))
+const read = (name) => load(fs.readFileSync(path.join(workflows, name), "utf8"))
 
 test("the runtime packs are built for every shipped target", () => {
   const jobs = read("desk-mcp-tests.yml").jobs
@@ -76,19 +78,62 @@ test("coverage shards bound checkout and retry it once on failure, never on canc
   assert.equal(runs[0]["continue-on-error"], undefined)
 })
 
-test("Windows shards bound checkout and retry it once on failure, leaving time for the shard (#3966)", () => {
-  const job = read("desk-windows-suite.yml").jobs["windows-suite"]
-  const checkouts = job.steps.filter(step => step.uses?.startsWith("actions/checkout@"))
-  assert.equal(checkouts.length, 2)
-  assert.deepEqual(checkouts, job.steps.slice(0, 2), "finish checkout before setup or tests")
-  const [first, retry] = checkouts
-  const spent = first["timeout-minutes"] + retry["timeout-minutes"]
-  assert.ok(job["timeout-minutes"] - spent >= 20, "two stalled checkouts must still leave 20 minutes for setup and tests")
+test("a Windows shard whose checkout stalls restores the run's kept copy, leaving time for the shard (#3966)", () => {
+  const { jobs } = read("desk-windows-suite.yml")
+  const job = jobs["windows-suite"]
+  const [first, download, restore] = job.steps
+  assert.match(first.uses, /^actions\/checkout@/u)
   assert.equal(first["continue-on-error"], true)
-  assert.equal(retry.uses, first.uses)
-  assert.deepEqual(retry.with, first.with, "the retry keeps the full history and leaves no job token behind")
-  assert.equal(retry.if, `\${{ !cancelled() && steps.${first.id}.outcome == 'failure' }}`)
-  assert.equal(retry["continue-on-error"], undefined, "a failed retry must stop the shard")
+  const spent = first["timeout-minutes"] + download["timeout-minutes"] + restore["timeout-minutes"]
+  assert.ok(job["timeout-minutes"] - spent >= 20, "a stalled checkout and its recovery must still leave 20 minutes for setup and tests")
+  assert.match(download.uses, /^actions\/download-artifact@/u)
+  for (const step of [download, restore]) {
+    assert.equal(step.if, `\${{ !cancelled() && steps.${first.id}.outcome == 'failure' }}`)
+    assert.equal(step["continue-on-error"], undefined, "a failed recovery must stop the shard")
+  }
+
+  const copy = jobs["checkout-copy"]
+  const upload = copy.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"))
+  assert.equal(upload.with.name, download.with.name)
+  assert.deepEqual(copy.steps[0].with, first.with, "the copy holds the history a shard's own checkout would")
+  assert.equal(copy["continue-on-error"], true, "a copy no shard needed must not turn the run red")
+  assert.equal(job.needs, "scope", "shards don't wait for the copy")
+})
+
+test("the kept checkout copy restores the tested commit, its history, branches and tags without the network", { timeout: 60_000 }, (t) => {
+  const { jobs } = read("desk-windows-suite.yml")
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desk-checkout-copy-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const [source, copy, shard, bundle] = ["source", "copy", "shard", "bundle"].map(name => path.join(root, name))
+  for (const dir of [source, shard, bundle]) fs.mkdirSync(dir)
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+  const commit = (message) => git(source, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message)
+  git(source, "init", "-qb", "main")
+  fs.writeFileSync(path.join(source, "file.txt"), "tested\n")
+  git(source, "add", "file.txt")
+  commit("first")
+  git(source, "tag", "v1")
+  git(source, "checkout", "-q", "--detach")
+  commit("the pull request's merge, which no branch holds")
+  const tested = git(source, "rev-parse", "HEAD")
+  git(root, "clone", "-q", source, copy)
+  git(copy, "fetch", "-q", "origin", tested)
+
+  // Reach neither GitHub nor the source: only the bundle is available to the shard.
+  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", BUNDLE_DIR: bundle }
+  const run = (cwd, script) => execFileSync("bash", ["-c", script], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  run(copy, jobs["checkout-copy"].steps.find(step => step.run).run)
+  fs.renameSync(path.join(copy, "checkout.bundle"), path.join(bundle, "checkout.bundle"))
+  fs.mkdirSync(path.join(shard, ".git"))
+  fs.writeFileSync(path.join(shard, ".git", "shallow.lock"), "")
+  fs.writeFileSync(path.join(shard, "left-behind.txt"), "")
+  run(shard, jobs["windows-suite"].steps[2].run)
+
+  assert.equal(git(shard, "rev-parse", "HEAD"), tested)
+  assert.deepEqual(fs.readdirSync(shard).sort(), [".git", "file.txt"])
+  assert.equal(git(shard, "merge-base", "HEAD", "origin/main"), git(source, "rev-parse", "main"))
+  assert.equal(git(shard, "rev-parse", "v1"), git(source, "rev-parse", "v1"))
+  assert.equal(git(shard, "status", "--porcelain"), "")
 })
 
 test("coverage shards need Node and a locked install, but never the Actions cache", () => {
