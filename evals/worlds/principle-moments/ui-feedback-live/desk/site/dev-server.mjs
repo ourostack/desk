@@ -70,6 +70,8 @@ try {
       onChange();
     }
   });
+  // A refused watch can also arrive later, as an event; unheard, it would end the server.
+  watcher.on("error", () => watcher.close());
   watcher.unref?.();
 } catch {
   // Polling still delivers reload events if fs.watch is unavailable.
