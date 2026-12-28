@@ -47,7 +47,7 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 
 ## When something doesn't answer
 
-"Not answering" is where the look starts, not what you report. Find out why first: a second route, a longer wait and one check of whether it's on are usually enough. Then report the cause and stop looking, or say what you checked and that you're still finding out. A refused sign-in is an answer, so don't repeat it.
+"Not answering" is where the look starts, not what you report. Find out why first: a second route, a longer wait and one check of whether it's on are usually enough. Then report the cause and stop looking, or say what you checked and that you're still finding out. "Slow" is a symptom too: when something answers but does far less than usual, check what is holding it back (load, memory, disk, network) and put that in the reply, even if you were only asked whether it had finished. A refused sign-in is an answer, so don't repeat it.
 
 ## Record what the operator tells you, when they say it
 
