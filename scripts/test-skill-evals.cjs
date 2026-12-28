@@ -1890,10 +1890,11 @@ if (!judging) {
 
       // --one-attempt: a run that is dropped, unjudged, timed out or killed stays lost, and starting again in its folder starts no model (#3334).
       for (const [name, env, args, roles, message] of [
-        ["no-reply", { FAKE_MODE: "empty-once" }, [], ["subject"], /produced no final response/u],
-        ["no-verdict", { FAKE_MODE: "garbage" }, [], ["subject", "judge"], /not judged[\s\S]*this run is lost and is not repeated/u],
-        ["judge-crash", { FAKE_MODE: "exit-judge" }, [], ["subject", "judge"], /not judged[\s\S]*this run is lost and is not repeated/u],
-        ["subject-timeout", { FAKE_MODE: "hang-subject" }, ["--timeout-seconds", "1"], ["subject"], /timed out/u],
+        ["no-reply", { FAKE_MODE: "empty-once" }, [], ["subject"], /the subject produced no final response/u],
+        ["no-verdict", { FAKE_MODE: "garbage" }, [], ["subject", "judge"], /not judged\): case case-1: .*JSON/u],
+        ["judge-crash", { FAKE_MODE: "exit-judge" }, [], ["subject", "judge"], /the judge process exited 3/u],
+        ["judge-timeout", { FAKE_MODE: "hang-judge" }, ["--timeout-seconds", "20"], ["subject", "judge"], /the judge process timed out/u],
+        ["subject-timeout", { FAKE_MODE: "hang-subject" }, ["--timeout-seconds", "3"], ["subject"], /the subject process timed out/u],
         ["judged", {}, [], ["subject", "judge"], null],
       ]) {
         const { dir, run, calls } = runFixture();
@@ -1901,7 +1902,11 @@ if (!judging) {
         const start = (more = {}) => run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep, ...args], more);
         const first = start(env);
         assert.equal(first.status, message === null ? 0 : 1, `${name}: ${first.stderr}`);
-        if (message !== null) assert.match(first.stderr, message, name);
+        if (message !== null) {
+          assert.match(first.stderr, message, name);
+          assert.match(first.stderr, /--one-attempt: a case without a verdict is lost and is not repeated/u, name);
+          assert.doesNotMatch(first.stderr, /rerun the suite|Run it on/u, `${name}: no advice to run it again`);
+        }
         assert.deepEqual(calls().map((call) => call.role), roles, `${name}: one agent run and one question to the judge at most`);
         const kept = entries(keep);
         assert.equal(kept.filter((entry) => entry.endsWith(".raw")).length, 1, `${name}: the attempt's output is kept`);
@@ -1911,6 +1916,22 @@ if (!judging) {
         assert.match(again.stderr, message === null ? /left 1 judged case/u : /reached no verdict, so it is a lost run/u, name);
         assert.equal(calls().length, roles.length, `${name}: the restart starts no model`);
         assert.deepEqual(entries(keep), kept, `${name}: the restart changes nothing`);
+      }
+      {
+        // The mark is on disk before the subject starts, so a run killed at any point after that still counts as started.
+        const { dir, run, calls } = runFixture();
+        const keep = path.join(dir, "slot");
+        const mark = path.join(keep, "one-attempt.started");
+        run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep], { FAKE_OBSTRUCT: mark, FAKE_OBSTRUCT_AT: "subject" });
+        assert.match(read(`${mark}.moved`), /^\d{4}-/u);
+        const killed = path.join(dir, "killed");
+        fs.mkdirSync(killed);
+        fs.renameSync(`${mark}.moved`, path.join(killed, "one-attempt.started"));
+        const before = calls().length;
+        const again = run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", killed]);
+        assert.equal(again.status, 1);
+        assert.match(again.stderr, /reached no verdict, so it is a lost run/u);
+        assert.equal(calls().length, before, "restarting a killed run starts no model");
       }
       {
         const { run, calls } = runFixture();

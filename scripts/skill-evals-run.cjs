@@ -2036,11 +2036,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
         retainUnreadableReply(context, testCase, attemptId, unreadable, judgeRun.stdout);
       }
     }
-<<<<<<< HEAD
-    if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw harnessError(`case ${testCase.id}: ${reason}`);
-=======
-    if (unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
->>>>>>> origin/main
+    if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
     context.log(`  ${context.suiteId}/${testCase.id}: ${reason}; asking the judge again`);
   }
 }
@@ -2611,12 +2607,9 @@ async function runCommand(args, api) {
   const errors = describe(failing);
   const messages = [
     ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill, or add "knownFailure" with an issue URL if it fails for an unrelated reason.`] : []),
-<<<<<<< HEAD
-    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; ${options.oneAttempt ? "this run is lost and is not repeated" : "rerun the suite"}.`] : []),
-=======
-    ...(didNotRun.length > 0 ? [`suite(s) didn't finish on a busy computer: ${didNotRun.map((outcome) => outcome.suite).join(", ")}.${describe(didNotRun)}\nThese timeouts say nothing about the skill. ${busyAdvice()}`] : []),
-    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; rerun the suite.${outcomes.some((outcome) => outcome.busyJudge) ? ` ${busyAdvice()}` : ""}`] : []),
->>>>>>> origin/main
+    ...(didNotRun.length > 0 ? [`suite(s) didn't finish on a busy computer: ${didNotRun.map((outcome) => outcome.suite).join(", ")}.${describe(didNotRun)}\nThese timeouts say nothing about the skill.${options.oneAttempt ? "" : ` ${busyAdvice()}`}`] : []),
+    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written${options.oneAttempt ? "." : `; rerun the suite.${outcomes.some((outcome) => outcome.busyJudge) ? ` ${busyAdvice()}` : ""}`}`] : []),
+    ...(options.oneAttempt && (harness.length > 0 || stopped.some((outcome) => outcome.error !== undefined)) ? [`--one-attempt: a case without a verdict is lost and is not repeated. What was kept is in ${options.keep}.`] : []),
   ];
   if (outcomes.length === 1 && outcomes[0].judgedFailure) {
     markHostedRound(options, "judged-failure");
