@@ -115,6 +115,10 @@ test("one of two downloads at once can stop without breaking the other, and a ki
   stopped()
   assert.ok(Math.hypot(...(await first).embed("car")) > 0.99)
   assert.deepEqual(readdirSync(dir).sort(), ["model.safetensors", underWay, "tokenizer.json"])
+  // One left by a process killed within the hour goes at a later start, when nothing needs downloading.
+  utimesSync(path.join(dir, underWay), new Date(0), new Date(0))
+  await loadEmbedder({ stateDir, model: fixture.model, fetch: () => assert.fail("no download expected") })
+  assert.deepEqual(readdirSync(dir).sort(), ["model.safetensors", "tokenizer.json"])
 })
 
 test("a failed or tampered download is refused", async () => {
@@ -187,7 +191,7 @@ test("loadEmbedder passes its AbortSignal to fetch and stops before writing when
   assert.equal(receivedSignal, midFetch.signal)
   midFetch.abort(new Error("closed during download"))
   await assert.rejects(pending, /closed during download/)
-  assert.equal(existsSync(modelDir(midDir)), false)
+  assert.deepEqual(readdirSync(modelDir(midDir)), [])
 
   // Even if a fetch implementation ignores the signal, aborting while the body arrives leaves no file behind.
   const postFetch = new AbortController()

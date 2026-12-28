@@ -66,8 +66,6 @@ async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
   signal?.throwIfAborted()
   const response = await fetchImpl(`${model.url}/${name}`, signal ? { signal } : undefined)
   if (!response.ok) throw Object.assign(new Error(`Run it again to retry the download: downloading ${name} failed with HTTP ${response.status}`), { code: "embedder_run_it_again_to_retry" })
-  await mkdir(dir, { recursive: true })
-  await removeAbandoned(dir)
   const partial = `${file}.${randomUUID()}.partial`
   try {
     // Written as it arrives, so the 30 MB of vectors are never held in memory.
@@ -118,6 +116,9 @@ function readHeader(file) {
 export async function loadEmbedder(options) {
   const { stateDir, fetch: fetchImpl, model, signal, rename } = { fetch: globalThis.fetch, model: MODEL, ...options }
   const dir = path.join(stateDir, "embedding-model", model.id.replace(/[/@]/g, "-"))
+  signal?.throwIfAborted()
+  await mkdir(dir, { recursive: true })
+  await removeAbandoned(dir)
   const tokenizer = JSON.parse(await readFile(await modelFile(dir, "tokenizer.json", { model, fetchImpl, signal, rename }), "utf8"))
   const file = await modelFile(dir, "model.safetensors", { model, fetchImpl, signal, rename })
   const { length: headerLength, embeddings } = readHeader(file)
