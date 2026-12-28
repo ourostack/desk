@@ -293,6 +293,43 @@ test("#4088: a lock this same Desk could not remove is cleared by its next move"
   assert.deepEqual(records(desk), [])
 })
 
+test("#4088: a lock another writer takes while a dead Desk's is being cleared is kept", async (t) => {
+  const desk = await fresh()
+  await (await holdLock(desk))()
+  const [from, to] = [head(desk), spare(desk)]
+  const [dead] = records(desk)
+  const answer = withCall(t, "renameSync", (real) => (a, b) => {
+    real(a, b)
+    if (path.basename(String(a)) !== dead) return
+    unlinkSync(lockOf(desk))
+    writeFileSync(lockOf(desk), "another writer\n")
+  }, () => move(desk, to, from))
+  assert.equal(answer, null)
+  assert.equal(readFileSync(lockOf(desk), "utf8"), "another writer\n")
+  assert.equal(head(desk), from)
+})
+
+test("#4088: a file in the records folder that Desk didn't name is left there and stops nothing", async () => {
+  const desk = await fresh()
+  const [from, to] = [head(desk), spare(desk)]
+  assert.equal(move(desk, to, from).status, 0)
+  writeFileSync(path.join(desk, ".git", "desk-branch-locks", "note.txt"), "")
+  assert.equal(move(desk, from, to).status, 0)
+  assert.deepEqual(records(desk), ["note.txt"])
+})
+
+test("#4088: a Desk that can't tell which system it runs on takes no branch lock", async () => {
+  const desk = await fresh()
+  const run = spawnSync(...node(`
+    import { withBranchLock } from ${source("util/branch-lock.js")}
+    Object.defineProperty(process, "platform", { value: "aix" })
+    const answer = withBranchLock({ commonDir: ${JSON.stringify(path.join(desk, ".git"))}, file: ${JSON.stringify(branch(desk))}, commit: ${JSON.stringify(head(desk))} }, () => "moved")
+    process.stdout.write(String(answer))
+  `), { encoding: "utf8", timeout: 60_000, windowsHide: true })
+  assert.equal(run.stdout, "null", run.stderr)
+  assert.equal(existsSync(path.join(desk, ".git", "desk-branch-locks")), false)
+})
+
 test("#4088: a branch switched while Desk prepared the move is left to Git", async (t) => {
   const desk = await fresh()
   const [from, to] = [head(desk), spare(desk)]
@@ -317,5 +354,7 @@ test("#4088: a system is told apart by its boot, container or machine ID, and is
   assert.notEqual(asked("darwin", "A\n"), asked("darwin", "B\n"))
   assert.notEqual(asked("win32", "    MachineGuid    REG_SZ    a-1\r\n"), asked("win32", "    MachineGuid    REG_SZ    b-2\r\n"))
   for (const platform of ["darwin", "win32", "aix"]) assert.equal(asked(platform, ""), null)
+  // The command that answers on another system isn't here to run.
+  assert.equal(runningSystem({ platform: process.platform === "win32" ? "darwin" : "win32" }), null)
   assert.match(runningSystem(), /^[0-9a-f]{16}$/u)
 })
