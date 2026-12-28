@@ -167,6 +167,9 @@ export function gate({ repo, head, releases = [], event, api, redMain, candidate
   return { red, stale, release: false, reason: `${verified.reason}; main's run starts the release when it passes` }
 }
 
+// Only release commits sit between `head` and `tip`, and they add no code to test: proof on any of them, or on `head`, builds from the tip.
+export const buildFrom = (proof, { head, releases, tip }) => ([head, ...releases].includes(proof) ? tip : proof)
+
 // GitHub's API answers 502 to 504 now and then; a release gate that fails on one reports a red main that is not there.
 export function gh(args, run = (a) => spawnSync("gh", a, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }), wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
   let result
@@ -191,10 +194,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(2)
   }
   const api = (path) => JSON.parse(gh(["api", path]))
+  const releases = tip === head ? [] : execFileSync("git", ["rev-list", "--first-parent", `${head}..${tip}`], { encoding: "utf8" }).trim().split("\n")
   const decision = gate({
     repo,
     head,
-    releases: tip === head ? [] : execFileSync("git", ["rev-list", "--first-parent", `${head}..${tip}`], { encoding: "utf8" }).trim().split("\n"),
+    releases,
     event,
     current: option("--current"),
     candidates: () => process.env.RELEASE_STAGE === "auto" ? releaseCandidates(head) : [],
@@ -216,7 +220,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   console.log(`release=${decision.release}`)
   if (decision.release) {
-    console.log(`head=${decision.sha === head ? tip : decision.sha}`)
+    console.log(`head=${buildFrom(decision.sha, { head, releases, tip })}`)
     console.log(`proof=${decision.sha}`)
     console.log(`full=${!decision.pr}`)
   }

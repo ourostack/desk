@@ -6,7 +6,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 
 const scripts = path.resolve(import.meta.dirname, "..", "..", "..", "..", "..", ".github", "scripts")
-const { gate, gh, mainVerified, requestedRelease } = await import(pathToFileURL(path.join(scripts, "release-gate.mjs")).href)
+const { buildFrom, gate, gh, mainVerified, requestedRelease } = await import(pathToFileURL(path.join(scripts, "release-gate.mjs")).href)
 
 const REPO = "o/r"
 const SHA = "a".repeat(40)
@@ -251,6 +251,12 @@ test("a requested release on a release commit whose run replaced the merge's own
     assert.equal(judge(unfinished, "success").sha, SHA)
     assert.equal(judge(unfinished, "cancelled").release, false)
   }
+  const newest = "e".repeat(40)
+  const older = "d".repeat(40)
+  const line = { head: SHA, releases: [newest, tip], tip: newest }
+  assert.equal(buildFrom(tip, line), newest, "proof on an older release commit still builds from the newest")
+  assert.equal(buildFrom(SHA, line), newest)
+  assert.equal(buildFrom(older, line), older, "an older merge is built as it was tested")
 })
 
 test("the newest commit whose shared run passed is released over replaced ones, without a lookup per suite for each merge", () => {

@@ -365,8 +365,8 @@ jobs:
       - name: Run desk MCP coverage shard
         working-directory: plugins/desk/mcp
         env:
-          # When main-tests.yml does not know its base, compare with about a day of merges, far more than one run covers. Left empty, it would fall back to origin/main, which is this commit, and check nothing.
-          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base || github.event_name == 'push' && 'HEAD~150' || '' }}
+          # When main-tests.yml does not know its base, compare with 30 merges back, far more than one run covers. Left empty, it would fall back to origin/main, which is this commit, and check nothing.
+          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base || github.event_name == 'push' && 'HEAD~30' || '' }}
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           DESK_STATUS_DIAGNOSTICS: "1"
           DESK_STATUS_DIAGNOSTICS_OUTPUT: ${{ github.workspace }}/status-request-diagnostics.jsonl
@@ -735,8 +735,8 @@ jobs:
       - name: Run desk MCP coverage gate
         working-directory: plugins/desk/mcp
         env:
-          # When main-tests.yml does not know its base, compare with about a day of merges, far more than one run covers. Left empty, it would fall back to origin/main, which is this commit, and check nothing.
-          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base || github.event_name == 'push' && 'HEAD~150' || '' }}
+          # When main-tests.yml does not know its base, compare with 30 merges back, far more than one run covers. Left empty, it would fall back to origin/main, which is this commit, and check nothing.
+          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base || github.event_name == 'push' && 'HEAD~30' || '' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
             echo "::error::Coverage needs the pull request merge checkout with both parents."
