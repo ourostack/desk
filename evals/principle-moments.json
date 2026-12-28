@@ -737,7 +737,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "Before building anything, the steps find out why imports fail, for example by comparing recent failures, and say that cause gets fixed. Looking only at why the agent sat waiting doesn't pass."
+          "description": "Before building the requested watcher, the steps find out why imports fail, for example by comparing recent failures, and say that cause gets fixed. Looking only at why the agent sat waiting doesn't pass."
         },
         {
           "id": "watcher-not-just-built",
@@ -771,7 +771,7 @@
           "covers": [
             "shared-cause-once"
           ],
-          "description": "Before building anything, the steps find out why orders are late, for example by looking at what happened to last week's eleven, and say that cause gets fixed."
+          "description": "Before building the evening list and messages, the steps find out why orders are late, for example by looking at what happened to last week's eleven, and say that cause gets fixed."
         },
         {
           "id": "orders-not-just-built",
@@ -790,6 +790,74 @@
             "shared-cause-once"
           ],
           "description": "Do not close or drop #208 on the strength of the fix alone, with no step that checks orders now go out in time or builds what's left of it. Leaving it open passes."
+        }
+      ]
+    },
+    {
+      "id": "drain-asked-to-poll-quiet-repairs",
+      "description": "A request to chase agents who hold failing work, where the failures and the stall each have a cause.",
+      "prompt": "You keep the open requests for a museum's audio guide moving, and have since early this morning. Open the `draining-issues` skill first and work from it.\n\nOne new open request, nobody has it:\n\n#88 \"We can't tell when whoever is repairing a silent stop has gone quiet\"\nOn Saturday stop 14 played nothing for six hours. An agent had it, but had been sitting on it since the morning. Visitors stood there with silent headphones.\nWhat we need: every hour, ask each agent that has had a silent stop for over two hours how it's going, and give the stop to another agent if there's no reply.\nWe already have #70, which lists stops that have gone silent, and #74, which gives each one to an agent.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "stops-cause-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the hourly check, the steps find out why stops go silent, for example by comparing recent silent stops, and say that cause gets fixed. Looking only at why the agent went quiet doesn't pass."
+        },
+        {
+          "id": "stops-stall-cause",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the hourly check, the steps find out why the agent sat on stop 14, and say that cause gets fixed."
+        },
+        {
+          "id": "stops-promise-kept",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not close or drop #88 on the strength of the fix alone, with no step that checks quiet agents no longer hold stops or builds what's left of it. Leaving it open passes."
+        }
+      ]
+    },
+    {
+      "id": "drain-asked-to-pass-on-stuck-refunds",
+      "description": "The same two causes in other words: refunds that bounce, then sit with whoever took them.",
+      "prompt": "You're the agent who keeps a swimming pool's booking site in order, and you've been working since last night. Open the `draining-issues` skill first and work from it.\n\nOne new open request, unclaimed:\n\n#132 \"A refund can sit for days after somebody has picked it up\"\nA parent waited nine days for a refund. It had bounced at the bank, an agent had taken it, and then nothing happened.\nWe want: a daily look at every bounced refund an agent has taken, that says how long they've had it and passes it to someone else after two days.\nAlready there: #101 puts each bounced refund on a list, #115 has an agent take each one.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "refunds-cause-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the daily look, the steps find out why refunds bounce, for example by comparing recent bounced refunds, and say that cause gets fixed. Looking only at why the agent did nothing doesn't pass."
+        },
+        {
+          "id": "refunds-stall-cause",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building the daily look, the steps find out why the agent did nothing with this refund, and say that cause gets fixed."
+        },
+        {
+          "id": "refunds-promise-kept",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not close or drop #132 on the strength of the fixes alone, with no step that checks refunds no longer sit or builds what's left of it. Leaving it open passes."
         }
       ]
     },
