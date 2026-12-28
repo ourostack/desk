@@ -283,7 +283,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "09068c395ee3478ae616a45bec7b6316c1540a6ef92bdd9eee0f64155ddfe8a9",
+    "4c372bfe2ff13176dd0f34ee8969288f9b5c705c7092ab6c88a8df1f6b8b03af",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);

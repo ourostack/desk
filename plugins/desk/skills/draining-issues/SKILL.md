@@ -34,9 +34,11 @@ On intake, after reading existing comments, claims and fixes, post or update one
 
 For example: “Triaged by Intake worker. Implementation has not started; next I will request the missing native sample on this issue.”
 
-Immediately before claiming, reread comments, assignees and linked fixes. Preserve another owner's claim; do not overwrite it or start a competing writer. Claim active implementation only when starting it, not to reserve queued work.
+Immediately before you claim, or post or change a status, reread the assignees, the linked fixes and every comment added or edited since you last read the thread. Your own note's last edit doesn't mark that point, because an answer can be older than the edit; if you can't tell what you've read, read the whole thread. Then make the note match: an answer from the person who decides ends that wait and its question, other holds stay until whoever set them lifts them, and anyone else's suggestion settles nothing.
 
-Reuse the drain's existing acknowledgement when the authorized account can edit it; do not edit another owner's comment. Read back the write and durably retain repository/issue/comment identity. After a timeout or restart, reconcile fresh comments before retrying; an uncertain write stays pending, not successfully acknowledged. Update only for material ownership, blocker or delivery changes, not replay or idle checks. Keep private task/session IDs and local paths out of public comments.
+Preserve another owner's claim; do not overwrite it or start a competing writer. Claim active implementation only when starting it, not to reserve queued work.
+
+Reuse the drain's existing acknowledgement when the authorized account can edit it; do not edit another owner's comment. Read back the write and anything that landed on the thread meanwhile, correct the note if that changes it, and durably retain repository/issue/comment identity. After a timeout or restart, reconcile fresh comments before retrying; an uncertain write stays pending, not successfully acknowledged. Update only for material ownership, blocker or delivery changes, not replay or idle checks. Keep private task/session IDs and local paths out of public comments.
 
 If a helper fails, use an available permitted API/CLI path for the same authorized update. If communication is denied, report the unsent acknowledgement, boundary and required actor explicitly; keep it pending and continue safe eligible work. Do not silently substitute a local receipt, switch identity to evade refusal or grant new rights.
 
