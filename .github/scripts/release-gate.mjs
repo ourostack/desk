@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url"
 const PR_WORKFLOW = "desk-mcp-tests.yml"
 const WINDOWS_CHECK = "Windows suite"
 export const CI_WORKFLOWS = ["desk-mcp-tests.yml", "desk-windows-suite.yml"]
-// Runs both suites for a push to main, in one run on one commit. Each suite's own file has only pull request and dispatched runs.
+// Runs both suites for a push to main, in one run on one commit. The suites' own files have only pull request and dispatched runs.
 export const MAIN_WORKFLOW = "main-tests.yml"
 
 function newest(runs) {
@@ -155,7 +155,7 @@ export function gate({ repo, head, releases = [], event, api, redMain, candidate
   if (!verified.waiting) return { red, stale, release: false, reason: verified.reason }
 
   if (event === "push" && testedMerge(repo, head, api)) {
-    return { red, stale, release: true, sha: head, pr: true, reason: "Both pull request runs passed against the parent of this merge" }
+    return { red, stale, release: true, sha: head, pr: true, reason: "the pull request's run passed both suites against the parent of this merge" }
   }
 
   // Batch a burst of merges into one page per workflow. A full page can hide older runs.

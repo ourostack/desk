@@ -108,7 +108,7 @@ test("the CI gate fails for a job that had to run but was skipped, failed or was
   assert.equal(gateVerdict({ code: true, evals: true, quick: "failure", results: skipped(...jobIds) }), 1)
 })
 
-test("the Windows suite starts for a pull request that is not a draft, after every Ubuntu job that tests the change passed", () => {
+test("the Windows suite starts for a pull request that is not a draft, after every job that runs only on Ubuntu passed", () => {
   const { on, jobs } = workflow("desk-mcp-tests.yml")
   const { windows } = jobs
   assert.ok(on.pull_request.types.includes("ready_for_review"), "marking a draft ready starts the suite it went without")
@@ -116,7 +116,7 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   assert.equal(windows.with, undefined, "a pull request runs every file")
   assert.equal(windows["continue-on-error"], undefined)
   // A Windows leg here would make the suite wait for a Windows machine before asking for 67 more.
-  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "macos-checks", "desk-runtime-packs"].includes(id) && jobs[id]["runs-on"] === "ubuntu-latest")
+  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
   assert.deepEqual([...windows.needs].sort(), ubuntu.filter((id) => id !== "desk-mcp-coverage-shards").sort())
   const condition = windows.if.replace(/\s+/gu, " ")
   for (const part of ["!cancelled()", "github.event_name == 'pull_request'", "!github.event.pull_request.draft", "needs.quick-checks.outputs.code == 'true'", "needs.desk-mcp-tests.result == 'success'", "!contains(needs.*.result, 'failure')", "!contains(needs.*.result, 'cancelled')"]) assert.ok(condition.includes(part), part)
@@ -138,7 +138,7 @@ test("the required Windows check passes only when every Windows test passed or o
   for (const env of [{ WINDOWS: "failure" }, { WINDOWS: "cancelled" }, { WINDOWS: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "false" }]) assert.equal(verdict(env).status, 1, JSON.stringify(env))
   const waited = verdict({ WINDOWS: "skipped" })
   assert.equal(waited.status, 1)
-  assert.match(waited.stdout, /did not start, because a test on Ubuntu did not pass/u)
+  assert.match(waited.stdout, /did not start, because a job they wait for failed or was cancelled/u)
   assert.equal(verdict({ WINDOWS: "skipped", DRAFT: "true" }).status, 0, "a draft reports under another name")
   assert.equal(verdict({ WINDOWS: "skipped", EVENT: "workflow_dispatch", DRAFT: "" }).status, 0, "so does a run started by hand")
 })

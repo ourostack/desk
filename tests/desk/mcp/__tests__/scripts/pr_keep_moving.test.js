@@ -117,6 +117,19 @@ test("the sweep waits until a red draft is ready to name the failing check and a
   assert.match(comments[0].body, /`Windows suite`.*merge main in/su)
 })
 
+test("a run cancelled by marking the draft ready is not reported while the new run is going, and the new run's own failure is", () => {
+  const row = (run, name, conclusion, workflowName = "desk MCP tests") => ({ name, conclusion, workflowName, detailsUrl: `https://github.com/test/project/actions/runs/${run}/job/1` })
+  const pr = { number: 18, state: "OPEN", baseRefName: "main", isDraft: false, isCrossRepository: false, headRefOid: "abc1234567", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED",
+    statusCheckRollup: [row(20, "Quick checks", ""), row(9, "CI gate", "FAILURE"), row(5, "Validate skills", "SUCCESS", "Validate skills")] }
+  const { gh, comments } = github(pr)
+  const run = () => main([], { gh, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "checks" } })
+  run()
+  assert.equal(comments.length, 0)
+  pr.statusCheckRollup.push(row(20, "CI gate", "FAILURE"))
+  run()
+  assert.equal(comments.length, 1)
+})
+
 test("the main sweep names both files once per conflicting draft head, even while GitHub is undecided", (t) => {
   const { cwd, first, next, base, mainSha } = history(t)
   const pr = { number: 17, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }

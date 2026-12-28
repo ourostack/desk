@@ -13,6 +13,17 @@ import { pathToFileURL } from "node:url"
 
 export const MARKER = "<!-- pr-keep-moving"
 
+/**
+ * The checks of each workflow's newest run. Marking a draft ready cancels its run and starts another on the same commit, and the cancelled
+ * run's "CI gate" stays red until the new run reaches its own.
+ */
+export function currentChecks(rows) {
+  const run = (row) => Number(/\/actions\/runs\/(\d+)/u.exec(row.detailsUrl ?? "")?.[1] ?? 0)
+  const newest = new Map()
+  for (const row of rows) newest.set(row.workflowName, Math.max(run(row), newest.get(row.workflowName) ?? 0))
+  return rows.filter((row) => !run(row) || run(row) === newest.get(row.workflowName))
+}
+
 /** What to do for one PR: "conflict", "red" or "none". `required` names the required checks; `checks` are { name, conclusion } rows. */
 export function decide({ isDraft, mergeable, behind, checks, required }) {
   if (mergeable === "CONFLICTING") return { action: "conflict" }
@@ -74,7 +85,7 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
       }
       mergeable = files ? "CONFLICTING" : "MERGEABLE"
     }
-    const checks = (pr.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion ?? c.state }))
+    const checks = currentChecks(pr.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion ?? c.state }))
     const decision = decide({ isDraft: pr.isDraft, mergeable, behind: pr.mergeStateStatus === "BEHIND", checks, required })
     if (decision.action !== (conflictsOnly ? "conflict" : "red")) continue
     const kind = decision.action
