@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 import { mine, other, heldFile, statusOf, pushCli, git, write, save, publishedCrew } from "./_crew_sync_fixtures.js"
+import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { catchUpBehind, deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
@@ -167,20 +168,25 @@ test("an uncertain direct send stays pinned until a fresh fetch checks it (#3287
 })
 
 test("#3908: an old copy settled in a send whose reply was lost is still named once a later sync confirms it", async () => {
-  const { root, env, peer, work, local, remote } = await publishedCrew()
-  save(peer, mine, "Second")
-  save(peer, mine, "Third")
+  const { root, env, peer, work, remote } = await publishedCrew()
+  for (const text of ["Second", "Third", "Fourth"]) save(peer, mine, text)
   git(peer, "push", "-q")
-  const saved = local(mine, "Second")
-  local(other, "Waiting")
+  // One save with an old copy and a new edit. A Crew save holding only an old copy stays a conflict.
+  write(root, mine, "Third")
+  write(root, other, "Waiting")
+  git(root, "add", mine, other)
+  git(root, "commit", "-qm", "Save both cards")
+  const saved = git(root, "rev-parse", "HEAD")
+  recordToolCommit(root, env, saved)
   const lost = await runPushWorker({ root, env, retryDelaysMs: [], debounceMs: 0, fileProblem: () => assert.fail("do not file"), spawnGit(cmd, args, opts) {
     const sent = spawnSync(cmd, args, opts)
     return args.includes("push") ? { status: null, stdout: "", stderr: "lost reply", signal: "SIGTERM" } : sent
   } })
   assert.equal(lost.result, "blocked")
-  assert.equal((await work()).result, "ok")
+  await work()
+  assert.equal(readSyncStatus({ root, env }).checkout.state, "caught_up")
   assert.deepEqual(readSyncStatus({ root, env }).old_copies.map(({ path, commit }) => ({ path, commit })), [{ path: mine, commit: saved }])
-  assert.equal(remote("show", `main:${mine}`), "Third")
+  assert.equal(remote("show", `main:${mine}`), "Fourth")
   assert.equal(remote("show", `main:${other}`), "Waiting")
 })
 
