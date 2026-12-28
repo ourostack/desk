@@ -378,7 +378,8 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const from = remembered(git, file)
       const base = (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
       const lost = from !== "" && mine && !rewritten.has(keyOf(top, file)) && wasPutBack({ git, head, made: base, mine })
-      if (main.sha === base?.sha && !lost) continue
+      const marked = holdsOwnText(git, file)
+      if (main.sha === base?.sha && !lost && !marked) continue
       if (!mine && !base) {
         // New on main, and never here to remove: it stays with its folder, or goes where its task's card goes.
         const folder = `${path.posix.dirname(file)}/`
@@ -395,7 +396,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const texts = [base, main, mine].map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: null }))
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
-      if (head && (from === "" || holdsOwnText(git, file))) {
+      if (head && (from === "" || marked)) {
         const own = onlyOnBranch({ git, spawnGit, top, file, onto, head: from === "" ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out }).lines
         if (own.length > 0) return { clash: { ...clash, own: true, mine: own.join("\n") } }
       }

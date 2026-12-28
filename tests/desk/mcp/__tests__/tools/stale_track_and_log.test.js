@@ -433,9 +433,9 @@ test("a log keeps each entry whole beside the branch's own, and text main remove
   await log(mine, "Entry B")
   assert.equal(commitWaitingLogs(mine), "committed")
   await fs.appendFile(path.join(mine, LOG), "\nSaved later\n")
-  const saved = await again(mine, LOG)
-  assert.equal(saved.status, "committed", JSON.stringify(saved))
-  for (const text of ["Seed entry", "Own entry", "Entry A", "Entry B", "Saved later"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, main(LOG))
+  // main now has these entries in another order, so the save is refused rather than guessed.
+  assert.equal((await again(mine, LOG)).status, "commit_failed")
+  for (const text of ["Seed entry", "Own entry", "Entry A", "Entry B"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, main(LOG))
   assert.doesNotMatch(main(LOG), /Private line/u)
 })
 
