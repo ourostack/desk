@@ -405,9 +405,9 @@ test("a failed read of HEAD's log bails to the queue and never drops the earlier
   await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\n## first\n\nearlier entry\n")
   git(shared.root, ["add", "track/existing/log.md"])
   git(shared.root, ["commit", "-q", "-m", "seed log"])
-  // Make only the `git show <sha>:track/existing/log.md` that reads HEAD's bytes fail; ls-tree and everything else run for real.
+  // Make only the `git show <sha>:./track/existing/log.md` that reads HEAD's bytes fail; ls-tree and everything else run for real.
   const showFails = (cmd, args, opts) =>
-    args.includes("show") && args.some((a) => typeof a === "string" && a.endsWith(":track/existing/log.md"))
+    args.includes("show") && args.some((a) => typeof a === "string" && a.endsWith(":./track/existing/log.md"))
       ? { status: 128, stdout: "", stderr: "fatal: bad object" }
       : spawnSync(cmd, args, opts)
   const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit: showFails })
