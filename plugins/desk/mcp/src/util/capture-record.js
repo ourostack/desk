@@ -30,13 +30,13 @@ function pruneOld(dir, now) {
   }
 }
 
-/** Writes the record of a captured change and returns its id; `id` replaces the record this call already wrote. `capture.wrote` lists the entries an archive itself changed. Throws when the state folder cannot be written. */
+/** Writes the record of a captured change and returns its id; `id` replaces the record this call already wrote. `capture.wrote` lists the entries an archive itself changed, and `capture.found` those a retry found committed in the moved folder. Throws when the state folder cannot be written. */
 export function writeCaptureRecord({ stateDir, root, paths, message, capture, deskRoot = root, id = null, now = Date.now() }) {
   assertNotRealStateUnderTest(stateDir)
   mkdirSync(dirOf(stateDir), { recursive: true, mode: 0o700 })
   if (id === null) pruneOld(dirOf(stateDir), now)
   id ??= randomUUID()
-  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, created: new Date(now).toISOString() }
+  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, found: capture.found, created: new Date(now).toISOString() }
   replaceRecord(stateDir, record)
   return id
 }
@@ -72,7 +72,8 @@ const isRecord = (record) => record !== null && typeof record === "object" && re
   isText(record.root) && Array.isArray(record.paths) && record.paths.length > 0 && record.paths.every(isText) &&
   typeof record.message === "string" && typeof record.before === "string" && isText(record.branch) &&
   Array.isArray(record.expected) && record.expected.every(isText) &&
-  (record.wrote === undefined || (Array.isArray(record.wrote) && record.wrote.every(isText) && isText(record.created)))
+  (record.wrote === undefined || (Array.isArray(record.wrote) && record.wrote.every(isText) && isText(record.created))) &&
+  (record.found === undefined || (Array.isArray(record.found) && record.found.every(isText)))
 
 /** The record for `id`: `{ record }`, or `{ error }` saying why Desk cannot use it. */
 export function readCaptureRecord({ stateDir, id }) {

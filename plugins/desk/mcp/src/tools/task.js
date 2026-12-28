@@ -1132,6 +1132,16 @@ function archiveAgainAnswer({ path, publication, route, step, args }) {
   return { next: step, ...archivePendingAnswer(path, publication, again), next_action: step }
 }
 
+// An archive that waits because the moved folder holds a change nobody has saved: the reply gives the call that saves it, then this one again.
+function saveFirstAnswer({ path, reason, file, desk, track, slug, outcome, evidence, route }) {
+  const args = taskCall(desk, track, slug, { outcome, evidence })
+  const save = { ...(desk === undefined ? {} : { desk }), paths: [file], message: `Save ${file}` }
+  const next = `${JSON.stringify(file)} holds something the stopped archive didn't write and Git doesn't have. If it should stay, call desk_save with ${JSON.stringify(save)}, then task_archive with ${args}. If it's somebody else's unfinished work, leave it to them and archive again once it's saved.`
+  const steps = [route.steps[0], { step: `Save ${file}, unless it's somebody else's unfinished work.`, tool: "desk_save", arguments: save },
+    { step: "Finish the archive.", tool: "task_archive", arguments: JSON.parse(args) }]
+  return { next, ...archivePendingAnswer(path, { status: "pending", reason }, { summary: next, steps, committed_locally_when: route.committed_locally_when }), next_action: next }
+}
+
 // From another branch, Desk saves a card on the default branch, which can only take this one once it holds the archived folder.
 const mergeFirst = (base) => `Merge this checkout's branch into ${base} and fetch first: the archived folder isn't on ${base} yet, so Desk can't save this card there.`
 
@@ -1904,6 +1914,11 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   if (!srcExists && dstExists) {
     retainedStatus = await archivedTaskStatus(archivedFile)
     let publication = await archivePublicationState({ effectiveRoot, srcDir, archiveDir, spawnGit })
+    // Desk may have written an entry since the archive stopped (#4143). Committed at the new place, it is part of what the retry finishes.
+    if (publication.status === "pending") {
+      commitWaitingLogsForArchive(deskRoot, archiveDir, spawnGit, { moved: true })
+      publication = await archivePublicationState({ effectiveRoot, srcDir, archiveDir, spawnGit })
+    }
     const finished = retainedStatus === null || TERMINAL_STATUSES.has(retainedStatus)
     // Desk's background commit can land the move while a retry is still rewriting the card, which leaves only that card to commit.
     const lateCard = publication.status === "pending" && finished
@@ -2072,6 +2087,10 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     } catch (error) {
       if (!relocated) throw error
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
+      if (error.save !== undefined) return withArchiveFocus(statusContext, { track, slug }, saveFirstAnswer({
+        path: relPath(deskRoot, archivedFile), reason: error.message, file: error.save, desk: statusContext.desk, track, slug, outcome, evidence,
+        route: archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: { status: "pending" } }),
+      }))
       return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), {
         status: "unknown", reason: error.message,
       }, archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: { status: "unknown" } }))))

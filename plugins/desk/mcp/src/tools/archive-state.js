@@ -363,6 +363,7 @@ function recordedArchive(git, source, destination) {
     const [, mode, sha, file] = /^(\d+) ([0-9a-f]+)\t(.*)$/su.exec(line)
     wrote.set(file, [...wrote.get(file) ?? [], { mode, sha, path: file, stage: "0", before: record.before }])
   }
+  wrote.found = record.found ?? []
   return wrote
 }
 async function ancestry(boundary, destination) {
@@ -419,13 +420,15 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   let cardEdited = false
   // Every entry this archive, or the interrupted one a retry takes over, has itself written so far, as `mode sha\tpath` lines, oldest first.
   const wrote = new Set()
+  // The versions of moved files a retry found committed at the new place, in the same form, and the names of those files.
+  const found = new Set(), taken = new Set()
   let recordId = null
   // Recorded before every write, not once at the end: an archive that stops in between leaves files only this record can tell from another writer's.
   // A moved file keeps every version, because the index or an interrupted write can still hold an earlier one.
   function record({ paths = git?.scope, message = `task_archive: ${path.basename(path.dirname(srcDir))}/${slug}`, expected = [...wrote], wrote: lines = [] } = {}) {
     if (!git?.head || !git.branch) return null
     recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, id: recordId,
-      capture: { before: git.unsavedHead ?? git.head, branch: git.branch, expected, wrote: [...new Set([...wrote, ...lines])] } })
+      capture: { before: git.unsavedHead ?? git.head, branch: git.branch, expected, wrote: [...new Set([...wrote, ...lines])], found: [...found] } })
     return recordId
   }
   const writing = (key, { mode, sha }) => {
@@ -469,7 +472,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         // Desk records what it writes to a file Git ignores too, but that file never enters the index.
         if (moved.has(key)) moved.set(key, own)
       }
-      // What is committed at the new place, and unchanged on disk since, is nobody's unsaved work: a log entry or note Desk saved after the stop, or a change someone committed.
+      for (const line of recorded?.found ?? []) found.add(line)
+      // What is committed at the new place, and unchanged on disk since, is nobody's unsaved work: a log entry or note Desk saved after the stop,
+      // or a change someone committed.
       const published = headEntries(git, archiveDir)
       for (const entry of published) {
         const name = entry.path.slice(destination.length + 1), held = snapshot.get(name)
@@ -478,9 +483,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         if (cleanHash(git, path.join(archiveDir, name), bytes) !== entry.sha || gitMode(held, entry, git) !== entry.mode) continue
         held.bytes = bytes
         rewritten.add(name)
+        taken.add(name)
         moved.set(entry.path, entry)
         // The next retry can find this version in HEAD under one the archive has written on top of it.
-        wrote.add(`${entry.mode} ${entry.sha}\t${entry.path}`)
+        for (const line of entryLines(byPath([entry]))) found.add(line)
       }
       // Another writer may have committed part of the move, such as log.md. The index must hold the whole move or match HEAD on both sides.
       destinationIndex = stagedRelocation ? moved : byPath(published)
@@ -490,7 +496,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       // It may also have staged log.md without committing it yet.
       const log = `${destination}/log.md`
       if (!stagedRelocation && moved.has(log) && !destinationIndex.has(log) && !destinationIndexMatches()) destinationIndex.set(log, { ...moved.get(log), path: log })
-      const known = (entry) => entriesAgree([entry], moved) || recorded?.get(entry.path)?.some(version => entriesAgree([entry], byPath([version])))
+      const known = (entry) => entriesAgree([entry], moved) || found.has(entryLines(byPath([entry]))[0]) || recorded?.get(entry.path)?.some(version => entriesAgree([entry], byPath([version])))
       if (!published.every(known) || !destinationIndexMatches())
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: archived entries must match the source in HEAD and the move must be fully staged or fully unstaged"), { code: "task_archive_the_interrupted_staged_move_does" })
     } else destinationVacant(git, archiveDir)
@@ -516,12 +522,14 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         const file = `${source}/${key}`
         const held = baseline.get(file)
         const mode = gitMode(entry, held, git)
-        // A file added since the stop counts only once it is committed.
-        if (!held && rewritten.has(key)) continue
-        if (!held) throw unsaved(`${destination}/${key}`)
-        if (!rewritten.has(key) && held.mode === mode && held.sha !== hashRelocated(file, await admittedBytes(path.join(archiveDir, key), entry), mode)) throw unsaved(`${destination}/${key}`)
-        if (held.mode !== mode ||
-            (!rewritten.has(key) && held.sha !== hashRelocated(file, await admittedBytes(path.join(archiveDir, key), entry), mode)))
+        if (!held) {
+          // A file added since the stop counts once it is committed.
+          if (rewritten.has(key)) continue
+          throw unsaved(`${destination}/${key}`)
+        }
+        if (held.mode === mode && !rewritten.has(key) && held.sha !== hashRelocated(file, await admittedBytes(path.join(archiveDir, key), entry), mode))
+          throw unsaved(`${destination}/${key}`)
+        if (held.mode !== mode)
           throw Object.assign(new Error("task_archive: Keep the archive and resolve the discrepancy, then run it again: relocated bytes differ from the source HEAD/index; preserve the archive and resolve the discrepancy before retrying"), { code: "task_archive_relocated_bytes_differ_from_the" })
         verified++
       }
@@ -699,8 +707,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     },
     /** Whether `bytes` are still what the archive admitted for the moved file `name`. */
     holds: (name, bytes) => snapshot.get(name)?.hash === hash(bytes),
-    /** Whether the interrupted archive already rewrote the moved file `name`. */
-    rewrote: (name) => rewritten.has(name),
+    /** Whether the interrupted archive already rewrote the moved file `name`. A file taken as someone committed it since counts only when Desk's record says so. */
+    rewrote: (name) => rewritten.has(name) && (!taken.has(name) || (recorded !== null && recorded.has(`${gitPath(git, archiveDir)}/${name}`))),
     /** The last committed text of the moved file `name`, from before the move; null when Git has none. */
     committedText(name) {
       const original = originals?.get(`${gitPath(git, srcDir)}/${name}`)
@@ -709,10 +717,12 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     /** Whether the recovery left the desk file `rel` alone because another writer changed it after the archive wrote it. */
     leftAlone: (rel) => linkedFiles.left.includes(rel),
     /**
-     * Whether a retry can't tell if the moved file `name` still holds its old links. Git ignores it, so no committed text shows whether the
-     * archive, or another writer after it, has already updated them, and updating them twice would break them.
+     * Why a retry can't tell if the moved file `name` still holds its old links, or null when it can. Git ignores it, so no committed text shows whether
+     * the archive, or another writer after it, has already updated them; or someone committed it since and Desk has no record of the archive.
+     * Updating them twice would break them.
      */
-    unsure: (name) => relocated && ignoredNames.has(name) && !rewritten.has(name),
+    unsure: (name) => !relocated ? null : ignoredNames.has(name) && !rewritten.has(name) ? "Git ignores this file"
+      : taken.has(name) && recorded === null ? "someone committed this file after the folder moved" : null,
     /** Records the text this archive is about to write to the moved file `name`, unless the file holds edits from before the archive. */
     async cardWriting(text, name = "task.md") {
       if (!git?.head || (cardEdited && name === "task.md")) return
