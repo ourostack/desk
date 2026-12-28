@@ -1,0 +1,8 @@
+{
+  "proof": { "test": "hosted/open/test/open.test.js", "named": "a sign-in token that isn't ours, or is for another sign-in, opens nothing" },
+  "limits": { "test": "hosted/open/test/open.test.js", "named": "a twenty-first new desk from one network in a day is refused, and people with desks still get in" },
+  "daily-limit": { "issue": "https://github.com/ourostack/desk/issues/4033" },
+  "old-builds": { "not-needed": "There is no app to update, and nobody can make an account without signing in. Private links open only desks that already exist." },
+  "real-app": { "not-needed": "There is no Apple app." },
+  "nobody-locked-out": { "not-needed": "There is no Apple app, so App Attest never runs." }
+}
