@@ -93,6 +93,15 @@ test("newcomers turned away don't look like a sign-in that stopped working", asy
   assert.equal(await counted("unfinished"), 0);
 });
 
+test("when the count can't be taken, newcomers are turned away in our words, not with Microsoft's error", async () => {
+  await service.rows("ALTER TABLE counts RENAME TO counts_away");
+  try {
+    assert.match(await titleOf(await service.ouro.askAbout(person())), /can't take new people right now/);
+  } finally {
+    await service.rows("ALTER TABLE counts_away RENAME TO counts");
+  }
+});
+
 test("only Microsoft can ask about a newcomer", async () => {
   const status = async (...how) => (await service.ouro.askAbout(person(), ...how)).status;
   assert.equal(await status(), 200);

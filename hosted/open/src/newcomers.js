@@ -33,7 +33,9 @@ export async function newcomer(request, env) {
   const { data } = await request.json();
   const who = (data.userSignUpInfo?.identities ?? []).map(({ issuer, issuerAssignedId }) => `${issuer} ${issuerAssignedId}`).sort().join(" ");
   // Someone Microsoft doesn't name counts each time, so the limit still holds.
-  const may = await admit(env, who || crypto.randomUUID(), data.authenticationContext?.client?.ip ?? "unknown");
+  const may = await admit(env, who || crypto.randomUUID(), data.authenticationContext?.client?.ip ?? "unknown").catch((error) => console.error(error));
+  // Without an answer from us, Microsoft shows only an error code and no way back.
+  if (!may) return refuse("Desk can't take new people right now", `This is a fault on our side. Try again in a few minutes, from the app or link that brought you here. ${DESK}`);
   if (may === "yes") return say({ "@odata.type": "microsoft.graph.attributeCollectionStart.continueWithDefaultBehavior" });
   // Being turned away here shows that signing in works.
   await finishedSignIn(env);
