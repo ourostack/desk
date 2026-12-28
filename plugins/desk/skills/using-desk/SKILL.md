@@ -53,7 +53,7 @@ Ship through a branch in a worktree and a pull request; never pin a commit (`git
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); store any secret you hold, their passwords too, in the shared vault at once; never ask first. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); store any secret you hold, the human's passwords too, in the shared vault at once; never ask first. If its owner limited who may read it and others can, leave it sealed and tell them. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
