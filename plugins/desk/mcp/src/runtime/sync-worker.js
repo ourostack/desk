@@ -166,8 +166,12 @@ export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
       updateSyncStatus(root, env, current => {
         const records = Array.isArray(current.log_conflicts) ? current.log_conflicts : []
         const kept = records.filter(item => item && !replaced.some(seen => isDeepStrictEqual(item, seen)))
-        const next = [...kept, ...held.filter(item => !kept.some(other => other.path === item.path))]
-        return { log_conflicts: next.length ? next : undefined }
+        const next = new Map(kept.map(item => [item.path, item]))
+        for (const item of held) {
+          const concurrent = next.get(item.path)
+          next.set(item.path, concurrent ? { ...concurrent, ids: [...new Set([...(concurrent.ids ?? []), ...item.ids])] } : item)
+        }
+        return { log_conflicts: next.size ? [...next.values()] : undefined }
       })
     }
   } catch {
@@ -213,6 +217,15 @@ export function reportGitReadFailure(reason) {
 }
 
 const gitReads = createGitReader({ onError: reportGitReadFailure })
+
+/** Check a waiting log without fetching objects, locking the index or blocking the status thread. */
+export async function readLogGit(root, args, signal) {
+  const result = await gitReads.read({
+    root, args: ["--no-optional-locks", "--literal-pathspecs", ...args],
+    env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS,
+  }, { signal })
+  return result.status === 0 ? result.stdout : null
+}
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.
 async function runAsync(root, args, signal, extraEnv = {}) {

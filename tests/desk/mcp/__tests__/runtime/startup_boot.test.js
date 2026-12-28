@@ -340,7 +340,7 @@ test("a delayed boot never saves log excerpts or replays stale recovery advice o
     const result = { status: "ready", desk_log_conflicts: [{ path: "t/job/log.md", reason: "Private passage. Run git restore -- t/job/log.md" }] }
     assert.equal(await runBootCli({ argv: ["--deliver", paths.text], env, bootFn: async () => result }), 0)
     const cached = readFileSync(paths.text, "utf8")
-    assert.match(cached, /at startup.*desk_status/u)
+    assert.match(cached, /at startup.*desk_ready/u)
     const first = withStartupBoot({ callTool: async () => reply("no current conflicts"), env, stateDir: dir, allowInTest: true })
     const delivered = await first(call(name))
     assert.match(delivered.content[1].text, /Desk boot: ready/u)

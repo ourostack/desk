@@ -204,15 +204,20 @@ export function heldLogEntries(root, holds) {
   const top = realpathSync.native(checkout.top)
   const desk = realpathSync.native(root)
   return holds.flatMap(hold => {
-    if (path.relative(desk, path.resolve(top, hold.gitPath)).split(path.sep).join("/") !== hold.path) return []
-    const matching = records.filter(record => hold.ids.includes(path.basename(record.file)) &&
-      (record.path === hold.gitPath || samePlace(top, record.path, hold.gitPath)))
-    if (!matching.length || !stillInPlace(checkout, hold.gitPath)) return []
-    const disk = logOnDisk(checkout.top, hold.gitPath)
-    if (disk === null) return []
-    const normalized = lf(disk)
-    const ids = matching.filter(record => record.texts.some(text => text && !HEADER.test(lf(text)) && normalized.includes(lf(text)))).map(record => path.basename(record.file))
-    return ids.length ? [{ ...hold, ids }] : []
+    try {
+      if (path.relative(desk, path.resolve(top, hold.gitPath)).split(path.sep).join("/") !== hold.path) return []
+      const matching = records.filter(record => hold.ids.includes(path.basename(record.file)) &&
+        (record.path === hold.gitPath || samePlace(top, record.path, hold.gitPath)))
+      if (!matching.length || !stillInPlace(checkout, hold.gitPath)) return []
+      const disk = logOnDisk(checkout.top, hold.gitPath)
+      if (disk === null) return []
+      const normalized = lf(disk)
+      const ids = matching.filter(record => record.texts.some(text => text && !HEADER.test(lf(text)) && normalized.includes(lf(text)))).map(record => path.basename(record.file))
+      return ids.length ? [{ ...hold, ids }] : []
+    } catch {
+      process.stderr.write("Desk could not check a waiting log. Check file permissions in the desk.\n")
+      return []
+    }
   })
 }
 

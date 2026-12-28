@@ -20,6 +20,7 @@
 
 import { withStuckSaves } from "./runtime/unmerged-saves.js"
 import { logConflictFields } from "./runtime/log-conflicts.js"
+export { logConflictFields }
 import { withQueuedLogs } from "./runtime/log-entries.js"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -381,13 +382,13 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     // desk_skill answers with the skill's own text: its result is already an MCP answer.
     if (name === "desk_skill" && Array.isArray(result?.content)) return result
     // Doctor reports can leave this desk.
-    if (name !== "desk_doctor" && result !== null && typeof result === "object" && !Array.isArray(result)) {
+    if (name !== "desk_doctor" && !(name === "desk_status" && statusContext.separateLogCheck) && result !== null && typeof result === "object" && !Array.isArray(result)) {
       const { siblingLogs } = statusContext
       if (queued?.size && (result.log ?? result).commit === "queued") {
         if (!siblingLogs.has(target.deskRoot)) siblingLogs.set(target.deskRoot, { name: desk, ids: new Set() })
         for (const id of queued) siblingLogs.get(target.deskRoot).ids.add(id)
       }
-      result = { ...result, ...logConflictFields({ root: target.deskRoot, env, person: targetPerson, siblingLogs: target.deskRoot === deskRoot ? siblingLogs : undefined }) }
+      result = { ...result, ...await logConflictFields({ root: target.deskRoot, env, person: targetPerson, signal, excerpts: name !== "desk_status", siblingLogs: target.deskRoot === deskRoot ? siblingLogs : undefined }) }
     }
     // A save that has waited past ten minutes in an unmerged publication PR is named in every reply of every session on this desk.
     return {

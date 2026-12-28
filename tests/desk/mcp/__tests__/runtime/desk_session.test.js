@@ -2429,6 +2429,24 @@ test("desk_status names who is serving even when the runtime status misses its b
   assert.deepEqual(payload(await session.callTool({ name: "desk_doctor", input: {} })).runtime, { node: "kept", ...identity })
 })
 
+test("a slow status still shows current log holds and never replays a resolved one", async (t) => {
+  let held = true
+  const runtime = fakeRuntime({
+    callTool: () => new Promise(() => {}),
+    logConflictFields: async () => held ? { desk_log_conflicts: [{ path: "t/work/log.md" }] } : {},
+  })
+  const { session } = await makeSession(t, { runtime })
+  await session.admission.refresh()
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
+  const status = async () => payload(await session.callTool({ name: "desk_status" }))
+  const first = await status()
+  assert.equal(first.detail_pending, true)
+  assert.equal(first.desk_log_conflicts?.[0].path, "t/work/log.md")
+  held = false
+  assert.equal((await status()).desk_log_conflicts, undefined)
+})
+
 test("desk_status serves a fresh detail once no older computation is running, and a cached one after it", async (t) => {
   const runtime = fakeRuntime()
   const { session } = await makeSession(t, { runtime })

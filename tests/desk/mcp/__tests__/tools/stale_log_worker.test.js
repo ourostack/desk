@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { appendFileSync, chmodSync, promises as fs } from "node:fs"
+import { appendFileSync, chmodSync, promises as fs, readFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -17,7 +17,7 @@ import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { beforeWrite, textMadeFrom } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
-import { git, push, LOG, CARD, HEADER, entry, fixture, log, count } from "./_stale_checkouts.js"
+import { git, push, LOG, CARD, HEADER, entry, fixture, log, count, withFs } from "./_stale_checkouts.js"
 
 // The worker that publishes log entries, on a branch that main has moved past: each entry goes out once, and drafts stay here (#3644).
 
@@ -182,6 +182,10 @@ test("a log main doesn't have goes out whole, and waits while its new folder is 
   assertRoute(notice.route_around)
   assert.doesNotMatch(JSON.stringify(notice), /Entry A|Seed entry|restore|checkout/u)
   git(mine, "commit", "-qm", "Rename")
+  assert.equal((await nextReply(mine)).desk_log_conflicts, undefined, "the staged change is now committed")
+  const offline = (cmd, args, opts) => args.includes("fetch") ? { status: 1, stdout: "", stderr: "offline" } : spawnSync(cmd, args, opts)
+  assert.equal(commitPendingLogs({ root: mine, spawnGit: offline }), "commit_failed")
+  assert.equal((await nextReply(mine)).desk_log_conflicts, undefined, "a failed fetch isn't a staged rename")
   assert.equal(commitPendingLogs({ root: mine }), "committed")
   assert.equal(readSyncStatus({ root: mine }).log_conflicts, undefined)
   assert.equal((await nextReply(mine)).desk_log_conflicts, undefined)
@@ -311,14 +315,19 @@ test("a log Git can't read back after publishing stays as it is on disk, and the
   for (const text of ["Their entry", "Entry A", "Entry B"]) assert.deepEqual([count(main(LOG), `\n${text}\n`), count(here, `\n${text}\n`)], [1, 1], text)
 })
 
-test("a log in conflict on the branch waits until the conflict is settled", async () => {
+async function unmergedLog() {
   const { mine, theirs, main } = await fixture()
-  await theirs(LOG, (text) => text.replace("Seed entry", "Theirs"))
-  await fs.writeFile(path.join(mine, LOG), HEADER + entry(1, "Mine"))
+  await theirs(LOG, (text) => text.replace("Seed entry", "Theirs token=remote-example"))
+  await fs.writeFile(path.join(mine, LOG), HEADER + entry(1, "Mine token=local-example"))
   git(mine, "commit", "-qam", "Mine")
   git(mine, "fetch", "-q")
   spawnSync("git", ["-C", mine, "merge", "-q", "origin/main"])
   await log(mine, "My entry")
+  return { mine, main }
+}
+
+test("a log in conflict on the branch waits until the conflict is settled", async () => {
+  const { mine, main } = await unmergedLog()
   const before = main(LOG)
   assert.equal(commitPendingLogs({ root: mine }), "stage_failed")
   assert.equal(main(LOG), before)
@@ -327,12 +336,83 @@ test("a log in conflict on the branch waits until the conflict is settled", asyn
   assert.match(notice.reason, /Git.*unmerged.*resolve/iu)
   assertRoute(notice.route_around)
   assert.match(git(mine, ...notice.route_around.steps[0].argv.slice(3)), /Mine[\s\S]*Theirs/u)
-  assert.doesNotMatch(JSON.stringify(notice), /Theirs|Mine|My entry|restore|checkout/u)
+  assert.match(notice.reason, /Mine.*Theirs/u)
+  assert.doesNotMatch(JSON.stringify(notice), /remote-example|local-example|My entry|restore|checkout/u)
+  assert.doesNotMatch(JSON.stringify(readSyncStatus({ root: mine })), /Mine|Theirs|example|My entry/u)
+  assert.doesNotMatch(JSON.stringify(await nextReply(mine, { name: "desk_status" })), /Mine token|Theirs token|remote-example|local-example/u)
   git(mine, "add", LOG)
+  assert.equal((await nextReply(mine)).desk_log_conflicts, undefined, "Git no longer has conflict stages")
   assert.equal(commitPendingLogs({ root: mine }), "committed")
   assert.equal((await nextReply(mine)).desk_log_conflicts, undefined)
   assert.equal(count(main(LOG), "\nMy entry\n"), 1)
   assert.doesNotMatch(main(LOG), /Mine|<<<|>>>/u)
+})
+
+test("finishing a merge with the entry commits it here, not on the default branch", async () => {
+  const { mine, main } = await unmergedLog()
+  assert.equal(commitPendingLogs({ root: mine }), "stage_failed")
+  const [notice] = (await nextReply(mine)).desk_log_conflicts
+  const file = path.join(mine, LOG)
+  const text = await fs.readFile(file, "utf8")
+  await fs.writeFile(file, text.replace(/<<<<<<<[^]*?>>>>>>>[^\n]*/u, "Both rulings"))
+  git(mine, "add", LOG)
+  git(mine, "commit", "-qm", "Finish merge")
+  assert.match(git(mine, "show", `HEAD:${LOG}`), /My entry/u)
+  assert.equal((await nextReply(mine)).desk_log_conflicts, undefined)
+  assert.equal(commitPendingLogs({ root: mine }), "empty")
+  assert.doesNotMatch(main(LOG), /My entry/u)
+  assert.match(notice.route_around.steps[1].step, /publish.*branch/iu)
+  assert.doesNotMatch(notice.reason, /Start Desk again to retry/u)
+})
+
+test("two workers reporting the same staged path keep both writers' receipts", async () => {
+  const { mine } = await fixture()
+  git(mine, "mv", "track/outcome", "track/result")
+  const file = "track/result/log.md"
+  const add = text => {
+    recordLogEntry(mine, file, [text])
+    appendFileSync(path.join(mine, file), text)
+  }
+  add(entry(2, "First"))
+  let interleaved = false
+  const race = (cmd, args, opts) => {
+    if (!interleaved && args.includes("rev-parse")) {
+      interleaved = true
+      commitPendingLogs({ root: mine })
+      add(entry(3, "Second"))
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(commitPendingLogs({ root: mine, spawnGit: race }), "stage_failed")
+  assert.ok(interleaved)
+  const [held] = readSyncStatus({ root: mine }).log_conflicts
+  assert.equal(new Set(held.ids).size, 2)
+  const siblingLogs = new Map([[mine, { name: "other", ids: new Set([held.ids[1]]) }]])
+  const reply = await nextReply(await mkTempDeskRoot(), { statusContext: { siblingLogs } })
+  assert.match(reply.desk_log_conflicts[0].reason, /other/u)
+})
+
+test("archived logs stay with their owner and one unreadable log cannot hide the rest", async () => {
+  const { mine } = await fixture()
+  const paths = ["desks/ann/track/_archive/first/log.md", "desks/ann/_archive/track/second/log.md", "desks/ben/track/third/log.md"]
+  for (const file of paths) {
+    await fs.mkdir(path.dirname(path.join(mine, file)), { recursive: true })
+    await fs.writeFile(path.join(mine, file), "Staged history\n")
+    git(mine, "add", file)
+    recordLogEntry(mine, file, [entry(2, "Private")])
+    appendFileSync(path.join(mine, file), entry(2, "Private"))
+  }
+  assert.equal(commitPendingLogs({ root: mine }), "stage_failed")
+  const notices = async person => (await nextReply(mine, { person })).desk_log_conflicts?.map(item => item.path).sort()
+  assert.deepEqual(await notices("ann"), paths.slice(0, 2).sort())
+  assert.deepEqual(await notices("ben"), [paths[2]])
+  assert.equal(await notices(null), undefined)
+  const read = readFileSync
+  const refused = (file, ...args) => {
+    if (String(file).endsWith(paths[0].split("/").join(path.sep))) throw Object.assign(new Error("unreadable log"), { code: "EACCES" })
+    return read(file, ...args)
+  }
+  assert.deepEqual(await withFs({ readFileSync: refused }, () => notices("ann")), [paths[1]])
 })
 
 test("a publication that may still land is not made a second time by the same worker", async () => {

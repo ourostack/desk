@@ -1835,7 +1835,7 @@ export async function bootOnce({
     desk_problems: releaseFinding?.desk_problems ?? null,
     unmerged_saves: headless ? [] : stuckSaves({ root: root.path, env, now: Date.now }),
     unmerged_warnings: headless ? "" : ownerWarningNote({ root: root.path, env }),
-    ...logConflictFields({ root: root.path, env, person: member?.person }),
+    ...await logConflictFields({ root: root.path, env, person: member?.person, excerpts: true }),
     needs_operator: needsOperator(instructionContext),
     // Only for the plain-text boot (`runBootCli` leaves it out of `--json`).
     text_instructions: buildTextInstructions(instructionContext),

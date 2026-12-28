@@ -1199,9 +1199,17 @@ export function createDeskSession(deps) {
     const arrived = statusSeq
     // A runtime swap clears authority before rechecking the roster. Never cache a workspace scope from that gap.
     const checkingMember = context.crewMemberRequired && !context.authorityAdmitted && !context.member?.problem
+    const generation = contextGeneration
+    let logCheck, logController
     if (checkingMember && context.root && !context.resolutionFailed) {
       payload = { ...payload, detail_pending: true, root: { path: context.root.root, source: context.root.source } }
     } else if (context.runtimeServer && context.root && !context.resolutionFailed && launcher?.mode !== "refuse") {
+      // The slow search/index detail may never arrive within budget. Start a fresh, independent log check for this reply.
+      if (context.runtimeServer.logConflictFields) {
+        logController = new AbortController()
+        const logSignal = signal ? AbortSignal.any([signal, logController.signal]) : logController.signal
+        logCheck = context.runtimeServer.logConflictFields({ root: context.root.root, env, person: context.person ?? null, siblingLogs, signal: logSignal })
+      }
       // A computation that is still running and not yet stuck is joined; otherwise this call starts a new one. Either way the call waits only for what is left of its own budget.
       let run, joined, outcome
       do {
@@ -1209,6 +1217,10 @@ export function createDeskSession(deps) {
         joined = run.seq <= arrived
         outcome = await raceWithTimer(run.promise, Math.max(0, deadline - Date.now()))
       } while (hosted && joined && !outcome.timedOut && run.generation === contextGeneration)
+      if (logCheck) {
+        logCheck = await raceWithTimer(logCheck, Math.max(0, deadline - Date.now()))
+        if (logCheck.timedOut) logController.abort()
+      }
       if (run.generation !== contextGeneration) {
         payload = { ...baseDiagnostic(statusSnapshot()), detail_pending: true,
           status_detail: "unavailable: the desk destination changed while this call ran, so its runtime status detail no longer applies; call desk_status again shortly" }
@@ -1245,6 +1257,10 @@ export function createDeskSession(deps) {
     }
     // A joined or cached detail may predate an edit or a resolution. Never replay its recovery commands.
     if (payload.status_detail_from) delete payload.desk_log_conflicts
+    if (logCheck && generation === contextGeneration && !context.resolutionFailed && context.phase?.name !== "resolving_inputs") {
+      if (!logCheck.timedOut) payload = { ...payload, ...logCheck.value }
+      else payload = { ...payload, desk_log_conflicts: [{ status: "unknown", reason: "The log check ran out of time. Call desk_ready to see which entries still wait." }] }
+    }
     // Search status comes straight from the session's search engine, which answers at once. The runtime status run
     // also carries it, but on a large desk that run rarely finishes within this call's budget.
     if (context.search) payload = { ...payload, search: context.search.searchStatus() }
@@ -1296,7 +1312,7 @@ export function createDeskSession(deps) {
     // Capture before the asynchronous status call yields to a new admission.
     const request = {
       deskRoot: context.root.root, name: "desk_status", input, person: context.person ?? null, env,
-      statusContext: statusContext(context.search),
+      statusContext: { ...statusContext(context.search), separateLogCheck: true },
       signal: run.signal,
     }
     const runtimeServer = context.runtimeServer
