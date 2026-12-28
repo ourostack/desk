@@ -656,7 +656,7 @@ test("an archive commit that timed out before landing is finished by its route w
 test("an archive whose link metadata could not be staged carries the admitted entries in a route that is held and changes nothing", async () => {
   const f = await archiveFixture({ symlinks: false, mode: "120000" })
   const result = await retry(f, { spawnGit(command, args, options) {
-    if (args[2] === "update-index" && args.includes("--index-info") && !options?.env?.GIT_INDEX_FILE) return { status: 1, stdout: "", stderr: "update-index failed" }
+    if (args[2] === "update-index" && args.includes("--index-info")) return { status: 1, stdout: "", stderr: "update-index failed" }
     return spawnSync(command, args, options)
   } })
   assert.equal(result.status, "archive_pending")
@@ -676,7 +676,7 @@ test("an archive whose metadata could not be staged, on a checkout Git no longer
   const f = await archiveFixture({ symlinks: false, mode: "120000" })
   let failed = false
   const result = await retry(f, { spawnGit(command, args, options) {
-    if (args[2] === "update-index" && args.includes("--index-info") && !options?.env?.GIT_INDEX_FILE) {
+    if (args[2] === "update-index" && args.includes("--index-info")) {
       failed = true
       return { status: 1, stdout: "", stderr: "update-index failed" }
     }
