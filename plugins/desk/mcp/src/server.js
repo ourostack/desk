@@ -19,6 +19,8 @@
 // from this server and none to be added without its own approval.
 
 import { withStuckSaves } from "./runtime/unmerged-saves.js"
+import { logConflictFields } from "./runtime/log-conflicts.js"
+import { withQueuedLogs } from "./runtime/log-entries.js"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fileURLToPath } from "node:url"
@@ -356,8 +358,9 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
         }
       }
     }
+    const targetPerson = target.person === undefined ? person : target.person
     const invoke = () => impl({
-      deskRoot: target.deskRoot, input: target.input, person: target.person === undefined ? person : target.person, statusContext: target.statusContext, search: target.search,
+      deskRoot: target.deskRoot, input: target.input, person: targetPerson, statusContext: target.statusContext, search: target.search,
       queryRouter: searchRouter(target.search), signal, env,
     })
     let stageStore = null
@@ -365,7 +368,10 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       ? runWithNativeStageScope(store => { stageStore = store; return invoke() })
       : invoke()
     const binding = target.statusContext.root?.worktree
-    let result = await withPublicationMode(env, () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run())
+    const sibling = statusContext.siblingLogs && name === "task_update" && target.deskRoot !== deskRoot && target.input.log !== undefined
+    const queued = sibling ? new Set() : null
+    const dispatch = () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run()
+    let result = await withPublicationMode(env, () => queued ? withQueuedLogs(queued, dispatch) : dispatch())
     const reportRoot = target.deskRoot !== deskRoot || (name === "desk_save" && desk !== undefined)
     if (reportRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
     if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {
@@ -374,6 +380,15 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     if (stageStore?.summaries.length === 1) emitNativeStageSummary(stageStore.summaries[0], traceRequestId, traceWrite)
     // desk_skill answers with the skill's own text: its result is already an MCP answer.
     if (name === "desk_skill" && Array.isArray(result?.content)) return result
+    // Doctor reports can leave this desk.
+    if (name !== "desk_doctor" && result !== null && typeof result === "object" && !Array.isArray(result)) {
+      const { siblingLogs } = statusContext
+      if (queued?.size && (result.log ?? result).commit === "queued") {
+        if (!siblingLogs.has(target.deskRoot)) siblingLogs.set(target.deskRoot, { name: desk, ids: new Set() })
+        for (const id of queued) siblingLogs.get(target.deskRoot).ids.add(id)
+      }
+      result = { ...result, ...logConflictFields({ root: target.deskRoot, env, person: targetPerson, siblingLogs: target.deskRoot === deskRoot ? siblingLogs : undefined }) }
+    }
     // A save that has waited past ten minutes in an unmerged publication PR is named in every reply of every session on this desk.
     return {
       content: [{ type: "text", text: JSON.stringify(withStuckSaves(result, { root: deskRoot, env, now: Date.now })) }],

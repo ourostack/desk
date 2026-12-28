@@ -5,6 +5,7 @@
 // takes HEAD's log plus the recorded entries still in the file. Everything else in the file stays where it is, uncommitted.
 // The record sits in the Git folder because the commit needs that folder to be writable anyway, whatever state folder a process has.
 
+import { AsyncLocalStorage } from "node:async_hooks"
 import { randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
@@ -141,6 +142,11 @@ function spelledRecords(checkout, spawnGit) {
 /** The first lines of a new task log. */
 export const logHeader = (track, slug) => `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
 
+const queued = new AsyncLocalStorage()
+
+/** Track only the records this call created, never a later entry at the same path. */
+export const withQueuedLogs = (ids, run) => queued.run(ids, run)
+
 /** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that takes the record back. Null when it could not be recorded. A log in another repository needs no record. */
 export function recordLogEntry(root, rel, texts) {
   try {
@@ -153,6 +159,7 @@ export function recordLogEntry(root, rel, texts) {
     mkdirSync(folder, { recursive: true })
     writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), texts }))
     renameSync(`${name}.new`, `${name}.json`)
+    queued.getStore()?.add(path.basename(`${name}.json`))
     return takeBack
   } catch {
     return null
@@ -160,7 +167,7 @@ export function recordLogEntry(root, rel, texts) {
 }
 
 /** The records in this checkout: `[{ file, path, at, texts }]`, `texts` as `logGit` reads bytes. */
-export function readLogRecords({ dir }) {
+export function readLogRecords({ dir }, ids) {
   const folder = path.join(dir, FOLDER)
   let names
   try {
@@ -168,7 +175,7 @@ export function readLogRecords({ dir }) {
   } catch {
     return []
   }
-  return names.filter((name) => name.endsWith(".json")).flatMap((name) => {
+  return names.filter((name) => name.endsWith(".json") && (!ids || ids.has(name))).flatMap((name) => {
     const file = path.join(folder, name)
     try {
       const { path: log, at, texts } = JSON.parse(readFileSync(file, "utf8"))
@@ -187,6 +194,26 @@ const lf = (text) => text.replaceAll("\r\n", "\n")
 function logOnDisk(top, rel) {
   const file = path.join(top, rel)
   return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "latin1") : null
+}
+
+/** A notice applies only while its original record and its entry are both still here. This read never settles a record. */
+export function heldLogEntries(root, holds) {
+  const checkout = checkoutOf(root)
+  if (!checkout) return []
+  const records = readLogRecords(checkout, new Set(holds.flatMap(hold => hold.ids)))
+  const top = realpathSync.native(checkout.top)
+  const desk = realpathSync.native(root)
+  return holds.flatMap(hold => {
+    if (path.relative(desk, path.resolve(top, hold.gitPath)).split(path.sep).join("/") !== hold.path) return []
+    const matching = records.filter(record => hold.ids.includes(path.basename(record.file)) &&
+      (record.path === hold.gitPath || samePlace(top, record.path, hold.gitPath)))
+    if (!matching.length || !stillInPlace(checkout, hold.gitPath)) return []
+    const disk = logOnDisk(checkout.top, hold.gitPath)
+    if (disk === null) return []
+    const normalized = lf(disk)
+    const ids = matching.filter(record => record.texts.some(text => text && !HEADER.test(lf(text)) && normalized.includes(lf(text)))).map(record => path.basename(record.file))
+    return ids.length ? [{ ...hold, ids }] : []
+  })
 }
 
 function placesOf(text, part) {

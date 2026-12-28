@@ -72,7 +72,7 @@ import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
-import { adoptOlderEntries } from "./log-entries.js"
+import { adoptOlderEntries, checkoutOf } from "./log-entries.js"
 import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
@@ -144,6 +144,36 @@ export function logsMayBePending({ root, env }) {
 export function clearLogsPending({ root, env }) {
   // An empty marker is an older server's entry that arrived after the last look, so it stays for the next one.
   try { if (readFileSync(logsPendingPath({ root, env }), "utf8") !== "") unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
+}
+
+/** Remember only confirmed holds, never a generic failure or a log the worker sent in the same batch. */
+export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
+  const observed = readSyncStatus({ root, env })?.log_conflicts
+  const previous = Array.isArray(observed) ? observed : []
+  const report = { held: new Map() }
+  const result = commitWaitingLogs(root, spawnGit, { report, budgetMs })
+  if (!report.waiting || (!report.held.size && !previous.length)) return result
+  try {
+    const desk = realpathSync.native(root)
+    const top = checkoutOf(desk)?.top
+    if (!top) return result
+    const held = [...report.held.values()].filter(item => report.waiting.has(item.gitPath)).flatMap(item => {
+      const file = path.relative(desk, path.join(top, item.gitPath)).split(path.sep).join("/")
+      return file.startsWith("../") || path.isAbsolute(file) ? [] : [{ ...item, path: file }]
+    })
+    const replaced = previous.filter(item => item && (!report.waiting.has(item.gitPath) || report.held.has(item.gitPath)))
+    if (held.length || replaced.length) {
+      updateSyncStatus(root, env, current => {
+        const records = Array.isArray(current.log_conflicts) ? current.log_conflicts : []
+        const kept = records.filter(item => item && !replaced.some(seen => isDeepStrictEqual(item, seen)))
+        const next = [...kept, ...held.filter(item => !kept.some(other => other.path === item.path))]
+        return { log_conflicts: next.length ? next : undefined }
+      })
+    }
+  } catch {
+    process.stderr.write("Desk could not record the waiting logs. Check the Desk state folder permissions and run git status in the desk.\n")
+  }
+  return result
 }
 
 function readJsonIfPresent(file) {
@@ -1380,7 +1410,7 @@ async function pushRound({
   // Nobody waits for this process, so Git gets the time a busy machine needs.
   const saveGit = patientGit(spawnGit)
   unsaved.saves = finishesSavesLater(root, spawnGit) && await finishWaitingSaves({ root, env, spawnGit: saveGit })
-  const logs = commitWaitingLogs(root, saveGit, { budgetMs: SLOW_COMMIT_MS })
+  const logs = commitPendingLogs({ root, env, spawnGit: saveGit, budgetMs: SLOW_COMMIT_MS })
   // A publication cut off here may already have opened its pull request, so only a commit on the checkout's own branch is made again.
   unsaved.logs = deliveryIsPublication(root, spawnGit) ? null : logs
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })

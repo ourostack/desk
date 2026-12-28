@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, commitPendingLogs, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -19,7 +19,7 @@ import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } fr
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode, publicationDeferred, withPublicationMode } from "./publication-mode.js"
-import { commitWaitingLogs, waitingLogs } from "./append-lane.js"
+import { waitingLogs } from "./append-lane.js"
 import { hasWaitingSaves } from "./waiting-saves.js"
 import { deliveryIsPublication } from "../util/main-publish.js"
 import { axCli } from "./ax-cli.js"
@@ -202,7 +202,7 @@ async function syncCheckout(options) {
   if (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env })) {
     logsChecked.add(options.root)
     adoptMarkedEntries({ root: options.root, env: options.env })
-    logs = commitWaitingLogs(options.root)
+    logs = commitPendingLogs({ root: options.root, env: options.env })
     if (["committed", "empty"].includes(logs) && waitingLogs(options.root).length === 0) clearLogsPending({ root: options.root, env: options.env })
   }
   let synced = await runSync(options)
@@ -210,7 +210,7 @@ async function syncCheckout(options) {
   // Once they are committed the pull goes on, and the delivery below joins them with the remote's. A checkout that publishes each
   // entry through a pull request is left alone: an attempt cut off there may already have opened one.
   if (synced.cause === "local_changes" && !deliveryIsPublication(options.root)) {
-    logs = commitWaitingLogs(options.root)
+    logs = commitPendingLogs({ root: options.root, env: options.env })
     if (logs === "committed") synced = await runSync(options)
   }
   const { checkout, ...result } = synced
