@@ -41,9 +41,9 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 
 **For a feature idea, first answer with today's product.** Trace what each person does and sees. If they ask how to tell whether something happened, show where to look, what triggers that record and what it proves. The question alone doesn't show that the record is wrong.
 
-**Test the proposed change against the same doubt.** What decision can someone make with the change that they can't make today? Could it say yes when the event never happened? Could it say no when it did? Someone can click "I read it" without reading a document, or read it and forget to click. The click proves acknowledgement, not reading.
+**Before recommending a confirmation, compare the two questions.** What did the person ask to know? What would the new record actually establish? Could it say yes when the event never happened? Could it say no when it did? Someone can click "I read it" without reading a document, or read it and forget to click.
 
-If the extra confirmation wouldn't help them decide, recommend keeping the current flow. Check whether people can find the existing answer. If the job really is missing, fit it into the step people already take.
+If it only records someone's claim, recommend it only when that claim is what the person needs. "Did they acknowledge the document?" calls for a record of the click. "Did they read it?" does not. In that case, leave out the confirmation and any status based on it. Explain what remains unknown and check whether people can find the existing answer. If the job really is missing, fit it into the step people already take.
 
 ## Evidence precedence
 

@@ -399,11 +399,12 @@ function main() {
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
     /Grants lift only named gates/u,
   ]);
-  // #3376: the proposed extra step can miss a real event and still report one that never happened.
+  // #3376: agents noticed both errors but still substituted a person's claim for the event.
   const recommendations = section(owned("evidence-discipline"), "Primary sources before recommendations");
   assert.match(recommendations, /For a feature idea, first answer with today's product\./u);
-  assert.match(recommendations, /What decision can someone make with the change that they can't make today\?/u);
+  assert.match(recommendations, /What did the person ask to know\? What would the new record actually establish\?/u);
   assert.match(recommendations, /Could it say yes when the event never happened\? Could it say no when it did\?/u);
+  assert.match(recommendations, /If it only records someone's claim, recommend it only when that claim is what the person needs\./u);
   assert.match(recommendations, /If the job really is missing, fit it into the step people already take\./u);
   for (const phrase of [
     "the last message's first sentence is \"I need nothing from you for this.\" or the list of everything you need",
