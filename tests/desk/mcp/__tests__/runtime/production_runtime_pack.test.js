@@ -942,7 +942,8 @@ test("a hosted native lane produces every host-bound runtime pack target without
     for (const name of laneArtifacts) laneArtifactNames.add(name.replaceAll("${{ inputs.target }}", lane.target))
     assert.deepEqual(
       job.permissions,
-      { contents: "read" },
+      // It reads the run's artifact list to wait for the kept checkout copy (#4077).
+      { actions: "read", contents: "read" },
       `${jobName} must stay public and read-only`,
     )
     assert.doesNotMatch(

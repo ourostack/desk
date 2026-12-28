@@ -1453,6 +1453,7 @@ test("Desk MCP CI uses the same local coverage command", async () => {
     assertCoverageCommandParity({
       packageJsonPath: path.join(repoRoot, "plugins", "desk", "mcp", "package.json"),
       workflowPath: path.join(repoRoot, ".github", "workflows", "desk-mcp-tests.yml"),
+      pushWorkflowPath: path.join(repoRoot, ".github", "workflows", "main-tests.yml"),
     }).issues,
     [],
   )

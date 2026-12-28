@@ -12,7 +12,6 @@ import { removeTreeSync } from "../_remove_tree.js"
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
 const { assignShards, shardFiles, loadDurations, defaultTablePath, WINDOWS_SHARDS, SHARD_TARGET_SECONDS } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
 const { checkTable, refreshTable, driftedFiles } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
-const { SLOW_FILES_MS } = await import(pathToFileURL(path.join(scripts, "run-suite-files.mjs")).href)
 const { suiteFiles } = await import(pathToFileURL(path.join(scripts, "suite-files.mjs")).href)
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
@@ -209,23 +208,21 @@ test("the workflow's shard list, shard arguments and verdict all say the same nu
   assert.ok(totals.length >= 3)
   for (const total of totals) assert.equal(total, shards.length)
   assert.equal(Number(/windows-suite-verdict\.mjs shard-results (\d+)/u.exec(text)[1]), shards.length)
-  // Every pull request and every push to main. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
+  // Every pull request, and the newest merges on main through main-tests.yml. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
   // through its scope job (the required "Windows suite" check must still report), on main through paths-ignore.
   assert.ok("pull_request" in workflow.on)
   assert.equal(workflow.on.pull_request, null, "no path filter on a pull request, or the required check would never report")
-  assert.deepEqual(workflow.on.push.branches, ["main"])
-  assert.equal(workflow.on.push.paths, undefined)
+  const main = load(readFileSync(path.join(scripts, "..", "workflows", "main-tests.yml"), "utf8"))
+  assert.equal(main.on.push.paths, undefined)
   const tests = load(readFileSync(path.join(scripts, "..", "workflows", "desk-mcp-tests.yml"), "utf8"))
   const quick = tests.jobs["quick-checks"]
   const outside = /changed-scope\.mjs --outside "\$BASE" ([^)\n]+)\)/u.exec(quick.steps.find((step) => step.id === "scope").run)[1].split(" ")
   const ignored = outside.map((entry) => (entry.endsWith("/") ? `${entry}**` : entry))
-  assert.deepEqual(workflow.on.push["paths-ignore"], ignored)
-  assert.deepEqual(tests.on.push["paths-ignore"], ignored)
+  assert.deepEqual(main.on.push["paths-ignore"], ignored)
   const scope = workflow.jobs.scope.steps.find((step) => step.id === "scope")
   assert.equal(scope.env.BASE, "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}")
   assert.deepEqual(/changed-scope\.mjs --outside "\$BASE" ([^)\n]+)\)/u.exec(scope.run)[1].split(" "), outside)
   assert.equal(workflow.jobs["windows-suite"].if, "needs.scope.outputs.code == 'true'")
-  assert.equal(tests.on.push.paths, undefined)
   // A test reads the root README (superpowers_callers.test.js), so a README change is never skipped.
   assert.ok(!ignored.includes("README.md"))
 })
@@ -270,14 +267,13 @@ test("main keeps the Windows suite's installed dependencies cached under the key
   assert.ok("schedule" in warm.on, "a daily run restores a cache GitHub evicted")
 })
 
-test("a hung test file is killed within 10 minutes unless it is listed as slow, well inside the shard job's own limit", () => {
+test("a test file gets eight times its usual time before it is stopped, and the shard job outlasts it", () => {
   const runner = readFileSync(path.join(scripts, "run-suite-files.mjs"), "utf8")
   const fileMs = Number(/"--timeout-ms", "(\d+)"/u.exec(runner)[1])
-  assert.ok(fileMs <= 10 * 60_000, `a hung file may hold a shard for ${fileMs / 60_000} min`)
+  assert.ok(fileMs <= 30 * 60_000, `a hung file may hold a shard for ${fileMs / 60_000} min`)
+  const [file, seconds] = Object.entries(loadDurations().files).sort((a, b) => b[1] - a[1])[0]
+  assert.ok(fileMs >= 8 * seconds * 1000, `${file} usually takes ${seconds} s, so a slow runner can time it out: split it`)
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
   const jobMinutes = workflow.jobs["windows-suite"]["timeout-minutes"]
   assert.ok(jobMinutes * 60_000 >= 2 * fileMs, "a job must outlast a timed-out file plus the rest of its shard")
-  for (const [file, ms] of Object.entries(SLOW_FILES_MS)) {
-    assert.ok(ms > fileMs && jobMinutes * 60_000 >= 2 * ms, `${file}: the longer limit must still leave the job time for the rest of its shard`)
-  }
 })

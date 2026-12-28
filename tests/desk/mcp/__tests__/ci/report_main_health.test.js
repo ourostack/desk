@@ -70,7 +70,7 @@ process.stderr.write("unexpected gh invocation: " + JSON.stringify(args) + "\\n"
 process.exit(2)
 `
 
-function runHealth({ check = "Windows suite", result = "failure", runUrl = RUN_URL_A, sha = SHA_A, workflow = "desk-windows-suite.yml", env = {}, fixture = {} }) {
+function runHealth({ check = "Windows suite", result = "failure", runUrl = RUN_URL_A, sha = SHA_A, workflow = "main-tests.yml", base = null, env = {}, fixture = {} }) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-report-main-health-"))
   try {
     const ghScript = path.join(dir, "fake-gh.mjs")
@@ -82,7 +82,7 @@ function runHealth({ check = "Windows suite", result = "failure", runUrl = RUN_U
     chmodSync(ghBin, 0o755)
     writeFileSync(fixtureFile, JSON.stringify(fixture))
     writeFileSync(logFile, "")
-    const cliArgs = [scriptPath, check, result, runUrl, sha, ...(workflow === null ? [] : [workflow])]
+    const cliArgs = [scriptPath, check, result, runUrl, sha, ...(workflow === null ? [] : [workflow]), ...(base === null ? [] : [base])]
     const proc = spawnSync("bash", cliArgs, {
       encoding: "utf8",
       env: {
@@ -120,7 +120,7 @@ test("a failure already superseded by a newer green full run on main leaves red-
     fixture: {
       api: {
         [`repos/${REPO}/compare/${SHA_A}...main`]: { body: { status: "ahead", ahead_by: 1, commits: [{ sha: SHA_B }] } },
-        [`repos/${REPO}/actions/workflows/desk-windows-suite.yml/runs?branch=main&per_page=50`]: { body: { workflow_runs: [fullRun()] } },
+        [`repos/${REPO}/actions/workflows/main-tests.yml/runs?branch=main&per_page=50`]: { body: { workflow_runs: [fullRun()] } },
         [`repos/${REPO}/compare/${SHA_A}...${SHA_B}`]: { body: { status: "ahead" } },
       },
     },
@@ -133,7 +133,7 @@ test("a failure already superseded by a newer green full run on main leaves red-
 test("a failure superseded by a concurrent in-progress run whose check job already passed leaves red-main untouched, while an unfinished check job still opens it", { skip: !hasJq && "needs bash and jq, as on the health job's Linux runner" }, () => {
   const baseApi = {
     [`repos/${REPO}/compare/${SHA_A}...main`]: { body: { status: "ahead", ahead_by: 1, commits: [{ sha: SHA_B }] } },
-    [`repos/${REPO}/actions/workflows/desk-windows-suite.yml/runs?branch=main&per_page=50`]: {
+    [`repos/${REPO}/actions/workflows/main-tests.yml/runs?branch=main&per_page=50`]: {
       body: { workflow_runs: [fullRun({ status: "in_progress", conclusion: null })] },
     },
     [`repos/${REPO}/compare/${SHA_A}...${SHA_B}`]: { body: { status: "ahead" } },
@@ -145,7 +145,7 @@ test("a failure superseded by a concurrent in-progress run whose check job alrea
         [`repos/${REPO}/actions/runs/200/jobs?per_page=100`]: {
           pages: [
             { jobs: [{ name: "Windows standard (shard 1/26)", status: "completed", conclusion: "success" }] },
-            { jobs: [{ name: "Windows suite", status: "completed", conclusion: "success" }, { name: "Report main health", status: "in_progress", conclusion: null }] },
+            { jobs: [{ name: "Windows / Windows suite", status: "completed", conclusion: "success" }, { name: "Windows / Report main health", status: "in_progress", conclusion: null }] },
           ],
         },
       },
@@ -160,7 +160,7 @@ test("a failure superseded by a concurrent in-progress run whose check job alrea
       api: {
         ...baseApi,
         [`repos/${REPO}/actions/runs/200/jobs?per_page=100`]: {
-          body: { jobs: [{ name: "Windows suite", status: "in_progress", conclusion: null }] },
+          body: { jobs: [{ name: "Windows / Windows suite", status: "in_progress", conclusion: null }] },
         },
       },
     },
@@ -182,14 +182,14 @@ test("a failure on main HEAD opens the issue without listing workflow runs, and 
   for (const [why, api] of [
     ["a Partial workflow_dispatch never supersedes a failure", {
       [`repos/${REPO}/compare/${SHA_A}...main`]: { body: { status: "ahead", ahead_by: 1, commits: [{ sha: SHA_B }] } },
-      [`repos/${REPO}/actions/workflows/desk-windows-suite.yml/runs?branch=main&per_page=50`]: {
+      [`repos/${REPO}/actions/workflows/main-tests.yml/runs?branch=main&per_page=50`]: {
         body: { workflow_runs: [fullRun({ event: "workflow_dispatch", display_title: "Partial: only foo" })] },
       },
       [`repos/${REPO}/compare/${SHA_A}...${SHA_B}`]: { body: { status: "ahead" } },
     }],
     ["a commit whose newest run failed is not green", {
       [`repos/${REPO}/compare/${SHA_A}...main`]: { body: { status: "ahead", ahead_by: 1, commits: [{ sha: SHA_B }] } },
-      [`repos/${REPO}/actions/workflows/desk-windows-suite.yml/runs?branch=main&per_page=50`]: {
+      [`repos/${REPO}/actions/workflows/main-tests.yml/runs?branch=main&per_page=50`]: {
         body: {
           workflow_runs: [
             fullRun({ id: 201, created_at: "2026-12-14T11:07:30Z", conclusion: "success" }),
@@ -201,7 +201,7 @@ test("a failure on main HEAD opens the issue without listing workflow runs, and 
     }],
     ["a commit that does not carry the failed commit cannot supersede it", {
       [`repos/${REPO}/compare/${SHA_A}...main`]: { body: { status: "ahead", ahead_by: 1, commits: [{ sha: SHA_B }] } },
-      [`repos/${REPO}/actions/workflows/desk-windows-suite.yml/runs?branch=main&per_page=50`]: { body: { workflow_runs: [fullRun()] } },
+      [`repos/${REPO}/actions/workflows/main-tests.yml/runs?branch=main&per_page=50`]: { body: { workflow_runs: [fullRun()] } },
       [`repos/${REPO}/compare/${SHA_A}...${SHA_B}`]: { body: { status: "diverged" } },
     }],
     ["an API lookup failure falls through and reports the failure", {
@@ -218,12 +218,12 @@ test("an intermediate green commit supersedes an older failure even while HEAD i
   const out = runHealth({
     check: "CI gate",
     workflow: null,
-    env: { GITHUB_WORKFLOW_REF: "o/r/.github/workflows/desk-mcp-tests.yml@refs/heads/main" },
+    env: { GITHUB_WORKFLOW_REF: "o/r/.github/workflows/main-tests.yml@refs/heads/main" },
     fixture: {
       openIssues: [{ number: 42, title: "main is red: CI gate" }],
       api: {
         [`repos/${REPO}/compare/${SHA_A}...main`]: { body: { status: "ahead", ahead_by: 2, commits: [{ sha: SHA_B }, { sha: SHA_C }] } },
-        [`repos/${REPO}/actions/workflows/desk-mcp-tests.yml/runs?branch=main&per_page=50`]: {
+        [`repos/${REPO}/actions/workflows/main-tests.yml/runs?branch=main&per_page=50`]: {
           body: {
             workflow_runs: [
               fullRun({ id: 201, head_sha: SHA_B, created_at: "2026-12-14T11:07:30Z", status: "completed", conclusion: "success" }),
@@ -232,7 +232,7 @@ test("an intermediate green commit supersedes an older failure even while HEAD i
           },
         },
         [`repos/${REPO}/compare/${SHA_A}...${SHA_C}`]: { body: { status: "ahead" } },
-        [`repos/${REPO}/actions/runs/202/jobs?per_page=100`]: { body: { jobs: [{ name: "CI gate", status: "in_progress", conclusion: null }] } },
+        [`repos/${REPO}/actions/runs/202/jobs?per_page=100`]: { body: { jobs: [{ name: "Linux / CI gate", status: "in_progress", conclusion: null }] } },
         [`repos/${REPO}/compare/${SHA_A}...${SHA_B}`]: { body: { status: "ahead" } },
       },
     },
@@ -268,4 +268,64 @@ test("a green run still closes an open red-main issue only when its commit carri
   })
   assert.equal(ahead.status, 0, ahead.stderr)
   assert.equal(ahead.calls.some((args) => args[0] === "issue" && args[1] === "close"), true)
+})
+
+test("a newer run the other suite failed still supersedes this check's failure when this check passed there", { skip: !hasJq && "needs bash and jq, as on the health job's Linux runner" }, () => {
+  const report = (windows) => runHealth({
+    fixture: {
+      api: {
+        [`repos/${REPO}/compare/${SHA_A}...main`]: { body: { status: "ahead", ahead_by: 1, commits: [{ sha: SHA_B }] } },
+        [`repos/${REPO}/actions/workflows/main-tests.yml/runs?branch=main&per_page=50`]: { body: { workflow_runs: [fullRun({ conclusion: "failure" })] } },
+        [`repos/${REPO}/compare/${SHA_A}...${SHA_B}`]: { body: { status: "ahead" } },
+        [`repos/${REPO}/actions/runs/200/jobs?per_page=100`]: { body: { jobs: [
+          { name: "Linux / CI gate", status: "completed", conclusion: "failure" }, { name: "Windows / Windows suite", status: "completed", conclusion: windows },
+        ] } },
+      },
+    },
+  }).calls.some((args) => args[0] === "issue" && args[1] === "create")
+  assert.equal(report("success"), false)
+  assert.equal(report("failure"), true)
+})
+
+test("the issue lists every merge the failing run tested, and links the comparison when it cannot", { skip: !hasJq && "needs bash and jq, as on the health job's Linux runner" }, () => {
+  const base = "0".repeat(40)
+  const release = "e".repeat(40)
+  const commit = (sha, message, parents, login) => ({ sha, commit: { message, author: { name: "Someone" } }, author: login && { login }, parents: parents.map((parent) => ({ sha: parent })) })
+  const body = (compare) => {
+    const out = runHealth({ sha: SHA_C, base, fixture: { api: { [`repos/${REPO}/compare/${base}...${SHA_C}`]: compare } } })
+    assert.equal(out.status, 0, out.stderr)
+    const create = out.calls.find((args) => args[0] === "issue" && args[1] === "create")
+    return create[create.indexOf("--body") + 1]
+  }
+  const listed = body({ body: { status: "ahead", commits: [
+    commit(SHA_A, "Fix `$HOME` paths (#1)\n\nDetails", [base], "ada"), commit(release, "Release Desk 1.0.0", [base]), commit(SHA_B, "Record Desk 1.0.0 on main", [SHA_A, release]), commit(SHA_C, "Speed up saves (#3)", [SHA_B], "bo"),
+  ] } })
+  assert.match(listed, /This run tested 3 merges together, newest first:\n\n- `c{12}` Speed up saves \(#3\) \(by bo\)\n- `b{12}` Record Desk 1\.0\.0 on main \(by Someone\)\n- `a{12}` Fix `\$HOME` paths \(#1\) \(by ada\)\n/u)
+  assert.match(listed, new RegExp(`red-main-sha: ${SHA_C}`, "u"))
+  for (const broken of [{ fail: true }, { body: { status: "ahead", commits: [commit(SHA_C, "x", [SHA_B])] } }]) {
+    assert.match(body(broken), new RegExp(`every merge in https://github\\.com/o/r/compare/${base}\\.\\.\\.${SHA_C}`, "u"))
+  }
+})
+
+test("a failing run that does not know its base says earlier merges may be included and links the last commit known to be tested", { skip: !hasJq && "needs bash and jq, as on the health job's Linux runner" }, () => {
+  const runs = `repos/${REPO}/actions/workflows/main-tests.yml/runs?branch=main&event=push&status=completed&per_page=50`
+  const ran = (run_number, head_sha, conclusion) => ({ run_number, head_sha, conclusion })
+  const body = (base, api = {}) => {
+    const out = runHealth({ sha: SHA_C, base, fixture: { api } })
+    assert.equal(out.status, 0, out.stderr)
+    const create = out.calls.find((args) => args[0] === "issue" && args[1] === "create")
+    return create[create.indexOf("--body") + 1]
+  }
+  const newer = "d".repeat(40)
+  const known = body("", {
+    [runs]: { body: { workflow_runs: [ran(5, newer, "success"), ran(4, SHA_C, "failure"), ran(3, SHA_B, "cancelled"), ran(2, SHA_A, "failure")] } },
+    [`repos/${REPO}/compare/${newer}...${SHA_C}`]: { body: { status: "behind" } },
+    [`repos/${REPO}/compare/${SHA_A}...${SHA_C}`]: { body: { status: "ahead" } },
+  })
+  assert.match(known, new RegExp(`may have tested earlier merges too.*\\ba{12}\\b.*compare/${SHA_A}\\.\\.\\.${SHA_C}\\n`, "u"))
+  assert.doesNotMatch(known, /This run tested/u)
+  const unknown = body("")
+  assert.match(unknown, /may have tested earlier merges too/u)
+  assert.doesNotMatch(unknown, /compare\//u)
+  assert.doesNotMatch(body(null), /earlier merges/u, "a check that runs on every merge passes no base")
 })
