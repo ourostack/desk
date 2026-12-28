@@ -57,7 +57,7 @@ import { nextStepOf } from "../desk/active-tasks.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { focusNote, shelvedLessons } from "./task-focus.js"
 import { stepRuns } from "./settled-links.js"
-import { applyStep, readSteps, readyOf, setDerived } from "../desk/steps.js"
+import { applyStep, nextStepGaps, readSteps, readyOf, setDerived, stepAdvice } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
 import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
@@ -505,7 +505,7 @@ function stepsRef(rows) {
   return `${settled === rows.length ? "all" : `${settled} of`} ${rows.length} steps settled: ${count("delivered")} delivered, ${count("dropped")} dropped`
 }
 
-const NO_DERIVATION = Object.freeze({ changes: new Map(), notes: [], why: new Map(), blocks: new Map() })
+const NO_DERIVATION = Object.freeze({ changes: new Map(), notes: [], why: new Map(), blocks: new Map(), deliveredCards: new Map() })
 
 // A card's steps with their states derived from their pull requests and delegated cards (nothing derived when the body has no readable, non-empty table).
 // `mode` is "close" when the call moves the card to done (every step with a PR is read again); `ask` is the set of steps whose PR is read even when they say delivered, because this call wrote them.
@@ -1168,9 +1168,10 @@ function patchedCardText(raw, existing, fields) {
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: { status: "updated" | "commit_failed" | "commit_unknown", path, commit?, next_step?, next_step_note?, report_as?, report_note?, desk_commit?, desk_push?, desk_pushed?, desk_note?, included_uncommitted_changes?, factory_report?, factory_report_unavailable? } (`included_uncommitted_changes` says the card was already changed or untracked before this call and the commit took that along; `factory_report_unavailable` is the reason code a card that reached done has no report link, and `factory_report` the link when this call filled it in on such a card; when Desk committed the card, `desk_note` is the second field, right after `status`; `desk_commit` is the short sha of that commit, and `desk_push` distinguishes pending, deferred, blocked and confirmed publication; `next_step` and
+ * Returns: { status: "updated" | "commit_failed" | "commit_unknown", path, commit?, next_step?, next_step_note?, next_step_gaps?, report_as?, report_note?, desk_commit?, desk_push?, desk_pushed?, desk_note?, included_uncommitted_changes?, factory_report?, factory_report_unavailable? } (`included_uncommitted_changes` says the card was already changed or untracked before this call and the commit took that along; `factory_report_unavailable` is the reason code a card that reached done has no report link, and `factory_report` the link when this call filled it in on such a card; when Desk committed the card, `desk_note` is the second field, right after `status`; `desk_commit` is the short sha of that commit, and `desk_push` distinguishes pending, deferred, blocked and confirmed publication; `next_step` and
  * `next_step_note` when the call added a note or changed the status without passing `next_step`: the card's current next
- * step, or null, and a reminder; `report_as` and `report_note` whenever the status is not terminal: the sentence to
+ * step, or null, and a reminder; `next_step_gaps` for omitted ready steps and those waiting only for delivery of merged dependencies;
+ * `report_as` and `report_note` whenever the status is not terminal: the sentence to
  * report the task with, and a line against calling it done)
  */
 // `note` and `next_step` are checked before any write: an empty one would record progress that says nothing.
@@ -1428,18 +1429,15 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const applied = applyRefresh(newBody, refresh.derived)
   newBody = applied.body
   const refreshed = applied.answer
-  // The step row and what is ready are read from the card as it now stands, after the refresh: a step the refresh derived reports its committed state, a step added and derived past pending is not ready, and a step the refresh unblocked is.
+  // Report the step's state after the refresh. Both ready notices use the final table below.
   const rowsAfter = readSteps(newBody).rows ?? []
-  const readyNow = readyOf(rowsAfter)
   if (stepResult !== null) {
     stepResult = {
       ...stepResult,
       row: rowsAfter.find((row) => row.id === stepResult.row.id),
-      ready: stepResult.ready.filter((id) => readyNow.includes(id)),
     }
     if (stepResult.reopened !== null && stepResult.row.state !== stepResult.reopened.from) stepResult.notes.push(stepResult.reopened.note)
   }
-  refreshed.ready = refreshed.ready.filter((id) => readyNow.includes(id))
   const stepsNow = stepsView(newBody, refresh)
   const movingToDone = merged.status === "done" && (existing.data.status !== "done" || uncommittedDoneOnDisk)
   // A card already done takes evidence too, which is how a gap is filled later, and its steps are looked at again when they change.
@@ -1584,6 +1582,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (reposRemoved && removedReason === "") result.repos_note = `Say why this task needs none of its code repos: they were removed with no reason. Call task_update ${JSON.stringify({ track, slug, repos_removed_reason: "<reason>" })}.`
   Object.assign(result, replacedStepAnswer(replacedNextStep))
   Object.assign(result, reportResult(report, delivered === null))
+  const finalSteps = readSteps(newBody)
+  const advice = stepAdvice(finalSteps.rows ?? [], refresh.derived.deliveredCards)
+  const stillReady = (id) => advice.ready.has(id)
+  if (stepResult !== null) stepResult.ready = stepResult.ready.filter(stillReady)
+  refreshed.ready = refreshed.ready.filter(stillReady)
   if (stepResult !== null) Object.assign(result, stepAnswer(stepResult))
   Object.assign(result, refreshedAnswer(refreshed, result))
   if (resourceResults !== null) {
@@ -1621,6 +1624,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (nextStep === undefined && !terminal && (note !== undefined || merged.status !== existing.data.status)) {
     result.next_step = currentStep
     result.next_step_note = "next_step unchanged \u2014 update it if this work changed it"
+  }
+  if (!terminal && !commit) {
+    const gaps = finalSteps.reason === undefined
+      ? nextStepGaps(advice, currentStep)
+      : { unreadable: `Fix the \`## Steps\` table to check which steps are ready: ${redactCredentialLikeText(finalSteps.reason)}.` }
+    if (gaps !== null) result.next_step_gaps = gaps
   }
   // Agents rarely reread a skill when they reply, so the cue sits in the response they have just read: the sentence to
   // report an unfinished task with, and a line against calling it done (the reply opened "Done." over a validating card
