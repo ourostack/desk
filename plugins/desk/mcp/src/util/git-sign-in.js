@@ -1,0 +1,2 @@
+/** What Git and GitHub say when this machine has no usable sign-in for a remote. GitHub answers "not found" for a private repository the sign-in can't see. */
+export const GIT_SIGN_IN_TEXT = /Authentication failed|could not read Username|could not read Password|Permission denied \(publickey|Invalid username or password|Host key verification failed|Repository not found|returned error: 40[13]|HTTP 40[13]|terminal prompts disabled/iu
