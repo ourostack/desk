@@ -1,0 +1,1 @@
+[`schedule status`](docs/schedules.md#when-an-alert-is-held) now shows how to confirm a late finding without sending it again. `schedule confirm` requires Shepherd's check-only receipt support. If a legacy record has no receipt field, `schedule retire --omitted-receipt` can give up that run without delivery credit, with the same landing and missing-release checks.

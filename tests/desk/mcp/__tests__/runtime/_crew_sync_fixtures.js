@@ -106,6 +106,20 @@ export async function crew(options = {}) {
   return { root, peer, env, read, onto, merge }
 }
 
+export async function mixedSquash(seed = []) {
+  const fixture = await crew({ drafts: ["Reviewed"], record: false, seed })
+  const { root, env, peer } = fixture
+  const head = save(root, shared, "Cobalt: old decision")
+  recordToolCommit(root, env, head)
+  const merge = save(peer, shared, "Cobalt: decision from another machine")
+  const target = save(peer, mine, "Newer decision")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const publication = { head, source_head: head, merge, base: "main" }
+  updateSyncStatus(root, env, { publication })
+  return { ...fixture, head, target, publication, recover: `${head}:${target}`, ref: `refs/desk/crew-recovery/${head}` }
+}
+
 export const other = "desks/red/work/other/task.md"
 export const heldFile = "desks/red/work/held/task.md"
 

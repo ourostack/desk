@@ -129,6 +129,14 @@ Only choose recovery if you want to switch to the fetched files and keep unpubli
 
 Desk saves the old tip under `refs/desk/crew-recovery/<local>` before changing files, then lists the commits and files to review. Inspect a saved file with `git show <ref>:<path>`, or use `git show <commit>:<path>` to see an earlier edit that a later save undid. Recovery never pushes. If either tip changes or the receipt appears or disappears, run session sync again and review the new result.
 
+**If tracked drafts block recovery**, the same command makes a local copy and stops without switching. It names the files and the last modification times it can observe. Desk stores the index and the raw working bytes as separate commits, even when Git's filters make a working file look identical to its staged version. It reads both back before reporting the draft ref under `refs/desk/crew-recovery/`. Run `git diff <draft-ref>~2 <draft-ref>~1` for the staged changes and `git diff <draft-ref>~1 <draft-ref>` for the working changes. Untracked files stay out of both snapshots.
+
+Retrying with the same local tip, staged tree and working bytes rechecks and reuses the same draft ref. A different snapshot gets a new ref. Desk never replaces or removes a previous backup.
+
+The host cannot yet confirm that every writer has exited and prevent new writers from taking the files through the switch. A timestamp, a process list or a saved copy cannot provide that guarantee. Leave the checkout intact and use a separate checkout for current work. Only retry the switch after the owner has reconciled the drafts and the checkout is clean.
+
+For a clean recovery, Git reserves `HEAD` and its branch before Desk checks the branch name and installs the fetched files. Desk holds the index lock through the branch update. If another Git writer holds a lock, wait for it to finish and run session sync again.
+
 Squash updates need a complete index in the checkout’s `.git` directory, a filesystem that supports hard links and Git with `--attr-source` support. Desk holds them for sparse checkouts, split indexes and separate Git directories. Linked worktrees stay on their own branches. If another push worker already caught up, `sync-push.js` checks Git before reporting the checkout behind. In a Crew checkout with Git replacement objects or history grafts, Desk leaves pending pull requests and the checkout alone because the apparent history can differ from the commits the remote holds.
 
 **Working in a linked desk checkout.** Start the session in a feature worktree of the selected desk, including a folder inside a sparse checkout. Check `desk_status.root.path`. Desk verifies the worktree against Git’s registration. Leave `desk` out: it still selects a registered desk, never an arbitrary checkout path. A host project takes precedence over the process’s working directory.
