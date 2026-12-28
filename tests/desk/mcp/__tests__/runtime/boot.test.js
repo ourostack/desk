@@ -964,8 +964,7 @@ test("prerequisites: a gh that fails is repaired only when a step needs GitHub, 
   const lines = result.instructions.filter((line) => line.startsWith("Prerequisite unavailable"))
   assert.equal(lines.length, 1)
   assert.match(lines[0], /Repair gh \(gh_error: gh: GitHub sign-in is unavailable here\.\)\. Do this only when a step needs GitHub; until then, don't check it again\./u)
-  assert.doesNotMatch(result.instructions.join("\n"), /before continuing/u)
-  assert.ok(result.pending.some((line) => /^auth: .*only steps that need GitHub are affected, so check it then/u.test(line)), result.pending.join("|"))
+  assert.ok(!result.pending.some((line) => line.startsWith("auth")), "the broken gh is said once")
 })
 
 test("prerequisites: a missing gh is one instruction, not a second one about its sign-in", async () => {
@@ -973,7 +972,7 @@ test("prerequisites: a missing gh is one instruction, not a second one about its
   const missing = async () => ({ code: null, stdout: "", stderr: "", spawnError: "ENOENT" })
   const result = await bootOnce({ env: { DESK: root }, cwd: root, homeDir: root, gh: missing, jq: missing, ...AUTH_BOOT })
   const lines = result.instructions.filter((line) => line.startsWith("Prerequisite unavailable"))
-  assert.deepEqual(lines.map((line) => /Install (?:gh|jq)|needs (?:GitHub|jq)/gu[Symbol.match](line)), [["Install gh", "needs GitHub"], ["Install jq", "needs jq"]])
+  assert.deepEqual(lines.map((line) => line.match(/Install (?:gh|jq)|needs (?:GitHub|jq)/gu)), [["Install gh", "needs GitHub"], ["Install jq", "needs jq"]])
 })
 
 test("auth: concurrent boots against a gh that rate limits or fails transiently never hard-stop", async () => {

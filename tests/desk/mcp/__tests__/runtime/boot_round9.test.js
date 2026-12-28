@@ -361,7 +361,7 @@ test("formatBootText leads with the work: one status line, then the tasks by sta
   assert.doesNotMatch(text, /Desk synced|Desk could not sync/u, "a failed sync is never worded as a sync")
   assert.doesNotMatch(text, /Push routes:|Desk: \/work\/desk|\nHost: /u, "the push routes sit on their tasks, and desk and host are on the status line")
   assert.match(text, /\nprocessing \(1\)\n- ops\/flash-valves "Flash valves" \(updated 2026-09-28\)\n  next: Wire the relay, then run the suite\.\n  push: acme\/x: no signed-in account can push\. Do not push; ask the operator which account to use, or fork\. Say this route in one line when you report on the task\.\n  push: acme\/slow: push route not checked in time/u)
-  assert.match(text, /  push: acme\/odd: push access is unknown \(gh_failed\)\. Only if you come to push there, run `gh auth status` first\.\n/u)
+  assert.match(text, /  push: acme\/odd: push access is unknown \(gh_failed\)\. Only if you come to push there, check it with `gh repo view acme\/odd --json viewerPermission`\.\n/u)
   assert.doesNotMatch(text, /no GitHub remote/u, "a repo with no GitHub remote has no route to print")
   assert.doesNotMatch(text, /acme\/valves|acme\/plain/u, "a plain direct push by the active account has no line")
   assert.match(text, /\nno status \(1\)\n- ops\/same\n  next: no next step recorded\n/u)

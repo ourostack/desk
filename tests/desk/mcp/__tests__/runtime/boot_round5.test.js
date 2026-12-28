@@ -130,10 +130,11 @@ test("bootOnce: no account can deliver lists each account's reason", async () =>
   assert.match(line, /no signed-in account can \(work: store_not_visible; ari: store_not_visible\)\. Ask the operator which account to use, or fork, and say so in one line/u)
 })
 
-test("bootOnce: a no-account answer without an account list still says so", async () => {
+test("bootOnce: when gh lists no account, push access is unknown rather than refused, and nobody is asked", async () => {
   const gh = fakeGh({ accounts: [], repos: {} })
   const result = await boot(await mkDesk({ one: CARD("acme/widgets") }), { gh, taskQuery: "one" })
-  assert.ok(result.instructions.some((line) => /^Do not push acme\/widgets \(task example-track\/one\): no signed-in account can\. Ask/u.test(line)))
+  assert.ok(result.instructions.some((line) => /^Push access for acme\/widgets \(task example-track\/one\) is unknown \(no_account_found\)\./u.test(line)))
+  assert.doesNotMatch(result.instructions.join("\n"), /Do not push acme|Ask the operator which account/u)
 })
 
 test("bootOnce: an account lookup that failed is reported as unknown push access", async () => {
