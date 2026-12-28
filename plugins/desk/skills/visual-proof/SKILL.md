@@ -9,9 +9,9 @@ description: Use before you send, show, attach or caption any screenshot, captur
 
 Never check by eye what code can measure: alignment, spacing, clipping and overflow, contrast, colours against the design tokens, counts, and text against its source. Write the check as code (a script, a test, a lint, a layout assertion in the renderer), run it, and report its output; agents are unreliable at this by eye, and a script gives the same answer every run. Pair visual captures with deterministic DOM assertions verifying that adjacent surfaces agree with the same underlying source and that human-facing copy contains no leaked protocol tokens, unrendered Markdown or broken labels. Keep the check where the next change will run it, such as the repository's tests or CI. Look by eye only for what no check can judge: whether the screen makes sense, feels right and matches the intent. The same goes for briefing another agent: never ask it to eyeball what a check can measure.
 
-## Asked to see a screen? Send the page, not pictures
+## Asked to see a screen? Send the page
 
-When a person asks to see a screen, page or mock, even only to look, or is giving feedback on one, load `live-ui-iteration` and give them the page running, not captures. Screenshots stay for proof in a pull request, a report or a handoff.
+When a person asks to see a screen, page or mock, even only to look, or is giving feedback on one, load `live-ui-iteration` and give them the page running. Captures alone aren't enough there; when they only want to look, it says to send captures with the links, and to show the screen's own flaws rather than fix them.
 
 ## Look before you show
 

@@ -18,9 +18,14 @@ Iterate on a UI with the person watching it change, not by sending them screensh
 
 ## When they only want to look
 
-"Show me how it looks today" is answered by the page itself, running and unchanged. If the version they mean is already online where they can open it, check that the address shows it and send that. Otherwise run their copy with its own dev server, which must outlive your reply; note its process ID and port. Open each link as in step 4. Send a working link for each state they asked to see, and say that nothing was changed. If a state has no link of its own, give the page's link and say how to reach that state; don't add anything to their files for it. Skip the part about notes and checks; they haven't asked for changes.
+"Show me how it looks today" is answered by the page itself, running and unchanged, with a picture of each state they asked for beside its link.
 
-Screenshots can go with the links but never replace them, and you don't need a working browser to send a link. If the screen can't run as a page they can open, such as a native app's, send real captures of it (`visual-proof`). If neither works, say what stopped you.
+- **The page.** If the version they mean is already online where they can open it, check that the address shows it and send that. Otherwise run their copy with its own dev server. Step 1's rules for the server hold here too: it outlives your reply with no timer, you note its process ID and port, a lane hands it to its lead, and it stops when they've finished looking. Open each link as in step 4. If a state has no link of its own, give the page's link and say how to reach that state.
+- **The pictures.** Put them in the reply itself, where the person will see them; a file path they can't open isn't a picture. They show the screen at once, even on a phone that can't open the link. One browser tool failing doesn't mean there is no browser: look for an installed Chrome, Chromium or Firefox and run it headless. If you still can't take the pictures, send the links anyway and say what you tried.
+- **As it is, flaws included.** Look at each picture before you send it. Retake a bad capture, but if the screen itself has a flaw, show it and point it out. Don't fix it, and don't add anything to their files.
+- **What you showed.** Say which version it is (the live site, or their copy with its branch and any uncommitted edits) and that nothing was changed. Skip the part about notes and checks; they haven't asked for changes.
+
+If the screen can't run as a page they can open, such as a native app's, send real captures of it (`visual-proof`). If neither works, say what stopped you.
 
 ## Run the loop
 
