@@ -257,6 +257,29 @@ test("a session keeps its desk while only the project's .git can't be opened", {
   }
 })
 
+for (const name of ["config", "HEAD"]) {
+  test(`an unreadable .git/${name} warns a new session or stops it, and keeps a running session on its desk`, { skip: !canLockGit }, async (t) => {
+    const { fixture, work, personal, project } = await ownerDesk()
+    const input = { args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
+    const running = resolveAdmissionInputs(input)
+    const target = join(project, ".git", name)
+    const unlock = lock(t, target, { file: true })
+    const { root, launchBinding } = resolveAdmissionInputs(input)
+    assert.equal(root.root, personal)
+    assert.equal(root.cwd_mismatch?.kind, "project_unopenable")
+    assert.ok(root.cwd_mismatch.warning.includes(target))
+    assert.ok(root.cwd_mismatch.warning.includes(`reads and writes target ${personal}`))
+    const resumed = resolveAdmissionInputs({ ...input, launchBinding: running.launchBinding }).root
+    assert.deepEqual([resumed.root, resumed.cwd_mismatch], [work, undefined])
+    renameSync(personal, join(fixture.root, "old-desk"))
+    const { rootError } = resolveAdmissionInputs(input)
+    assert.equal(rootError.code, "project_unopenable")
+    assert.ok(rootError.message.includes(target))
+    unlock()
+    assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).root.root, work)
+  })
+}
+
 test("a session that starts where only the .git can't be opened says which desk it uses unchecked, or stops without one", { skip: !canLockGit }, async (t) => {
   const { fixture, work, personal, project } = await ownerDesk()
   // Git walks past a .git it can't open, so the repository around this one would answer for it.
@@ -265,7 +288,14 @@ test("a session that starts where only the .git can't be opened says which desk 
   git(nested, "init")
   const linked = linkedWorktree(fixture, project)
   const input = (opened) => ({ args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: opened }) })
-  for (const [opened, target, file] of [[project, join(project, ".git")], [nested, join(nested, ".git")], [linked, join(linked, ".git"), true]]) {
+  for (const [opened, target, file] of [
+    [project, join(project, ".git")],
+    [nested, join(nested, ".git")],
+    [nested, join(nested, ".git", "HEAD"), true],
+    [linked, join(linked, ".git"), true],
+    [linked, join(project, ".git", "config"), true],
+    [linked, join(git(linked, "rev-parse", "--absolute-git-dir"), "HEAD"), true],
+  ]) {
     const unlock = lock(t, target, { file })
     const { root, launchBinding } = resolveAdmissionInputs(input(opened))
     assert.equal(root.root, personal)
