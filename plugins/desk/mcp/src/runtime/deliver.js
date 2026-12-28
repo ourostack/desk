@@ -23,7 +23,7 @@
 
 import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
@@ -33,10 +33,11 @@ import { nextStepText } from "../desk/card-text.js"
 import { mergeStepTables } from "../desk/steps.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { isLinkedCheckout } from "../util/paths.js"
+import { GIT_SIGN_IN_TEXT } from "../util/git-sign-in.js"
 import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
-import { clearDeadLock, deskLock, readMove, recordUnfinished, unfinishedFile, writeMove } from "../util/index-lock.js"
+import { clearDeadLock, copyIndex, deskLock, lockIndex, readMove, recordUnfinished, unfinishedFile, writeMove } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
@@ -75,6 +76,11 @@ export function gitEnv() {
 
 // A read the clock cut off is asked again with more room. Some reads can fetch promised objects, but never retry a push or replay here.
 const LOCAL_READS = new Set(["rev-parse", "remote", "config", "merge-base", "rev-list", "symbolic-ref", "ls-tree", "show", "cat-file"])
+// Reads that can stop a catch-up without changing anything, so a timeout is all there is to report.
+const READS = new Set([...LOCAL_READS, "status", "diff", "diff-index", "diff-tree", "ls-files", "hash-object"])
+// Nobody waits for the push worker. An old commit-graph on a busy machine has made one answer about history take almost four minutes.
+const HISTORY = new Set(["merge-base", "rev-list"])
+const PATIENT_HISTORY_MS = 600_000
 
 // The Git subcommand of an argument list that may open with `-c key=value` pairs.
 function subcommand(args) {
@@ -83,19 +89,23 @@ function subcommand(args) {
   return args[at]
 }
 
-export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false } = {}) {
-  return (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
+/** Runs Git in `cwd`. `slow` on the answer is the last read that never answered: `{ args, limit }`. With `patient`, a question about history that timed out is asked again for much longer. */
+export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false, patient = false } = {}) {
+  const ask = (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
     const fast = !raw && spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
-    if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: "", signal: null, error: null, retried: false }
+    if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: fast.stderr, signal: null, error: null, retried: false }
     const env = remoteIdentityEnv({ root: cwd, args, env: { ...gitEnv(), ...extraEnv, ...(originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, spawn: spawnGit })
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: raw ? "buffer" : "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
-    let result = once(timeout)
+    let limit = timeout
+    let result = once(limit)
     let retried = false
     const retry = retryTimedOutExit ? result.error?.code === "ETIMEDOUT" : result.status === null
     if (retry && LOCAL_READS.has(subcommand(args))) {
       retried = true
-      result = once(timeout * 3)
+      limit = patient && HISTORY.has(subcommand(args)) ? Math.max(timeout * 3, PATIENT_HISTORY_MS) : timeout * 3
+      result = once(limit)
     }
+    if (result.error?.code === "ETIMEDOUT" && args.some(arg => READS.has(arg))) ask.slow = { args, limit }
     return {
       status: result.status,
       stdout: raw ? result.stdout : typeof result.stdout === "string" ? result.stdout : "",
@@ -105,6 +115,18 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
       retried,
     }
   }
+  ask.slow = null
+  return ask
+}
+
+// A catch-up that Git never answered is not an edit or a competing save, so it names the command instead (#4057).
+function namingSlowGit(git, result) {
+  if (!git.slow || result.state !== "behind" || !(result.reason === "moved" || (result.reason === "local_changes" && !result.paths?.length))) return result
+  const { args, limit } = git.slow
+  const named = { ...result }
+  delete named.paths
+  delete named.fix
+  return { ...named, reason: "git_timed_out", detail: `\`git ${args.join(" ").slice(0, 200)}\` did not answer ${limit ? `within ${limit / 1000} seconds` : "in time"}` }
 }
 
 // Git LFS's pre-push hook walks the pushed range to find objects to upload, which takes seconds on a big repository on a busy
@@ -130,14 +152,13 @@ const lines = (text) => text.split("\n").map((line) => line.trim()).filter((line
 // ---------------------------------------------------------------------------
 
 const CONFLICT_TEXT = /CONFLICT|could not apply|Cannot rebase|would be overwritten|overwritten by/iu
-const AUTH_TEXT = /Authentication failed|could not read Username|could not read Password|Permission denied \(publickey|Invalid username or password|Host key verification failed|Repository not found|returned error: 40[13]|HTTP 40[13]|terminal prompts disabled/iu
 const UNREACHABLE_TEXT = /Could not resolve host|unable to access '(?:https?|git|ssh):\/\/|Could not read from remote|Connection (?:refused|timed out|reset)|Network is unreachable|No route to host|Failed to connect|unable to connect|Operation timed out|timed out|Temporary failure in name resolution|ssh: connect to host/iu
 const DIVERGED_TEXT = /diverg|not possible to fast-forward|Need to specify how to reconcile/iu
 
 export function classifyPullFailure({ stderr = "", conflicted = [], timedOut = false, deadline = false } = {}) {
   if (deadline || timedOut) return "deadline"
   if (conflicted.length > 0 || CONFLICT_TEXT.test(stderr)) return "conflict"
-  if (AUTH_TEXT.test(stderr)) return "auth_failed"
+  if (GIT_SIGN_IN_TEXT.test(stderr)) return "auth_failed"
   if (UNREACHABLE_TEXT.test(stderr)) return "unreachable"
   if (DIVERGED_TEXT.test(stderr)) return "diverged"
   return "other"
@@ -193,8 +214,8 @@ function pendingFailure(result, invalidOutput, command = "git rev-list") {
 }
 
 // A process can handle SIGTERM and exit zero after spawnSync timed out. Check even the second answer for a spawn error.
-function pendingList(spawnGit, root, args, { localOnly = false } = {}) {
-  const git = runner(spawnGit, root, { retryTimedOutExit: true })
+function pendingList(spawnGit, root, args, { localOnly = false, patient }) {
+  const git = runner(spawnGit, root, { retryTimedOutExit: true, patient })
   const env = localOnly ? { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } : {}
   const result = git(["rev-list", "--reverse", "--no-merges", ...args], undefined, env)
   if (result.status !== 0 || result.error || result.signal) return pendingFailure(result)
@@ -256,10 +277,10 @@ function repeatedPatches(git, omitted, cache) {
  * Like `undeliveredCommits`, but retains the command, Git failure or failed output check, and retries so callers
  * can record and file bounded diagnostics instead of discarding the cause. When `upstream` is
  * omitted, falls back to the named tracking ref from `upstreamOf` whenever `@{u}` itself fails to resolve (for example
- * when the remote's fetch rule omits this branch, regardless of Git's locale).
+ * when the remote's fetch rule omits this branch, regardless of Git's locale). `patient` is as in `runner`.
  */
-export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null, localOnly = false, patchIds }) {
-  const git = runner(spawnGit, root)
+export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null, localOnly = false, patchIds, patient = false }) {
+  const git = runner(spawnGit, root, { patient })
   const list = (ref, tip = head) => {
     // A named tip can move between any two reads. Recheck the whole comparison once against fixed commits,
     // never combining a new list with old counts or retrying a failed Git command. A later save waits for the next check.
@@ -275,7 +296,7 @@ export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered =
       if (!fresh.ok) fresh.failure.rechecked = true
       return fresh
     }
-    const result = pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${tip}`], { localOnly })
+    const result = pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${tip}`], { localOnly, patient })
     if (!result.ok) return result
     const local = (args, input, original) => git(args, undefined, { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", ...(original ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, input)
     const range = `${ref}..${tip}`
@@ -296,7 +317,7 @@ export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered =
       if (Number(totals[1]) !== result.commits.length) return inconsistent(marked, "pending commit list and count disagree")
     }
     if (total <= result.commits.length + 1) return { ok: true, commits: result.commits.filter(id => !done.has(id)) }
-    const all = pendingList(spawnGit, root, [range], { localOnly: true })
+    const all = pendingList(spawnGit, root, [range], { localOnly: true, patient })
     if (!all.ok) return all
     const pending = new Set(result.commits)
     const omitted = all.commits.filter(id => !pending.has(id))
@@ -598,11 +619,11 @@ function stageEntries(git, file) {
   return stages
 }
 
-// True when an add/add conflict's incoming `(mode, sha)` already landed in HEAD's current history for `file`
+// True when a conflict's incoming `(mode, sha)` is a version of `file` that `range` already held
 // (for example via an earlier merged publication PR, after which newer commits edited `file` on origin).
 // Scans newest-first and stops at any deletion so a file recreated after deletion never drops unpublished work.
-function alreadyAddedOnHead(git, file, theirs) {
-  const history = git(["log", "--raw", "-m", "--no-renames", "--no-abbrev", "--format=", "HEAD", "--", file])
+function alreadyHeld(git, file, theirs, range, base) {
+  const history = git(["log", "--raw", "-m", "--no-renames", "--no-abbrev", "--format=", ...range, "--", file])
   if (history.status !== 0) return false
   for (const line of history.stdout.split("\n")) {
     const match = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) ([ADMT])\t/u.exec(line)
@@ -610,8 +631,21 @@ function alreadyAddedOnHead(git, file, theirs) {
     const [, newMode, newSha, status] = match
     if (status === "D") return false
     if (newMode === theirs.mode && newSha === theirs.sha) return true
+    if (newMode === base?.mode && newSha === base.sha) return false
   }
   return false
+}
+
+// An old copy of a file main has since moved on from. When both sides changed the file, going back on purpose must stay a
+// conflict, or the save would be lost. So main must have held the version since the two parted, the save must not go back
+// from a newer version of main's, and the save's own line must never have held it: published saves are on both lines.
+function isOldCopy({ git, file, stages, main, commit }) {
+  if (!stages[2] || !stages[3]) return false
+  if (!stages[1]) return alreadyHeld(git, file, stages[3], ["HEAD"])
+  const parted = git(["merge-base", main, commit])
+  if (parted.status !== 0 || !alreadyHeld(git, file, stages[3], ["--first-parent", `${parted.stdout.trim()}..${main}`], stages[1])) return false
+  const own = git(["log", "--raw", "-m", "--no-renames", "--no-abbrev", "--format=", `${commit}^`, "--", file])
+  return own.status === 0 && !own.stdout.includes(` ${stages[3].sha} `)
 }
 
 const stepLogPath = file => path.posix.join(path.posix.dirname(file), "log.md")
@@ -669,10 +703,11 @@ function commitOrder(git, file, onto, commit, replayed) {
   return { oursIsNewer: ours > incoming[0], at: Math.max(ours, incoming[0]) * 1000 }
 }
 
-function resolveConflict({ git, tree, scratch, file, prefix, onto, replayed, commit, archivedSlug, loadParser }) {
+function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser, oldCopies }) {
   if (!file.startsWith(prefix)) return false
   const stages = stageEntries(git, file)
-  if (stages[1] === undefined && stages[2] !== undefined && stages[3] !== undefined && alreadyAddedOnHead(git, file, stages[3])) {
+  if (isOldCopy({ git, file, stages, main, commit })) {
+    oldCopies.push({ path: file, commit })
     return git(["checkout", "--ours", "--", file]).status === 0 && git(["add", "--sparse", "--", file]).status === 0
   }
   if (!MERGEABLE.test(file)) return false
@@ -891,7 +926,7 @@ export function replay({ git, mergeHead = null, originalObjects = false, loadPar
   return built
 }
 
-function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false }) {
+function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false }) {
   const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
@@ -939,6 +974,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
   const failedPick = result => result.error || result.signal || (result.status !== 0 && result.status !== 1)
   const replayed = []
   const noops = []
+  const settled = []
   const skipped = []
   const skip = (commit, paths, failure) => skipped.push({ commit, paths, ...(failure ? { reason: failure.code, error: failure.message } : {}) })
   for (const commit of commits) {
@@ -966,13 +1002,14 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
       continue
     }
     const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
+    const oldCopies = []
     let failure
     const forMerge = () => {
       const parser = loadParser()
       if (parser === null) failure = PARSER_UNAVAILABLE
       return parser
     }
-    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, replayed, commit, archivedSlug, loadParser: forMerge }))
+    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser: forMerge, oldCopies }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
@@ -992,6 +1029,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
         if (finished.status === 0) {
           if (empty) noops.push(commit)
           replayed.push(commit)
+          settled.push(...oldCopies)
           continue
         }
       }
@@ -1001,7 +1039,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
     skip(commit, unresolved, failure)
   }
   const head = wt(["rev-parse", "HEAD"]).stdout.trim()
-  const built = { head, replayed, skipped, ...(recordSource ? { empty: noops } : {}) }
+  const built = { head, replayed, skipped, ...(settled.length ? { settled } : {}), ...(recordSource ? { empty: noops } : {}) }
   if (mergeHead === null || skipped.length || head === onto || !OBJECT_ID.test(head)) return built
 
   // A parent publishes its entire history. Require one common boundary followed by exactly the picks we delivered:
@@ -1113,9 +1151,15 @@ export function crewHistoryHeld(root, git) {
  * being overwritten. Returns `{ state: "current" | "caught_up" | "behind" | "diverged" | "other_branch" | "no_upstream", ... }`.
  * Uses the last fetched tip. A patch comparison can still need promised blobs unless this is an inspection.
  * Only the explicit recovery caller must await the prepared Git transaction.
+ * `patient` is for a caller nobody waits for: it gives a slow answer about history minutes instead of seconds.
  */
-export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, known = null, delivered = [], recovery = null, inspectOnly = false, acceptsUpstream }) {
-  const git = runner(spawnGit, root)
+export function catchUpBehind({ patient = false, ...options }) {
+  const git = runner(options.spawnGit ?? spawnSync, options.root, { patient })
+  const result = catchUpWith(git, { ...options, patient })
+  return options.recovery || options.inspectOnly ? result : namingSlowGit(git, result)
+}
+
+function catchUpWith(git, { root, env = process.env, spawnGit = spawnSync, known = null, delivered = [], recovery = null, inspectOnly = false, acceptsUpstream, patient }) {
   const upstream = known ?? upstreamOf(git)
   if (upstream === null || (acceptsUpstream && !acceptsUpstream(upstream))) return { state: "no_upstream" }
   const tip = args => {
@@ -1131,16 +1175,27 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   const move = inspectOnly || recovery ? null : checkoutMove(git, upstream, head, target)
   if (move?.state) return move
   if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
-  if (head === target) return currentCheckout(git, move?.index)
+  // A force-push back to this commit can still leave files the interrupted move wrote.
+  if (head === target && !move?.unfinished) return currentCheckout(git, move?.index)
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
-  if ((!known?.originalAncestor || isCrewWorkspace(root)) && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
-    if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly })
-    const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target, localOnly: inspectOnly })
+  const slow = git.slow
+  const ancestry = !known?.originalAncestor || isCrewWorkspace(root) ? git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }) : null
+  if (ancestry && ancestry.status !== 0) {
+    const unanswered = git.slow !== slow
+    if (isCrewWorkspace(root)) return unanswered && move ? { state: "behind", reason: "moved" }
+      : followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly })
+    const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target, localOnly: inspectOnly, patient })
+    if (!inspectOnly && !pending.ok && (unanswered || pending.failure?.code === "ETIMEDOUT")) {
+      if (!unanswered) git.slow = { args: pending.failure.command.split(" ").slice(1) }
+      return { state: "behind", reason: "moved" }
+    }
     if (!pending.ok || pending.commits.length > 0) return { state: "diverged" }
+    // Holding nothing the remote lacks answers the ancestry question too.
+    git.slow = slow
   }
 
   if (recovery || inspectOnly) return { state: "behind", reason: "moved" }
-  return followsUpstream({ git, upstream, head, target, move })
+  return followUpstream({ git, upstream, head, target, move })
 }
 
 /** True when the checkout is on the branch its upstream names and already holds the upstream's last fetched commit, so it is not behind. Local only. */
@@ -1357,15 +1412,6 @@ function installCrewFile(top, files, name) {
   return true
 }
 
-// Git compares a file's time with the index's to decide whether an edit in the same
-// second needs its content read. A copy with a newer time would hide that edit, and
-// the move would overwrite it. Whole seconds, rounded down, only add checks.
-function copyIndex(from, to, flags) {
-  copyFileSync(from, to, flags)
-  const seconds = Math.floor(lstatSync(from).mtimeMs / 1000)
-  utimesSync(to, seconds, seconds)
-}
-
 function crewCheckout(git, local, ref, recovering) {
   const layout = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "index", "--shared-index-path"], undefined, local)
   const [top, dir, common, index, end, ...extra] = layout.stdout.split(/\r?\n/u)
@@ -1395,6 +1441,9 @@ function crewCheckout(git, local, ref, recovering) {
       if (!recovering && !rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
       if (!rollback?.release) copyFileSync(index, lock, constants.COPYFILE_EXCL)
       owned = true
+      // A Git killed while it used index.lock as its index leaves its own lock beside it. Holding index.lock, and
+      // starting no Git until this is gone, means no running Git of Desk's can own that file.
+      removeWithRetry(`${lock}.lock`, { force: true })
       copyIndex(index, lock)
       scratch = mkdtempSync(path.join(dir, "desk-crew-"))
       proposal = path.join(scratch, "index")
@@ -1747,7 +1796,7 @@ function isolationFailed({ reason, paths, blocking, error, errorDetail, policy, 
 }
 
 function deliveredResult({ git, topGit, spawnGit, root, env, upstream, head, target, delivered, skipped, publication = null, activeQuarantine, promoted, retirePending }) {
-  const checkout = skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target }) : { state: "behind", reason: "skipped_commits" }
+  const checkout = skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target }) : behindSkipped(git, head, target)
   const mergedRetire = skipped.length === 0 ? confirmedMergedReceipts({ topGit, root, env, head, target }) : []
   const retire = [...new Set([...(promoted?.candidates ?? []), ...(retirePending ?? []), ...mergedRetire])]
   return {
@@ -2087,7 +2136,7 @@ function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, head, candidateHea
  * `{ state: "nothing" | "delivered" | "partial" | "failed", delivered, skipped, checkout, reason?, error?, ... }`:
  * `delivered` lists the local commits now on the remote (as themselves or as a resolved copy), `skipped` the ones with
  * a conflict Desk could not resolve (`{ commit, paths }`), and `checkout` whether the shared checkout now matches the
- * remote (see `catchUp`). `more` means the worker should check the remaining saves before following the remote.
+ * remote (see `catchUp`). `oldCopies` collects the files where a replayed save held an old copy and main's was kept. `more` means the worker should check the remaining saves before following the remote.
  * When an admission guard refuses specific changed paths through a structured refusal protocol,
  * Desk isolates those paths (restoring them to `onto`'s exact state), revalidates the complete resulting candidate
  * through the unchanged authoritative guard, and publishes only admissible changes while keeping refused commits/bytes
@@ -2101,8 +2150,8 @@ export function deliver(request) {
   return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadDate(unread) } } : outcome
 }
 
-function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map() }) {
-  const git = runner(spawnGit, root)
+function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map() }) {
+  const git = runner(spawnGit, root, { patient: true })
   if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
   const known = spawnGit === spawnSync ? readUpstreamRefs(root, { forDelivery: true }) : null
@@ -2166,8 +2215,8 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     // fetch never breaks listing or compares against another branch's upstream.
     const effectiveDelivered = [...new Set([...delivered, ...(promoted?.delivered ?? [])])]
     const pending = activeQuarantine === null
-      ? readUndeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head, upstream: onto, patchIds })
-      : pendingList(spawnGit, top, [`${activeQuarantine.base_head}..${head}`])
+      ? readUndeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head, upstream: onto, patchIds, patient: true })
+      : pendingList(spawnGit, top, [`${activeQuarantine.base_head}..${head}`], { patient: true })
     if (!pending.ok) return postFetchReadFailure(pending.failure, promotedMeta(activeQuarantine, promoted))
     let commits = pending.commits
     if (race) {
@@ -2238,7 +2287,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
       if (replayCommits.length > 0) {
         usedWorktree = true
-        built = replay({ git, spawnGit, paths, onto: seededBase, commits: replayCommits, prefix, unread })
+        built = replay({ git, spawnGit, paths, onto: seededBase, main: onto, commits: replayCommits, prefix, unread })
       } else {
         built = { head: seededBase, replayed: [], skipped: [] }
       }
@@ -2270,7 +2319,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         const direct = policy === null && !crewWorkspace && !promoted && batchSize !== Infinity
         const skipped = direct ? commits.filter(id => held.has(id)).map(id => held.get(id)) : []
         const waiting = skipped.length ? commits.filter(id => !held.has(id)) : commits
-        if (!waiting.length) return { state: "delivered", delivered: [], skipped, checkout: { state: "behind", reason: "skipped_commits" } }
+        if (!waiting.length) return { state: "delivered", delivered: [], skipped, checkout: behindSkipped(git, head, onto) }
         const batch = direct ? waiting.slice(0, batchSize) : waiting
         more = batch.length < waiting.length
         const tip = more ? batch.at(-1) : head
@@ -2295,6 +2344,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       cleanup()
       return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
     }
+    for (const copy of built.settled ?? []) oldCopies.set(`${copy.commit}:${copy.path}`, copy)
     const candidateCommits = built.replayed
     // A prefix is never a replacement for the writer's checkout, even if every pick was already present.
     const prefixResult = () => ({
@@ -2388,7 +2438,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     if (built.head === onto) {
       cleanup()
       if (more) return prefixResult()
-      const checkout = built.skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target: onto }) : { state: "behind", reason: "skipped_commits" }
+      const checkout = built.skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target: onto }) : behindSkipped(git, head, onto)
       return { state: "delivered", delivered: [...new Set([...(promoted?.delivered ?? []), ...built.replayed])], skipped: built.skipped, checkout, ...promotedMeta(activeQuarantine, promoted) }
     }
 
@@ -2933,6 +2983,17 @@ function checkoutObstacles(git, head, target, earlier = []) {
   return { blocked: pathsInWay, matches, staged: pathsInWay.some(file => staged.has(file)), earlier, resumed, top }
 }
 
+// A skipped save keeps the checkout behind by itself. Name any uncommitted file that would still hold it back once that save
+// is settled: one the remote changed too. A file only the skipped save changed also differs from the target, but blocks nothing.
+function behindSkipped(git, head, target) {
+  const remote = git(["diff", "--no-relative", "--no-renames", "--name-only", "-z", `${head}...${target}`])
+  const incoming = new Set(remote.status === 0 ? remote.stdout.split("\0") : [])
+  // A file can be in the way of an incoming folder, or sit in a folder an incoming file replaces.
+  const inWay = file => incoming.has(file) || parentFile(file, incoming) || [...incoming].some(path => path.startsWith(`${file}/`))
+  const paths = (checkoutObstacles(git, head, target)?.blocked ?? []).filter(inWay)
+  return { state: "behind", ...(paths.length ? { reason: "local_changes", paths } : { reason: "skipped_commits" }) }
+}
+
 function refusedCheckout({ blocked, matches }) {
   return { state: "behind", reason: "local_changes", paths: blocked.length ? blocked : matches.map(match => match.file) }
 }
@@ -2949,9 +3010,9 @@ function indexFile(git) {
 
 function currentCheckout(git, file = indexFile(git)) {
   if (!file) return unverifiedIndex("Git did not say where this checkout's index is")
-  // Another writer's lock is Git at work, and so is one whose Desk is still running.
+  // Another writer's lock is Git at work, and so is one whose Desk is still running. An archive never moves the checkout.
   const held = deskLock(file)
-  if (!held || (held.pid !== process.pid && processIsAlive(held.pid))) return { state: "current" }
+  if (!held || held.kind === "archiving" || (held.pid !== process.pid && processIsAlive(held.pid))) return { state: "current" }
   const clean = git(["diff-index", "--cached", "--quiet", "HEAD", "--"])
   if (clean.status === 0 && !clean.error && !clean.signal) return { state: "current" }
   return unverifiedIndex("index.lock is still beside the checkout's index, so an update probably stopped before the index was installed")
@@ -2989,8 +3050,20 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     const read = git(["merge-base", "--is-ancestor", target, tip], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
     return read.error || read.signal ? null : read.status
   }
+  // Once Git has pruned a rewritten commit, nothing can prove which files Desk wrote.
+  const pruned = target => {
+    const read = git(["cat-file", "-e", target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
+    return !read.error && !read.signal && read.status === 1
+  }
+  // A checkout reset to a history that shares nothing with the recorded commit holds none of its changes.
+  const unrelated = target => {
+    const read = git(["merge-base", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
+    return !read.error && !read.signal && read.status === 1
+  }
   const targets = []
+  let rewritten = false
   for (const target of move.targets) {
+    if (pruned(target)) continue
     const local = reached(target, head)
     if (local !== 0 && local !== 1) return UNVERIFIED_MOVE
     if (local === 0) continue
@@ -3005,31 +3078,14 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     if (!branch || upstream.merge !== `refs/heads/${branch}` ||
         git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== branch ||
         git(["rev-parse", "--verify", "-q", upstream.tracking]).stdout.trim() !== fetched) return null
+    if (unrelated(target)) continue
+    // The checkout can never move there now, but it still says which files Desk wrote.
+    targets.push(target)
+    rewritten = true
   }
-  if (targets.length) return { ...move, targets }
+  if (targets.length) return { ...move, targets, rewritten }
   forgetMove(move)
   return null
-}
-
-function lockIndex(index, target, kind, branch) {
-  const claim = `${index}.desk-${process.pid}-claim`
-  try {
-    const text = `Desk process ${process.pid} is ${kind} this checkout to ${target}. Its prepared index is index.desk-${process.pid}.\nBranch: ${branch}\n`
-    writeFileSync(claim, text)
-    try {
-      // A link appears with its text, so a lock never exists without its owner.
-      linkSync(claim, `${index}.lock`)
-    } catch (error) {
-      if (error.code === "EEXIST") return "held"
-      // Some disks have no links.
-      writeFileSync(`${index}.lock`, text, { flag: "wx" })
-    }
-    return "locked"
-  } catch (error) {
-    return error.code === "EEXIST" ? "held" : "refused"
-  } finally {
-    try { removeWithRetry(claim, { force: true }) } catch { /* A folder nobody can write holds no claim. */ }
-  }
 }
 
 // The tree to put back when the branch refused to move: what the branch holds now,
@@ -3061,8 +3117,13 @@ function treeBeforeMove(git, file, snapshot, head, tip) {
     const tree = run(["write-tree"])?.trim()
     return OBJECT_ID.test(tree ?? "") ? tree : null
   } finally {
-    removeWithRetry(file, { force: true })
+    removeScratchIndex(file)
   }
+}
+
+// A Git that was killed leaves its own lock beside the index it was writing, and that would refuse every later Git call on it.
+function removeScratchIndex(file) {
+  for (const left of [`${file}.lock`, file]) removeWithRetry(left, { force: true })
 }
 
 // No writer can stage a path between the rollback snapshot and read-tree.
@@ -3071,8 +3132,9 @@ function treeBeforeMove(git, file, snapshot, head, tip) {
 // and a way to install the prepared index, which an ordinary move does before the branch moves.
 function installCheckout({ git, index, head, target, branch, obstacles, stillAtHead }, install) {
   if (obstacles?.blocked.length && !obstacles.staged) return refusedCheckout(obstacles)
-  const taken = lockIndex(index, target, obstacles ? "repairing" : "moving", branch)
-  // Another Desk is moving this checkout, or has just finished: nobody's edit is in the way.
+  // Reaching the target proves that a dead repair prepared its index, except where the branch was there all along.
+  const taken = lockIndex(index, `${obstacles && head !== target ? "repairing" : "moving"} this checkout to ${target}`, `Branch: ${branch}\n`)
+  // Another Desk is moving this checkout or staging an archive in it, or has just finished: nobody's edit is in the way.
   if (taken === "held" && (deskLock(index) || !existsSync(`${index}.lock`))) return { state: "behind", reason: "moved" }
   if (taken !== "locked") return obstacles ? refusedCheckout(obstacles) : { refusal: { stderr: "" } }
   const lock = `${index}.lock`
@@ -3103,7 +3165,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
       if (!tree.ok) return { state: "behind", reason: "moved" }
       base = tree.tree
     }
-    if (obstacles?.matches.length && !stageMatchingFiles(run, head, obstacles.matches)) return refusedCheckout(obstacles)
+    if (obstacles?.matches.length && !stageMatchingFiles(run, head, obstacles.matches)) return git.slow ? { state: "behind", reason: "moved" } : refusedCheckout(obstacles)
     const snapshot = existsSync(prepared) ? readFileSync(prepared) : null
     const rollbackTree = tip => treeBeforeMove(git, `${prepared}-before`, snapshot, head, tip)
     if (obstacles && !stillAtHead()) return { state: "behind", reason: "moved" }
@@ -3115,8 +3177,8 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
     return result
   } finally {
     if (!published && !keep) {
-      removeWithRetry(prepared, { force: true })
-      removeWithRetry(lock, { force: true })
+      try { removeScratchIndex(prepared) }
+      finally { removeWithRetry(lock, { force: true }) }
     }
   }
 }
@@ -3167,12 +3229,17 @@ function clearAbandonedMoves(git, head, blocked) {
  * Moves the checkout with its upstream only when both name the same branch. A checkout on another branch (a worktree on a
  * feature branch that tracks the default branch) keeps its branch: moving it would move the work it holds.
  */
-function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target, move }) {
+function followsUpstream(options) {
+  options.git.slow = null
+  return namingSlowGit(options.git, followUpstream(options))
+}
+
+function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, target, move }) {
   if (upstream.merge !== `refs/heads/${upstream.branch}`) return { state: "other_branch" }
   if (git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== upstream.branch) return { state: "other_branch" }
   if (root && isCrewWorkspace(root) && head !== target &&
       git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0)
-    return followCrewBatch({ root, env, spawnGit, delivered, git, upstream, head, target })
+    return git.slow ? { state: "behind", reason: "moved" } : followCrewBatch({ root, env, spawnGit, delivered, git, upstream, head, target })
   // A push can be the first move after a save, before the next session sync.
   move ??= checkoutMove(git, upstream, head, target)
   if (move.state) return move
@@ -3184,7 +3251,7 @@ function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, 
     const read = git(["merge-base", head, prior], undefined, original)
     const base = read.stdout.trim()
     if (read.status !== 0 || read.error || read.signal || !OBJECT_ID.test(base)) return { state: "behind", reason: "moved" }
-    if (base === head && unfinished.targets.length === 1) {
+    if (base === head && unfinished.targets.length === 1 && !unfinished.rewritten) {
       const finished = catchUp({ git, index, upstream, head, target: prior })
       if (finished.state !== "caught_up") return finished
       forgetMove(unfinished)
@@ -3197,7 +3264,7 @@ function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, 
     earlier.push({ target: prior, entries })
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
-  if (unfinished && followed.state === "caught_up") forgetMove(unfinished)
+  if (unfinished && followed.state !== "behind") forgetMove(unfinished)
   return followed
 }
 
@@ -3228,11 +3295,14 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   }
   const stillAtHead = () => onBranch() && git(["rev-parse", "HEAD"]).stdout.trim() === head
   const now = git(["rev-parse", "HEAD"]).stdout.trim()
-  if (now === target && (head === target || alreadyInstalled(git, upstream, target))) return currentCheckout(git, index)
+  const level = head === target
+  if (now === target && ((level && !earlier.length) || alreadyInstalled(git, upstream, target))) return currentCheckout(git, index)
   if (now !== head || !onBranch()) return changed
   const refused = (run, result, remaining = checkoutObstacles(run, head, target)) => {
     if (alreadyInstalled(git, upstream, target)) return { state: "current" }
     if (remaining?.blocked.length || remaining?.matches.length) return refusedCheckout(remaining)
+    // Git refused these files, but never said whether they hold an edit or only what an interrupted move wrote.
+    if (!remaining && git.slow) return { state: "behind", reason: "moved" }
     const named = [...result.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])
     return { state: "behind", reason: "local_changes", paths: [...new Set([...named, ...namedUntrackedPaths(result.stderr)])] }
   }
@@ -3302,6 +3372,8 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   if (earlier.length) {
     const obstacles = checkoutObstacles(git, head, target, earlier)
     if (!obstacles) return changed
+    // A level checkout has nothing coming in, so only Desk's own writes need undoing.
+    if (level && !obstacles.blocked.length && !obstacles.matches.length) return currentCheckout(git, index)
     if (obstacles.matches.length || obstacles.blocked.length) return attempt(obstacles)
   }
   // Git's index may hold stale file stamps, and refreshing them stats every file; do it only when the move is refused for them.

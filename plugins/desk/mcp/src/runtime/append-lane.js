@@ -11,7 +11,7 @@
 // branch's newest log plus those entries, whatever the file here holds, and the file is brought up to date afterwards.
 
 import { spawnSync } from "node:child_process"
-import { statSync } from "node:fs"
+import { realpathSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
@@ -157,8 +157,8 @@ function publishLogs({ top, dir }, logs, message, target, spawnGit, hold) {
   return { ...published, sent }
 }
 
-/** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". `budgetMs` is how long the commit itself may take. Never throws. */
-export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMIT_RETRY_TIMEOUT_MS, report } = {}) {
+/** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". `budgetMs` is how long the commit itself may take, and `onRefused` is told why a commit failed when that is known, and whether the entries may have been sent to the default branch and may still land. Never throws. */
+export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMIT_RETRY_TIMEOUT_MS, onRefused = () => {}, report } = {}) {
   try {
     const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
@@ -186,7 +186,9 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
       // A log that cannot be built, such as one in conflict, waits by itself and holds up no other.
       if (target === null) {
         // Checked before anything is staged: during a merge or rebase, a staged entry would go into somebody's own commit or stop them from undoing it.
-        if (commitBranchRefusal(top, spawnGit) !== null || operationAnswer(spawnGit, top)) {
+        const refusal = commitBranchRefusal(top, spawnGit) ?? operationAnswer(spawnGit, top)?.reason
+        if (refusal !== undefined) {
+          onRefused(refusal)
           for (const log of waiting) if (index.some(entry => entry.path === log.path && entry.stage !== "0")) hold(log, "unmerged")
           return "commit_failed"
         }
@@ -221,9 +223,44 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
       }
       // Another writer's commit came first, or a call was cut off and HEAD has just been read without the entries: built again on HEAD as it is now.
       // Not a publication: its commit may still land, or be waiting in a pull request, and a second one would be another.
-      if (target !== null || !(committed.overtaken || (committed.readback === "unknown" && left !== null)) || again >= COMMIT_AGAIN) return "commit_failed"
+      if (target !== null || !(committed.overtaken || (committed.readback === "unknown" && left !== null)) || again >= COMMIT_AGAIN) {
+        onRefused(committed.stderr, target !== null && committed.readback === "unknown")
+        return "commit_failed"
+      }
     }
   } catch {
     return "commit_failed"
   }
+}
+
+/**
+ * Commits the waiting entries now, for an archive of the task in `taskDir` that can't wait for the worker (#3877). Call it before reading anything
+ * the archive relies on: it can bring newer files in. A checkout on another branch publishes the entries to the default branch, which leaves its own
+ * HEAD without them, so the log is then committed here too: the version the default branch holds, and only when the file is exactly that. Anything
+ * else in the log stays uncommitted, for the archive to refuse. Throws when this task's own entries still wait, for example with the remote offline.
+ */
+export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync) {
+  const top = checkoutNow(root)?.top
+  if (top === undefined) return
+  const file = [...path.relative(realpathSync.native(top), realpathSync.native(taskDir)).split(path.sep), "log.md"].join("/")
+  const target = defaultBranchForPublication(root, spawnGit)
+  let reason = "Git gave no reason"
+  let unconfirmed = false
+  if (commitWaitingLogs(root, spawnGit, { onRefused: (why, maybeLanding) => { reason = why.trim(); unconfirmed = maybeLanding === true } }) === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
+    const refusal = unconfirmed
+      ? `task_archive: Check whether Desk's own entry in ${JSON.stringify(file)} has reached ${target} before you archive again: Desk tried to publish it and couldn't confirm the result. If it was never sent, fix the cause below first; if it's in a pull request, wait for that to merge. The entry is safe in the file, and nothing was moved. ${reason}`
+      : `task_archive: Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}. The entry is safe in the file, and nothing was moved. ${reason}`
+    throw Object.assign(new Error(refusal), { code: "task_archive_own_log_still_waiting" })
+  }
+  if (target === null) return
+  const git = logGit(top, spawnGit)
+  const head = headOf(top, spawnGit)
+  const entryIn = (commit) => entriesAt(git, commit, [file])?.get(file)
+  const published = entryIn(`refs/remotes/origin/${target}`)
+  const own = entryIn(`${head}`)?.sha
+  if (published === undefined || own === published.sha || git(["hash-object", "--path", file, "--", file])?.trim() !== published.sha) return
+  const staged = indexEntries(top, [file], spawnGit)
+  if (staged === null || staged.some((entry) => ![own, published.sha].includes(entry.sha))) return
+  const entry = { ...published, stage: "0", path: file }
+  if (setIndexEntries(top, [entry], spawnGit)) commitIndexPaths(top, [file], [entry], commitMessage([file]), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
 }

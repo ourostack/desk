@@ -12,8 +12,8 @@
 // processes remain independent: the same commits on the same base always build the same commit, branch and pull request.
 //
 // A worker holds about 120 MB, so while it only waits it is a small shell (`WAIT_THEN_PUSH`), which becomes the worker
-// when its turn comes. The shell is detached like the worker, so a save is still pushed when its server is killed. On a
-// small machine that is short of memory it first gives the job that made the save a while to end: the two together can
+// when its turn comes. On Windows it is a Node that has loaded nothing yet (`sync-push-turn.js`). Either is
+// detached like the worker, so a save is still pushed when its server is killed. On a small machine that is short of memory it first gives the job that made the save a while to end: the two together can
 // leave a 1 GB machine without an answer for minutes (#3876).
 //
 // The push: sleep `debounceMs` (letting a burst of
@@ -53,6 +53,7 @@ import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { formatDeskProblem } from "./index-drift.js"
 import { clearCheckout, crewCountSource, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
+import { processLives } from "./push-turn.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -71,6 +72,7 @@ import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
+import { alsoHeldBackWords, oldCopyWords, recentOldCopies } from "./checkout-words.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { adoptOlderEntries, checkoutOf, LOG_CHECK_BYTES } from "./log-entries.js"
 import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
@@ -81,6 +83,7 @@ const GIT_TIMEOUT_MS = 10_000
 export const DEFAULT_DEBOUNCE_MS = 2000
 
 const SYNC_PUSH_SCRIPT = fileURLToPath(new URL("../../scripts/sync-push.js", import.meta.url))
+const SYNC_PUSH_TURN_SCRIPT = fileURLToPath(new URL("../../scripts/sync-push-turn.js", import.meta.url))
 const FILE_DESK_PROBLEM_SCRIPT = fileURLToPath(new URL("../../scripts/file-desk-problem.js", import.meta.url))
 
 function run(spawnGit, root, args) {
@@ -442,6 +445,10 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
       const previous = localChanges(current.checkout) ? current.checkout.since : null
       const since = changes.checkout.since ?? previous
       next.checkout = { ...changes.checkout, since: Number.isFinite(Date.parse(since)) ? since : new Date().toISOString() }
+    } else if (gitTimedOut(changes.checkout)) {
+      const since = changes.checkout.since ?? current.checkout?.since
+      const worker = changes.checkout.worker_at ?? current.checkout?.worker_at
+      next.checkout = { ...changes.checkout, since: Number.isFinite(Date.parse(since)) ? since : new Date().toISOString(), ...(worker ? { worker_at: worker } : {}) }
     } else if (localChanges(current.checkout) && (changes.checkout?.reason === "moved" || changes.checkout?.state === "other_branch")) {
       // A competing save or branch switch says nothing about the original blocked files.
       next.checkout = current.checkout
@@ -589,8 +596,7 @@ export function recordPullOutcome({ root, env, result, checkout }) {
     const failed = result?.state === "unresolved"
     const at = new Date().toISOString()
     return updateSyncStatus(root, env, current => ({
-      ...(localChanges(checkout) || checkout?.reason === "index_unverified" ||
-          (checkout?.state === "current" && (localChanges(current.checkout) || current.checkout?.reason === "index_unverified")) ? { checkout } : {}),
+      ...(stuck(checkout) || (checkout?.state === "current" && stuck(current.checkout)) || (checkout && gitTimedOut(current.checkout)) ? { checkout } : {}),
       last_pull: failed ? { state: "unresolved", reason: result.reason ?? null, cause: result.cause ?? null, at } : null,
       ...(failed || result?.nothingToSync || (checkout?.state !== "current" && localChanges(current.checkout)) ? {} : { last_success_at: at }),
     }))
@@ -625,10 +631,17 @@ export function readSyncStatus({ root, env }) {
 }
 
 const localChanges = checkout => checkout?.state === "behind" && checkout.reason === "local_changes"
+export const gitTimedOut = checkout => checkout?.state === "behind" && checkout.reason === "git_timed_out"
+const stuck = checkout => localChanges(checkout) || gitTimedOut(checkout) || checkout?.reason === "index_unverified"
 
 export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ root, env }) }) {
   const checkout = recorded?.checkout
   if (checkout?.reason === "index_unverified") return `${checkout.detail}. ${INDEX_RECOVERY}`
+  if (gitTimedOut(checkout)) {
+    const refs = readUpstreamRefs(root)
+    return refs && refs.head === refs.target ? null
+      : `Files read from this checkout are out of date. Desk has not updated it since ${checkout.since} because ${checkout.detail}. A background worker tries again with more time. If this stays, call desk_doctor.`
+  }
   if (!localChanges(checkout) || !(Date.now() - Date.parse(checkout.since) > 60 * 60_000)) return null
   const refs = readUpstreamRefs(root)
   if (refs && refs.head === refs.target) return null
@@ -674,7 +687,9 @@ export function caughtUpStatus(current, checkout, observed) {
     isDeepStrictEqual(current.publication, observed?.publication)
   const refused = checkout.followed && !checkout.backup && current?.crew_delivery?.head === checkout.followed && verifiedRefusal(current)
   const setAside = checkout.unpublished && current?.crew_delivery && current.reason === "conflict"
-  const resolved = setAside || refused || current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
+  // These say only that an attempt had no usable answer, so following every save answers them. A checkout never follows past held-back files.
+  const answered = checkout.followed && !checkout.backup && RETRYABLE.has(current?.reason)
+  const resolved = setAside || refused || answered || current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
   return {
     delivered: [], checkout, crew_delivery: undefined, ...(settled ? { publication: null } : {}),
     ...(setAside ? { paths: [], blocking: [] } : {}),
@@ -834,6 +849,11 @@ function crewQueue(root, env, spawnGit, status) {
   return catchUpBehind({ root, env, spawnGit, inspectOnly: true, delivered: deliveredSoFar(root, env) })
 }
 
+/** Notes the files where a save held an old copy, so desk_status and the sync command can name them. */
+export function recordOldCopies(root, env, copies) {
+  if (copies.length) updateSyncStatus(root, env, current => ({ old_copies: recentOldCopies(current?.old_copies, copies) }))
+}
+
 // The delivered list as the record holds it at write time, plus `added`, without repeats, keeping the newest DELIVERED_CAP.
 function deliveredWith(current, added) {
   const recorded = Array.isArray(current?.delivered) ? current.delivered : []
@@ -915,7 +935,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     const head = target ? `refs/heads/${target.branch}` : "HEAD"
     const upstream = target?.tracking ?? null
     const tip = run(spawnGit, root, ["rev-parse", head]).stdout.trim()
-    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds })
+    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds, patient: true })
     age(read.commits, tip, upstream)
     return { ...read, statusBefore, delivered, head, upstream }
   }
@@ -999,7 +1019,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         ...(checkout.confirmed && current.crew_delivery?.candidate?.head === checkout.confirmed ? {
           crew_delivery: { ...current.crew_delivery, candidate: { ...current.crew_delivery.candidate, merge: checkout.confirmed } },
         } : {}),
-        ...(checkout.state === "current" && current.checkout?.state === "behind" ? { checkout } : {}),
+        ...((checkout.state === "current" && current.checkout?.state === "behind") || (!behind && gitTimedOut(current.checkout)) ? { checkout } : {}),
+        ...(!behind && current.last_pull?.cause === "git_timed_out" ? { last_pull: null } : {}),
         ...(settledPublication !== null ? { publication: settledPublication, ...sloBreachPatch(current, settledPublication) } : {}),
         ...(confirmedMerged.size > 0 && Array.isArray(current.pending_isolations)
           ? { pending_isolations: current.pending_isolations.filter((item) => !confirmedMerged.has(item?.candidate)) }
@@ -1012,7 +1033,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       ...(pushedAt && deliveredCount ? { published: deliveredCount } : {}) } : { result: "ok" }
   }
   let fewestPending = Infinity
-  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+  for (let round = 0; ; round += 1) {
     const pending = delivery.pending(pushedAt)
     if (!pending.ok) return pending
     // Count rounds without progress, not successful batches. New saves cannot reset this bound.
@@ -1035,7 +1056,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       )
       // Every local commit is already on the remote; if an earlier round could not advance the default branch
       // (a concurrent commit arrived, a file was briefly in the way, or settlement merged a PR), catch up now.
-      const checkout = catchUpBehind({ root, env, spawnGit, delivered, acceptsUpstream })
+      const checkout = catchUpBehind({ root, env, spawnGit, delivered, acceptsUpstream, patient: true })
       if (checkout.state === "no_upstream") return { result: "skipped", reason: "upstream_gone" }
       if (checkout.state === "diverged" && (quarantine || statusBefore?.partial_delivery)) {
         return { result: "blocked", reason: statusBefore.reason ?? "conflict", unpushed: null }
@@ -1043,6 +1064,12 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       if (checkout.reason === "publication_unverified") return unverified(checkout, statusBefore)
       if (!checkout.pending) return finishCheckout(checkout, statusBefore, { confirmedMerged })
     }
+    // Decided after a fresh read, because the last round or another worker may have pushed what was left (#4026).
+    if (round === MAX_ROUNDS) return recordBlocked({
+      root, env, spawnGit, fileProblem, pushedAt,
+      reason: "push_incomplete", paths: [], error: null,
+      fixAttempt: `ran delivery up to ${MAX_ROUNDS} rounds against upstream, but local commits remained undelivered`,
+    })
     const headBeforeDeliver = run(spawnGit, root, ["rev-parse", pending.head]).stdout.trim()
     onHeadObserved?.(headBeforeDeliver)
     // When settlement already polled this checkout's open non-conflicting PR (or its rebased replacement) and its required
@@ -1072,7 +1099,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       }
       return { result: "blocked", reason: "publication_blocked", unpushed }
     }
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held })
+    const oldCopies = new Map()
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies })
+    // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
+    recordOldCopies(root, env, [...oldCopies.values()])
     if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
@@ -1140,7 +1170,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const deliveryPatch = (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       // An early push failure says nothing about whether the checkout caught up.
-      checkout: outcome.checkout ?? (localChanges(current.checkout) ? current.checkout : null),
+      checkout: outcome.checkout ?? (localChanges(current.checkout) || gitTimedOut(current.checkout) ? current.checkout : null),
       publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
       ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
       ...sloBreachPatch(current, breachReceipt),
@@ -1230,11 +1260,6 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           : "attempted delivery against upstream",
     })
   }
-  return recordBlocked({
-    root, env, spawnGit, fileProblem, pushedAt,
-    reason: "push_incomplete", paths: [], error: null,
-    fixAttempt: `ran delivery up to ${MAX_ROUNDS} rounds against upstream, but local commits remained undelivered`,
-  })
 }
 
 function recordBlocked({
@@ -1468,6 +1493,10 @@ const ROOM_WAIT_S = 120
 
 const running = (child) => child.exitCode === null && child.signalCode === null && !child.killed
 
+// Whether `before` is certain not to have ended, so the worker waiting for it hasn't started. Elsewhere an ended process stays visible
+// until this server has seen its exit. On Windows the waiting worker can see it first, for example while a save's Git command holds this server up.
+const stillWaits = (before, platform, lives) => running(before) && (platform !== "win32" || lives(before.pid))
+
 // What a waiting worker will push, or null when that is not certain. A changed or uncertain checkout needs a worker of its own, which checks before it waits.
 // Git replaces HEAD when detaching and reattaching, even to the same branch. A commit moves the branch tip instead.
 function debounceTarget(root, env) {
@@ -1494,7 +1523,7 @@ function debounceTarget(root, env) {
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo", cgroup = "/sys/fs/cgroup" }) {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo", cgroup = "/sys/fs/cgroup", lives = processLives }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
   const target = debounceMs === DEFAULT_DEBOUNCE_MS && launch.version === null ? debounceTarget(root, env) : null
   const last = workers.get(root)
@@ -1503,13 +1532,14 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   // bound or rely on the server surviving to launch again.
   const started = now()
   if (target !== null && last?.target?.key === target.key && last.env === env && last.spawnImpl === spawnImpl && running(last.child) &&
-      started >= last.started && started - last.started < debounceMs + (last.before && running(last.before) ? last.turnMs : 0)) return
+      started >= last.started && started - last.started < debounceMs + (last.before && stillWaits(last.before, platform, lives) ? last.turnMs : 0)) return
   const before = last && running(last.child) && last.child.pid > 0 ? last.child : null
   // With its Node gone (an upgrade under a running server), the direct start below fails at once and says so. The shell would hide it.
-  const waits = target !== null && platform !== "win32" && existsSync(process.execPath)
+  const waits = target !== null && existsSync(process.execPath)
   const push = [launch.script, "--root", root, ...(waits ? ["--branch", target.branch, "--debounce-ms", "0"] : ["--debounce-ms", String(debounceMs)])]
-  const [command, args] = waits
-    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), meminfo, String(ROOM_KB), String(ROOM_WAIT_S), cgroup, process.execPath, ...push]]
+  const turn = [String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env })]
+  const [command, args] = waits && platform === "win32" ? [process.execPath, [SYNC_PUSH_TURN_SCRIPT, ...turn, ...push]]
+    : waits ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", ...turn, meminfo, String(ROOM_KB), String(ROOM_WAIT_S), cgroup, process.execPath, ...push]]
     : [process.execPath, push]
   const child = spawnImpl(command, args, {
     detached: true,
@@ -1526,14 +1556,14 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   const clear = () => { if (workers.get(root)?.child === child) workers.delete(root) }
   child.once("exit", (code) => {
     clear()
-    // The shell's own codes for a command it could not start.
+    // The shell's own codes for a command it could not start, and `sync-push-turn.js`'s for a worker it could not load.
     if (waits && (code === 126 || code === 127)) recordPushNotStarted({ root, env, error: deskFailure({
       code: "desk_push_node_missing",
       thing: "background push",
-      probably: `Node was moved or removed after this server started, so its shell ended with ${code}`,
-      look: process.execPath,
+      probably: `${platform === "win32" ? "Desk's files were" : "Node was"} moved or removed after this server started, so the waiting push ended with ${code}`,
+      look: platform === "win32" ? launch.script : process.execPath,
       keepWorking: "the save is committed, so keep working; say it is saved locally, not pushed",
-      fix: `restart this session to use the Node installed now, or run ${publicationRecovery(root)}`,
+      fix: `restart this session to use the ${platform === "win32" ? "Desk" : "Node"} installed now, or run ${publicationRecovery(root)}`,
     }) })
   })
   child.once("error", clear)
@@ -1629,10 +1659,17 @@ function sloWarning(publication) {
   return ` Warning: publication took ${seconds}s (over the ${sloSeconds}s SLO${checks}).`
 }
 
+// The old copies this sync settled, after a space, or an empty string.
+function newOldCopies(before, after) {
+  const seen = new Set((before?.old_copies ?? []).map(({ at }) => at))
+  const words = oldCopyWords((after?.old_copies ?? []).filter(({ at }) => !seen.has(at)))
+  return words && ` ${words}`
+}
+
 function describeOk(before, after) {
   const pushedNow = typeof after?.last_push_at === "string" && after.last_push_at !== before?.last_push_at
   const deliveredCommits = typeof after?.last_delivered_count === "number" ? after.last_delivered_count : 0
-  const warning = pushedNow ? sloWarning(after?.publication) : ""
+  const warning = `${pushedNow ? sloWarning(after?.publication) : ""}${newOldCopies(before, after)}`
   if (pushedNow && deliveredCommits > 0) return `sync-push.js: ok: delivered ${deliveredCommits} local commit(s) to the remote; desk is up to date.${warning}`
   if (before?.blocked === true && after?.blocked === false) return `sync-push.js: ok: reconciled local commits with the remote; earlier block cleared.${warning}`
   return `sync-push.js: ok: nothing to push (desk is up to date with the remote).${warning}`
@@ -1771,11 +1808,14 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             probably: reason === "upstream_changed" ? "the cards were published, then someone changed the same files upstream"
               : reason === "index_unverified" ? "Git may not have finished installing the checkout index"
               : reason === "local_changes" ? "Desk left local changes in place instead of updating the checkout"
+              : reason === "git_timed_out" ? after?.checkout?.detail ?? "a Git command did not answer in time"
               : "the checkout changed during sync",
             look: "compare the local files with the published versions using git diff HEAD '@{upstream}'",
             keepWorking: "use the published files for current results and preserve local changes",
-            fix: reason === "index_unverified" ? INDEX_RECOVERY : "review the differences before updating this checkout",
-          }))
+            fix: reason === "index_unverified" ? INDEX_RECOVERY
+              : reason === "git_timed_out" ? "call desk_doctor, follow what it says about Git, then run this again"
+              : "review the differences before updating this checkout",
+          }) + newOldCopies(before, after))
         }
         if (outcome?.result !== undefined && !["ok", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {
           throw new Error(redactCredentialLikeText(deskFailure({
@@ -1801,6 +1841,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           const blockingClause = needsBlockingClause ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}` : ""
           const countClause = typeof unpushed === "number" ? ` (${unpushed} local commit(s) remain unpushed)` : ""
           const deliveredWhat = (status?.last_delivered_paths_count ?? 0) > 0 ? `${status.last_delivered_paths_count} admissible path(s)` : "admissible changes"
+          const alsoHeldBack = alsoHeldBackWords(status?.checkout)
           const probably = partial
             ? `partially delivered ${deliveredWhat}, but withheld work remains blocked${countClause}:${blockingClause} ${detail}`.trim()
             : `${detail}${countClause}${blockingClause}`.trim()
@@ -1813,7 +1854,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             look: "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
             keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
             fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
-          }))
+          }) + (alsoHeldBack && ` ${alsoHeldBack}`) + newOldCopies(before, status))
           // These two verified Git IDs would otherwise be redacted as long tokens.
           throw new Error(message + (outcome.recover ? ` To keep unpublished saves separately and switch to the fetched files without pushing, add --recover-crew ${outcome.recover}.` : ""))
         }
@@ -2061,8 +2102,9 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       keepWorking: "Desk retries with every write and at session start, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed, and run no git for it",
       ...(publication ? {} : { fix: `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
     })
+    const alsoHeldBack = alsoHeldBackWords(recorded.checkout)
     return {
-      desk_note,
+      desk_note: `${desk_note}${alsoHeldBack && ` ${alsoHeldBack}`}`,
       ...(left === null || unreadableStatus || left === 0 ? {} : { desk_unpushed: left }),
       desk_push_blocked: recorded.reason ?? null,
       ...failedAt,

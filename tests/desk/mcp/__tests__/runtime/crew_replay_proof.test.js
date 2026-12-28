@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 import { mine, other, heldFile, statusOf, git, write, save, publishedCrew } from "./_crew_sync_fixtures.js"
 import { catchUpBehind, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { finalUnpushedCheck, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { finalUnpushedCheck, readSyncStatus, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { pinCrewReplay, publishedCrewBatch } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 
 test("a missing record in the squash never authorizes publishing the tail or recovering a different tip (#3287)", async () => {
@@ -66,6 +66,16 @@ test("a reachable checkpoint alone cannot erase a local save (#3287 R1)", async 
     assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
     assert.equal(git(root, "rev-parse", "HEAD"), head)
   }
+})
+
+test("an unreadable sync record stops an ordinary catch-up and leaves the Crew save in place (#3908)", async () => {
+  const { root, env, local } = await publishedCrew()
+  const head = local(other, "Waiting")
+  writeFileSync(syncStatusPath({ root, env }), "{")
+  const held = catchUpBehind({ root, env })
+  assert.equal(held.reason, "publication_unverified")
+  assert.match(held.detail, /could not read the Crew sync record/u)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
 })
 
 test("a repeated upstream edit cannot identify which Crew save reached main after a squash (#3287)", async () => {

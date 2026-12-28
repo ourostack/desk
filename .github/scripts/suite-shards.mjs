@@ -6,9 +6,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 export const defaultTablePath = path.join(path.dirname(fileURLToPath(import.meta.url)), "suite-durations.json")
-// How many shards the Windows suite workflow runs (desk-windows-suite.yml); scripts/windows_suite_shards.test.js checks that the workflow says the same.
-export const WINDOWS_SHARDS = 67
-// The predicted test time each shard should stay within (docs/ci.md: "When one grows past about 3.5 minutes, add shards"). WINDOWS_SHARDS is the fewest shards that meet it, plus at most one; the test fails a higher count, so shards are added only when the measured table needs them.
+// The predicted test time each shard should stay within (docs/ci.md: "When one grows past about 3.5 minutes, add shards").
 export const SHARD_TARGET_SECONDS = 3.5 * 60
 
 // A missing table is not an error: every file then weighs the same and the plan is an even split by count.
@@ -33,6 +31,13 @@ export function assignShards(files, total, table = loadDurations()) {
   }
   for (const shard of shards) shard.files.sort()
   return shards
+}
+
+// The fewest shards that keep each one within the target; the Windows suite's first job starts this many. A file that takes longer than the target alone gets its own shard, and more shards would not help it.
+export function shardsNeeded(files, table = loadDurations()) {
+  let total = 1
+  while (assignShards(files, total, table).some((shard) => shard.seconds > SHARD_TARGET_SECONDS && shard.files.length > 1)) total += 1
+  return total
 }
 
 // The files of shard `index` (1-based) of `total`.

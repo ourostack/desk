@@ -41,15 +41,16 @@ async function profile(folder = "profile") {
     return dir
   }
   const original = install("1.0.0", oldText)
-  async function event(root, name, fields = {}, extraEnv = {}) {
+  // `ran` collects how long each hook took. Text checks don't time: a Windows runner can stall any one start for seconds (#4030).
+  async function event(root, name, fields = {}, extraEnv = {}, ran = []) {
     const manifestPath = path.join(root, "hooks", "hooks.json")
     const payload = { hook_event_name: name, session_id: "invented", cwd: home, ...fields }
     const contexts = []
     for (const entry of hookEntries({ host: "claude", pluginRoot: root, manifestPath, event: name })) {
       if (entry.matcher && !new RegExp(entry.matcher, "u").test(fields.tool_name ?? fields.source)) continue
-      const result = await runHook(entry, { cwd: home, payload, env: { ...env, CLAUDE_PLUGIN_ROOT: root, ...extraEnv } })
+      const result = await runHook({ ...entry, timeoutMs: 60_000 }, { cwd: home, payload, env: { ...env, CLAUDE_PLUGIN_ROOT: root, ...extraEnv } })
       assert.equal(result.code, 0, result.stderr)
-      assert.equal(result.overBudget, false, `${Math.round(result.ms)} ms: ${entry.command}`)
+      ran.push({ ms: result.ms, limitMs: entry.timeoutMs, command: entry.command })
       if (!result.stdout.trim()) continue
       const output = JSON.parse(result.stdout)
       assert.deepEqual(Object.keys(output), ["hookSpecificOutput"])
@@ -70,6 +71,22 @@ test("a Skill call in an older Claude session receives the installed Desk text a
   assert.ok(answer.includes(path.join(latest, "skills", "queue", "SKILL.md")))
   assert.ok(!answer.includes(oldText))
   assert.equal(await event(original, "UserPromptSubmit"), "")
+})
+
+test("every hook these sessions run fits the limit Claude gives it", async () => {
+  const { original, install, event } = await profile()
+  install("1.0.1", newText)
+  const ran = []
+  for (let run = 0; run < 3; run += 1) {
+    await event(original, "PostToolUse", load(), {}, ran)
+    await event(original, "SessionStart", { source: "resume" }, {}, ran)
+    await event(original, "UserPromptSubmit", {}, {}, ran)
+  }
+  // A hook that is too slow is slow every time, so its fastest run tells it apart from a stalled machine.
+  const fastest = new Map()
+  for (const hook of ran) if (!(fastest.get(hook.command)?.ms <= hook.ms)) fastest.set(hook.command, hook)
+  assert.equal(ran.length, fastest.size * 3)
+  assert.deepEqual([...fastest.values()].filter(({ ms, limitMs }) => ms > limitMs), [])
 })
 
 for (const source of ["resume", "compact", "running"]) {

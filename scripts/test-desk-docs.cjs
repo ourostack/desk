@@ -168,6 +168,11 @@ const WORKFLOW_REQUIREMENTS = Object.freeze([
   Object.freeze({
     path: ".github/workflows/desk-mcp-tests.yml",
     command: "node scripts/test-desk-docs.cjs",
+  }),
+  // A push to main reaches that workflow through this one.
+  Object.freeze({
+    path: ".github/workflows/main-tests.yml",
+    command: "uses: ./.github/workflows/desk-mcp-tests.yml",
     paths: [
       "plugins/desk/README.md",
       "plugins/desk/docs/**",

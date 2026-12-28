@@ -4,9 +4,9 @@ import { env as settings } from "cloudflare:workers";
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
 import { createRedirectPolicy } from "../../src/auth/redirects.js";
 import { failed, signedInFor } from "./account.js";
-import { code, count, finishedSignIn, makeDesk, openAccount, sentToSignIn, whoIs } from "./accounts.js";
+import { code, count, finishedSignIn, fullToday, makeDesk, openAccount, placesOpen, sentToSignIn, whoIs } from "./accounts.js";
 import { use } from "./move.js";
-import { ACCOUNT, addToClaude, ALWAYS_ALLOW, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
+import { ACCOUNT, addToClaude, ALWAYS_ALLOW, back as goBack, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
 const SCOPE = "openid profile email";
 const random = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: "base64url", omitPadding: true });
@@ -58,6 +58,8 @@ export const byPerson = (request) => request.headers.get("sec-fetch-dest") === "
 // To Ouro's sign-in, for an app's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js). `person` is false when it may be a program that asked.
 export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again, person = true } = {}) {
   if (!(await answers(env))) return notWorking(env, headers, back);
+  // Microsoft would turn them away as a newcomer (newcomers.js), though they have a desk.
+  if (change?.step === "new" && (await fullToday(env))) return show("You can't add a way to sign in right now", `<p>Desk takes a limited number of new sign-ins each day, and there's no room for more today. Places open again ${placesOpen()}. The way you sign in now still works.</p>${goBack}`, { status: 429, headers });
   if (person) await sentToSignIn(env);
   const verifier = random();
   const nonce = random();
@@ -156,7 +158,11 @@ export async function start(request, env) {
   const made = await makeDesk(env, data.newcomer, request);
   const { refused } = made;
   if (refused === "closed") return show("Desk isn't open yet", "<p>We're still trying it out, so new desks aren't available. Nothing was connected.</p>", { status: 403, headers });
-  if (refused) return show("Too many new desks today", "<p>A lot of desks were made from your network today. Try again tomorrow, or from another connection. Nothing was connected.</p>", { status: 429, headers });
+  if (refused === "full") {
+    const again = !data.back ? "Then connect Desk again from the same app." : data.back === ACCOUNT ? `Then go back to <a href="${ACCOUNT}">your account page</a>.` : "Then open the same link again.";
+    return show("Desk is full for today", `<p>Your desk wasn't made, because Desk makes a limited number each day. Places open again ${placesOpen()}. ${again}</p>`, { status: 429, headers });
+  }
+  if (refused) return show("Too many new desks today", `<p>A lot of desks were made from your connection today, so yours wasn't. Places open again ${placesOpen()}. Try again then, or use another connection, such as your phone's.</p>`, { status: 429, headers });
   return finish(env, wanted, data.back, made, headers);
 }
 

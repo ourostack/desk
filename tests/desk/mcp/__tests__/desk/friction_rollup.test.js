@@ -1087,6 +1087,33 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   assert.equal((await reconcileGithubRefs(sampleRef, { runGh: async () => ({ code: 1, stdout: "not json" }) })).errors[0].code, "gh_failed")
   assert.equal((await reconcileGithubRefs(sampleRef, { runGh: async () => ({ code: 0, stdout: "not json" }) })).errors[0].code, "unexpected_answer")
   assert.equal((await reconcileGithubRefs(sampleRef, { runGh: async () => ({ code: 0, stdout: "null" }) })).errors[0].code, "unexpected_answer")
+  // A spent rate limit is named, and no further repo is queried, so the reset is not pushed back
+  const limitCalls = []
+  const limited = await reconcileGithubRefs([
+    ...sampleRef,
+    { id: "ourostack/friends#2", owner: "ourostack", repo: "friends", fullRepo: "ourostack/friends", kind: "pull", number: 2, url: "https://github.com/ourostack/friends/pull/2" },
+  ], {
+    runGh: async (args) => {
+      limitCalls.push(args)
+      return { code: 1, stdout: JSON.stringify({ errors: [{ type: "RATE_LIMIT", code: "graphql_rate_limit", message: "API rate limit already exceeded for user ID 1." }] }), stderr: "gh: API rate limit already exceeded for user ID 1.\n" }
+    },
+  })
+  assert.deepEqual(limited.errors, [{ repo: "ourostack/desk", code: "rate_limited" }, { repo: "ourostack/friends", code: "rate_limited" }])
+  assert.equal(limitCalls.length, 1)
+  assert.equal(limited.queries_run, 1)
+  assert.equal(limited.states.get("ourostack/friends#2").state, "unknown")
+  assert.equal((await reconcileGithubRefs(sampleRef, { runGh: async () => ({ code: 1, stdout: "", stderr: "gh: You have exceeded a secondary rate limit.\n" }) })).errors[0].code, "rate_limited")
+  // A repository this sign-in cannot see is named, and the next repo is still asked
+  const unseen = await reconcileGithubRefs([
+    { id: "other-org/private#1", owner: "other-org", repo: "private", fullRepo: "other-org/private", kind: "issue", number: 1, url: "https://github.com/other-org/private/issues/1" },
+    ...sampleRef,
+  ], {
+    runGh: async (args) => args.includes("name=private")
+      ? { code: 1, stdout: JSON.stringify({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository with the name 'other-org/private'." }] }), stderr: "gh: Could not resolve to a Repository with the name 'other-org/private'.\n" }
+      : { code: 0, stdout: JSON.stringify({ data: { repository: { i0: { __typename: "PullRequest", number: 1, state: "MERGED", merged: true, url: "https://github.com/ourostack/desk/pull/1" } } } }) },
+  })
+  assert.deepEqual(unseen.errors, [{ repo: "other-org/private", code: "repo_not_found" }])
+  assert.equal(unseen.states.get("ourostack/desk#1").resolved, true)
   // Partial GraphQL error still returns data on non-zero exit
   const partial = await reconcileGithubRefs([
     ...sampleRef,

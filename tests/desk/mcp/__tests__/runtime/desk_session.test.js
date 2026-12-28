@@ -2424,7 +2424,7 @@ test("desk_status names who is serving even when the runtime status misses its b
   assert.equal(compact.detail_pending, true)
   assert.deepEqual(compact.runtime, identity)
   assert.equal(compact.plugin_version, "9.8.7")
-  assert.deepEqual(compact.pending, ["activation", "write_scope", "sync"])
+  assert.deepEqual(compact.pending, ["activation", "write_scope", "sync", "waiting_for_hold"])
   runtime.callTool = async () => ({ content: [{ type: "text", text: JSON.stringify({ status: "ok", runtime: { node: "kept" } }) }] })
   assert.deepEqual(payload(await session.callTool({ name: "desk_doctor", input: {} })).runtime, { node: "kept", ...identity })
 })
@@ -3297,6 +3297,14 @@ test("a missing card, an unreadable lookup, an old runtime and a hung lookup lea
   late({ found: true })
   await flush()
   assert.equal(second.session.focusSnapshot().declared, false, "a lookup answering after the deadline commits nothing")
+})
+
+test("a restore the proxy gives more than 2 s still restores the focus when the lookup takes longer than that (#4071)", async (t) => {
+  const { first, snapshot } = await declaredSnapshot(t, harbor, { runtime: fakeRuntime({
+    callTool: async ({ statusContext }) => { statusContext.focus.set(harbor); return { content: [{ type: "text", text: "{}" }] } },
+  }) })
+  const second = await secondSession(t, first, { checkFocusCard: () => new Promise((resolve) => setTimeout(resolve, 2200, { found: true })) })
+  assert.equal((await second.session.restoreFocus({ snapshot }, { budgetMs: 10000 })).outcome, "restored")
 })
 
 test("an abort during the lookup, or a declaration made meanwhile, wins over the lookup's answer", async (t) => {
