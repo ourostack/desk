@@ -653,4 +653,11 @@ test("#3995: only one process clears a dead lock, and a claim left by one that d
   assert.equal((await saveTo(desk, { paths: ["saved.md"] })).status, "committed")
   assert.equal(existsSync(lockOf(desk)), false)
   assert.equal(existsSync(claim), false)
+
+  const other = await usual()
+  writeFileSync(lockOf(other), held(DEAD, git(other, ["rev-parse", "@{u}"]), "moving"))
+  const old = path.join(other, ".git", `index.desk-${DEAD}-clearing`)
+  writeFileSync(old, "")
+  await fs.utimes(old, 1, 1)
+  assert.deepEqual(catchUpBehind({ root: other }), { state: "caught_up" })
 })

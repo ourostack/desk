@@ -90,11 +90,11 @@ export function deadLockClearsAt(index) {
 // Only the one process that claims a dead lock may take it away, so a lock taken right after it is never mistaken for it.
 function claimClearing(claim) {
   try {
+    const other = lstatSync(claim, { throwIfNoEntry: false })
+    if (other && Date.now() - other.mtimeMs > CLEARING_MS) removeWithRetry(claim, { force: true })
     writeFileSync(claim, "", { flag: "wx" })
     return true
   } catch {
-    const other = lstatSync(claim, { throwIfNoEntry: false })
-    if (other && Date.now() - other.mtimeMs > CLEARING_MS) try { removeWithRetry(claim, { force: true }) } catch { /* The next try sees it again. */ }
     return false
   }
 }
