@@ -1,0 +1,1 @@
+When an issue changes, Desk now tells the drain to open the `draining-issues` skill before replying. A bot's comment can add work. If the machine cannot do it, the drain is asked to say what is needed on the issue.

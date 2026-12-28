@@ -492,7 +492,7 @@ test("a passing file near the time limit is named without failing the pull reque
   assert.doesNotMatch(run({ ...ok("b.test.js"), ms: 449999 }).out, /::warning::/u)
   const slow = run({ ...ok("b.test.js"), ms: 450000 })
   assert.equal(slow.status, 0, slow.out)
-  assert.match(slow.out, /::warning::.*b\.test\.js took 450 s of the 600 s/u)
+  assert.match(slow.out, /::warning::.*b\.test\.js took 450 s of the 1600 s/u)
   const repeated = run({ ...ok("b.test.js"), ms: 1000, runs: [{ ms: 451000 }, { ms: 1000 }] })
   assert.equal(repeated.status, 0, repeated.out)
   assert.match(repeated.out, /::warning::.*b\.test\.js took 451 s/u)

@@ -94,7 +94,7 @@ Set `"useGhToken": true` beside `"account": "maintainer"` in **that drain’s en
 
 `poll`, `poll --pickup-receipts` and `poll --resume` use the same setting. Each time the drain polls, Desk checks the token’s login with GitHub before offering work, even a pending wake. A missing, ambiguous, refused or different user’s token stops that drain without trying a saved login. An installation token cannot identify a user. Check `errors` and retry with the configured account’s user token. If GitHub refuses that check because the token’s hourly limit is used up, only that drain pauses, until the limit resets or `GH_TOKEN` changes.
 
-**Git signs in separately for the journal.** For a GitHub HTTPS journal on a token-only runner, use the GitHub CLI’s `!gh auth git-credential` as the sole credential helper for `https://github.com` in the dedicated clone, with no competing authorization headers. Give the runner the same `GH_TOKEN` for polls and acknowledgements. It needs read access to the watched issues and read and push access to the journal. Desk does not configure Git or save the token.
+**Git signs in separately for the journal.** For a GitHub HTTPS journal on a token-only runner, use the GitHub CLI’s `!gh auth git-credential` as the sole credential helper for `https://github.com` in the dedicated clone, with no competing authorization headers. Give the runner the same `GH_TOKEN` for polls and acknowledgements. It needs read access to the watched issues and read and push access to the journal. Desk does not configure Git or save the token. If Git has no sign-in the journal accepts, the poll reports `work_journal_sign_in` and offers nothing. Fix the sign-in and poll again before looking for damage in the journal.
 
 ### Deliver pickups with Shepherd
 
@@ -250,6 +250,23 @@ On a wake or retry, Desk rechecks claims and pending assignments missing from th
 
 An independent backlog check must reconcile its own full list of claims and durable worker records before assigning new work. Desk does not change that check's paging, worker dispatch or permissions.
 
+### Correct a mistaken stop
+
+Instead of `Blocked: Metadata concern.`, write `Blocked: The widget drain paused review until it verifies that the build tool adds the attribution line.` Reuse that wording wherever the same check applies and is safe to mention. Keep sensitive details and the links between issues in the drain's private records.
+
+Once the drain verifies the line, [correct all its affected notes now](../skills/draining-issues/SKILL.md#when-you-withdraw-a-reason-for-stopping), including older notes the records tie to that check. Edit the original `Blocked:` or `Waiting for` line: appending a correction leaves the claim stopped. Remove the matching `Look again by:` line, not another wait with the same time. If licensing still blocks one review, keep that blocker and its reminder.
+
+If an edit times out, keep the correction and its next check in the private task record. A private date or a comment saying "pending" won't wake a quiet drain. Where permitted, use the [existing issue review](#review-a-wait) on a related, watched open issue you have confirmed is unclaimed. Read back the polling account's comment. For example, if issue 7 has a finished claim and issue 19 needs a correction, put the reminder on 19 only if it is unclaimed. Even a separate reminder comment on 7 would hide its finished work.
+
+```text
+Look again by: 2026-11-13T06:02Z
+Finch will verify the correction.
+```
+
+If no eligible issue is available or the write is refused, keep the unsent reminder and reason private. If delivery is uncertain, record it as unconfirmed. Neither counts as scheduled. On the next drain turn or backlog review, reread the note even if the wake names a different issue. If the correction already landed, remove its reminder without repeating the edit. Otherwise retry only what is still needed and permitted, preserving every independent wait. Recheck claims before renewing a reminder.
+
+This is not a [hold ending](#review-a-wait). Don't change `endedHolds`. `drains why --hold` can locate tagged waits from the last poll, but it can't find untagged notes, prove who set a stop or tell you what you may do.
+
 ### Review a wait
 
 Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the wait and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. The wake names every issue due for review, including those beyond the first 20 titles.
@@ -331,7 +348,7 @@ After the first inventory, a named drain can finish an hourly listing or a look-
 ```json
 { "at": "…", "status": ["desk <version> (ourostack/desk@release 1a2b3c4d, the launcher's own copy)", "issue drain owner/name -> 58fbd57e: last ok poll 2026-11-13T23:43:29.106Z (lag 2m), polled just now, 7 open, 0 waiting, last wake 12m ago (1 issue)"],
   "errors": [{ "repo": "owner/name", "error": "GitHub answered HTTP 502" }],
-  "wakes": [{ "id": "…", "repo": "owner/name", "session": "…", "message": "New or changed issues in owner/name: #12 Title. Drain them.", "replaces": "New or changed issues in owner/name:", "events": [], "done": ["node", ".../drains.js", "ack", "--repo", "owner/name", "--wake", "…", "--session=…", "--config", "/…/config.json", "--state", "/…/state.json"] }] }
+  "wakes": [{ "id": "…", "repo": "owner/name", "session": "…", "message": "New or changed issues in owner/name: #12 Title. Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.", "replaces": "New or changed issues in owner/name:", "events": [], "done": ["node", ".../drains.js", "ack", "--repo", "owner/name", "--wake", "…", "--session=…", "--config", "/…/config.json", "--state", "/…/state.json"] }] }
 ```
 
 `replaces` is the prefix every wake for that repository starts with: a runner that can should take the session's older undelivered wakes with that prefix back before it sends the new one, since each wake carries the whole current state (Ouroboros does this through the app's session queue, so stale wakes never pile up). The runner sends each `message` to its `session`, then runs `done`; if the send failed it runs `done` with `--error <text>` added. If the runner stops before delivery, the saved events stay pending. The next poll of that repository retries them after any required checks of claims or waits. An acknowledgement for an older batch never clears a newer one. A failed read leaves the unfinished issue’s marker in place and shows in `errors` and `status`.
