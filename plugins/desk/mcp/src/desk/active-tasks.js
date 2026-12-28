@@ -159,7 +159,7 @@ function holdLineOf(content, truncated) {
     datedIndent = /^\**\d{4}-\d\d-\d\d/u.test(line) ? indent : Infinity
     if (logLevel !== Infinity || datedIndent !== Infinity) continue
     const cells = line.startsWith("|") ? splitCells(line).map(unmarked).filter((cell) => cell !== "") : null
-    if (cells !== null && (ownReader || DATED_CELL.test(cells[0] ?? "") || cells.some((cell) => DONE_CELL.test(cell)))) continue
+    if (cells !== null && (ownReader || cells.some((cell, index) => DONE_CELL.test(cell) || (index === 0 && DATED_CELL.test(cell))))) continue
     const text = cells?.join("; ") ?? line
     if (bodyWaitsForHold(text)) return found(text)
   }
