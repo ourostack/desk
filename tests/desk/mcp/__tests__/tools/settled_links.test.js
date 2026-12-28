@@ -2,7 +2,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
@@ -408,19 +408,21 @@ test("a card edit says that a finished check is an earlier answer", async () => 
   assert.match(second.report_as, /had finished at \d{4}-.*GitHub hasn't answered since\.$/u)
 })
 
-test("a lookup that goes on after the reply does not keep the process open, and ends with it", async () => {
-  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/boot.js", import.meta.url).href
-  const started = Date.now()
-  const pid = execFileSync(process.execPath, ["--input-type=module", "-e", `
-    import { commandRunner } from ${JSON.stringify(module)}
-    import { spawn } from "node:child_process"
-    const shown = (...args) => { const child = spawn(...args); console.log(child.pid); return child }
-    commandRunner(process.execPath, { spawn: shown })(["-e", "setTimeout(() => {}, 120000)"], { timeoutMs: 120000, background: true })
-  `], { timeout: 110_000, encoding: "utf8" })
-  assert.ok(Date.now() - started < 110_000)
-  const running = () => {
-    try { return process.kill(Number(pid), 0) } catch { return false }
-  }
-  for (let waited = 0; running() && waited < 20_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100))
-  assert.equal(running(), false)
-})
+for (const [how, last, signal] of [["ends by itself", "", null], ["is told to end", "process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 100000)", "SIGTERM"]])
+  test(`a lookup that goes on after the reply does not keep the process open, and stops when the process ${how}`, { skip: signal !== null && process.platform === "win32" }, async () => {
+    const module = new URL("../../../../../plugins/desk/mcp/src/runtime/boot.js", import.meta.url).href
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { writeSync } from "node:fs"
+      import { spawn } from "node:child_process"
+      import { commandRunner } from ${JSON.stringify(module)}
+      const shown = (...args) => { const child = spawn(...args); writeSync(1, String(child.pid)); return child }
+      commandRunner(process.execPath, { spawn: shown })(["-e", "setTimeout(() => {}, 120000)"], { timeoutMs: 120000, background: true })
+      ${last}
+    `], { timeout: 90_000, killSignal: "SIGKILL", encoding: "utf8" })
+    assert.equal(result.signal, signal, result.stderr)
+    const running = () => {
+      try { return process.kill(Number(result.stdout), 0) } catch { return false }
+    }
+    for (let waited = 0; running() && waited < 20_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(running(), false)
+  })
