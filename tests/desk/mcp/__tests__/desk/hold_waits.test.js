@@ -29,6 +29,8 @@ test("a next step that waits for a hold is found, however it is worded", () => {
     "The hold is still on; clean up afterwards.",
     "Under the preservation hold, so no clean-up yet.",
     "Nothing to do yet: still under the records hold.",
+    "Under the hold Marlow called, delete nothing.",
+    "Under the hold builds need to stay.",
     "Delete nothing until the hold has been lifted.",
   ]) assert.notEqual(waits(next), null, next)
 })
@@ -61,8 +63,8 @@ test("a hold that is over, a note about one, and the everyday verb aren't waits"
 test("the blocker and a blocked step's reason count too, and a long wait is quoted from the wait on", () => {
   assert.equal(holdWait({ next_step: "Ship it.", blocker: "on hold until Alex answers" }), "on hold until Alex answers")
   assert.equal(holdWait({ next_step: null, blocker: null, steps: { blocked: [{ id: "a", reason: "needs a key" }, { id: "b", reason: "waiting for the hold to end" }] } }), "waiting for the hold to end")
-  for (const blocker of ["The hold to be lifted.", "Marlow to end the records hold.", "A hold Marlow called.", "The hold has not ended yet.", "Word from Marlow that the hold has ended."]) assert.equal(holdWait({ next_step: "Ship it.", blocker }), blocker)
-  for (const blocker of ["Review from Alex, the hold ended on 14 November.", "Alex ended the evidence hold; a review is left.", "The records hold has been lifted, so only a review is left.", "The label of the hold button.", "The hold was released; a review is left.", "The hold expired yesterday; a review is left.", "Alex released the hold, only a review is left.", "Alex to review the hold list.", "Not the hold: an API key.", "An API key. The hold does not cover this card.", "Alex to hold the meeting."]) assert.equal(holdWait({ next_step: "Ship it.", blocker }), null, blocker)
+  for (const blocker of ["The hold to be lifted.", "Marlow to end the records hold.", "A hold Marlow called.", "The hold has not ended yet.", "The hold hasn't ended.", "a review; the evidence hold", "Marlow to call off the hold.", "Word from Marlow that the hold has ended."]) assert.equal(holdWait({ next_step: "Ship it.", blocker }), blocker)
+  for (const blocker of ["Review from Alex, the hold ended on 14 November.", "Alex ended the evidence hold; a review is left.", "The records hold has been lifted, so only a review is left.", "The label of the hold button.", "The hold was released; a review is left.", "The hold expired yesterday; a review is left.", "Alex released the hold, only a review is left.", "Alex to review the hold list.", "The hold queue fix.", "Not the hold: an API key.", "An API key. The hold does not cover this card.", "Alex to hold the meeting."]) assert.equal(holdWait({ next_step: "Ship it.", blocker }), null, blocker)
   const long = waits(`${"The build is out and its notes are written. ".repeat(4)}Once the records hold is lifted, ${"clear the old builds and ".repeat(12)}stop.`)
   assert.match(long, /^\.\.\..*Once the records hold is lifted, .*\.\.\.$/u)
   assert.ok(long.length <= 166, String(long.length))
@@ -108,6 +110,8 @@ test("a rule or an open resource row that waits for a hold lists its card, and w
   card("table-done-bold", table("Clear the old builds once the hold is lifted | **done**"))
   card("table-done-mark", table("Clear the old builds once the hold is lifted | ✅"))
   card("table-done-on", table("Clear the old builds once the hold is lifted | Done on 14 November"))
+  card("table-done-link", table("Clear the old builds once the hold is lifted | done — PR #12"))
+  card("table-removed-nothing", table("Removed: nothing yet | Waits until the hold lifts"))
   card("table-since", table("Finished worktrees stay | The hold applies | 2026-11-08"))
   card("table-dated", table("2026-11-08 | The hold applies"))
   card("table-over", table("Delete nothing | The hold no longer applies"))
@@ -120,7 +124,7 @@ test("a rule or an open resource row that waits for a hold lists its card, and w
   card("in-general", "Continue other work when a real hold is named.\n\nAlex put the trip on hold on Monday.")
   const { tracks } = await activeTasks(root)
   const cards = tracks.flatMap(({ tasks }) => tasks.map((task) => ({ card: `site/${task.slug}`, waits: holdWait(task) }))).filter(({ waits: quote }) => quote !== null)
-  assert.deepEqual(cards.map(({ card: name }) => name).sort(), ["site/row-open", "site/row-part-waits", "site/row-planned", "site/row-retained", "site/rule-after-log", "site/rule-applies", "site/rule-means", "site/rule-under", "site/table", "site/table-since", "site/waiting-section"])
+  assert.deepEqual(cards.map(({ card: name }) => name).sort(), ["site/row-open", "site/row-part-waits", "site/row-planned", "site/row-retained", "site/rule-after-log", "site/rule-applies", "site/rule-means", "site/rule-under", "site/table", "site/table-removed-nothing", "site/table-since", "site/waiting-section"])
   assert.equal(cards.find(({ card: name }) => name === "site/table").waits, "Delete nothing; The hold applies")
   assert.equal(cards.find(({ card: name }) => name === "site/rule-applies").waits, "The records hold applies: delete nothing.")
 })

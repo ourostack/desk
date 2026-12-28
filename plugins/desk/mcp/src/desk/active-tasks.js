@@ -131,7 +131,7 @@ function blockerOf(content) {
 
 // A table row that starts with a date or has a cell that says it is done tells what happened. "Finished worktrees" is a thing, not a state.
 const DATED_CELL = /^\d{4}-\d\d-\d\d/u
-const DONE_CELL = /^(?:\[x\]|[✅✔☑]|(?:done|finished|completed?|cancelled|dropped|delivered|merged|removed)(?=\s*(?:$|[,;:.(]|\d|(?:on|in|at|by)\s)))/iu
+const DONE_CELL = /^(?:\[x\]|[✅✔☑]|(?:done|finished|completed?|cancelled|dropped|delivered|merged|removed)(?=\s*(?:$|[,;.(–—]|-\s|\d|(?:on|in|at|by|yesterday|today)\b)))/iu
 const unmarked = (cell) => cell.replace(/[*`]/gu, "").trim()
 // A resource row whose terminal column says the resource is gone or somebody else's. In a person's own words part of it can still wait ("removed here; the branch stays until the hold lifts"), and then the row is open.
 const ENDED = /^(?:removed-and-absent|named transfer)\b/iu
