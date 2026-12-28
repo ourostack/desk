@@ -64,7 +64,7 @@ test("the CI gate job waits for every other job in its workflow, except the main
 // Runs the gate's own shell step against a made-up `needs` result, the way its Linux runner would. Windows has no reliable bash on PATH
 // (it may be the WSL launcher), and the gate never runs there, so these two tests skip on Windows.
 const hasJq = process.platform !== "win32" && spawnSync("jq", ["--version"]).status === 0
-const jobIds = ["blackbox", "browser", "crew-member-binding", "desk-mcp-coverage-shards", "offline-eval-tests", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs", "desk-native-windows", "macos-checks", "unused-code"]
+const jobIds = ["blackbox", "browser", "crew-member-binding", "paired-shepherd", "desk-mcp-coverage-shards", "offline-eval-tests", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs", "desk-native-windows", "macos-checks", "unused-code"]
 function gateVerdict({ code, evals, quick = "success", results = {}, event = "pull_request" }) {
   const needs = { "quick-checks": { result: quick, outputs: quick === "success" ? { code: String(code), evals: String(evals) } : {} } }
   for (const id of jobIds) needs[id] = { result: results[id] ?? "success", outputs: {} }

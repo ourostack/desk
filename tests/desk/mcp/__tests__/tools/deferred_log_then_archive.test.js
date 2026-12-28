@@ -9,9 +9,9 @@ import * as path from "node:path"
 import { promises as fs, writeFileSync, appendFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { logAlreadyDirty, commitDeskLogLocally, commitLogForArchive } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
+import { logAlreadyDirty, commitDeskLogLocally } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
-import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { commitWaitingLogs, commitWaitingLogsForArchive } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { logsMayBePending } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 
@@ -153,88 +153,47 @@ test("a log the worker has staged and not committed yet goes along too", async (
   assert.match(git(shared.root, ["show", "HEAD:track/_archive/existing/log.md"]), /Queued entry\./u)
 })
 
-test("text that arrives while the archive stages the log is not committed", async () => {
-  const shared = await fixture()
-  const log = path.join(shared.root, "track/existing/log.md")
-  await queue(shared.root, "Queued entry.")
-  const head = git(shared.root, ["rev-parse", "HEAD"])
-  commitLogForArchive(shared.root, path.dirname(log), (command, args, options) => {
-    if (args.includes("add")) appendFileSync(log, "Their draft\n")
-    return spawnSync(command, args, options)
-  })
-  assert.equal(git(shared.root, ["rev-parse", "HEAD"]), head)
-  assert.match(dirty(shared.root, "track/existing/log.md"), /^\?\?/u, "nothing of it is left staged")
-  assert.match(await fs.readFile(log, "utf8"), /Their draft/u)
-})
-
-test("text that arrives once the staged log is checked is not committed with it", async () => {
-  const shared = await fixture()
-  const log = path.join(shared.root, "track/existing/log.md")
-  await queue(shared.root, "Queued entry.")
-  let staged = false
-  let added = false
-  commitLogForArchive(shared.root, path.dirname(log), (command, args, options) => {
-    const result = spawnSync(command, args, options)
-    if (args.includes("add")) staged = true
-    else if (staged && !added && args.includes("cat-file")) { added = true; appendFileSync(log, "Their draft\n") }
-    return result
-  })
-  assert.equal(added, true)
-  const committed = git(shared.root, ["show", "HEAD:track/existing/log.md"])
-  assert.match(committed, /Queued entry\./u)
-  assert.doesNotMatch(committed, /Their draft/u)
-  await assert.rejects(archive(shared.root, "existing", ordinaryEnv), (error) => error.message.includes('"track/existing/log.md"'))
-  assert.match(await fs.readFile(log, "utf8"), /Their draft/u)
-})
-
-test("text someone commits once the staged log is checked stays committed", async () => {
-  const shared = await fixture()
-  const log = path.join(shared.root, "track/existing/log.md")
-  await queue(shared.root, "Queued entry.")
-  let staged = false
-  let theirs = null
-  commitLogForArchive(shared.root, path.dirname(log), (command, args, options) => {
-    const result = spawnSync(command, args, options)
-    if (args.includes("add")) staged = true
-    else if (staged && theirs === null && args.includes("cat-file")) {
-      appendFileSync(log, "Their text\n")
-      git(shared.root, ["commit", "-qm", "Their commit", "--", "track/existing/log.md"])
-      theirs = git(shared.root, ["rev-parse", "HEAD"])
-    }
-    return result
-  })
-  assert.notEqual(theirs, null)
-  assert.equal(git(shared.root, ["rev-parse", "HEAD"]), theirs)
-})
-
-test("text that arrives while Desk writes its entry is not taken for Desk's", async () => {
-  const shared = await fixture()
-  const log = path.join(shared.root, "track/existing/log.md")
-  seedLog(shared.root, "Earlier entry\n")
-  let added = false
-  await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk entry." }, env: ordinaryEnv, schedulePush: () => "pending",
-    spawnGit: (command, args, options) => {
-      if (!added && args.some((arg) => String(arg).includes("log.md"))) { added = true; appendFileSync(log, "Their draft\n") }
-      return spawnSync(command, args, options)
-    } })
-  assert.equal(added, true)
-  const head = git(shared.root, ["rev-parse", "HEAD"])
-  await assert.rejects(archive(shared.root, "existing", ordinaryEnv), (error) => error.message.includes('"track/existing/log.md"'))
-  assert.equal(git(shared.root, ["rev-parse", "HEAD"]), head)
-})
-
-test("a worktree branch with its own commits archives right after a log entry", async () => {
+const worktree = async () => {
   const shared = await fixture()
   const root = path.join(path.dirname(shared.root), "worktree")
   git(shared.root, ["worktree", "add", "-q", "-b", "feature", root])
   writeFileSync(path.join(root, "own.txt"), "Own work\n")
   git(root, ["add", "own.txt"])
   git(root, ["commit", "-qm", "Own work"])
+  return { ...shared, root }
+}
+
+test("a worktree branch with its own commits archives right after a log entry", async () => {
+  const { root, origin } = await worktree()
   await queue(root, "Queued entry.")
   const archived = await archive(root, "existing", ordinaryEnv)
   assert.equal(archived.status, "archived", JSON.stringify(archived))
   assert.match(git(root, ["show", "HEAD:track/_archive/existing/log.md"]), /Queued entry\./u)
-  assert.match(git(shared.origin, ["show", "main:track/_archive/existing/log.md"]), /Queued entry\./u)
+  assert.match(git(origin, ["show", "main:track/_archive/existing/log.md"]), /Queued entry\./u)
+})
+
+test("another writer's text in a worktree branch's log still stops the archive and is committed nowhere", async () => {
+  const { root, origin } = await worktree()
+  const log = path.join(root, "track/existing/log.md")
+  await queue(root, "Queued entry.")
+  appendFileSync(log, "Their draft\n")
+  const head = git(root, ["rev-parse", "HEAD"])
+  await assert.rejects(archive(root, "existing", ordinaryEnv), (error) => error.message.includes('"track/existing/log.md"'))
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.match(await fs.readFile(log, "utf8"), /Their draft/u)
+  assert.doesNotMatch(git(origin, ["show", "main:track/existing/log.md"]), /Their draft/u)
+})
+
+test("a version somebody staged in a worktree branch's log stays staged", async () => {
+  const { root } = await worktree()
+  await queue(root, "Queued entry.")
+  assert.equal(commitWaitingLogs(root), "committed")
+  const theirs = spawnSync("git", ["-C", root, "hash-object", "-w", "--stdin"], { input: "Their version\n", encoding: "utf8" }).stdout.trim()
+  git(root, ["update-index", "--add", "--cacheinfo", `100644,${theirs},track/existing/log.md`])
+  const head = git(root, ["rev-parse", "HEAD"])
+  commitWaitingLogsForArchive(root, path.join(root, "track/existing"))
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.match(git(root, ["ls-files", "-s", "--", "track/existing/log.md"]), new RegExp(theirs, "u"))
 })
 
 test("the real push worker and an archive that follows at once both finish", async () => {
@@ -259,11 +218,10 @@ test("someone else's untracked file still stops the archive, which names it", as
 })
 
 for (const tracked of [false, true]) for (const timing of ["before", "between", "after"])
-  test(`another writer's text added ${timing} Desk's entries in ${tracked ? "a tracked" : "a new"} log still stops the archive and stays uncommitted`, async () => {
+  test(`another writer's text added ${timing} Desk's entries in ${tracked ? "a tracked" : "a new"} log still stops the archive, and only Desk's entries are committed`, async () => {
     const shared = await fixture()
     const log = path.join(shared.root, "track/existing/log.md")
     if (tracked) seedLog(shared.root, "Earlier entry\n")
-    const head = git(shared.root, ["rev-parse", "HEAD"])
     if (timing === "before") appendFileSync(log, "Their draft\n")
     await queue(shared.root, "One entry.")
     if (timing === "between") appendFileSync(log, "Their draft\n")
@@ -271,7 +229,9 @@ for (const tracked of [false, true]) for (const timing of ["before", "between", 
     if (timing === "after") appendFileSync(log, "Their draft\n")
     await assert.rejects(archive(shared.root, "existing", ordinaryEnv), (error) => error.message.includes('"track/existing/log.md"'))
     assert.match(await fs.readFile(log, "utf8"), /Their draft/u)
-    assert.equal(git(shared.root, ["rev-parse", "HEAD"]), head)
+    const committed = git(shared.root, ["show", "HEAD:track/existing/log.md"])
+    assert.match(committed, /One entry\.[\s\S]*Another entry\./u)
+    assert.doesNotMatch(committed, /Their draft/u)
   })
 
 test("logAlreadyDirty: a failed status read, or any porcelain output, is dirty; a clean read is not", () => {

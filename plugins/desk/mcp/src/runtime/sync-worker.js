@@ -72,6 +72,7 @@ import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
+import { adoptOlderEntries } from "./log-entries.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
 
@@ -105,6 +106,8 @@ export function syncStatusPath({ root, env }) {
 
 // A marker that a task log entry was written and may not be committed yet. It lets a pull skip looking for waiting logs (a
 // whole-tree Git call) when nothing here wrote one; the first pull of each process still looks, for entries older Desks left.
+const RECORDED = "recorded\n"
+
 function logsPendingPath({ root, env }) {
   return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.logs-pending`)
 }
@@ -113,9 +116,23 @@ export function markLogsPending({ root, env }) {
   try {
     const file = logsPendingPath({ root, env })
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, "")
+    // A server that keeps no record of its entries (`runtime/log-entries.js`) leaves this file empty, so an empty one is never written over.
+    writeFileSync(file, RECORDED, { flag: "wx" })
   } catch {
-    // The worker commits the entry anyway; the marker only saves a pull a look.
+    // Already marked. Otherwise the worker commits the entry anyway; the marker only saves a pull a look.
+  }
+}
+
+/** Takes in the entries an older server marked as waiting without recording them, before anything looks for waiting logs. Never throws. */
+export function adoptMarkedEntries({ root, env, spawnGit = spawnSync }) {
+  try {
+    const file = logsPendingPath({ root, env })
+    if (readFileSync(file, "utf8") !== "") return
+    // Written first, so an entry an older server adds meanwhile empties it again and is looked for next time.
+    writeFileSync(file, RECORDED)
+    if (!adoptOlderEntries(root, spawnGit)) writeFileSync(file, "")
+  } catch {
+    // No marker: nothing waits.
   }
 }
 
@@ -124,7 +141,8 @@ export function logsMayBePending({ root, env }) {
 }
 
 export function clearLogsPending({ root, env }) {
-  try { unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
+  // An empty marker is an older server's entry that arrived after the last look, so it stays for the next one.
+  try { if (readFileSync(logsPendingPath({ root, env }), "utf8") !== "") unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
 }
 
 function readJsonIfPresent(file) {
@@ -1352,6 +1370,7 @@ async function pushRound({
   const pushable = !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
   await clock.sleep(debounceMs)
   // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
+  adoptMarkedEntries({ root, env, spawnGit })
   await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
   if ((delivery.target && !pushable) || !delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
   const logs = commitWaitingLogs(root, spawnGit)

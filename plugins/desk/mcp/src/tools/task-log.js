@@ -10,12 +10,11 @@ import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
 import { archivedAnswer, findCard, noSuchTask } from "./task-card-file.js"
 import { beforeWrite } from "../util/newer-text.js"
-import { GIT_MAX_OUTPUT } from "../util/cas-commit.js"
-import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
-import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
+import { stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
+import { holdsOtherText, logHeader, recordLogEntry } from "../runtime/log-entries.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -41,6 +40,8 @@ export function commitDeskLogLocally(root, rel, spawnGit, env = process.env) {
 
 const LOG_FILE = "log.md"
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
+const OTHER_TEXT = "Save this log with desk_save `paths` if its other changes are yours: it also holds uncommitted text Desk did not write. Desk commits only its own entries and leaves that text in the file."
+const NOT_RECORDED = "Save this log with desk_save `paths`: the entry is in the file, but Desk could not write to the checkout's Git folder, so nothing will commit it by itself."
 // What this process last wrote to each log: a log holding exactly those bytes is Desk's own entry waiting for its commit, not a held draft.
 const written = new Map()
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
@@ -55,54 +56,6 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   const rel = deskRelativePath(root, file)
   // A log that is already staged goes out in one commit with the move that follows.
   if (hasUnstagedWork(root, [rel], spawnGit)) commitDeskLogLocally(root, rel, spawnGit, env)
-}
-
-// This process's unbroken run of entries in each log: what the log held before the first and after each (`held`), and after the newest (`last`).
-// Git holding one of those means that everything uncommitted in a log that still reads as `last` is Desk's. Another writer's edit ends the run.
-const runs = new Map()
-const ABSENT = "absent"
-// Git may store LF for a file checked out with CRLF.
-const textDigest = (text) => createHash("sha256").update(text.replaceAll("\r\n", "\n")).digest("hex")
-
-function noteEntry(file, before, after) {
-  const from = before === null ? ABSENT : textDigest(before)
-  const run = runs.get(file)
-  const held = run?.last === from ? run.held : new Set([from])
-  const last = textDigest(after)
-  runs.set(file, { held: held.add(last), last })
-}
-
-/**
- * Commits the task's log for an archive that follows its entries at once, before the push worker has (#3877). Only a log whose uncommitted text
- * is all this process's entries is committed, staged by the worker or not, and only the text that was checked: anything else stays as it is for
- * the archive to refuse.
- */
-export function commitLogForArchive(root, taskDir, spawnGit) {
-  const file = path.join(taskDir, LOG_FILE)
-  const run = runs.get(file)
-  if (run === undefined || !existsSync(file) || run.last !== textDigest(readFileSync(file, "utf8"))) return
-  const rel = deskRelativePath(root, file)
-  if (!logAlreadyDirty(root, rel, spawnGit)) return
-  const git = (...args) => spawnGit("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT })
-  const textOf = (object) => {
-    const shown = git("cat-file", "blob", object)
-    return shown.status === 0 ? textDigest(shown.stdout) : ABSENT
-  }
-  const head = git("rev-parse", "--verify", "-q", "HEAD").stdout.trim()
-  if (!run.held.has(textOf(`${head}:./${rel}`)) || !run.held.has(textOf(`:./${rel}`)) || !stagePaths(root, [rel], spawnGit).ok) return
-  const [staged, full] = git("ls-files", "-s", "-z", "--full-name", "--", rel).stdout.split("\0")[0].split("\t")
-  const [mode, sha, stage] = staged.split(" ")
-  // Another writer's text can arrive between the check and the staging. It goes back to being uncommitted.
-  if (textOf(`${sha}`) !== run.last) {
-    git("reset", "--quiet", "--", rel)
-    return
-  }
-  // The checked blob is committed on the checked HEAD, never the file: text that arrives from here on stays uncommitted, or committed if its writer did that.
-  const message = `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`
-  const defaultBranch = defaultBranchForPublication(root, spawnGit)
-  if (defaultBranch === null) commitIndexPaths(root, [rel], [{ mode, sha, stage, path: rel }], message, spawnGit, undefined, { head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
-  // A checkout that has diverged from the default branch needs the log in its own HEAD too, as the archive's own commit does.
-  else publishCardCommit({ root, relPaths: [rel], message, defaultBranch, spawnGit, keepLocal: true, expectedEntries: [`${mode} ${sha}\t${full}`] })
 }
 
 /**
@@ -121,23 +74,27 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
   const entry = `\n## ${stamp(now)}\n\n${owner}${text.trim()}\n`
   const exists = existsSync(file)
-  const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
+  const header = logHeader(track, slug)
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
     const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
-    const before = exists ? readFileSync(file, "utf8") : null
+    const otherText = onGit && exists && holdsOtherText(deskRoot, rel, spawnGit)
+    // Recorded first: the push worker commits only text it can tell is Desk's (`runtime/log-entries.js`).
+    const recorded = onGit && recordLogEntry(deskRoot, rel, exists ? [entry] : [header, entry])
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))
-    if (onGit) noteEntry(file, before, `${before ?? header}${entry}`)
     search?.noteChange(rel)
     const scratch = scratchPathWarning(text, "This entry")
-    const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel, ...archivedAnswer({ deskRoot, found, track, slug }) }
+    const heldText = otherText ? OTHER_TEXT : onGit && !recorded ? NOT_RECORDED : undefined
+    const base = { ...(heldText === undefined ? {} : { uncommitted_text: heldText }), ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel, ...archivedAnswer({ deskRoot, found, track, slug }) }
     // Deferred publication runs no push worker, so commit this one log now or a same-session task_archive would refuse it.
     // `commit: "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with
     // no `commit` to just its path), so task.js needs no change.
     if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit, env)) {
+      // It stays on this branch, as the card does: a later worker must not publish it.
+      recorded?.()
       return { ...base, commit: "committed", committer: "this_session", desk_push: "deferred" }
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
