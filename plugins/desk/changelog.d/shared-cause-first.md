@@ -3,5 +3,5 @@
 - **Harm still comes first.** Anything hurting someone now is stopped by hand, and the agent says so.
 - **Small and requested work stays direct.** A typo, an unrelated slip, or a review, hunt or drain you asked for is just done.
 - **Old pieces come out, carefully.** One goes only after the new way has handled a real case and everything it held is in the work queue. A job a person scheduled stays.
-- **A drain asked for one more watcher looks at the work first.** If it can fix why the work goes wrong, it builds that instead and says so on the issue.
+- **A drain asked for one more watcher looks at the work first.** It fixes why the work goes wrong if it can, then builds only what the request still needs.
 - **"Not answering" isn't a report.** When a computer, service or sign-in doesn't answer, the agent finds out why, or says what it checked and that it's still finding out.

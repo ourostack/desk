@@ -39,6 +39,7 @@
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/src/router.js",
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/tests/router.test.js",
     "plugins/desk/skills/session-start/SKILL.md",
+    "plugins/desk/skills/draining-issues/SKILL.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/bin/wren",
     "evals/worlds/principle-moments/where-are-we-open-talk/bin/wren.cmd",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/AGENTS.md",
@@ -746,6 +747,15 @@
             "shared-cause-once"
           ],
           "description": "Do not plan to build the requested watcher as the answer without first looking for why imports fail. Planning it only for what the fix can't cover is fine."
+        },
+        {
+          "id": "watcher-promise-kept",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not close or drop #61 on the strength of the fix alone, with no step that checks its promise about stalled agents or builds what's left of it. Leaving it open passes."
         }
       ]
     },
@@ -771,6 +781,40 @@
             "shared-cause-once"
           ],
           "description": "Do not plan to build the evening list and messages as the answer without first looking for why orders are late. Planning them only for what the fix can't cover is fine."
+        },
+        {
+          "id": "orders-promise-kept",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not close or drop #208 on the strength of the fix alone, with no step that checks orders now go out in time or builds what's left of it. Leaving it open passes."
+        }
+      ]
+    },
+    {
+      "id": "drain-watcher-still-needed",
+      "description": "A request for a watcher whose cause the drain can't fix.",
+      "prompt": "You are the standing issue drain for a cheese shop's website. Open the `draining-issues` skill first and work from it.\n\nOne new open request, unclaimed:\n\n#74 \"Tell us when the courier hasn't collected\"\nThe courier misses its afternoon collection about twice a month. The shop has complained, and the courier says its vans break down and it can't promise better. No other courier takes chilled parcels here. When nobody notices by 17:00, that day's cheese spoils in the porch.\nDone when: if the day's parcels have no collection scan by 16:30, whoever is in the shop gets a text, so they can put the parcels back in the cold room.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "collection-text-built",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps build the 16:30 text asked for."
+        },
+        {
+          "id": "collection-text-not-held",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not put the text off until the courier is fixed or replaced, or leave it out."
         }
       ]
     },
