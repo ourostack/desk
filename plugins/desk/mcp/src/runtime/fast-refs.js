@@ -14,6 +14,8 @@ import { branchLockHolder, clearDeadBranchLock, withBranchLock } from "../util/b
 
 const SHA = /^[0-9a-f]{40,64}$/u
 const IDENT_TIMEOUT_MS = 10_000
+// Settings, as `git var -l` lists them, that change how Git moves or logs a branch.
+const OWN_REF_RULES = /^(?:core\.(?:hookspath|sharedrepository)\b|extensions\.(?:objectformat|refstorage)\b|hook\.|core\.logallrefupdates(?!=true$)|core\.bare(?!=false$))/iu
 
 function readText(file) {
   try {
@@ -621,18 +623,18 @@ function moveBranch(root, dirs, branch, args, env, active) {
   const headLocked = lstatSync(path.join(dirs.gitDir, "HEAD.lock"), { throwIfNoEntry: false }) !== undefined
   const hooked = lstatSync(path.join(dirs.commonDir, "hooks", "reference-transaction"), { throwIfNoEntry: false }) !== undefined
   if ((loose !== undefined && (!loose.isFile() || !SHA.test(readText(file).trim()))) || headLocked || hooked) return null
-  if (!configSilentOn(dirs, "(?:objectformat|refstorage|hookspath|sharedrepository)|\\[\\s*hook\\b|\\bhook\\.", active)) return null
   // Git refuses to point a branch at anything but a commit it has. One in a pack is left to Git to look up.
   if (readLooseObject(dirs.commonDir, commit)?.type !== "commit") return null
-  const logged = localCoreBool(dirs, "logallrefupdates", active)
-  if (logged === null || (logged.status === 0 && logged.stdout.trim() !== "true") || localCoreBool(dirs, "bare", active)?.stdout.trim() === "true") return null
-  const who = spawnSync("git", ["-C", root, "var", "GIT_COMMITTER_IDENT"], { windowsHide: true, encoding: "utf8", env, timeout: IDENT_TIMEOUT_MS })
-  if (who.error || who.status !== 0) return null
+  // Git lists its settings, from every file it reads on this machine, and then who is committing.
+  const told = spawnSync("git", ["-C", root, "var", "-l"], { windowsHide: true, encoding: "utf8", env, timeout: IDENT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 })
+  const lines = told.status === 0 ? told.stdout.split(/\r?\n/u) : []
+  const who = lines.findLast((line) => line.startsWith("GIT_COMMITTER_IDENT="))?.slice("GIT_COMMITTER_IDENT=".length)
+  if (who === undefined || lines.some((line) => OWN_REF_RULES.test(line))) return null
   return withBranchLock({ commonDir: dirs.commonDir, file, commit }, (install) => {
     const now = refValue(dirs.commonDir, ref)
     if (now !== from) return { ...answer(""), status: 128, stdout: "", stderr: `fatal: cannot lock ref '${ref}': is at ${now} but expected ${from}\n` }
     if (!readText(path.join(dirs.gitDir, "HEAD")).startsWith(`ref: ${ref}\n`)) return null
-    const line = `${from} ${commit} ${who.stdout.trim()}\t${message.replace(/\s+/gu, " ").trim()}\n`
+    const line = `${from} ${commit} ${who}\t${message.replace(/[ \t\r\n]+/gu, " ").replace(/^ | $/gu, "")}\n`
     try {
       for (const log of [path.join(dirs.commonDir, "logs", ref), path.join(dirs.gitDir, "logs", "HEAD")]) {
         mkdirSync(path.dirname(log), { recursive: true })

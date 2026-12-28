@@ -42,6 +42,7 @@ const recordsIn = (commonDir) => path.join(commonDir, "desk-branch-locks")
 const newRecord = (commonDir, commit) => path.join(recordsIn(commonDir), `${process.pid}-${here()}-${commit}-${randomUUID()}`)
 const fileAt = (file) => lstatSync(file, { bigint: true, throwIfNoEntry: false })
 const isSameFile = (a, b) => a !== undefined && b !== undefined && a.isFile() && b.isFile() && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev
+// Only for this copy of the module: a worker thread that moved branches would need to share it, and none does.
 const inUse = new Set()
 
 /** The process on this system that made `record`, or null for a record from elsewhere. `ended` once that process can no longer be using it. */
@@ -93,7 +94,7 @@ function clearOldRecords(commonDir) {
 
 /**
  * Runs `move(install)` while holding the branch's lock, where `install()` puts `commit` in the branch's file. The lock is gone afterwards either way.
- * Null, with nothing changed, when somebody else holds it, this disk has no hard links, or this system can't be told from another.
+ * Null, with nothing changed, when somebody else holds it, this disk can't show that two names are one file, or this system can't be told from another.
  */
 export function withBranchLock({ commonDir, file, commit }, move) {
   const lock = `${file}.lock`
@@ -114,6 +115,12 @@ export function withBranchLock({ commonDir, file, commit }, move) {
       closeSync(written)
     }
     try {
+      // Some network disks make hard links but give each name its own file ID. The lock could then never be told from another writer's.
+      const twin = `${record}-twin`
+      linkSync(record, twin)
+      const provable = isSameFile(fileAt(twin), fileAt(record))
+      removeWithRetry(twin, { force: true })
+      if (!provable) return null
       linkSync(record, lock)
     } catch {
       return null

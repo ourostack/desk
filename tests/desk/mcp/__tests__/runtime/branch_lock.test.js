@@ -80,7 +80,7 @@ test("#4088: a running Desk's branch lock is kept and named, and once that Desk 
   const refused = await saveTo(desk, "waiting.md")
   assert.notEqual(refused.status, "committed")
   assert.ok(refused.commit.reason.includes(lockName), JSON.stringify(refused))
-  assert.match(refused.commit.reason, /Desk process \d+ took it and is still running, so leave the file there/u)
+  assert.match(refused.commit.reason, /Desk process (\d+) took it, and a process with that number is still running, so wait .*look up process \1:/u)
   await sync()
   assert.equal(lstatSync(lockOf(desk)).ino, ino)
   assert.equal(head(desk), before)
@@ -113,7 +113,7 @@ for (const alongside of [false, true]) test(`#4088: another Git's branch lock is
   assert.notEqual(refused.status, "committed")
   const { reason } = refused.commit
   assert.ok(reason.includes(`${lockName}', last changed at ${mtime.toISOString()}`), reason)
-  assert.match(reason, /move that file aside and save again/u)
+  assert.match(reason, /move that file out of the \.git folder and save again/u)
   assert.equal(readFileSync(lockOf(desk), "utf8"), "")
   assert.equal(head(desk), before)
 })
@@ -183,6 +183,10 @@ test("#4088: Desk leaves the branch to Git where the repository has its own rule
     left()
     git(desk, ["config", "--unset-all", key])
   }
+  // Where Git's system-wide settings live differs by machine, so only Git can say what is in them.
+  const system = path.join(desk, ".git", "system-settings")
+  writeFileSync(system, "[core]\n\tsharedRepository = group\n")
+  assert.equal(fastGitAnswer(desk, ["update-ref", "-m", "one", "refs/heads/main", to, from], undefined, { ...process.env, GIT_CONFIG_NOSYSTEM: "0", GIT_CONFIG_SYSTEM: system }), null)
   assert.equal(move(desk, "1".repeat(40), from), null)
   assert.equal(move(desk, git(desk, ["rev-parse", "HEAD^{tree}"]).trim(), from), null)
   assert.equal(fastGitAnswer(desk, ["update-ref", "-m", "new", "refs/heads/new", to, from]), null)
@@ -253,6 +257,20 @@ function withCall(t, name, make, act) {
 }
 const refuse = () => { throw Object.assign(new Error("refused"), { code: "EIO" }) }
 
+test("#4088: on a disk that gives each name of a file its own ID, Desk leaves the lock to Git", async (t) => {
+  const desk = await fresh()
+  const [from, to] = [head(desk), spare(desk)]
+  let id = 0n
+  const answer = withCall(t, "lstatSync", (real) => (file, options) => {
+    const found = real(file, options)
+    if (found && options?.bigint) Object.defineProperty(found, "ino", { value: ++id })
+    return found
+  }, () => move(desk, to, from))
+  assert.equal(answer, null)
+  assert.equal(existsSync(lockOf(desk)), false)
+  assert.deepEqual(records(desk), [])
+})
+
 test("#4088: a move the disk refuses is reported once, so Git doesn't make and log it again", async (t) => {
   const desk = await fresh()
   const [from, to] = [head(desk), spare(desk)]
@@ -281,7 +299,7 @@ test("#4088: a branch switched while Desk prepared the move is left to Git", asy
   const before = readFileSync(log, "utf8")
   const answer = withCall(t, "linkSync", (real) => (a, b) => {
     real(a, b)
-    writeFileSync(path.join(desk, ".git", "HEAD"), "ref: refs/heads/other\n")
+    if (b === lockOf(desk)) writeFileSync(path.join(desk, ".git", "HEAD"), "ref: refs/heads/other\n")
   }, () => move(desk, to, from))
   assert.equal(answer, null)
   assert.equal(readFileSync(log, "utf8"), before)
