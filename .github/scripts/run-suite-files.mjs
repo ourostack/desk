@@ -1,6 +1,6 @@
 // Runs the Desk unit test files one process each, with a per-file time limit, and writes a JSON result.
 // A file that hangs is killed (whole process tree) and recorded as a timeout instead of stalling the shard.
-// Usage: node run-suite-files.mjs --shard 1/6 --out <results.json> [--timeout-ms 600000] [--only <file regex>] [--repeat <n>] [--tests-root <folder>] [--durations <table.json>]
+// Usage: node run-suite-files.mjs --shard 1/6 --out <results.json> [--timeout-ms 1600000] [--only <file regex>] [--repeat <n>] [--tests-root <folder>] [--durations <table.json>]
 // --repeat runs each file n times in a row (for measuring how often a file fails); the file's result is its first failing run, or its last run, with every run's outcome in `runs`.
 // --out is rewritten as each file starts and finishes (complete: false, with the running file) and last with complete: true, so a cancelled shard still reports what finished.
 // Exit code: 1 when any file failed, timed out or reported a failed test, so a job that runs this script is red whenever the suite is. 0 only when every file passed.
@@ -247,12 +247,6 @@ function failureReport(output) {
 
 export const failures = (output) => failureReport(output).reports
 
-// Files that pass but can take longer than the ordinary limit. Remove an entry when its file is split or faster.
-export const SLOW_FILES_MS = {
-  // Passing runs take 423 to 575 s on GitHub's Windows runners, so a slow runner crosses 600 s. Splitting the file ends this: https://github.com/ourostack/desk/issues/3638
-  "runtime/sync_deliver.test.js": 720_000,
-}
-
 export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, settleGraceMs = Math.min(5000, Math.max(500, timeoutMs)) }) => new Promise((resolve) => {
   const started = Date.now()
   const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", windowsHide: true })
@@ -304,7 +298,7 @@ export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, set
     const descendants = inspectDescendants(child.pid, { spawnedAtMs: started, childExited, childExitedAtMs })
     stuck = descendants.text
     killTree(child.pid, descendants.pids, { childExited, descendantsTrusted: descendants.ok })
-    // If a detached or orphaned descendant still holds stdout/stderr open after killTree, `close` never arrives; bound the wait so one leaking file cannot stall the shard until the 25-minute job limit.
+    // If a detached or orphaned descendant still holds stdout/stderr open after killTree, `close` never arrives; bound the wait so one leaking file cannot stall the shard until the job limit.
     settleTimer = setTimeout(() => {
       child.unref()
       finish(exitCode, exitSignal)
@@ -320,8 +314,8 @@ async function main() {
   const arg = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback)
   const [index, total] = arg("--shard", "1/1").split("/").map(Number)
   const out = arg("--out", "suite-results.json")
-  const timeoutMs = Number(arg("--timeout-ms", "600000"))
-  const limitFor = (relative) => (args.includes("--timeout-ms") ? timeoutMs : SLOW_FILES_MS[relative] ?? timeoutMs)
+  // Eight times the usual time of the longest file (191 s). On the slowest machine seen, a file was stopped at 600 s after more than six times its usual time, on a pull request that only changed the README (#3885).
+  const timeoutMs = Number(arg("--timeout-ms", "1600000"))
   // --tests-root points the runner at another folder of test files (the gate test uses a synthetic one).
   const testsRoot = path.resolve(arg("--tests-root", path.join(repoRoot, "tests", "desk", "mcp", "__tests__")))
 
@@ -361,7 +355,7 @@ async function main() {
     args: ["--import", pathToFileURL(isolatedEnv).href, "--test", "--test-reporter=tap", file],
     cwd: mcpRoot,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
-    timeoutMs: limitFor(relativeTo(file)),
+    timeoutMs,
     relativeFile: relativeTo(file),
   })
 
