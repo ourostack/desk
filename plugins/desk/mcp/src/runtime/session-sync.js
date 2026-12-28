@@ -367,7 +367,10 @@ async function runSync({
   const delivered = Array.isArray(recorded?.delivered) ? recorded.delivered : []
   const after = refs === null ? null : { ...refs, originalAncestor: ready?.original === true && ready.head === refs.head && ready.target === refs.target }
   const moved = catchUpBehind({ root, env, spawnGit, known: after, delivered })
-  if (moved.pending) return { state: "synced", pending: moved.recovery.commits }
+  if (moved.pending) {
+    if (gitTimedOut(recorded?.checkout)) updateSyncStatus(root, env, current => gitTimedOut(current.checkout) ? { checkout: null } : {})
+    return { state: "synced", pending: moved.recovery.commits }
+  }
   if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved, recorded))
   const problem = {
     moved: { reason: "checkout_changed", cause: "moved" },

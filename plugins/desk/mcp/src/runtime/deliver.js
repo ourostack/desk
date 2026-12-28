@@ -1167,7 +1167,7 @@ function catchUpWith(git, { root, env = process.env, spawnGit = spawnSync, known
     if (isCrewWorkspace(root)) return unanswered && move ? { state: "behind", reason: "moved" }
       : followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly })
     const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target, localOnly: inspectOnly, patient })
-    if (!inspectOnly && pending.failure?.code === "ETIMEDOUT") {
+    if (!inspectOnly && !pending.ok && (unanswered || pending.failure?.code === "ETIMEDOUT")) {
       if (!unanswered) git.slow = { args: pending.failure.command.split(" ").slice(1) }
       return { state: "behind", reason: "moved" }
     }
@@ -3140,7 +3140,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
       if (!tree.ok) return { state: "behind", reason: "moved" }
       base = tree.tree
     }
-    if (obstacles?.matches.length && !stageMatchingFiles(run, head, obstacles.matches)) return refusedCheckout(obstacles)
+    if (obstacles?.matches.length && !stageMatchingFiles(run, head, obstacles.matches)) return git.slow && !obstacles.blocked.length ? { state: "behind", reason: "moved" } : refusedCheckout(obstacles)
     const snapshot = existsSync(prepared) ? readFileSync(prepared) : null
     const rollbackTree = tip => treeBeforeMove(git, `${prepared}-before`, snapshot, head, tip)
     if (obstacles && !stillAtHead()) return { state: "behind", reason: "moved" }

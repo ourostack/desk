@@ -701,12 +701,26 @@ test("#4057: a sync that Git never answered names the command, replaces an older
   assert.notEqual(readSyncStatus({ root: desk, env }).checkout?.reason, "git_timed_out")
 })
 
-test("#4057: a slow check of the files in the way blames Git, not the files", async () => {
+for (const [name, slow, command] of [
+  ["check of the files in the way", has("ls-files", "--modified"), /ls-files/u],
+  ["check of what is already staged", has("diff-index", "--cached", "--name-only"), /diff-index/u],
+]) {
+  test(`#4057: a slow ${name} blames Git, not the files`, async () => {
+    const { desk } = await interruptedAndSlow(Infinity)
+    const result = catchUpBehind({ root: desk, spawnGit: intercept(slow, () => timeout) })
+    assert.equal(result.reason, "git_timed_out")
+    assert.match(result.detail, command)
+    assert.equal(result.paths, undefined)
+  })
+}
+
+test("#4057: a history question Git never answered isn't called synced when the next one fails another way", async () => {
   const { desk } = await interruptedAndSlow(Infinity)
-  const result = catchUpBehind({ root: desk, spawnGit: intercept(has("ls-files", "--modified"), () => timeout) })
+  const failed = { status: 128, stdout: "", stderr: "fatal: made-up failure", signal: null }
+  const spawnGit = (cmd, args, opts) => args.includes("merge-base") ? timeout : args.includes("rev-list") ? failed : spawnSync(cmd, args, opts)
+  const result = catchUpBehind({ root: desk, spawnGit })
   assert.equal(result.reason, "git_timed_out")
-  assert.match(result.detail, /ls-files/u)
-  assert.equal(result.paths, undefined)
+  assert.match(result.detail, /merge-base/u)
 })
 
 test("#4057: the worker waits minutes for answers about history and finishes the interrupted move", async () => {
