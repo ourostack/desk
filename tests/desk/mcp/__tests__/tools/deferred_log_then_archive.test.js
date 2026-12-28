@@ -560,6 +560,6 @@ test("renaming a track is refused for a draft in a log an earlier step moved, an
   git(root, ["mv", "track/existing", "track/halfway"])
   const refused = (message, spawnGit = spawnSync) => assert.rejects(renameTrack({ deskRoot: root, input: { track: "track", to: "other" }, schedulePush() {}, spawnGit }), { code: "move_commit_or_finish_that_work", message })
   await refused(/track\/halfway\/log\.md has staged text that Desk did not write/u)
-  const cannotSay = (command, args, options) => args.includes("ls-files") && args.includes("-z") && args.includes("--literal-pathspecs") || args.includes("ls-files") && !args.includes("--others") && args.at(-1) === "-z" ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
+  const cannotSay = (command, args, options) => args.includes("ls-files") && args.includes("-z") && !args.includes("--others") ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
   await refused(/Git could not say whose text is staged in track\/halfway\/log\.md/u, cannotSay)
 })

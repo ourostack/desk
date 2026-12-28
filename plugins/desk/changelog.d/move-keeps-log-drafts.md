@@ -1,1 +1,1 @@
-Moving or renaming a task, or renaming its track, no longer commits text that somebody was still drafting in a task's log, staged or not. Desk leaves the draft in the file and asks for it to be saved first; `allow_dirty: true` still moves it.
+Moving or renaming a task, or renaming its track, no longer commits text that somebody was still drafting in a task's log, staged or not. Desk leaves the draft in the file, names the log and asks for it to be saved first; `allow_dirty: true` still moves it.

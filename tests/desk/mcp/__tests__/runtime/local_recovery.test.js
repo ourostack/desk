@@ -1021,6 +1021,42 @@ for (const [name, options, value, { text = logOnly.log, answer = { path: "work/o
   if (expected === "unknown") assert.match(report.readback, answer === null ? /^The entry at the task's log\.md was/u : /^The entry at work\/one\/log\.md was/u)
 })
 
+test("an old entry isn't taken for the new one when only the read of the commit before the call is cut off", needsShell, async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## 2026-12-28 12:00\n\n${logOnly.log}\n`)
+  git(root, "add", "work")
+  git(root, "commit", "-m", "older")
+  const before = git(root, "rev-parse", "HEAD")
+  const reply = { status: "logged", path: "work/one/log.md", desk_root: root, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root), env: gitThat(root, { [`*--quiet*${before}:./*`]: "kill -9 $$" }), cwd: root, input: input(logOnly),
+    launch: fakeServer(root, { onDispatch: () => {
+      git(root, "commit", "--allow-empty", "-m", "nothing of the entry")
+      const head = git(root, "rev-parse", "HEAD")
+      Object.assign(reply, { desk_commit: head, desk_pr: { url: "https://github.example/example/desk/pull/1", head } })
+    }, updateDelayMs: 0, result: reply }),
+  })
+  assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+  assert.equal(exitCode, 2)
+})
+
+test("an archive that left its source behind isn't confirmed when only the read of the source is cut off", needsShell, async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root, "task_archive"), env: gitThat(root, { "*--quiet*:./work/one": "kill -9 $$" }), cwd: root, input: input({ track: "work", slug: "one", outcome: "cancelled" }),
+    launch: fakeServer(root, { tool: "task_archive", onDispatch: () => {
+      mkdirSync(path.join(root, "work/_archive/one"), { recursive: true })
+      writeFileSync(path.join(root, "work/_archive/one/task.md"), "Copied, not moved.\n")
+      git(root, "add", "work")
+      git(root, "commit", "-m", "copy")
+    }, updateDelayMs: 0, result: { status: "archived", path: "work/_archive/one/task.md" } }),
+  })
+  assert.equal(report.effects.commit, "unknown", JSON.stringify(report))
+  assert.equal(exitCode, 2)
+})
+
 test("mixed update, log still pending after the card commit: card observed, log queued, exit 2", async () => {
   const { report, exitCode } = await mixed((root) => { commitCard(root); writeLog(root) })
   assert.equal(report.effects.commit, "observed")
