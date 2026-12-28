@@ -447,7 +447,6 @@ test("a checkout lost after archival surfaces the surviving evidence and renewin
   assert.match(boot, /t\/chain .*archived_task: true.*1 due.*1 verified/u)
   assert.doesNotMatch(boot, /no-longer-here|proof\.md/u)
   const resource = { identity, disposition: "retained-with-trigger", details: "QA checking registration; proof remains", review_on: "2999-12-31" }
-  await assert.rejects(update(root, { resource: { ...resource, evidence: "./other" } }), /archived.*evidence/u)
   const answer = await update(root, { resource })
   assert.equal(answer.cleanup_due[0].evidence_status, "verified")
   assert.equal(await text(path.join(folder, "task.md")), raw.replace(terminal, answer.resource.disposition))
@@ -461,6 +460,10 @@ test("a checkout lost after archival surfaces the surviving evidence and renewin
   assert.equal(again.cleanup_due[0].evidence_status, "verified")
   assert.deepEqual(await readCleanupIndex(root), ["t/chain"])
   assert.equal(await text(path.join(folder, "task.md")), snapshot)
+  const updated = await update(root, { resource: { identity, evidence: "./other" } })
+  assert.equal(updated.path, "t/_archive/chain/task.md")
+  assert.equal(updated.cleanup_due[0].evidence_status, "missing")
+  assert.equal(readResources(await text(path.join(folder, "task.md"))).rows[0].terminal, corrected.resource.disposition)
 })
 
 test("a retained checkout confirmed on another host waits for its next review there or here", async () => {
@@ -511,7 +514,7 @@ test("a retained row follows an archived track through pruning, review and owner
   assert.deepEqual(await readCleanupIndex(root), ["t/chain", "desks/qa/t/chain"])
   assert.deepEqual((await activeTasks(root)).cleanup.finished, [memberReminder])
   const release = { identity: resource.identity, disposition: "named transfer", details: "QA acknowledged" }
-  await assert.rejects(update(root, { resource: release, note: "must stay frozen" }), /archived/u)
+  await assert.rejects(update(root, { resource: release, status: "processing" }), { code: "task_update_task_is_archived" })
   const member = await task_update({ deskRoot: root, person: "qa", input: { track: "t", slug: "chain", archived_track: true, resource: release } })
   assert.equal(member.path, "desks/qa/_archive/t/chain/task.md")
   assert.deepEqual(await readCleanupIndex(root), ["t/chain"])
@@ -544,7 +547,7 @@ test("reusing a track and slug keeps each checkout review until its own disposit
     assert.match(formatBootText({ status: "ready", active_tasks: both }), /t\/chain.*archived_track: true/u)
     const otherFile = oldFirst ? path.join(root, track, "_archive", slug, "task.md") : old
     const before = await text(otherFile)
-    await assert.rejects(update(root, { archived_track: true, resource: settle, note: "do not write" }), /archived/u)
+    await assert.rejects(update(root, { archived_track: true, resource: settle, status: "processing" }), { code: "task_update_task_is_archived" })
     await assert.rejects(update(root, { archived_track: true, note: "do not write" }), /archived_track/u)
     await assert.rejects(update(root, { archived_track: "true", resource: settle }), /archived_track/u)
     const close = archived => update(root, { archived_track: archived, resource: settle })
@@ -578,6 +581,9 @@ test("a rename beside an archived task cannot redirect a disposition or create a
   assert.equal(await text(old), history)
   const [target] = (await activeTasks(root)).cleanup.finished
   assert.deepEqual(target, archivedReminder)
+  await assert.rejects(update(root, { archived_track: false, archived_task: true, resource, log: "QA handoff" }), { code: "task_update_resource_log_target" })
+  assert.equal(existsSync(path.join(path.dirname(live), "log.md")), false)
+  assert.equal(await text(old), history)
   const answer = await update(root, { archived_track: target.archived_track, archived_task: target.archived_task, resource })
   assert.equal(answer.path, "t/_archive/chain/task.md")
   assert.equal(await text(live), before)
@@ -670,8 +676,9 @@ test("a finished card still reminds, whether it stays in its folder or is archiv
   await update(root, { resource: { identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "deleted" } })
   assert.equal("cleanup" in (await activeTasks(root)), false)
   assert.equal(JSON.parse(await fs.readFile(cleanupIndexPath(root), "utf8")).cards.length, 0)
-  await assert.rejects(update(root, { note: "x" }), /is in the archive/u)
-  await assert.rejects(update(root, { resource: { identity: "branch:o/widgets#feat/other" }, note: "x" }), /`unarchive: true`.*is archived.*also has `note`/u)
+  // Any other change is an ordinary update of the archived card, and a row it adds is counted like any other.
+  assert.match((await update(root, { resource: { identity: "branch:o/widgets#feat/other" }, note: "x" })).archived_note, /stays there/u)
+  assert.deepEqual((await activeTasks(root)).cleanup.finished, [archivedReminder])
 })
 
 test("a live card that is not finished is counted once, from the scan, though it is indexed", async () => {
@@ -775,7 +782,7 @@ test("a listed finished card with nothing due adds nothing, and a resource call 
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "ghost", resource: { identity: "branch:o/widgets#x" } } }), /task does not exist at t\/ghost/u)
 })
 
-test("an archived card takes only a disposition on an existing row: its frontmatter stays byte for byte and no report or sync is asked for", async () => {
+test("a call that only records a disposition on an archived card leaves its frontmatter byte for byte and asks for no report or sync", async () => {
   const { root } = await unfinished((root) => update(root, DONE))
   await task_archive({ deskRoot: root, input: { track: "t", slug: "chain" } })
   const file = path.join(root, "t", "_archive", "chain", "task.md")
@@ -783,17 +790,9 @@ test("an archived card takes only a disposition on an existing row: its frontmat
   const before = await text(file)
   let finalized = 0
   const call = (resource, more = {}) => task_update({ deskRoot: root, input: { track: "t", slug: "chain", resource, ...more }, finalize: () => { finalized += 1 } })
-  const refused = async (resource, pattern, more) => {
-    await assert.rejects(call(resource, more), pattern)
-    assert.equal(await text(file), before)
-  }
-  await refused({ identity: "branch:o/widgets#feat/new" }, /no `disposition`/u)
-  await refused({ identity: "branch:o/widgets#feat/new", disposition: "removed-and-absent", details: "x" }, /not a row of its Resources table/u)
-  await refused({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x", intended: "y" }, /resource also has `intended`/u)
-  await refused({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x", step: "api" }, /resource also has `step`/u)
-  await refused({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x" }, /`unarchive: true`.*also has `next_step`/u, { next_step: "z" })
   const answer = await call({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "deleted" })
-  assert.deepEqual(answer, { status: "updated", path: "t/_archive/chain/task.md", resource: { identity: "branch:o/widgets#feat/idx", owner: "task t/chain", intended: "—", disposition: "removed-and-absent: deleted" } })
+  assert.deepEqual(answer, { status: "updated", path: "t/_archive/chain/task.md", resource: { identity: "branch:o/widgets#feat/idx", owner: "task t/chain", intended: "—", disposition: "removed-and-absent: deleted" }, archived_note: answer.archived_note })
+  assert.match(answer.archived_note, /stays there/u)
   const after = await text(file)
   assert.equal(front(after), front(before))
   assert.deepEqual(after.split("\n").filter((line, index) => line !== before.split("\n")[index]), ["| branch:o/widgets#feat/idx | task t/chain | — | — | — | removed-and-absent: deleted |"])
@@ -801,9 +800,18 @@ test("an archived card takes only a disposition on an existing row: its frontmat
   const same = { identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "deleted" }
   const again = await task_update({ deskRoot: root, input: { track: "t", slug: "chain", resources: [same, same] } })
   assert.deepEqual([again.status, again.resources.length], ["unchanged", 2])
+  await call(same, { display_label: "Chain cleanup" })
   assert.equal(await text(file), after)
   assert.match((await call({ identity: "branch:o/widgets#feat/idx", disposition: "named transfer" })).resource_notes[0], /^Add `details`/u)
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", note: "n" } }), /^Error: task_update: Make the same call with `unarchive: true`.*is in the archive$/u)
+  // Anything more is an ordinary update, and the card stays where it is.
+  for (const [resource, more, wrote] of [
+    [{ identity: "branch:o/widgets#feat/new" }, {}, /\| branch:o\/widgets#feat\/new \|/u],
+    [{ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x", intended: "y" }, {}, /\| y \|.*removed-and-absent: x \|/u],
+    [{ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x" }, { next_step: "z" }, /\*\*Next step:\*\* z/u],
+  ]) {
+    assert.equal((await call(resource, more)).path, "t/_archive/chain/task.md")
+    assert.match(await text(file), wrote)
+  }
 })
 
 test("every indexed card with an open row is kept, unfinished cards are skipped before the cap, and finished cards past the cap are counted", async () => {
@@ -848,7 +856,8 @@ test("an archived card without frontmatter or without the row is handled, a stat
   await archive("bare", `## Resources\n\n${HEADER}\n${SEP}\n${row}\n`)
   await archive("none", "---\nstatus: done\n---\n\nNo table.\n")
   const call = (slug, extra = {}) => task_update({ deskRoot: root, input: { track: "t", slug, resource: { identity: "branch:o/r#x", disposition: "retained-with-trigger", details: "ari; PR 9" } }, ...extra })
-  await assert.rejects(call("none"), /not a row of its Resources table/u)
+  assert.equal((await call("none")).path, "t/_archive/none/task.md")
+  assert.match(await text(path.join(root, "t", "_archive", "none", "task.md")), /\| branch:o\/r#x \|.*retained-with-trigger: ari; PR 9 \|/u)
   const blocked = path.join(scratch, "blocked-state-2")
   await fs.writeFile(blocked, "a file")
   const answer = await call("bare", { env: { ...process.env, XDG_STATE_HOME: blocked } })

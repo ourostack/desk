@@ -43,12 +43,10 @@ export async function readCleanupIndex(deskRoot, env = process.env) {
 
 const stillOpen = (deskRoot, rel) => cardFiles(deskRoot, rel).some(({ file }) => existsSync(file) && openResources(readFileSync(file, "utf8")).length > 0)
 
-// Finishing a card can be the first local write since an older Desk dropped a retained row from the index.
-export function indexCleanup(deskRoot, folder, body, env, { resourceWrite = false } = {}) {
-  const open = openResources(body).length > 0
-  if (!open && !resourceWrite) return {}
+/** A failed reminder write should be visible, but the card itself has already been saved. */
+export function recordCleanupCard(deskRoot, folder, hasOpen, env) {
   try {
-    recordCleanupCard(deskRoot, folder, open, env)
+    writeCleanupIndex(deskRoot, folder, hasOpen, env)
     return {}
   } catch (error) {
     return { cleanup_warning: `The card was saved but Desk could not update this machine's cleanup reminders (${error.code}). Check the state folder and repeat the resource update.` }
@@ -56,7 +54,7 @@ export function indexCleanup(deskRoot, folder, body, env, { resourceWrite = fals
 }
 
 /** Record that the card at `rel` was just written: it goes first when it has an open row, and only a card with no open row left, or gone, is dropped: a card with an open row is never dropped. */
-export function recordCleanupCard(deskRoot, folder, hasOpen, env) {
+function writeCleanupIndex(deskRoot, folder, hasOpen, env) {
   // An archived card is listed by its live folder name, as the lookup in `cardFiles` expects.
   // `folder` is spelled with `/` on every platform (relPath), so `rel` keeps that spelling: a `\` spelling of the same card would be listed twice on Windows.
   const rel = folder.split("/").filter(segment => segment !== "_archive").join("/")

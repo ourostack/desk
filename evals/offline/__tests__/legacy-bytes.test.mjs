@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { after } from "node:test";
@@ -23,6 +23,18 @@ for (const [id, argv] of legacyCases) test(`SDK-denied legacy ${id} retains exac
   assert.equal(run.status, goldens.cases[id].status);
   assert.deepEqual(run.stdout, Buffer.from(goldens.cases[id].stdoutBase64, "base64"));
   assert.deepEqual(run.stderr, Buffer.from(goldens.cases[id].stderrBase64, "base64"));
+});
+
+test("verify attributes a receipt to its recorded subject, even when the models swap roles", () => {
+  const cwd = join(work, "model-roles");
+  const { receipt } = makeLegacyFixture(cwd, "verify-ok");
+  for (const [subjectModel, judgeModel] of [["first", "second"], ["second", "first"]]) {
+    Object.assign(receipt.run, { subjectModel, judgeModel, judge: "independent" });
+    writeFileSync(join(cwd, "receipt.json"), JSON.stringify(receipt));
+    const run = spawnSync(process.execPath, ["--import", preload, cli, "verify", "receipt.json"], { cwd, encoding: "utf8", timeout: 10000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(run.stdout.includes(`subject ${subjectModel}, judge ${judgeModel}`), run.stdout);
+  }
 });
 
 test("SDK denial is active for both module systems", () => {

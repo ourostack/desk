@@ -131,7 +131,7 @@ test("the checked task update recovers legacy rows atomically", async () => {
   await task_archive({ deskRoot: root, input: { track: "t", slug: "recover-inventory", outcome: "cancelled" } })
   const archived = path.join(root, "t", "_archive", "recover-inventory", "task.md")
   console.log(`migration fixture archived card: ${archived}`)
-  const history = await fs.readFile(archived, "utf8")
-  await assert.rejects(update({ resource: { identity: "branch:o/r#old", disposition: "retained-with-trigger", details: "owner; trigger", migrate: MAPPING } }), /archived.*migrate/u)
-  assert.equal(await fs.readFile(archived, "utf8"), history)
+  // The archived card takes the same call as a live one, where it is.
+  assert.equal((await update({ resource: { identity: "branch:o/r#old", disposition: "retained-with-trigger", details: "owner; trigger", migrate: MAPPING } })).path, "t/_archive/recover-inventory/task.md")
+  assert.match(await fs.readFile(archived, "utf8"), /retained-with-trigger: owner; trigger/u)
 })
