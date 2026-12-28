@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { appendFileSync, promises as fs } from "node:fs"
+import { appendFileSync, existsSync, promises as fs, readFileSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -793,4 +793,85 @@ for (const [what, ours, main_] of [
   const saved = await again(mine, TRACK)
   assert.equal(saved.status, "committed", JSON.stringify(saved))
   assert.equal(main(TRACK), wanted)
+})
+
+const taskMoves = (root) => git(root, "mv", "track/outcome/task.md", "track/result/task.md")
+for (const [what, also] of [["the task's log on main", ""], ["the task's log on main, which it already holds", entry(1, "Their entry")]]) test(`a log this branch committed where a task moves is joined with ${what}`, async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  await fs.mkdir(path.join(mine, "track/result"))
+  await fs.writeFile(path.join(mine, "track/result/log.md"), HEADER + also + entry(2, "Own entry"))
+  git(mine, "add", ".")
+  git(mine, "commit", "-qm", "Own log")
+  taskMoves(mine)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.merge_note, /track\/result\/log\.md/u)
+  for (const text of [main("track/result/log.md"), await fs.readFile(path.join(mine, "track/result/log.md"), "utf8")]) {
+    assert.equal(text.match(/Their entry/gu).length, 1)
+    assert.equal(text.match(/Own entry/gu).length, 1)
+  }
+  assert.throws(() => main(LOG))
+  assert.equal(git(mine, "status", "--porcelain"), "")
+})
+
+for (const [what, change, status] of [
+  ["is added to", (text) => text + entry(3, "Draft"), "committed"],
+  ["is rewritten", (text) => text.replace("Own entry", "Draft"), "commit_failed"],
+]) test(`a log this branch committed where a task moves keeps a draft when it ${what} during the save`, async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  const there = path.join(mine, "track/result/log.md")
+  await fs.mkdir(path.dirname(there))
+  await fs.writeFile(there, HEADER + entry(2, "Own entry"))
+  git(mine, "add", ".")
+  git(mine, "commit", "-qm", "Own log")
+  taskMoves(mine)
+  const spawnGit = (command, args, options) => {
+    if (args.includes("fetch")) writeFileSync(there, change(readFileSync(there, "utf8")))
+    return spawnSync(command, args, options)
+  }
+  const answer = await saveFolder(mine, ["track"], { spawnGit })
+  assert.equal(answer.status, status, JSON.stringify(answer))
+  assert.match(await fs.readFile(there, "utf8"), /Draft/u)
+  if (status === "committed") {
+    assert.match(main("track/result/log.md"), /Their entry[\s\S]*Own entry/u)
+    assert.doesNotMatch(main("track/result/log.md"), /Draft/u)
+    return
+  }
+  assert.match(answer.commit.reason, /track\/result\/log\.md changed while Desk was saving it/u)
+  assert.match(main(LOG), /Their entry/u)
+})
+
+for (const [how, leave] of [["removed", (root) => git(root, "rm", "-q", LOG)], ["moved away", (root) => git(root, "mv", "track/outcome", "track/result")]]) test(`a folder save leaves a log this branch ${how} in a commit as it is here and on main, and names it`, async () => {
+  const { mine, theirs, main } = await fixture()
+  leave(mine)
+  git(mine, "commit", "-qm", "Own choice")
+  await theirs(LOG, (text) => text + entry(3, "Their entry"))
+  await fs.mkdir(path.join(mine, "track/outcome"), { recursive: true })
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const answer = await saveFolder(mine)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.branch_note, /track\/outcome\/log\.md/u)
+  assert.equal(main(PLAN), "Plan\n")
+  assert.match(main(LOG), /Their entry/u)
+  assert.equal(existsSync(path.join(mine, LOG)), false)
+})
+
+for (const paths of [[LOG], ["track/outcome"]]) test(`a log this branch had edited can be deleted, unless main has changed it: ${paths}`, async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
+  await fs.rm(path.join(mine, LOG))
+  const answer = await saveFolder(mine, paths)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.throws(() => main(LOG))
+
+  const later = await fixture()
+  await commitOwn(later.mine, LOG, (text) => text + entry(2, "Own entry"))
+  await later.theirs(LOG, (text) => text + entry(3, "Their entry"))
+  await fs.rm(path.join(later.mine, LOG))
+  const refused = await saveFolder(later.mine, paths)
+  assert.equal(refused.status, "commit_failed", JSON.stringify(refused))
+  assert.match(refused.commit.reason, /has a newer track\/outcome\/log\.md/u)
+  assert.match(later.main(LOG), /Their entry/u)
 })

@@ -488,6 +488,8 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   if (unborn) held = new Map()
   if (theirs === null || held === null) return { failed: "git ls-tree gave no list of the files on the default branch or in this checkout" }
   const next = new Map(entries)
+  // What each file was here before this: staged, or only committed.
+  const here = new Map(entries)
   const moved = moves(git, full)
   // Only a path this save was asked to publish may be added to it.
   const asked = (file) => [...full, ...folders].some((name) => name === "." || file === name || file.startsWith(`${name}/`))
@@ -495,9 +497,14 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   const joined = []
   // What each file here will have been made from once it is written: its own path, and the old one when it moved.
   const taken = new Map()
+  // The files this save removes, as the default branch had them when this branch last took it in.
+  const gone = [...theirs.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && !entries.has(file) && !moved.has(file) && !found.includes(file))
+  const shared = gone.length === 0 ? null : filesAt(spawnGit, top, git(["merge-base", "HEAD", onto]).out.trim(), gone)
   try {
     for (const [file, main] of theirs) {
       if (!NEWER_TEXT_FILE.test(file) || main.sha === entries.get(file)?.sha) continue
+      // Removing what this branch had of it removes nobody's newer text, whatever the branch then committed to it.
+      if (gone.includes(file) && shared?.get(file)?.sha === main.sha) continue
       const head = held.get(file)
       let target = entries.has(file) ? file : moved.get(file)
       let mine = entries.get(target)
@@ -514,13 +521,16 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
         const stays = [...entries.keys()].some((name) => name.startsWith(folder)) || (found.includes(file) && !cardLeft)
         const home = stays ? file : card && path.posix.join(path.posix.dirname(card), path.posix.basename(file))
         if (home && asked(home)) {
-          if (!next.has(home)) {
+          const committed = next.has(home) || full.includes(home) ? undefined : filesAt(spawnGit, top, "HEAD", [home])?.get(home)
+          if (committed) here.set(home, committed)
+          if (!here.has(home) && !next.has(home)) {
             next.set(home, main)
             continue
           }
-          // A log was started at the new place too, so the two are joined.
+          // A log was started at the new place too, so the two are joined. One this branch had committed there is published with it, so the answer names it.
           target = home
-          mine = next.get(home)
+          mine = next.get(home) ?? committed
+          if (committed) joined.push(home)
         }
       }
       const clash = { file, target: target ?? file, known: Boolean(head), main: "", mine: "" }
@@ -541,13 +551,13 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       if (sha === "") return { failed: `Git could not store ${target}: ${stored.said}` }
       next.set(target, { mode: mine.mode, sha })
       taken.set(target, [file, target])
-      if (sha !== mine.sha) joined.push(target)
+      if (sha !== mine.sha && !joined.includes(target)) joined.push(target)
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
-  const changed = [...next].filter(([file, entry]) => entry.sha !== entries.get(file)?.sha)
-    .map(([file, entry]) => ({ file, ...entry, old: entries.get(file), live: path.join(top, file) }))
+  const changed = [...next].filter(([file, entry]) => entry.sha !== here.get(file)?.sha)
+    .map(([file, entry]) => ({ file, ...entry, old: here.get(file), live: path.join(top, file) }))
   // The file on disk must still be the one that was staged: other text there may be another session's.
   for (const change of changed) {
     change.was = change.old ? stagedText({ git, live: change.live, file: change.file, sha: change.old.sha }) : existsSync(change.live) ? undefined : null

@@ -392,7 +392,9 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (asked) {
           const missing = probe(["diff", "--cached", "--no-relative", "--no-renames", "--diff-filter=D", "--name-only", "-z", onto, "--", ...asked.specs])
           if (missing.status !== 0) return fail(relPaths, `git diff gave no comparison of the saved folders with ${REMOTE}/${defaultBranch}`, "a Git call failed or was cut off while Desk compared them", `git -C ${root} diff --cached ${remoteRef}`, "nothing was published; retry the write")
-          found = missing.stdout.split("\0").filter((file) => NEWER_TEXT_FILE.test(file) && !full.includes(file) && full.some((name) => name.startsWith(`${path.posix.dirname(file)}/`)))
+          // One this branch removed in a commit stays as it is here and there, and `branch_note` names it.
+          const removed = probe(["diff", "--no-relative", "--no-renames", "--diff-filter=D", "--name-only", "-z", `${onto}...HEAD`, "--", ...asked.specs]).stdout.split("\0")
+          found = missing.stdout.split("\0").filter((file) => NEWER_TEXT_FILE.test(file) && !full.includes(file) && !removed.includes(file) && full.some((name) => name.startsWith(`${path.posix.dirname(file)}/`)))
           full.push(...found)
         }
         const folders = asked?.folders.map((folder) => path.posix.join(prefix, folder, "."))
