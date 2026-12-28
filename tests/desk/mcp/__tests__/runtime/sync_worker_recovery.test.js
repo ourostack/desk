@@ -474,7 +474,7 @@ test("a partial clone keeps the save local until Git can compare the fetched pat
   }
   const options = { root, clock: instantClock, fileProblem: report => reports.push(report) }
   assert.deepEqual(await runPushWorker({ ...options, spawnGit }), { result: "blocked", reason: "pending_unreadable", unpushed: null })
-  assert.deepEqual(limits, [10_000, 30_000])
+  assert.deepEqual(limits, [10_000, 600_000], "the push worker gives a slow answer about history minutes")
   assert.equal(reports.length, 1)
   assert.match(reports[0].reason, /^pending_unreadable: git rev-list exited 128 \(retried once\)/u)
   assert.doesNotMatch(reports[0].reason, /desk-sync-worker-|[0-9a-f]{40}/u)
@@ -607,7 +607,7 @@ for (const command of ["rev-list", "rev-parse"]) test(`after both post-fetch ${c
     fileProblem: (args) => files.push(args),
   })
   assert.deepEqual(result, { result: "ok" })
-  assert.deepEqual(limits, [10_000, 30_000])
+  assert.deepEqual(limits, [10_000, command === "rev-list" ? 600_000 : 30_000])
   assert.deepEqual(files, [])
   assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), "seed\nfirst already delivered elsewhere\nsecond\nthird\n")
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).unpushed, 0)
