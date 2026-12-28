@@ -6,10 +6,11 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs, writeFileSync, appendFileSync } from "node:fs"
+import { promises as fs, writeFileSync, appendFileSync, readFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { logAlreadyDirty, commitDeskLogLocally } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
+import { moveTask, moveTaskWith, renameTrack } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 
@@ -137,4 +138,191 @@ test("commitDeskLogLocally returns false when staging is refused, committing not
   // A detached HEAD refuses staging through stagePaths, so the commit is never attempted and the entry stays uncommitted.
   assert.equal(commitDeskLogLocally(shared.root, "track/existing/log.md", spawnSync, deferredEnv), false)
   assert.notEqual(dirty(shared.root, "track/existing/log.md"), "", "the entry is left for a later session, not committed")
+})
+
+const rename = (root, env) => moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed" }, schedulePush() {}, env })
+for (const env of [deferredEnv, process.env]) for (const [draft, staged] of [["a staged", true], ["an unstaged", false]]) test(`a move${env === deferredEnv ? " with publication deferred" : ""} never commits ${draft} draft that was in the log before Desk's entry`, async () => {
+  const { root } = await fixture()
+  const log = path.join(root, "track/existing/log.md")
+  await fs.writeFile(log, "# Log\n\nseed\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-q", "-m", "seed log"])
+  await fs.appendFile(log, "\nA person's draft.\n")
+  if (staged) git(root, ["add", "."])
+  const head = git(root, ["rev-parse", "HEAD"])
+  assert.equal((await update(root, { log: "Desk entry." }, env)).commit, "queued")
+  await assert.rejects(rename(root, env), { code: "move_commit_or_finish_that_work" })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.match(readFileSync(log, "utf8"), /person's draft[\s\S]*Desk entry/u)
+})
+
+const draftLog = async (root) => {
+  const log = path.join(root, "track/existing/log.md")
+  await fs.writeFile(log, "# Log\n\nseed\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-q", "-m", "seed log"])
+  return { log, draft: () => appendFileSync(log, "\nA person's draft.\n") }
+}
+for (const [when, prepare] of [
+  ["Desk's entry and the draft are both staged", async (root, draft) => { draft(); await update(root, { log: "Desk entry." }, process.env) }],
+  ["the draft was staged after Desk's entry was committed", async (root, draft) => { await update(root, { log: "Desk entry." }, deferredEnv); draft() }],
+  ["Desk wrote no entry", async (root, draft) => draft()],
+]) test(`a move never commits a staged draft when ${when}`, async () => {
+  const { root } = await fixture()
+  const { log, draft } = await draftLog(root)
+  await prepare(root, draft)
+  git(root, ["add", "."])
+  const head = git(root, ["rev-parse", "HEAD"])
+  await assert.rejects(rename(root, deferredEnv), { code: "move_commit_or_finish_that_work" })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.match(readFileSync(log, "utf8"), /person's draft/u)
+})
+
+test("renaming a track never commits a staged draft in one of its logs", async () => {
+  const { root } = await fixture()
+  writeFileSync(path.join(root, "track/track.md"), "---\nschema_version: 1\ntitle: Track\nstatus: active\n---\n\n# Track\n\n## Tasks\n")
+  const { draft } = await draftLog(root)
+  draft()
+  git(root, ["add", "."])
+  const head = git(root, ["rev-parse", "HEAD"])
+  const cannotSay = (command, args, options) => args.includes("--cached") && args.includes("--name-only") ? { status: 128, stdout: "", stderr: "fatal" } : spawnSync(command, args, options)
+  for (const spawnGit of [spawnSync, cannotSay]) {
+    await assert.rejects(renameTrack({ deskRoot: root, input: { track: "track", to: "other" }, schedulePush() {}, spawnGit }), { code: "move_commit_or_finish_that_work" })
+  }
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+})
+
+test("a move never commits a person's log text whose commit was undone after Desk's entry", async () => {
+  const { root } = await fixture()
+  const { log, draft } = await draftLog(root)
+  git(root, ["push", "-q", "origin", "main"])
+  draft()
+  git(root, ["commit", "-qam", "Person's text"])
+  await update(root, { log: "Desk entry." }, deferredEnv)
+  git(root, ["reset", "-q", "--soft", "origin/main"])
+  const head = git(root, ["rev-parse", "HEAD"])
+  await assert.rejects(rename(root, deferredEnv), { code: "move_commit_or_finish_that_work" })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.match(readFileSync(log, "utf8"), /person's draft/u)
+})
+
+for (const on of ["main", "the branch only"]) test(`on a branch that publishes to main, a move never commits the removal of a log line committed on ${on}`, async () => {
+  const { root } = await fixture()
+  const { log } = await draftLog(root)
+  git(root, ["push", "-q", "origin", "main"])
+  git(root, ["checkout", "-q", "-b", "work"])
+  appendFileSync(log, "\nsecond ruling\n")
+  git(root, ["commit", "-qam", "second ruling"])
+  if (on === "main") git(root, ["push", "-q", "origin", "work:main"])
+  writeFileSync(log, "# Log\n\nseed\n")
+  git(root, ["add", "."])
+  await assert.rejects(rename(root, process.env), { code: "move_commit_or_finish_that_work" })
+  assert.match(git(root, ["show", "HEAD:track/existing/log.md"]), /second ruling/u)
+  assert.doesNotMatch(readFileSync(log, "utf8"), /second ruling/u)
+})
+
+test("a move goes ahead when an earlier step only staged the log in its new place", async () => {
+  const { root } = await fixture()
+  await draftLog(root)
+  git(root, ["mv", "track/existing", "track/halfway"])
+  const moved = await moveTask({ deskRoot: root, input: { track: "track", slug: "halfway", to_slug: "renamed" }, schedulePush() {}, env: deferredEnv })
+  assert.equal(moved.commit, undefined, JSON.stringify(moved))
+  assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /seed/u)
+})
+
+for (const order of ["before", "after"]) test(`a move goes ahead when Desk's entry was written ${order} an earlier step moved the log`, async () => {
+  const { root } = await fixture()
+  await draftLog(root)
+  const write = (slug) => update(root, { slug, log: "Desk entry." }, process.env)
+  if (order === "before") {
+    await write("existing")
+    git(root, ["add", "."])
+  }
+  git(root, ["mv", "track/existing", "track/halfway"])
+  if (order === "after") await write("halfway")
+  await moveTask({ deskRoot: root, input: { track: "track", slug: "halfway", to_slug: "renamed" }, schedulePush() {}, env: deferredEnv })
+  assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /seed[\s\S]*Desk entry/u)
+})
+
+for (const drafted of [false, true]) test(`on a branch that publishes to main, a merge with a log entry ${drafted ? "is refused before it writes when the log holds a staged draft" : "takes that entry along"}`, async () => {
+  const { root } = await fixture(["keep"])
+  const { log, draft } = await draftLog(root)
+  git(root, ["push", "-q", "origin", "main"])
+  git(root, ["checkout", "-q", "-b", "work"])
+  if (drafted) {
+    draft()
+    git(root, ["add", "."])
+  }
+  const merge = moveTaskWith(task_update, { deskRoot: root, input: { track: "track", slug: "existing", into_task: "keep", log: "Desk entry." }, schedulePush() {}, env: process.env })
+  if (drafted) {
+    await assert.rejects(merge, { code: "move_commit_or_finish_that_work" })
+    assert.doesNotMatch(readFileSync(log, "utf8"), /Desk entry/u)
+  } else {
+    const { to } = await merge
+    assert.match(readFileSync(path.join(root, to, "log.md"), "utf8"), /seed[\s\S]*Desk entry/u)
+  }
+})
+
+for (const drafted of [false, true]) test(`a move ${drafted ? "still refuses a draft" : "goes ahead"} when Desk's staged entry is much longer than the log was before an earlier step moved it`, async () => {
+  const { root } = await fixture()
+  const { draft } = await draftLog(root)
+  await update(root, { log: Array.from({ length: 400 }, (_, i) => `Finding ${i}.`).join("\n") }, process.env)
+  if (drafted) draft()
+  git(root, ["add", "."])
+  git(root, ["mv", "track/existing", "track/halfway"])
+  const move = moveTask({ deskRoot: root, input: { track: "track", slug: "halfway", to_slug: "renamed" }, schedulePush() {}, env: deferredEnv })
+  if (drafted) return assert.rejects(move, { code: "move_commit_or_finish_that_work" })
+  await move
+  assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /seed[\s\S]*Finding 399/u)
+})
+
+test("on a branch that publishes to main, a merge that failed after its log entry can be sent again on its own", async () => {
+  const { root } = await fixture(["keep"])
+  await draftLog(root)
+  git(root, ["push", "-q", "origin", "main"])
+  git(root, ["checkout", "-q", "-b", "work"])
+  const merge = (input, spawnGit = spawnSync) => moveTaskWith(task_update, { deskRoot: root, input: { track: "track", slug: "existing", into_task: "keep", ...input }, schedulePush() {}, env: process.env, spawnGit })
+  const locked = (command, args, options) => args.includes("mv") ? { status: 128, stdout: "", stderr: "fatal: Unable to create index.lock: File exists." } : spawnSync(command, args, options)
+  await assert.rejects(merge({ log: "Desk entry." }, locked), /Send only the merge again/u)
+  const { to } = await merge({})
+  assert.match(readFileSync(path.join(root, to, "log.md"), "utf8"), /seed[\s\S]*Desk entry/u)
+})
+
+test("on a branch that publishes to main, a merge never commits a draft saved between its check and Desk's entry", async () => {
+  const { root } = await fixture(["keep"])
+  const { log, draft } = await draftLog(root)
+  git(root, ["push", "-q", "origin", "main"])
+  git(root, ["checkout", "-q", "-b", "work"])
+  const head = git(root, ["rev-parse", "HEAD"])
+  let saved = false
+  const spawnGit = (command, args, options) => {
+    if (!saved && args.includes("HEAD^{commit}")) {
+      saved = true
+      draft()
+    }
+    return spawnSync(command, args, options)
+  }
+  await assert.rejects(moveTaskWith(task_update, { deskRoot: root, input: { track: "track", slug: "existing", into_task: "keep", log: "Desk entry." }, schedulePush() {}, env: process.env, spawnGit }))
+  assert.ok(saved)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.match(readFileSync(log, "utf8"), /person's draft/u)
+})
+
+test("a move leaves the log alone when Git can't say whose text it holds", async () => {
+  const { root } = await fixture()
+  const { log, draft } = await draftLog(root)
+  draft()
+  await update(root, { log: "Desk entry." }, process.env)
+  const head = git(root, ["rev-parse", "HEAD"])
+  const spawnGit = (command, args, options) => args.includes("ls-files") && args.includes("-z") ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
+  await assert.rejects(moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed" }, schedulePush() {}, env: deferredEnv, spawnGit }), { code: "move_commit_or_finish_that_work" })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.match(readFileSync(log, "utf8"), /person's draft[\s\S]*Desk entry/u)
+})
+
+test("a move commits Desk's own waiting entries first", async () => {
+  const { root } = await fixture()
+  for (const text of ["First entry.", "Second entry."]) assert.equal((await update(root, { log: text }, process.env)).commit, "queued")
+  await rename(root, deferredEnv)
+  assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /First entry[\s\S]*Second entry/u)
 })

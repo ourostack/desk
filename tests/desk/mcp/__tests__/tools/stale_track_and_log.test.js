@@ -8,7 +8,7 @@ import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { moveTaskWith, renameTrackWith } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
-import { holdsOtherText, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { assertRoute } from "./_route_around.js"
 import { git, push, TRACK, LOG, TABLE, HEADER, entry, fixture, updateTrack, log, count, clean, FENCE, behind, refusing, saveFile } from "./_stale_checkouts.js"
 
@@ -329,7 +329,7 @@ test("text a save took in from main is not called somebody else's draft", async 
   await theirs(LOG, (text) => text + entry(2, "Their entry"))
   await log(mine, "My entry")
   assert.equal(commitWaitingLogs(mine), "committed")
-  assert.equal(holdsOtherText(mine, LOG, spawnSync), false)
+  assert.equal(otherTextState(mine, LOG, spawnSync), false)
   assert.equal(commitWaitingLogs(mine), "empty")
   await log(mine, "My later entry")
   const unread = (command, args, options) => (args.includes("ls-tree") && args.includes("refs/remotes/origin/main") ? { status: 1, stdout: "", stderr: "no" } : spawnSync(command, args, options))

@@ -5,7 +5,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
-import { adoptOlderEntries, compareLog, holdsOtherText, logHeader, readLogRecords, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { adoptOlderEntries, compareLog, logHeader, otherTextState, readLogRecords, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { adoptMarkedEntries, logsMayBePending, markLogsPending, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
@@ -318,7 +318,7 @@ test("a first commit, a desk below the checkout's top and a folder outside Git",
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "desk-log-entries-bare-"))
   t.after(() => removeTree(base))
   await fs.mkdir(path.join(base, "sub/work"), { recursive: true })
-  assert.deepEqual([waitingLogs(base), commitWaitingLogs(base), recordLogEntry(base, "log.md", ["x"]), holdsOtherText(base, "log.md", spawnSync)], [[], "empty", null, false])
+  assert.deepEqual([waitingLogs(base), commitWaitingLogs(base), recordLogEntry(base, "log.md", ["x"]), otherTextState(base, "log.md", spawnSync)], [[], "empty", null, null])
   assert.equal(adoptOlderEntries(base, spawnSync), false)
   await settleLogs(base, { sleep: () => assert.fail("nothing waits") })
   git(base, ["init", "-q", "-b", "main"])
@@ -327,10 +327,10 @@ test("a first commit, a desk below the checkout's top and a folder outside Git",
   const root = path.join(base, "sub")
   await deskWrites(root, entry("First."), "work/log.md")
   assert.deepEqual(waitingLogs(root), ["sub/work/log.md"])
-  assert.equal(holdsOtherText(root, "work/log.md", spawnSync), false)
+  assert.equal(otherTextState(root, "work/log.md", spawnSync), false)
   assert.equal(commitWaitingLogs(root), "committed")
   assert.equal(git(base, ["show", "HEAD:sub/work/log.md"]), entry("First."))
-  assert.equal(holdsOtherText(root, "work/none.md", spawnSync), false)
+  assert.equal(otherTextState(root, "work/none.md", spawnSync), false)
 })
 
 test("a record another process is finishing with is passed over", async (t) => {
@@ -597,7 +597,7 @@ test("a log named in another case is committed under the name Git has for it", a
   await deskWrites(root, entry("Folder in another case."), "Track/Work/log.md")
   await fs.mkdir(path.join(root, "track/new"))
   await deskWrites(root, `${logHeader("track", "new")}${entry("New log.")}`, "TRACK/new/log.md")
-  assert.equal(holdsOtherText(root, "Track/work/log.md", spawnSync), false)
+  assert.equal(otherTextState(root, "Track/work/log.md", spawnSync), false)
   assert.equal(commitWaitingLogs(root), "committed")
   assert.deepEqual(waitingLogs(root), [])
   const logs = git(root, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n").filter((file) => file.endsWith("log.md"))
@@ -643,7 +643,7 @@ test("a Git that cannot list its files leaves every entry waiting", async (t) =>
     const broken = (command, args, options) => args.includes("ls-files") && args.includes(option) ? { status: 128, stdout: "", stderr: "" } : spawnSync(command, args, options)
     assert.equal(commitWaitingLogs(root, broken), "commit_failed")
     assert.deepEqual(waitingLogs(root, broken), ["track/new/log.md"])
-    assert.equal(holdsOtherText(root, "track/new/log.md", broken), false)
+    assert.equal(otherTextState(root, "track/new/log.md", broken), null)
     assert.equal(adoptOlderEntries(root, broken), false)
   }
   assert.equal(commitWaitingLogs(root), "committed")
@@ -660,7 +660,7 @@ test("a Git folder that is a link works, and a desk folder that is gone throws n
   assert.deepEqual(waitingLogs(gone), [])
   await settleLogs(gone, { sleep: () => Promise.resolve(), quietMs: 0 })
   assert.equal(commitWaitingLogs(gone), "commit_failed")
-  assert.equal(holdsOtherText(gone, LOG, spawnSync), false)
+  assert.equal(otherTextState(gone, LOG, spawnSync), null)
 })
 
 test("a log in an ignored folder, and one whose folder is gone, are not committed", async (t) => {

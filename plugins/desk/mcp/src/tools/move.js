@@ -44,6 +44,7 @@ import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
+import { otherTextState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
@@ -310,8 +311,9 @@ function gitStepFailed(step, what, stderr) {
  * non-ignored files is left alone unless the caller passes
  * `allow_dirty: true`. Staged changes don't count: the move tools and the
  * track tools stage everything they write, so a staged change is the
- * current tidy's own work in progress (fix round 4). The message never
- * quotes the path's names.
+ * current tidy's own work in progress (fix round 4), except in a `log.md`,
+ * where Desk can tell its own entries from somebody's draft (#4039). The
+ * message never quotes the path's names.
  */
 function assertClean({ tool, root, paths, what, allowDirty, spawnGit }) {
   if (allowDirty || !isGitRepository(root, spawnGit)) return
@@ -320,6 +322,19 @@ function assertClean({ tool, root, paths, what, allowDirty, spawnGit }) {
       `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files, so another session may be working there; ` +
         "commit or finish that work first, or pass allow_dirty: true to move it anyway"), { code: "move_commit_or_finish_that_work" })
   }
+  if (stagesOtherLogText(root, paths, spawnGit)) {
+    throw Object.assign(new Error(
+      `${tool}: Commit or finish that work first, or pass allow_dirty: true: a log in ${what} has staged text that Desk did not write, or could not check; ` +
+        "save it with desk_save `paths` if it is yours, or pass allow_dirty: true to commit it with the move"), { code: "move_commit_or_finish_that_work" })
+  }
+}
+
+// Whether a log under `paths` has staged text that is not Desk's own, or Git can't say.
+function stagesOtherLogText(root, paths, spawnGit) {
+  const staged = spawnGit("git", ["-C", root, "--literal-pathspecs", "diff", "--cached", "--no-renames", "--name-only", "--relative", "-z", "--", ...paths.map((p) => relPath(root, p))],
+    { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
+  if (staged.status !== 0) return true
+  return staged.stdout.split("\0").some((rel) => path.posix.basename(rel) === "log.md" && otherTextState(root, rel, spawnGit) !== false)
 }
 
 /**
