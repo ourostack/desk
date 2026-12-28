@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
@@ -422,14 +422,14 @@ test("each suite runs once, on the machine chosen for the run or the one it says
     const chooser = previewJob.steps.find(({ id }) => id === "machines")
     for (const base of [main, path.join(main, "wording-under-test")]) mkdirSync(path.join(base, "evals"), { recursive: true })
     mkdirSync(path.join(main, "scripts"))
-    writeFileSync(path.join(main, "scripts/eval-machines.cjs"), readFileSync(path.join(root, "scripts/eval-machines.cjs")))
+    symlinkSync(path.join(root, "scripts/eval-machines.cjs"), path.join(main, "scripts/eval-machines.cjs")) // a link, so coverage counts the real file
     writeFileSync(path.join(main, "evals/plain.json"), "{}")
     writeFileSync(path.join(main, "evals/mac.json"), '{"machine":"macos"}')
     writeFileSync(path.join(main, "wording-under-test/evals/plain.json"), '{"machine":"macos"}')
     const machines = (MACHINE, SUITES, SUITES_FROM = "main") => {
       const output = path.join(main, "output")
       writeFileSync(output, "")
-      const result = spawnSync("bash", ["-e", "-c", chooser.run], { cwd: main, encoding: "utf8", env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, MACHINE, SUITES, SUITES_FROM } })
+      const result = spawnSync("bash", ["-e", "-c", chooser.run], { cwd: main, encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: output, MACHINE, SUITES, SUITES_FROM } })
       return result.status === 0 ? JSON.parse(readFileSync(output, "utf8").replace("machines=", "")) : result.stderr
     }
     assert.deepEqual(machines("suite", "evals/plain.json mac --changed"), [{ os: "ubuntu-latest", suites: "evals/plain.json --changed" }, { os: "macos-latest", suites: "mac" }])

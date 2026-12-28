@@ -2322,7 +2322,7 @@ function isolatedSuite(directory, suite, context) {
   const cache = path.join(readable, "copilot-cache");
   warmCopilotCache(context.command, cache);
   // Apple's /usr/bin/git looks the real one up through a cache the subject cannot write, and complains on every call.
-  const git = /* istanbul ignore next -- one answer per system. */ process.platform === "darwin" ? [path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim())] : [];
+  const git = process.platform === "darwin" ? /* istanbul ignore next */ [path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim())] : /* istanbul ignore next -- one answer per system. */ [];
   // The subject execs the harness and (for evidence, and the harness's own loader) Node by absolute path. On a hosted runner both live
   // under the runner's home, so the subject's user must be able to traverse to them and the profile must let it read them.
   const subjectDirs = [...new Set([...harnessReadableDirs(context.command), ...harnessReadableDirs([process.execPath])])];

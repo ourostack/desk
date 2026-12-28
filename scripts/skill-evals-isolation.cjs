@@ -140,7 +140,8 @@ function killAsSubject(pid, signal) {
 function removeShared(directory) {
   if (onLinux) spawnSync("/bin/chmod", ["-R", "u+rwX", directory]);
   else asSubject(["/bin/rm", "-rf", directory]);
-  fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
+  // Loaded here because the subject gets a copy of this file without the plugin beside it.
+  require("../plugins/desk/mcp/src/util/remove-retry.js").removeWithRetry(directory, { recursive: true, force: true });
 }
 
 /**
@@ -162,7 +163,7 @@ const modelEnvironment = (url, model) => ({
 
 /** Starts the model process. The login goes to it through a pipe: never a file, an argument or an environment variable. */
 async function startModel(token) {
-  const socket = /* istanbul ignore next -- one answer per system. */ onLinux ? linux().modelSocketPath() : "";
+  const socket = onLinux ? /* istanbul ignore next */ linux().modelSocketPath() : /* istanbul ignore next -- one answer per system. */ "";
   const child = spawn(process.execPath, [__filename], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH, MODEL_SOCKET: socket } });
   child.stdin.write(`${token}\n`);
   const [port, key] = await new Promise((resolve, reject) => {

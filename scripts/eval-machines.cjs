@@ -16,19 +16,11 @@ function machineOf(suite, root) {
   return fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).machine === "macos" ? "macos" : "linux";
 }
 
-function evalMachines(choice, root, suites) {
-  const chosen = new Map();
-  for (const suite of suites) {
-    const os = systems[choice === "suite" ? machineOf(suite, root) : choice];
-    if (os === undefined) throw new Error(`choose macos, linux or suite, not ${choice}`);
-    chosen.set(os, [...(chosen.get(os) ?? []), suite]);
-  }
-  return [...chosen].map(([os, list]) => ({ os, suites: list.join(" ") }));
+const [choice, root, ...suites] = process.argv.slice(2);
+const chosen = new Map();
+for (const suite of suites) {
+  const os = systems[choice === "suite" ? machineOf(suite, root) : choice];
+  if (os === undefined) throw new Error(`choose macos, linux or suite, not ${choice}`);
+  chosen.set(os, [...(chosen.get(os) ?? []), suite]);
 }
-
-if (require.main === module) {
-  const [choice, root, ...suites] = process.argv.slice(2);
-  process.stdout.write(`${JSON.stringify(evalMachines(choice, root, suites))}\n`);
-}
-
-module.exports = { evalMachines };
+process.stdout.write(`${JSON.stringify([...chosen].map(([os, list]) => ({ os, suites: list.join(" ") })))}\n`);
