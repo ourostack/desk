@@ -85,14 +85,15 @@ function changedLinks({ physicalRoot, head, scope, spawnGit }, slug, skip, cache
 /**
  * The link report for the files outside the archive, once the interruption has lost the plan that rewrote them. `wrote` names the files Desk recorded writing.
  * `adopt(file, archived)` takes a file that holds exactly what was recorded into the commit (true), leaves any other alone (false), or finds nothing unfinished in it (null).
+ * `left` lists every file left alone, so the retry's own link update leaves it alone too.
  */
 export async function recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDir, staged, wrote }, adopt) {
-  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  const left = []
+  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0, left }
   const slug = path.basename(srcDir)
   const unchecked = error => noteMiss(state, { file: ".", reason: `Asked for the changed files that link to ${slug}, Git answered: ${error}. Run git diff and git diff --cached to check for unfinished link updates.` })
   const changed = changedLinks(git, slug, [deskPath(effectiveRoot, path.join(path.dirname(srcDir), "track.md"))])
   if (changed.error !== undefined) unchecked(changed.error)
-  const left = []
   for (const file of new Set([...wrote, ...changed.files])) {
     const adopted = await adopt(file, text => archivedText({ text, rel: file, effectiveRoot, srcDir, archiveDir }))
     if (adopted) state.rewritten.push(file)
@@ -299,7 +300,7 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
   }
   for (const candidate of plan.inbound) {
     noteUnresolved(state, candidate.rel, candidate.unresolved)
-    if (candidate.rewritten === 0) continue
+    if (candidate.rewritten === 0 || prepared.leftAlone(candidate.rel)) continue
     let reason = null
     try {
       reason = await prepared.relinkInbound(candidate.file, candidate.before, candidate.after)

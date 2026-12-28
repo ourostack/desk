@@ -1998,9 +1998,10 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   const trackFile = await target([track, "track.md"])
   let trackPlan = await archiveTrackPlan(trackFile, slug, archiveBump?.status ?? retainedStatus)
   // Links into and out of the task are planned before anything moves; a failed plan is reported in `links`, never blocks the archive.
-  const linkWork = relocated && !unfinished ? null : await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated })
-  const linkPlan = linkWork ? linkWork.plan : null
-  if (linkWork) trackPlan = linkWork.trackPlan
+  // A retry plans them again, finished card or not, because its first run may have stopped before it reached them.
+  const linkWork = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated })
+  const linkPlan = linkWork.plan
+  trackPlan = linkWork.trackPlan
   let prepared, moveSession, sessionClosed = false
   const closeSession = async () => {
     if (!moveSession || sessionClosed) return
@@ -2108,7 +2109,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
           expected = head + finished.body
         }
       }
-      if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/task.md` })
+      if (linkPlan && !prepared.rewrote("task.md")) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/task.md` })
       if (expected !== raw) {
         await prepared.cardWriting(expected)
         // Recording the text runs Git, which gives another writer time to save, so the card is checked again just before it is replaced.
@@ -2148,7 +2149,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     }
     Object.assign(result, replacedStepAnswer(replacedNextStep))
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
-    const linkState = linkWork && prepared.stagedLinks ? mergeLinkStates(prepared.stagedLinks, linkWork.state) : linkWork ? linkWork.state : prepared.stagedLinks
+    const linkState = prepared.stagedLinks ? mergeLinkStates(prepared.stagedLinks, linkWork.state) : linkWork.state
     const links = linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
     if (links) result.links = links
     Object.assign(result, archivedReadersAnswer([...readers, ...prepared.git?.published?.readers ?? []], { track, slug, from: relPath(deskRoot, srcDir), pending: commit !== undefined }))

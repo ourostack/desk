@@ -612,7 +612,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     wrote.add(`${own.mode} ${own.sha}\t${key}`)
     return true
   }
-  let linkedFiles = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  let linkedFiles = { rewritten: [], not_rewritten: [], not_rewritten_count: 0, left: [] }
   if (relocated && git) {
     followHead(git)
     linkedFiles = await recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDir, staged: stagedRelocation,
@@ -677,6 +677,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     holds: (name, bytes) => snapshot.get(name)?.hash === hash(bytes),
     /** Whether the interrupted archive already rewrote the moved file `name`. */
     rewrote: (name) => rewritten.has(name),
+    /** Whether the recovery left the desk file `rel` alone because another writer changed it after the archive wrote it. */
+    leftAlone: (rel) => linkedFiles.left.includes(rel),
     /** Records the text this archive is about to write to the moved file `name`, unless the file holds edits from before the archive. */
     async cardWriting(text, name = "task.md") {
       if (!git?.head || (cardEdited && name === "task.md")) return

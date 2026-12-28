@@ -1,0 +1,1 @@
+When `task_archive` stops just after moving the folder of a task that was already done or cancelled, running it again now also updates the links to and from that task, each only once. A file someone else is editing is left alone and named in `links.not_rewritten`. Before, the retry answered `archived`, left those links pointing at the old folder and didn't say so.
