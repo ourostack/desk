@@ -552,7 +552,7 @@ test("the shipped importer runs inspection and restore through the admission job
   const restoreFailed = await admitWith({ inspection: { ok: true, runtime: {} }, restoreError: { message: "disk full" } })
   assert.equal(restoreFailed.snapshot.diagnostic.reason, "runtime_restore_failed")
   assert.equal(restoreFailed.snapshot.diagnostic.restore_error, "disk full")
-  const named = await admitWith({ inspection: { ok: true, runtime: {} }, restoreError: { message: "disk full", wrong_cache_file: { path: "/cache/a.json", problem: "is empty", same_size: false } } })
+  const named = await admitWith({ inspection: { ok: true, runtime: {} }, restoreError: { message: "disk full", wrong_cache_file: { path: "/cache/a.json", problem: "is empty", delete_to_repair: false } } })
   assert.match(named.snapshot.diagnostic.fix, /^\/cache\/a\.json is empty/u)
   const offloadRejected = await admitInProcess({
     argv: ["--root", root], env: {}, cwd: root, homeDir: root,

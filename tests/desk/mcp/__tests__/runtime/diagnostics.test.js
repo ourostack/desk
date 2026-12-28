@@ -84,9 +84,9 @@ test("runtime diagnostic vocabulary distinguishes every recoverable first-boot f
 test("#3971: a restore failure names the wrong cached file and what to do about it", async () => {
   const { createRuntimeDiagnostic } = await loadDiagnostics()
   const fixFor = (wrongCacheFile) => createRuntimeDiagnostic({ reason: "runtime_restore_failed", currentTarget, runtimeCachePath: "/cache", wrongCacheFile }).fix
-  assert.match(fixFor({ path: "/cache/a.json", problem: "is empty", same_size: false }), /^\/cache\/a\.json is empty, and Desk could not put it back .*write permissions and free disk space for \/cache, then call desk_status/u)
+  assert.match(fixFor({ path: "/cache/a.json", problem: "is empty", delete_to_repair: false }), /^\/cache\/a\.json is empty, and Desk could not put it back .*write permissions and free disk space for \/cache, then call desk_status/u)
   // A start checks sizes only, so a file of the right size is put back only once it is deleted.
-  assert.match(fixFor({ path: "/cache/a.json", problem: "has the wrong contents", same_size: true }), /^Delete \/cache\/a\.json, which has the wrong contents, then reconnect the Desk MCP server/u)
+  assert.match(fixFor({ path: "/cache/a.json", problem: "has the wrong contents", delete_to_repair: true }), /^Delete \/cache\/a\.json, which has the wrong contents, then reconnect the Desk MCP server/u)
 })
 
 test("corrupt-pack diagnostics retain actionable failure kinds", async () => {

@@ -808,7 +808,7 @@ test("#3971: a cache that can't be put right names the wrong file", { timeout: 6
     writeFileSync(file, "")
     assert.throws(() => start(refused), (error) => {
       assert.equal(error.message, "rename refused")
-      assert.deepEqual(error.wrong_cache_file, { path: file, problem: "is empty", same_size: false })
+      assert.deepEqual(error.wrong_cache_file, { path: file, problem: "is empty", delete_to_repair: false })
       return true
     })
     writeFileSync(file, good.subarray(0, 5))
@@ -819,13 +819,42 @@ test("#3971: a cache that can't be put right names the wrong file", { timeout: 6
     assert.equal(find().problem, "is not a file")
     removeTreeSync(file)
     writeFileSync(file, Buffer.alloc(good.length))
-    assert.deepEqual(find(), { path: file, problem: "has the wrong contents or can't be read", same_size: true })
+    assert.deepEqual(find(), { path: file, problem: "has the wrong contents or can't be read", delete_to_repair: true })
+    // A changed file does not hide the emptied one a start would notice, and is not one to delete when the repair itself failed.
+    const lock = path.join(runtimeCacheDir, "package-lock.json")
+    const goodLock = readFileSync(lock)
+    writeFileSync(lock, Buffer.alloc(goodLock.length))
+    writeFileSync(file, "")
+    assert.deepEqual(find(), { path: file, problem: "is empty", delete_to_repair: false })
     writeFileSync(file, good)
+    writeFileSync(lock, goodLock)
+    const cachedPackage = path.join(runtimeCacheDir, "package.json")
+    const goodPackage = readFileSync(cachedPackage)
+    writeFileSync(cachedPackage, Buffer.alloc(goodPackage.length))
+    assert.throws(() => start(refused), (error) => {
+      assert.deepEqual(error.wrong_cache_file, { path: cachedPackage, problem: "has the wrong contents or can't be read", delete_to_repair: false })
+      return true
+    })
+    writeFileSync(cachedPackage, goodPackage)
+    // A folder that can't be entered is named, and the first error is kept. A looping link stands in for it, because root enters any folder.
+    if (process.platform !== "win32") {
+      const folder = path.dirname(file)
+      removeTreeSync(folder)
+      symlinkSync(folder, folder)
+      assert.throws(() => start(refused), (error) => {
+        assert.equal(error.message, "rename refused")
+        assert.deepEqual(error.wrong_cache_file, { path: file, problem: "can't be read (ELOOP)", delete_to_repair: false })
+        return true
+      })
+      rmSync(folder)
+      mkdirSync(folder)
+      writeFileSync(file, good)
+    }
 
     const marker = path.join(runtimeCacheDir, ".complete.json")
     const goodMarker = readFileSync(marker)
     writeFileSync(marker, "")
-    assert.deepEqual(find(), { path: marker, problem: "is missing or unreadable", same_size: false })
+    assert.deepEqual(find(), { path: marker, problem: "is missing or unreadable", delete_to_repair: false })
     writeFileSync(marker, goodMarker)
 
     writeFileSync(archivePath, "not an archive")

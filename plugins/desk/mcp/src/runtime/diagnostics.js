@@ -98,9 +98,9 @@ function useShippedNodeMessage({ currentTarget, shippedTargets }) {
 function runtimeCacheMessage({ runtimeCachePath, wrongCacheFile }) {
   const checkSpace = `Check write permissions and free disk space for ${runtimeCachePath ?? "Desk's runtime cache"}, then call desk_status: Desk retries the verified offline restoration in place.`
   if (wrongCacheFile === null) return checkSpace
-  const { path: file, problem, same_size: sameSize } = wrongCacheFile
+  const { path: file, problem, delete_to_repair: deleteToRepair } = wrongCacheFile
   // A start puts back a missing file and does not read contents, and Node keeps a file it already failed to load until its process ends.
-  if (sameSize) return `Delete ${file}, which ${problem}, then reconnect the Desk MCP server: Desk puts the file back from its verified archive as it starts.`
+  if (deleteToRepair) return `Delete ${file}, which ${problem}, then reconnect the Desk MCP server: Desk puts the file back from its verified archive as it starts.`
   return `${file} ${problem}, and Desk could not put it back from its verified archive. ${checkSpace}`
 }
 

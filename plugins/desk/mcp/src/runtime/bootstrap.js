@@ -613,7 +613,9 @@ export function restoreRuntimeDependencies({
       runtimeCacheDir,
     }
   } catch (error) {
-    throw Object.assign(error, { wrong_cache_file: findWrongCacheFile({ packDir: packPaths.packDir, runtimeCacheDir }) })
+    const wrong = findWrongCacheFile({ packDir: packPaths.packDir, runtimeCacheDir })
+    // Deleting a file helps only when the next start can put it back, and this one just failed to.
+    throw Object.assign(error, { wrong_cache_file: wrong && { ...wrong, delete_to_repair: false } })
   } finally {
     rmSync(stagingDir, { recursive: true, force: true })
   }
@@ -1107,14 +1109,19 @@ function runtimeCacheIsCurrent({ runtimeCacheDir, archiveSha, target, expectedPl
 
 // Every start checks sizes: that finds an emptied or cut-short file for the price of asking whether it exists. Some shipped files are empty, so only the archive says what size is right.
 function cacheFileProblem(file, size) {
-  const found = statSync(file, { throwIfNoEntry: false })
+  let found
+  try {
+    found = statSync(file, { throwIfNoEntry: false })
+  } catch (error) {
+    return `can't be read (${error.code})`
+  }
   if (found === undefined) return "is missing"
   if (!found.isFile()) return "is not a file"
   if (found.size === size) return null
   return found.size === 0 ? "is empty" : `is ${found.size} bytes and should be ${size}`
 }
 
-/** Compares a runtime cache with the archive it was made from, contents included. Returns the first wrong file as `{ path, problem, same_size }`, or null when none is found or there is no cache yet. It unpacks the archive, so call it only after a failure. */
+/** Compares a runtime cache with the archive it was made from, contents included. Returns a wrong file as `{ path, problem, delete_to_repair }`, one a start would notice before one it would not, or null when none is found or there is no cache yet. `delete_to_repair` marks a file of the right size, which a start puts back only once it is gone. It unpacks the archive, so call it only after a failure. */
 export function findWrongCacheFile({ packDir, runtimeCacheDir }) {
   if (!existsSync(path.join(runtimeCacheDir, "node_modules"))) return null
   for (const marker of [cacheMarkerFile, ".complete.json"]) {
@@ -1122,7 +1129,7 @@ export function findWrongCacheFile({ packDir, runtimeCacheDir }) {
     try {
       readJson(file)
     } catch {
-      return { path: file, problem: "is missing or unreadable", same_size: false }
+      return { path: file, problem: "is missing or unreadable", delete_to_repair: false }
     }
   }
   let entries
@@ -1131,13 +1138,14 @@ export function findWrongCacheFile({ packDir, runtimeCacheDir }) {
   } catch {
     return null
   }
+  let changed = null
   for (const [name, body] of entries) {
     const file = path.join(runtimeCacheDir, name)
     const problem = cacheFileProblem(file, body.length)
-    if (problem !== null) return { path: file, problem, same_size: false }
-    if (!hasContents(file, body)) return { path: file, problem: "has the wrong contents or can't be read", same_size: true }
+    if (problem !== null) return { path: file, problem, delete_to_repair: false }
+    if (changed === null && !hasContents(file, body)) changed = { path: file, problem: "has the wrong contents or can't be read", delete_to_repair: true }
   }
-  return null
+  return changed
 }
 
 function hasContents(file, body) {
