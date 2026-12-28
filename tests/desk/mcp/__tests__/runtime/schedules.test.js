@@ -1020,7 +1020,9 @@ exec ${shellQuote(process.execPath)} ${shellQuote(path.join(home, "check.mjs"))}
     assert.equal(saved.pin.phase, "acked")
     assert.equal(saved.scheduleSettlement.id, pin.manifest.id)
     assert.deepEqual(pending(), pins.slice(0, pins.indexOf(pin)).map(item => item.manifest.id))
-    assert.equal(confirm(pin).status, 1, "a duplicate must not repeat the callback")
+    const again = confirm(pin)
+    assert.equal(again.status, 0, again.stderr)
+    assert.equal(JSON.parse(again.stdout).changed, false)
     assert.equal(current().watchdog.owedKey, fresh.id)
   }
   assert.deepEqual(log("callbacks"), pins.toReversed().map(pin => pin.done.slice(2)))
