@@ -143,7 +143,7 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
     const deleted = files.filter(file => file.removed).map(file => file.name)
     return {
       drafts: { ref, files: files.map(file => file.name) },
-      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${described}. Desk cannot tell when the edits were made${deleted.length ? `. Any untracked replacement for ${JSON.stringify(deleted)} is not included in the backup and remains in the checkout` : ""}`,
+      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${described}. Desk cannot tell when the edits were made${deleted.length ? `. Any untracked replacement for ${JSON.stringify(deleted)} is not included in the backup and remains in the checkout` : ""}.`,
       fix: "preserve this checkout and use a separate checkout for current work. Have the owner reconcile the drafts before retrying recovery on a clean checkout",
     }
   } catch {

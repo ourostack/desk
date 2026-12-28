@@ -125,6 +125,7 @@ test("a retry reports when Desk first saved the same Crew edits, whatever the in
 
 test("Desk gives no first-saved time it cannot establish, and still names the verified backup (#3826)", async () => {
   const { root } = await mixedSquash()
+  git(root, "config", "core.autocrlf", "false")
   save(root, mine, "Same bytes\r\n")
   const head = git(root, "rev-parse", "HEAD")
   write(root, ".git/info/attributes", `${mine} text eol=crlf\n`)
