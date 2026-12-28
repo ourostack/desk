@@ -1,0 +1,17 @@
+name: See 3959
+on: { push: { branches: ["probe/see-3959"] } }
+permissions: { contents: read }
+jobs:
+  see:
+    name: ${{ matrix.which }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { which: [old, new] } }
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v5
+        with: { node-version: "22" }
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: bash probe/install.sh
+        env: { WHICH: "${{ matrix.which }}", COMMIT: 2ccd30255c46687aa50477f3dde6f7d73d6d9e2a }
