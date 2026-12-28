@@ -46,6 +46,14 @@ function plainLanguagePointer() {
   try { return `${require("./lib/child-agent.cjs").PLAIN_LANGUAGE_POINTER}\n\n`; } catch { return ""; }
 }
 
+async function sessionInput() {
+  try { return await require("./lib/claude-tool-updates.cjs").sessionInput(); } catch { return {}; }
+}
+
+async function toolUpdateSection(input) {
+  try { return await require("./lib/claude-tool-updates.cjs").toolUpdates(pluginRoot, input); } catch { return ""; }
+}
+
 function emit(additionalContext) {
   // A host that closes its end of the pipe early would raise an uncaught EPIPE and fail the hook; the hook has nothing left to do then.
   process.stdout.on("error", () => {});
@@ -103,7 +111,10 @@ async function bootSection() {
       emit(`desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}`);
       return;
     }
+    // Read the input first: the work below can hold up this process for longer than the read waits.
+    const input = await sessionInput();
     const bootResult = bootSection();
+    const updates = toolUpdateSection(input);
     let direction = await startupDirection();
     if (!direction) {
       direction = `Desk startup: Desk could not resolve its root in this hook, so the hook did not start the boot. Desk starts it with your first Desk tool reply; desk_status reports the root Desk actually bound. ${BOOT_STAND_DOWN}`;
@@ -113,8 +124,8 @@ async function bootSection() {
     // A Windows plugin root keeps its backslash separators, so the separator follows the root's own spelling.
     const sep = pluginRoot.includes("\\") ? "\\" : "/";
     const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
-    // The startup line goes first, then the head of the boot: they have to sit inside the 2 KB preview, so the foundation and the RFC line come after them.
-    emit(`${direction}\n\n${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
+    // Keep any changed inputs in the preview, ahead of the boot and the foundation.
+    emit(`${await updates}${direction}\n\n${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
   } catch {
     // Nothing may fail a session start.
   } finally {
