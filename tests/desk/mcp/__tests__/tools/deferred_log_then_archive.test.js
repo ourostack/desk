@@ -194,18 +194,24 @@ test("the first archive on a diverged branch works when main's log has gained an
 test("the first archive on a branch behind main works when main has changed the track's card", async () => {
   const shared = await fixture()
   const root = path.join(path.dirname(shared.root), "worktree")
+  const card = "# Track\n\n| slug | state |\n| --- | --- |\n| existing | [done](existing/task.md) |\n"
+  writeFileSync(path.join(shared.root, "track/track.md"), card)
+  git(shared.root, ["add", "."])
+  git(shared.root, ["commit", "-qm", "Track card"])
+  git(shared.root, ["push", "-q", "origin", "main"])
   git(shared.root, ["worktree", "add", "-q", "-b", "feature", root])
   await queue(root, "Queued entry.")
-  mainGains(shared, "track/track.md", "---\nschema_version: 1\ntitle: Track\nstatus: active\n---\n\n# Track\n")
+  mainGains(shared, "track/track.md", `${card}\nNew notes.\n`)
   const archived = await archive(root, "existing", ordinaryEnv)
   assert.equal(archived.status, "archived", JSON.stringify(archived))
+  assert.match(git(shared.origin, ["show", "main:track/track.md"]), /_archive\/existing\/task\.md[\s\S]*New notes\./u)
 })
 
 test("with the remote out of reach, a branch's archive says the entry still waits and moves nothing", async () => {
   const { root } = await worktree()
   await queue(root, "Queued entry.")
   git(root, ["remote", "set-url", "origin", path.join(root, "nowhere.git")])
-  await assert.rejects(archive(root, "existing", ordinaryEnv), (error) => error.code === "task_archive_own_log_still_waiting" && error.message.includes("origin can be reached"))
+  await assert.rejects(archive(root, "existing", ordinaryEnv), (error) => error.code === "task_archive_own_log_still_waiting" && error.message.includes("could not fetch origin/main"))
   assert.match(await fs.readFile(path.join(root, "track/existing/log.md"), "utf8"), /Queued entry\./u)
 })
 
@@ -213,7 +219,17 @@ test("during somebody's merge on main, the archive says the entry still waits", 
   const { root } = await fixture()
   await queue(root, "Queued entry.")
   writeFileSync(path.join(root, ".git/MERGE_HEAD"), `${git(root, ["rev-parse", "HEAD"])}\n`)
-  await assert.rejects(archive(root, "existing", ordinaryEnv), (error) => error.code === "task_archive_own_log_still_waiting" && error.message.includes("merge or rebase"))
+  await assert.rejects(archive(root, "existing", ordinaryEnv), (error) => error.code === "task_archive_own_log_still_waiting" && error.message.includes("in progress in this checkout"))
+})
+
+test("a commit hook that refuses the entry is quoted by the archive", async () => {
+  const { root } = await fixture()
+  await queue(root, "Queued entry.")
+  const hooks = path.join(root, ".git/own-hooks")
+  await fs.mkdir(hooks)
+  writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\necho 'No commits today' >&2\nexit 1\n", { mode: 0o755 })
+  git(root, ["config", "core.hooksPath", hooks])
+  await assert.rejects(archive(root, "existing", ordinaryEnv), (error) => error.code === "task_archive_own_log_still_waiting" && error.message.includes("No commits today"))
 })
 
 test("an index Git refuses to change leaves the branch as it was", async () => {

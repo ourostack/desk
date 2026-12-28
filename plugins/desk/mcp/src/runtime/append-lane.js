@@ -146,8 +146,8 @@ function publishLogs({ top, dir }, logs, message, target, spawnGit) {
   return { ...published, sent }
 }
 
-/** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". `budgetMs` is how long the commit itself may take. Never throws. */
-export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMIT_RETRY_TIMEOUT_MS } = {}) {
+/** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". `budgetMs` is how long the commit itself may take, and `onRefused` is told why a commit failed when that is known. Never throws. */
+export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMIT_RETRY_TIMEOUT_MS, onRefused = () => {} } = {}) {
   try {
     const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
@@ -166,7 +166,11 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
       // A log that cannot be built, such as one in conflict, waits by itself and holds up no other.
       if (target === null) {
         // Checked before anything is staged: during a merge or rebase, a staged entry would go into somebody's own commit or stop them from undoing it.
-        if (commitBranchRefusal(top, spawnGit) !== null || operationAnswer(spawnGit, top)) return "commit_failed"
+        const refusal = commitBranchRefusal(top, spawnGit) ?? operationAnswer(spawnGit, top)?.reason
+        if (refusal !== undefined) {
+          onRefused(refusal)
+          return "commit_failed"
+        }
         const built = waiting.map((log) => ({ log, plan: planLog(git, log, indexed(log)) })).filter(({ plan }) => plan !== null)
         const plans = built.map(({ plan }) => plan)
         if (plans.length === 0 || !setIndexEntries(top, plans.flatMap((plan) => plan.staged ?? []), spawnGit)) return "stage_failed"
@@ -191,7 +195,10 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
       }
       // Another writer's commit came first, or a call was cut off and HEAD has just been read without the entries: built again on HEAD as it is now.
       // Not a publication: its commit may still land, or be waiting in a pull request, and a second one would be another.
-      if (target !== null || !(committed.overtaken || (committed.readback === "unknown" && left !== null)) || again >= COMMIT_AGAIN) return "commit_failed"
+      if (target !== null || !(committed.overtaken || (committed.readback === "unknown" && left !== null)) || again >= COMMIT_AGAIN) {
+        onRefused(committed.stderr)
+        return "commit_failed"
+      }
     }
   } catch {
     return "commit_failed"
@@ -209,10 +216,9 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync)
   if (top === undefined) return
   const file = [...path.relative(realpathSync.native(top), realpathSync.native(taskDir)).split(path.sep), "log.md"].join("/")
   const target = defaultBranchForPublication(root, spawnGit)
-  if (commitWaitingLogs(root, spawnGit) === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
-    const wait = target === null ? "any unfinished merge or rebase here is over" : `origin can be reached, or once the pull request that carries the entry to ${target} has merged`
-    throw Object.assign(new Error(`task_archive: Run it again once ${wait}: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}, which is safe in the file; nothing was moved`), { code: "task_archive_own_log_still_waiting" })
-  }
+  let reason = "Git gave no reason"
+  if (commitWaitingLogs(root, spawnGit, { onRefused: (why) => { reason = why.trim() } }) === "commit_failed" && waitingLogs(root, spawnGit).includes(file))
+    throw Object.assign(new Error(`task_archive: Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}, which is safe in the file; nothing was moved. ${reason}`), { code: "task_archive_own_log_still_waiting" })
   if (target === null) return
   const git = logGit(top, spawnGit)
   const head = headOf(top, spawnGit)
