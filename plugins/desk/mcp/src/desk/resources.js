@@ -1,11 +1,11 @@
-// The worktrees and branches a task's agents create, recorded as rows of the card's `## Resources` table, and the
+// The worktrees and branches a task's agents create, and the folders they set aside for later, recorded as rows of the card's `## Resources` table, and the
 // reminder that a row is due for cleanup. Desk only records and reminds: it never removes, deletes or checks the
 // state of anything on the agent's behalf, and it makes no network call.
 //
 // The table is the six-column contract in the task-lifecycle skill (ms-desk's recovery guard parses its columns, so
 // their names and order are never changed here). This slice writes it on task.md; an iteration's doing.md is not written.
-// A row is keyed by its identity. Desk reminds about `worktree:<absolute path>` and `branch:<owner/repo>#<name>`; a row with any
-// other identity (a host resource, a process) is recorded in the caller's words and never reminded about.
+// A row is keyed by its identity. Desk reminds about `worktree:<absolute path>`, `branch:<owner/repo>#<name>` and
+// `folder:<machine>:<absolute path>`, whose machine makes the same path on two machines two rows; a row with any other identity (a host resource, a process) is recorded in the caller's words and never reminded about.
 //
 // Due: a row whose terminal-disposition cell is empty is due when the step that owns it (`step <id>` in the owning
 // column) is delivered or dropped, or when the card is done or cancelled. Desk's step states carry no pull request
@@ -14,6 +14,7 @@
 // shared across machines, so the path may only be missing here; the answer says so.)
 
 import { existsSync } from "node:fs"
+import { hostname } from "node:os"
 import * as path from "node:path"
 import { scan } from "../tools/task-body.js"
 import { TERMINAL_STATES } from "./lifecycle.js"
@@ -34,17 +35,32 @@ const COLUMNS = [
 const [IDENTITY, OWNER, WRITERS, INTENDED, POINTER, TERMINAL] = COLUMNS.map((_, index) => index)
 // `owner/repo`, or an Azure DevOps `org/project/repo`.
 const BRANCH = /^branch:([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){1,2})#(\S+)$/u
+const FOLDER = /^folder:([^\s:/\\]+):(.+)$/u
+const KINDS = "`worktree:<absolute path>`, `branch:<owner/repo>#<name>` and `folder:<machine>:<absolute path>`"
+// A Mac's own name can end in `.local` or not, depending on the network, so both spellings are one machine.
+const machineName = (name) => name.toLowerCase().replace(/\.local$/u, "")
 const EMPTY = /^(?:—|-)?$/u
 const STEP_OWNER = /^step ([a-z0-9]+(?:-[a-z0-9]+)*)$/u
 const oneLine = (value) => value.replace(/\s*\r?\n\s*/gu, " ").trim()
 
-/** The identity as Desk keeps it, or null when it is neither typed form: a worktree's absolute path (trailing separators dropped) or a branch of `owner/repo`. */
+// An absolute path without its trailing separators, or null for anything else.
+function absolutePath(text) {
+  const where = text.replace(/[\\/]+$/u, "")
+  return where !== "" && (path.isAbsolute(where) || path.win32.isAbsolute(where)) ? where : null
+}
+
+/** The identity as Desk keeps it, or null when it is no typed form: a worktree's absolute path (trailing separators dropped), a branch of `owner/repo`, or a machine's folder. */
 export function canonicalIdentity(identity) {
   if (typeof identity !== "string") return null
   const text = oneLine(identity)
   if (text.startsWith("worktree:")) {
-    const where = text.slice("worktree:".length).replace(/[\\/]+$/u, "")
-    return where !== "" && (path.isAbsolute(where) || path.win32.isAbsolute(where)) ? `worktree:${where}` : null
+    const where = absolutePath(text.slice("worktree:".length))
+    return where === null ? null : `worktree:${where}`
+  }
+  const folder = FOLDER.exec(text)
+  if (folder !== null) {
+    const where = absolutePath(folder[2])
+    return where === null ? null : `folder:${machineName(folder[1])}:${where}`
   }
   return BRANCH.test(text) ? text : null
 }
@@ -200,7 +216,7 @@ export function applyResource(body, input, tool, taskRef) {
   const unknown = Object.keys(input).filter((key) => !RESOURCE_FIELDS.includes(key))
   if (unknown.length > 0) refuse(`Remove the unknown field${unknown.length === 1 ? "" : "s"} ${unknown.map((key) => `\`${key}\``).join(", ")}; it takes ${RESOURCE_FIELDS.map((key) => `\`${key}\``).join(", ")}`, { code: "resources_remove_the_unknown_field_unknown" })
   const identity = rowKey(input.identity)
-  if (EMPTY.test(identity)) refuse("Pass `identity`, what the resource is: `worktree:<absolute path>`, `branch:<owner/repo>#<name>`, or any other name for something else", { code: "resources_pass_an_identity" })
+  if (EMPTY.test(identity)) refuse("Pass `identity`, what the resource is: `worktree:<absolute path>`, `branch:<owner/repo>#<name>`, `folder:<machine>:<absolute path>`, or any other name for something else", { code: "resources_pass_an_identity" })
   const text = (field) => (input[field] === undefined ? undefined : typeof input[field] === "string" ? oneLine(input[field]) : refuse(`Pass \`${field}\` as text`, { code: "resources_pass_as_text" }))
   const [step, intended, disposition, details] = ["step", "intended", "disposition", "details"].map(text)
   if (input.migrate !== undefined) body = migrateResources(body, input.migrate, refuse)
@@ -210,7 +226,7 @@ export function applyResource(body, input, tool, taskRef) {
   const terminal = terminalOf(existing?.terminal ?? "", disposition, details)
   const notes = []
   const reminded = canonicalIdentity(identity) !== null
-  if (!reminded && existing === undefined) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about \`worktree:<absolute path>\` and \`branch:<owner/repo>#<name>\`. It is recorded as you named it.`)
+  if (!reminded && existing === undefined) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about ${KINDS} (this machine is \`${machineName(hostname())}\`). It is recorded as you named it.`)
   if (disposition && terminal === disposition) notes.push(`Add \`details\` for ${identity}: how you checked it is gone, who took it over, or why it stays and what ends that. The row only says ${JSON.stringify(terminal)}.`)
   if (step !== undefined && reminded && !(readSteps(body).rows ?? []).some((row) => row.id === step)) notes.push(`Name a step on this card in \`step\` if one owns ${identity}: ${JSON.stringify(step)} isn't one, so its cleanup comes due only when the task ends.`)
   const set = [[IDENTITY, identity]]
@@ -253,6 +269,7 @@ const ACTIONS = {
   worktree: (where) => `if it holds no uncommitted or unpushed work and nothing is running in it, remove it with \`git worktree remove ${shellQuote(where)}\` (run from its repository); then record resource disposition removed-and-absent with the readback as details. If it must stay, record named transfer or retained-with-trigger instead`,
   branch: (name, repo) => `in your clone of ${repo}: if its pull request is merged (\`gh pr view\` says MERGED), delete the local branch with \`git branch -d ${shellQuote(name)}\` and the remote branch with \`git push origin --delete ${shellQuote(name)}\`, then record resource disposition removed-and-absent with the readback as details. If it must stay, record named transfer or retained-with-trigger instead`,
 }
+const FOLDER_ACTION = (where, machine) => `on ${machine}: if ${shellQuote(where)} holds no unsaved work and nothing is using it, remove it; then record resource disposition removed-and-absent with the readback as details. If it must stay, record named transfer or retained-with-trigger instead`
 const STALE = (where) => `stale row: ${where} is not on this machine (it may exist on another); if you removed it, record resource disposition removed-and-absent with how you checked as details`
 
 /** The card's rows that still have no disposition, typed identities only: `[identity]`. */
@@ -272,10 +289,10 @@ export function cleanupAnswer(due) {
 
 /**
  * The card's resource rows that are due, `[{ identity, why, action, stale }]`: terminal column empty, and the step that owns the
- * row delivered or dropped, or the card `status` done or cancelled. A worktree whose path is gone is `stale` and its action is to
- * record it removed. Reads only the body and the file system; `exists` is for tests.
+ * row delivered or dropped, or the card `status` done or cancelled. A worktree, or a folder of this machine, whose path is gone is `stale` and its action
+ * is to record it removed. Reads only the body and the file system; `exists` and `machine` are for tests.
  */
-export function dueResources(body, { status, truncated = false, exists = existsSync }) {
+export function dueResources(body, { status, truncated = false, exists = existsSync, machine = hostname() }) {
   const read = readResources(body, { truncated })
   if (read.rows === undefined) return []
   const steps = readSteps(body, { truncated }).rows ?? []
@@ -288,9 +305,12 @@ export function dueResources(body, { status, truncated = false, exists = existsS
     const why = [...(step !== undefined && SETTLED.includes(step.state) ? [`step ${step.id} is ${step.state}`] : []), ...(ended ? [`the task is ${status}`] : [])]
     if (why.length === 0) continue
     const branch = BRANCH.exec(identity)
-    const where = branch === null ? identity.slice("worktree:".length) : branch[2]
-    const stale = branch === null && !exists(where)
-    due.push({ identity, why: why.join(" and "), action: stale ? STALE(where) : branch === null ? ACTIONS.worktree(where) : ACTIONS.branch(where, branch[1]), stale })
+    const folder = FOLDER.exec(identity)
+    const where = branch?.[2] ?? folder?.[2] ?? identity.slice("worktree:".length)
+    // Only the folder's own machine can say that it is gone.
+    const stale = branch === null && (folder === null || folder[1] === machineName(machine)) && !exists(where)
+    const action = stale ? STALE(where) : branch !== null ? ACTIONS.branch(where, branch[1]) : folder !== null ? FOLDER_ACTION(where, folder[1]) : ACTIONS.worktree(where)
+    due.push({ identity, why: why.join(" and "), action, stale })
   }
   return due
 }

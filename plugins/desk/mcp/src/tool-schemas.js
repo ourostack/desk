@@ -125,7 +125,7 @@ const STEP = {
 const RESOURCE = {
   type: "object",
   properties: {
-    identity: text("What you created: `worktree:<absolute path>` or `branch:<owner/repo>#<name>` (`<org/project/repo>` for Azure DevOps), which Desk reminds you to clean up, or your own name for anything else. A known identity updates its row."),
+    identity: text("What you created or set aside for later: `worktree:<absolute path>`, `branch:<owner/repo>#<name>` (`<org/project/repo>` for Azure DevOps) or `folder:<machine>:<absolute path>`, which Desk reminds you to clean up, or your own name for anything else. A known identity updates its row."),
     step: text("The step in the card's `## Steps` table that owns it; cleanup is due when that step is delivered or dropped."),
     intended: text("What you intend to do with it, in a few words."),
     disposition: text("Record once the resource is dealt with: `removed-and-absent`, `named transfer`, `retained-with-trigger`, or your own words. Desk removes nothing."),

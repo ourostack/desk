@@ -189,7 +189,7 @@ test("any resource and any disposition is recorded in the caller's words, and th
   const vm = await update(root, { resource: { identity: "vm:build-box\n(ssh)", step: "nope", intended: "keep" } })
   assert.deepEqual(vm.resource, { identity: "vm:build-box (ssh)", owner: "step nope", intended: "keep", disposition: "" })
   assert.deepEqual(vm.resource_notes, [
-    'Clean up "vm:build-box (ssh)" without a reminder: Desk reminds only about `worktree:<absolute path>` and `branch:<owner/repo>#<name>`. It is recorded as you named it.',
+    'Clean up "vm:build-box (ssh)" without a reminder: Desk reminds only about `worktree:<absolute path>`, `branch:<owner/repo>#<name>` and `folder:<machine>:<absolute path>` (this machine is `' + os.hostname().toLowerCase().replace(/\.local$/u, "") + "`). It is recorded as you named it.",
   ])
   const owned = await update(root, { resource: { identity: "branch:o/r#y", step: "nope" } })
   assert.deepEqual(owned.resource_notes, ['Name a step on this card in `step` if one owns branch:o/r#y: "nope" isn\'t one, so its cleanup comes due only when the task ends.'])
@@ -336,6 +336,31 @@ test("a state folder that cannot be written never fails the card write", async (
   } finally {
     process.env.XDG_STATE_HOME = saved
   }
+})
+
+test("a folder set aside on two machines is two rows, each due when its step or task ends until its own is dealt with (#4118)", async () => {
+  const { root, file } = await newCard()
+  const where = worktree("old builds")
+  const here = `folder:${os.hostname().toLowerCase().replace(/\.local$/u, "")}:${where}`
+  const there = `folder:other-mac:${where}`
+  const added = await update(root, { resources: [{ identity: `folder:${os.hostname()}:${where}/`, step: "api" }, { identity: `folder:Other-Mac.local:${where}`, step: "api" }] })
+  assert.deepEqual(added.resources.map((row) => row.identity), [here, there])
+  assert.equal(added.resource_notes, undefined)
+  const answer = await update(root, { step: { id: "api", state: "dropped", reason: "the hold ended" } })
+  assert.deepEqual(answer.cleanup_due.map((item) => [item.identity, item.why, item.stale]), [[here, "step api is dropped", undefined], [there, "step api is dropped", undefined]])
+  assert.match(answer.cleanup_due[1].action, new RegExp(`^on other-mac: if '${literal(where)}' holds no unsaved work and nothing is using it, remove it;`, "u"))
+  await update(root, { resource: { identity: here, disposition: "removed-and-absent", details: "ls finds nothing" } })
+  assert.equal((await activeTasks(root)).tracks[0].tasks[0].cleanup_due_count, 1, "session start still counts the other machine's")
+  assert.deepEqual(openResources(await text(file)), [there])
+})
+
+test("only a folder's own machine can say it is gone, and a folder needs a machine and an absolute path", () => {
+  const { body } = applyResource("", { identity: "folder:mac-a:/old" }, "task_update", "t/c")
+  const stale = (machine) => dueResources(body, { status: "done", exists: () => false, machine })[0].stale
+  assert.equal(stale("Mac-A.local"), true)
+  assert.equal(stale("mac-b"), false)
+  assert.equal(canonicalIdentity("folder:PC:C:\\old\\"), "folder:pc:C:\\old")
+  for (const identity of ["folder:/old", "folder:mac-a:old", "folder:mac-a:/"]) assert.equal(canonicalIdentity(identity), null, identity)
 })
 
 test("suggested commands quote paths and branch names, and a branch's action names its clone", () => {
