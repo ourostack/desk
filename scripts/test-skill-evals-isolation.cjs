@@ -330,7 +330,11 @@ async function linuxWallsHold() {
 async function harnessRunsInsideTheWalls() {
   const runner = require("./skill-evals-run.cjs");
   const [copilot] = runner.harnessProgram(["copilot"]);
-  assert.ok(copilot !== undefined && path.isAbsolute(copilot), "the walls test needs the Copilot CLI installed and on PATH");
+  if (copilot === undefined || !path.isAbsolute(copilot)) {
+    // The unit tests also load this file, in jobs where the walls work but nobody installed Copilot. The walls jobs pass the flag.
+    assert.ok(!process.argv.includes("--require-walls"), "the walls test needs the Copilot CLI installed and on PATH");
+    return false;
+  }
   const dirs = [...new Set([...runner.harnessReadableDirs(["copilot"]), ...runner.harnessReadableDirs([process.execPath])])];
   const folder = isolation.sharedFolder();
   const readable = path.join(folder, "readable");
@@ -407,6 +411,7 @@ async function harnessRunsInsideTheWalls() {
   } finally {
     isolation.removeShared(folder);
   }
+  return true;
 }
 
 // #3012: the runner asks the subject's own port whether the page it was asked to show is really there, from outside the walls and after the
@@ -452,8 +457,14 @@ async function livePageIsAskedThroughTheWalls() {
 module.exports = (async () => {
   await forwarderKeepsTheLogin();
   const reason = isolation.unavailable();
-  if (reason === null) { await (onLinux ? linuxWallsHold() : wallsHold()); await harnessRunsInsideTheWalls(); await livePageIsAskedThroughTheWalls(); }
-  else if (process.argv.includes("--require-walls")) throw new Error(reason);
-  console.log(reason === null ? "Eval isolation tests passed." : `Eval isolation tests passed for the model process; the walls were not tested here (${reason}).`);
+  if (reason !== null) {
+    if (process.argv.includes("--require-walls")) throw new Error(reason);
+    console.log(`Eval isolation tests passed for the model process; the walls were not tested here (${reason}).`);
+    return;
+  }
+  await (onLinux ? linuxWallsHold() : wallsHold());
+  const harnessRan = await harnessRunsInsideTheWalls();
+  await livePageIsAskedThroughTheWalls();
+  console.log(harnessRan ? "Eval isolation tests passed." : "Eval isolation tests passed, except that running Copilot inside the walls was not tested here (it isn't installed).");
 })();
 if (require.main === module) module.exports.catch((error) => { console.error(error); process.exitCode = 1; });
