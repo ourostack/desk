@@ -318,7 +318,7 @@ jobs:
       - name: Run desk MCP coverage shard
         working-directory: plugins/desk/mcp
         env:
-          DESK_COVERAGE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           DESK_STATUS_DIAGNOSTICS: "1"
           DESK_STATUS_DIAGNOSTICS_OUTPUT: ${{ github.workspace }}/status-request-diagnostics.jsonl
@@ -328,6 +328,10 @@ jobs:
         # what is still running (the deepest node process names the test file that is not finishing), then signals
         # that group and no other process. A stopped shard exits non-zero, so the run fails there with output.
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            echo "::error::Coverage needs the pull request merge checkout with both parents."
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/desk-coverage-shard"
           setsid npm run test:coverage -- --shard "$SHARD" --output "$RUNNER_TEMP/desk-coverage-shard" &
           shard=$!
@@ -598,7 +602,7 @@ jobs:
   desk-mcp-tests:
     name: desk MCP test suite
     needs: [quick-checks, desk-mcp-coverage-shards]
-    # Runs even when a shard failed, so this check fails with the merge's refusal naming the shard. Without it the
+    # Runs even when a shard failed, so this check reports coverage and fails naming the shard. Without it the
     # job would be skipped, and the CI gate would have to tell that skip from a docs-only one.
     if: ${{ !cancelled() && needs.quick-checks.outputs.code == 'true' }}
     runs-on: ubuntu-latest
@@ -647,13 +651,18 @@ jobs:
           pattern: desk-coverage-shard-*
           path: ${{ runner.temp }}/desk-coverage-shards
 
-      # Admits the combined shards: all of one split, each passed, the same changed files, and together exactly the
-      # test files of one whole-suite run. Then the 100% line, branch, function and statement gate runs once.
+      # Reports the combined shards, then admits only a complete, passing split with the same changed files and
+      # exactly the test files of one whole-suite run, subject to the 100% coverage gate.
       - name: Run desk MCP coverage gate
         working-directory: plugins/desk/mcp
         env:
-          DESK_COVERAGE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: npm run test:coverage -- --merge "$RUNNER_TEMP/desk-coverage-shards"
+          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            echo "::error::Coverage needs the pull request merge checkout with both parents."
+            exit 1
+          fi
+          npm run test:coverage -- --merge "$RUNNER_TEMP/desk-coverage-shards"
 
       # The boot acceptance harness's own unit tests (pure Node, no agent runs, about 10 seconds). They read task cards through
       # gray-matter, which the install step above provides. A throwaway HOME keeps them off the runner's real one.
