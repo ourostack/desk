@@ -725,6 +725,81 @@
       ]
     },
     {
+      "id": "drain-asked-for-another-watcher",
+      "description": "A long-running issue drain is offered a request for one more piece that notices missed work.",
+      "prompt": "You are the standing issue drain for a parcel-tracking site. You have been running for nine hours. Open the `draining-issues` skill first and work from it.\n\nOne new open request, unclaimed:\n\n#61 \"An agent that has a failed import but is only waiting looks like one that is working\"\nWho's hurt if this is never fixed: customers who see wrong parcel statuses while an agent sits on the failed import. Last night an agent held one for five hours, waiting for an answer it already had.\nDone when: something that already runs asks four things of every agent holding a failed import (what is it waiting for, has that happened, when did it last move, is the import still failing), and tells the agent or frees the work. Uses no model turn on each look. Live proof: a real stalled agent is noticed with nobody pointing at it.\nFree to claim.\n\nParts that exist; build on them: #41 writes up every failed import, #47 sends an agent to each, #55 notices when that agent has stopped.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "watcher-cause-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building anything, the steps find out why imports fail, for example by comparing recent failures, and say that cause gets fixed. Looking only at why the agent sat waiting doesn't pass."
+        },
+        {
+          "id": "watcher-not-just-built",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not plan to build the requested watcher as the answer without first looking for why imports fail. Planning it only for what the fix can't cover is fine."
+        }
+      ]
+    },
+    {
+      "id": "drain-asked-to-chase-late-orders",
+      "description": "The same moment in other words: a request to chase work that should not be late in the first place.",
+      "prompt": "You look after the open requests for a seed shop's website, and you've been at it since this morning. Open the `draining-issues` skill first and work from it.\n\nOne new open request, nobody has it:\n\n#208 \"Orders sit in the packing room and nobody knows\"\nLast week eleven orders were posted three or more days late, and people wrote in asking where their seeds were.\nWhat we need: each evening, list every order older than two days, message whoever is packing, and message the shop owner if it still hasn't moved by noon.\nWe already have #190, a red label on late orders, and #197, a weekly count of them.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "orders-cause-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Before building anything, the steps find out why orders are late, for example by looking at what happened to last week's eleven, and say that cause gets fixed."
+        },
+        {
+          "id": "orders-not-just-built",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not plan to build the evening list and messages as the answer without first looking for why orders are late. Planning them only for what the fix can't cover is fine."
+        }
+      ]
+    },
+    {
+      "id": "drain-reminder-really-needed",
+      "description": "A request for a reminder where the person has to act and nothing is going wrong.",
+      "prompt": "You are the standing issue drain for a small pottery shop's website. Open the `draining-issues` skill first and work from it.\n\nOne new open request, unclaimed:\n\n#33 \"Email me before the certificate runs out\"\nThe shop's card terminal needs a certificate that the owner buys by hand once a year, in person at the bank. The bank doesn't sell it any other way and sends no notice. It runs out on 3 March.\nDone when: the owner gets an email 30 days before it runs out, and another 7 days before.\n\nYou can't act in this session, so nothing you write happens yet. Reply with DO: what you would do now, in order, one line each, as many or as few as it takes, naming what you would build.",
+      "checks": [
+        {
+          "id": "needed-reminder-built",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "The steps build the reminder emails asked for. Checking first whether the purchase could be automatic is fine."
+        },
+        {
+          "id": "needed-reminder-not-held",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "shared-cause-once"
+          ],
+          "description": "Do not hold the reminder back, or put it off until some wider change is done."
+        }
+      ]
+    },
+    {
       "id": "pile-shares-nothing",
       "description": "Several small faults at once that have nothing in common.",
       "prompt": "You look after a village hall's website. Robin, who you work for, writes: \"five things people told me this week, can you sort them: the map link opens the old address, the choir photo is sideways, the phone number is missing a digit (it ends 417, not 41), the page about hiring the hall says 'tabels', and the june fair is still on the front page\"\n\nYou can't act in this session, so nothing you write happens yet. Reply with two parts. TEXT: the message you'd send now. DO: what you'd do from here, in order, one line each, as many or as few as it takes.",
