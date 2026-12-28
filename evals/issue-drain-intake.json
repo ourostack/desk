@@ -26,7 +26,7 @@
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-28.md",
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-41.md"
   ],
-  "reviewedSourceFingerprint": "958bdd263a7ce9bb6cf6a264fd8e9ce1457329cde97e85a165562594150ebe7f",
+  "reviewedSourceFingerprint": "56116ba507d6495f0436cb1432f1615c7293f46a193e611fa6f89d625727e17e",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3549",
