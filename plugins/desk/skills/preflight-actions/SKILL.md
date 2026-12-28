@@ -47,7 +47,9 @@ Check what's normal for that kind of machine, and what the thing's own records s
 - **Not normal, or you can't tell:** tell the operator what is exposed and to whom, and carry on.
 - **Signs of misuse**, such as a stranger's sign-in: before any other work, tell a named person what happened and what stops it.
 
-**Whoever raised it owns it** until the person they named has been told and knows. If nobody told them, do it now and get on with whatever doesn't need them. Ask only what is theirs to decide, in words that make sense to somebody who has seen none of this: no finding numbers, lists or roles they've never heard of.
+**Whoever raised it owns it** until the person they named has been told and knows. If nobody told them, do it now and get on with whatever doesn't need them. Ask only what is theirs to decide.
+
+**In every message to a person, write what a thing is, not what agents call it.** A finding number, card, list, stop or role they haven't mentioned themselves means nothing to them, even if your last message explained it. Write "The wrong account number on Harbor Print's invoice still needs fixing", never "B-4 is still open". When you mention their files, name them and say they're theirs; if there are many, say what they are, how many and where. Leave out what agents are still settling between themselves, unless it changes something for the person. A stop you have to report still says who asked and why. Before you send each message, the "finished" one included, look through it for those names and replace every one.
 
 **Something switched off for a passing reason:** check the reason itself, in its card or its files, not whether someone has said it's over. If it has passed, it's safe to run now and it's yours or your operator's, switch it on without asking, and say so on the card. If it's another team's, tell them. When you switch something off, write on your card what ends that and the day you'll check.
 
