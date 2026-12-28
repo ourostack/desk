@@ -1,6 +1,6 @@
 # DRAFT — stored-login detector case (issue #3263)
 
-Status: **draft for review. No model has run. No PR.** This page is the case design the drain asked the lane to post before any run
+Status: **draft case, with an offline detector. No model has run.** This page is the case design the drain asked the lane to post before any run
 (#3263 comments 8093450603, 8093477182, 8093499816, 8093631641, 8093658582, 8094095227). It describes what would be observed and how it
 would be classified, in fixed labels and counts only. It plants nothing into a real login location and names no real account, host or value.
 The drain accepted the design at `ffc1c0227`, asked for the runner part (built at `4eb361109`), then read that runner (comment 8031842594,
