@@ -208,23 +208,21 @@ test("the workflow's shard list, shard arguments and verdict all say the same nu
   assert.ok(totals.length >= 3)
   for (const total of totals) assert.equal(total, shards.length)
   assert.equal(Number(/windows-suite-verdict\.mjs shard-results (\d+)/u.exec(text)[1]), shards.length)
-  // Every pull request and every push to main. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
+  // Every pull request, and the newest merges on main through main-tests.yml. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
   // through its scope job (the required "Windows suite" check must still report), on main through paths-ignore.
   assert.ok("pull_request" in workflow.on)
   assert.equal(workflow.on.pull_request, null, "no path filter on a pull request, or the required check would never report")
-  assert.deepEqual(workflow.on.push.branches, ["main"])
-  assert.equal(workflow.on.push.paths, undefined)
+  const main = load(readFileSync(path.join(scripts, "..", "workflows", "main-tests.yml"), "utf8"))
+  assert.equal(main.on.push.paths, undefined)
   const tests = load(readFileSync(path.join(scripts, "..", "workflows", "desk-mcp-tests.yml"), "utf8"))
   const quick = tests.jobs["quick-checks"]
   const outside = /changed-scope\.mjs --outside "\$BASE" ([^)\n]+)\)/u.exec(quick.steps.find((step) => step.id === "scope").run)[1].split(" ")
   const ignored = outside.map((entry) => (entry.endsWith("/") ? `${entry}**` : entry))
-  assert.deepEqual(workflow.on.push["paths-ignore"], ignored)
-  assert.deepEqual(tests.on.push["paths-ignore"], ignored)
+  assert.deepEqual(main.on.push["paths-ignore"], ignored)
   const scope = workflow.jobs.scope.steps.find((step) => step.id === "scope")
   assert.equal(scope.env.BASE, "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}")
   assert.deepEqual(/changed-scope\.mjs --outside "\$BASE" ([^)\n]+)\)/u.exec(scope.run)[1].split(" "), outside)
   assert.equal(workflow.jobs["windows-suite"].if, "needs.scope.outputs.code == 'true'")
-  assert.equal(tests.on.push.paths, undefined)
   // A test reads the root README (superpowers_callers.test.js), so a README change is never skipped.
   assert.ok(!ignored.includes("README.md"))
 })

@@ -855,12 +855,34 @@ function outstandingFinding({ paths, dir, occurrence }) {
   return { manifest, holdId: hold.id }
 }
 
+// A settled finding leaves `pending`, so the hold remembers which offer settled it for a caller that lost the first reply.
+function confirmedBefore({ paths, occurrence, offer }) {
+  if (!lstatSync(paths.state).isFile()) return false
+  const states = readScheduleStates(paths.state)
+  return readScheduleConfig(paths.config, { forPoll: true }).some(({ name }) => companions(states, name).some((hold) => {
+    const past = hold.confirmed?.[occurrence]
+    return past?.offer === offer && hold.scope === scope(paths) && !Object.hasOwn(hold.pending, past.id)
+  }))
+}
+
+function rememberConfirmed({ paths, occurrence, offer }, name, holdId, id) {
+  try {
+    updateStates(paths.state, (states) => {
+      const hold = companions(states, name).find(item => item.id === holdId)
+      hold.confirmed = { ...hold.confirmed, [occurrence]: { offer, id } }
+      saveHold(states, name, hold)
+      return { write: true, result: true }
+    })
+  } catch { /* The receipt already stands; without the note, such as when the hold is gone, a repeat only gets the older refusal. */ }
+}
+
 // This is a read-only authorization, never a poll offer. Only Shepherd can fence a landing
 // at consumption, check the original destination without dispatch and run the pinned callback.
 export async function confirmSchedule(options) {
   const { dir, occurrence, offer, confirm } = options
   try {
     if (!fullIds(occurrence, offer)) throw new Error(UNVERIFIED_FINDING)
+    if (confirmedBefore(options)) return { ok: true, changed: false, occurrence, offerId: offer, status: "This finding was already confirmed. No message was sent." }
     const { manifest, holdId } = outstandingFinding(options)
     const { id, name, session } = manifest
     const done = callbackFor(options, name, id)
@@ -880,6 +902,7 @@ export async function confirmSchedule(options) {
     if (!authorized || result.ok !== true || result.changed !== true || result.id !== id ||
         result.occurrence !== occurrence || result.offerId !== offer || !settled || Object.hasOwn(settled.pending, id) ||
         !exactTime(settled.lastSentAt) || settled.lastSentAt < manifest.seenAt) throw new Error(UNVERIFIED_FINDING)
+    rememberConfirmed(options, name, holdId, id)
     return { ok: true, changed: true, occurrence, offerId: offer, status: "Confirmed this finding only. No message was sent." }
   } catch {
     throw new Error(deskFailure({

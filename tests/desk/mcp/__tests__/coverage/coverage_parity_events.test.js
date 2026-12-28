@@ -127,3 +127,23 @@ test("a push to main with no path filter at all covers the root scripts", t => {
   writeFileSync(workflowPath, ["on:", "  pull_request:", "  push:", "    branches:", "      - main", "jobs:", "  tests:", "    steps:", "      - run: npm run test:coverage"].join("\n"))
   assert.deepEqual(assertCoverageCommandParity({ packageJsonPath, workflowPath }), { ok: true, issues: [] })
 })
+
+test("when another workflow starts the tests for a push to main, its call and its filter are what count", t => {
+  const root = mkdtempSync(path.join(tmpdir(), "desk-coverage-events-"))
+  t.after(() => removeTreeSync(root))
+  const packageJsonPath = path.join(root, "package.json")
+  const workflowPath = path.join(root, "tests.yml")
+  const pushWorkflowPath = path.join(root, "main.yml")
+  writeFileSync(packageJsonPath, JSON.stringify({
+    scripts: { "test:coverage": "node ../../../tools/desk-build/scripts/run-coverage.js" },
+  }))
+  writeFileSync(workflowPath, ["on:", "  pull_request:", "  workflow_call:", "jobs:", "  tests:", "    steps:", "      - run: npm run test:coverage"].join("\n"))
+  const issues = (ignored, call) => {
+    writeFileSync(pushWorkflowPath, ["on:", "  push:", "    paths-ignore:", `      - "${ignored}"`, "jobs:", "  tests:", `    ${call}`].join("\n"))
+    return assertCoverageCommandParity({ packageJsonPath, workflowPath, pushWorkflowPath }).issues
+  }
+
+  assert.deepEqual(issues("docs/**", "uses: ./.github/workflows/tests.yml"), [])
+  assert.deepEqual(issues("scripts/**", "uses: ./.github/workflows/tests.yml"), ["desk MCP CI push.paths must include scripts/*.cjs"])
+  assert.deepEqual(issues("docs/**", "# uses: ./.github/workflows/tests.yml"), ["main.yml must call tests.yml"])
+})
