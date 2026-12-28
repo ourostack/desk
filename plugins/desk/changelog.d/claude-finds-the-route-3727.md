@@ -1,1 +1,1 @@
-Agents look for a command in the README before they ask you to do a step, scripts they write fetch a test password instead of asking you for it, and tools they build keep their cache in your system's own folder (`~/Library/Caches` on a Mac).
+Agents look for a command in the README before they ask you to do a step, and tools they build on a Mac keep their cache in `~/Library/Caches`. When you've authorized agents to handle sign-ins for test tenants you own, the scripts they write fetch the password instead of asking you for it.

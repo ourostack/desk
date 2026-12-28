@@ -53,7 +53,7 @@ Ship through a branch in a worktree and a pull request; never pin a commit (`git
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Mac caches go in `~/Library/Caches`. Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); scripts fetch secrets into the vault, never asking. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Mac caches: `~/Library/Caches`. Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the vault and scripts fetch granted ones, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
