@@ -371,7 +371,7 @@ function main() {
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: send only the private test message", [
-    "Before asking, giving steps or saying \"unverified\", try every route (README commands, page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
+    "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
     "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
     "Need them? End with one ask, attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask. Autofill is use.",
   ]);
