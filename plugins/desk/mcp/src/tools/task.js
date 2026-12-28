@@ -1766,10 +1766,10 @@ function withArchiveFocus(statusContext, target, result) {
 
 // A step that calls task_archive again must name the other desk this call wrote to, or it would act on the session's own.
 function namingDesk(result, desk) {
-  const named = (route) => route?.steps === undefined ? route : {
-    ...route, steps: route.steps.map((step) => step.tool === "task_archive" ? { ...step, arguments: { desk, ...step.arguments } } : step),
-  }
-  return result.route_around === undefined ? result : { ...result, route_around: named(result.route_around) }
+  const route = result.route_around
+  if (route?.steps === undefined) return result
+  const steps = route.steps.map((step) => step.tool === "task_archive" ? { ...step, arguments: { desk, ...step.arguments } } : step)
+  return { next: result.next, ...result, route_around: { ...route, steps } }
 }
 
 // An archive can include uncommitted card edits. A local edit or deletion must not erase a reader that still depends on the committed path.
@@ -1881,7 +1881,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       ? await publishRecordedCard({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit, message: `task_archive: ${track}/${slug}` }).catch(() => null) : null
     if (lateCard?.lacking) {
       const step = `${mergeFirst(lateCard.lacking)} Then run task_archive again on the same track and slug.`
-      const waiting = { status: "pending", reason: `the archived card isn't saved yet, and ${lateCard.lacking} doesn't have the archived folder` }
+      const waiting = publicationOf({ reason: `the archived card isn't saved yet, and ${lateCard.lacking} doesn't have the archived folder` })
       return withArchiveFocus(statusContext, { track, slug }, {
         next: step, ...archivePendingAnswer(relPath(deskRoot, archivedFile), waiting, archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: waiting })), next_action: step,
       })

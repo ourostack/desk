@@ -355,7 +355,8 @@ test("#4056: the call that finishes a card in another desk names that desk",asyn
   const own = readFileSync(path.join(bound.source,"task.md"),"utf8")
   const input = finishingCall((await call("task_archive",{desk:"other",...cancelled.input})).next)
   assert.equal(input.desk,"other")
-  assert.equal((await call("task_update",input)).desk_root,f.root)
+  // macOS reaches its temporary folder through a link.
+  assert.equal(await fs.realpath((await call("task_update",input)).desk_root),await fs.realpath(f.root))
   assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: cancelled$/mu)
   assert.equal(readFileSync(path.join(bound.source,"task.md"),"utf8"),own)
 })
