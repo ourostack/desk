@@ -1036,8 +1036,12 @@ test("mechanical CI tests pushes to main, every pull request and a dispatched re
   for (const filename of ["desk-mcp-tests.yml", "validate-skills.yml"]) {
     const source = loadText(".github", "workflows", filename)
     const { data } = matter(`---\n${source}\n---\n`)
-    assert.deepEqual(Object.keys(data.on).sort(), ["pull_request", "push", "workflow_dispatch"], filename)
-    assert.deepEqual(data.on.push.branches, ["main"], filename)
+    // main-tests.yml starts desk-mcp-tests.yml for a push to main; validate-skills.yml starts itself.
+    const throughMainTests = filename === "desk-mcp-tests.yml"
+    assert.deepEqual(Object.keys(data.on).sort(), ["pull_request", throughMainTests ? "workflow_call" : "push", "workflow_dispatch"].sort(), filename)
+    const main = throughMainTests ? matter(`---\n${loadText(".github", "workflows", "main-tests.yml")}\n---\n`).data : data
+    assert.deepEqual(main.on.push.branches, ["main"], filename)
+    if (throughMainTests) assert.ok(Object.values(main.jobs).some((job) => job.uses === `./.github/workflows/${filename}`), `main-tests.yml calls ${filename}`)
     assert.equal(Object.hasOwn(data.on, "pull_request"), true, filename)
     for (const job of Object.values(data.jobs)) {
       for (const step of job.steps.filter(step => step.uses?.startsWith("actions/checkout@"))) {
