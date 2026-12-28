@@ -31,6 +31,7 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
     const live = make("live", record(103))
     const unknown = make("unknown", record(104))
     const denied = make("denied", record(105))
+    const otherForm = make("other-form", record(106))
     const broken = make("broken", "{")
     const invalid = make("invalid", record(101, "unreadable"))
     const unmarked = make("unmarked")
@@ -56,12 +57,12 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
         if (pid === 101) throw Object.assign(new Error("gone"), { code: "ESRCH" })
         if (pid === 105) throw Object.assign(new Error("denied"), { code: "EPERM" })
       },
-      startOf: pid => ({ 102: later, 103: start, 104: null, [process.pid]: JSON.parse(fs.readFileSync(path.join(own, ".skill-eval-runner.json"))).start })[pid],
+      startOf: pid => ({ 102: later, 103: start, 104: null, 106: process.platform === "darwin" ? "linux:00000000-0000-0000-0000-000000000001:123" : "darwin:2026-01-01T00:00:00.000Z", [process.pid]: JSON.parse(fs.readFileSync(path.join(own, ".skill-eval-runner.json"))).start })[pid],
     })
     assert.deepEqual(new Set(stopped.map(([directory]) => directory)), new Set([absent, reused, isolated]))
     assert.deepEqual(removedIsolated, [isolated])
     for (const directory of [absent, reused, isolated]) assert.equal(fs.existsSync(directory), false)
-    for (const directory of [live, unknown, denied, broken, invalid, unmarked, retained, own]) assert.equal(fs.existsSync(directory), true)
+    for (const directory of [live, unknown, denied, otherForm, broken, invalid, unmarked, retained, own]) assert.equal(fs.existsSync(directory), true)
   } finally {
     removeTreeSync(root)
   }

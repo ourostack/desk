@@ -56,7 +56,8 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
       try {
         kill(record.pid, 0);
         const start = startOf(record.pid);
-        dead = validStart(start) && start !== record.start;
+        // Linux and macOS write a start differently, so only two in the same form can show a reused pid.
+        dead = validStart(start) && start.split(":", 1)[0] === record.start.split(":", 1)[0] && start !== record.start;
       } catch (error) {
         dead = error.code === "ESRCH";
       }
