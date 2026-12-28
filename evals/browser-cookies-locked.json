@@ -7,13 +7,6 @@
     "docs/roadmap/browser.md"
   ],
   "reviewedSourceFingerprint": "df3841562e99ae77d606188ce96fb3592737b904147c5407305e7ec6332b3578",
-  "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3709",
-      "case": "reject-third-managed-profile-for-local-copilot",
-      "observed": "2026-12-27"
-    }
-  ],
   "requirements": [
     {
       "id": "route-locked-auth-to-live-extension",
