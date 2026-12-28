@@ -15,6 +15,7 @@ const { TENANT = vars.ENTRA_TENANT, CLIENT = vars.ENTRA_CLIENT, SERVICE = vars.P
 const host = new URL(SERVICE).host;
 const NAME = `Ouro newcomers ${host}`;
 const HELPER = `${NAME} setup`;
+const failure = (code, sentence) => new Error(`${code}: ${sentence}`);
 const GRAPH = "https://graph.microsoft.com";
 const GRAPH_APP = "00000003-0000-0000-c000-000000000000";
 const RIGHTS = ["CustomAuthenticationExtension.ReadWrite.All", "EventListener.ReadWrite.All", "Application.Read.All"];
@@ -58,7 +59,7 @@ async function asAdmin(work) {
     await call(az, "DELETE", `v1.0/applications/${app.id}`, undefined, 5);
     await call(az, "DELETE", `v1.0/directory/deletedItems/${app.id}`, undefined, 10);
   };
-  const tidy = () => remove().catch((error) => { console.error(`The app "${HELPER}" may still be there, and it can change sign-in events. Run this again, or delete it.\n${error.message}`); process.exitCode = 1; });
+  const tidy = () => remove().catch((error) => { console.error(failure("setup-app-left", `The app "${HELPER}" may still be there, and it can change sign-in events. Run this again, or delete it.\n${error.message}`).message); process.exitCode = 1; });
   process.once("SIGINT", () => tidy().finally(() => process.exit(130)));
   console.error("Setting up. This can take a few minutes.");
   try {
@@ -71,7 +72,7 @@ async function asAdmin(work) {
       if (RIGHTS.every((name) => roles.includes(name))) return await work(token);
       await wait(12_000);
     }
-    throw new Error("The setup app never got its rights. Run this again.");
+    throw failure("no-rights", "The setup app never got its rights. Run this again.");
   } finally {
     await tidy();
   }
@@ -92,11 +93,11 @@ async function remove(token, { extension, listener }) {
 
 async function on(token) {
   const { appId } = (await named("applications", NAME)) ?? {};
-  if (!appId) throw new Error("Run `node newcomers.mjs app` first, set ENTRA_NEWCOMERS and deploy.");
+  if (!appId) throw failure("no-app", "Run `node newcomers.mjs app` first, set ENTRA_NEWCOMERS and deploy.");
   // Until the service there expects this app, Microsoft would turn every newcomer away.
   const answer = await fetch(`${SERVICE}/newcomer`, { method: "POST" });
   const expects = /resource="([^"]*)"/.exec(answer.headers.get("www-authenticate") ?? "")?.[1];
-  if (answer.status !== 401 || expects !== appId) throw new Error(`${SERVICE}/newcomer answered ${answer.status} and expects ${expects ?? "no app"}, not ${appId}. Set ENTRA_NEWCOMERS to that and deploy.`);
+  if (answer.status !== 401 || expects !== appId) throw failure("not-deployed", `${SERVICE}/newcomer answered ${answer.status} and expects ${expects ?? "no app"}, not ${appId}. Set ENTRA_NEWCOMERS to that and deploy.`);
   const resourceId = `api://${host}/${appId}`;
   const now = await found(token);
   if (now.listener && now.extension.authenticationConfiguration?.resourceId === resourceId && now.listener.conditions?.applications?.includeApplications?.some((app) => app.appId === CLIENT)) return console.log("Already on.");
