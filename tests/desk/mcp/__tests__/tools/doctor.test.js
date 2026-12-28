@@ -391,28 +391,28 @@ test("desk_doctor reports repeated-key task cards in diagnostics and repairs the
 test("#4057: desk_doctor says when a desk's Git upkeep has stopped and how to restart it", async (t) => {
   const root = makeRoot()
   t.after(() => removeTreeSync(root))
-  const git = (...args) => {
-    const result = spawnSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { encoding: "utf8" })
+  const ago = (days) => new Date(Date.now() - days * 24 * 60 * 60_000)
+  const git = (args, committed = 0) => {
+    const result = spawnSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { encoding: "utf8", env: { ...process.env, GIT_COMMITTER_DATE: ago(committed).toISOString() } })
     assert.equal(result.status, 0, result.stderr)
   }
   const doctor = () => doctorRuntime({ deskRoot: root, input: {} })
   const daysAgo = (file, days) => {
-    const at = new Date(Date.now() - days * 24 * 60 * 60_000)
-    utimesSync(path.join(root, ".git", file), at, at)
+    utimesSync(path.join(root, ".git", file), ago(days), ago(days))
   }
-  git("init", "-q")
-  git("commit", "-q", "--allow-empty", "-m", "first")
-  git("commit-graph", "write", "--reachable", "--split")
+  git(["init", "-q"])
+  git(["commit", "-q", "--allow-empty", "-m", "first"], 21)
+  git(["commit-graph", "write", "--reachable", "--split"])
   const chain = "objects/info/commit-graphs/commit-graph-chain"
   const lock = "objects/maintenance.lock"
 
   writeFileSync(path.join(root, ".git", lock), "")
   assert.equal((await doctor()).git_upkeep, undefined, "a running upkeep and a fresh graph")
   daysAgo(chain, 20)
-  daysAgo("logs/HEAD", 19)
-  assert.equal((await doctor()).git_upkeep, undefined, "an idle desk needs no newer graph")
+  git(["switch", "-q", "-c", "other"])
+  assert.equal((await doctor()).git_upkeep, undefined, "a desk with no newer commits needs no newer graph")
 
-  daysAgo("logs/HEAD", 15)
+  git(["commit", "-q", "--allow-empty", "-m", "second"], 14.5)
   daysAgo(lock, 4000)
   const report = await doctor()
   assert.deepEqual(report.git_upkeep.map(({ code }) => code), ["git_maintenance_lock_dead", "git_commit_graph_old"])
@@ -420,7 +420,6 @@ test("#4057: desk_doctor says when a desk's Git upkeep has stopped and how to re
   assert.match(report.remediation.join(" "), /maintenance\.lock\.old, then run git -C .* commit-graph write --reachable --split/u)
 
   renameSync(path.join(root, ".git", lock), path.join(root, ".git", `${lock}.old`))
-  git("commit", "-q", "--allow-empty", "-m", "second")
-  git("commit-graph", "write", "--reachable", "--split")
+  git(["commit-graph", "write", "--reachable", "--split"])
   assert.equal((await doctor()).git_upkeep, undefined)
 })

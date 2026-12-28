@@ -540,7 +540,7 @@ export function recordPullOutcome({ root, env, result, checkout }) {
     const failed = result?.state === "unresolved"
     const at = new Date().toISOString()
     return updateSyncStatus(root, env, current => ({
-      ...(stuck(checkout) || (checkout?.state === "current" && stuck(current.checkout)) ? { checkout } : {}),
+      ...(stuck(checkout) || (checkout?.state === "current" && stuck(current.checkout)) || (checkout && gitTimedOut(current.checkout)) ? { checkout } : {}),
       last_pull: failed ? { state: "unresolved", reason: result.reason ?? null, cause: result.cause ?? null, at } : null,
       ...(failed || result?.nothingToSync || (checkout?.state !== "current" && localChanges(current.checkout)) ? {} : { last_success_at: at }),
     }))
@@ -872,7 +872,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     const head = target ? `refs/heads/${target.branch}` : "HEAD"
     const upstream = target?.tracking ?? null
     const tip = run(spawnGit, root, ["rev-parse", head]).stdout.trim()
-    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds })
+    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds, patient: true })
     age(read.commits, tip, upstream)
     return { ...read, statusBefore, delivered, head, upstream }
   }
@@ -956,7 +956,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         ...(checkout.confirmed && current.crew_delivery?.candidate?.head === checkout.confirmed ? {
           crew_delivery: { ...current.crew_delivery, candidate: { ...current.crew_delivery.candidate, merge: checkout.confirmed } },
         } : {}),
-        ...(checkout.state === "current" && current.checkout?.state === "behind" ? { checkout } : {}),
+        ...((checkout.state === "current" && current.checkout?.state === "behind") || (!behind && gitTimedOut(current.checkout)) ? { checkout } : {}),
         ...(!behind && current.last_pull?.cause === "git_timed_out" ? { last_pull: null } : {}),
         ...(settledPublication !== null ? { publication: settledPublication, ...sloBreachPatch(current, settledPublication) } : {}),
         ...(confirmedMerged.size > 0 && Array.isArray(current.pending_isolations)

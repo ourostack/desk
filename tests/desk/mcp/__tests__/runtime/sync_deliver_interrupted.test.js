@@ -10,6 +10,7 @@ import { commit, git, intercept, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
 // Catching up a checkout (#3745) when Git, the disk or another session gets in the way part way through.
@@ -688,14 +689,31 @@ test("#4057: a sync that Git never answered names the command, replaces an older
   assert.equal(readSyncStatus({ root: desk, env }).checkout.reason, "git_timed_out")
   await sync()
   assert.equal(workers, 1)
+  const status = compactStatus({ status: "ok", sync: { checkout: readSyncStatus({ root: desk, env }).checkout, checkout_warning: result.checkout_warning } })
+  assert.match(status.fix, /desk_doctor/u)
+  assert.doesNotMatch(status.fix, /local edits/u)
+
+  // A later sync that Git answers says what it answered, not that Git is slow.
+  git(desk, ["reset", "-q", "--hard"])
+  await commit(desk, "mine.md", "mine\n", "a save")
+  const answered = await syncWorkspace({ root: desk, env, scheduleDelivery: () => {} })
+  assert.equal(answered.checkout_warning, undefined)
+  assert.notEqual(readSyncStatus({ root: desk, env }).checkout?.reason, "git_timed_out")
 })
 
-test("#4057: the worker waits minutes for the ancestry answer and finishes the interrupted move", async () => {
+test("#4057: a slow check of the files in the way blames Git, not the files", async () => {
+  const { desk } = await interruptedAndSlow(Infinity)
+  const result = catchUpBehind({ root: desk, spawnGit: intercept(has("ls-files", "--modified"), () => timeout) })
+  assert.equal(result.reason, "git_timed_out")
+  assert.match(result.detail, /ls-files/u)
+  assert.equal(result.paths, undefined)
+})
+
+test("#4057: the worker waits minutes for answers about history and finishes the interrupted move", async () => {
   const { desk, spawnGit } = await interruptedAndSlow(300_000)
   assert.equal(catchUpBehind({ root: desk, spawnGit }).reason, "git_timed_out")
   updateSyncStatus(desk, process.env, { checkout: catchUpBehind({ root: desk, spawnGit }), last_pull: { state: "unresolved", cause: "git_timed_out" } })
-  const slowButPatient = (cmd, args, opts) => (args.includes("merge-base") ? spawnGit(cmd, args, opts) : spawnSync(cmd, args, opts))
-  await runPushWorker({ root: desk, env: process.env, debounceMs: 0, spawnGit: slowButPatient })
+  await runPushWorker({ root: desk, env: process.env, debounceMs: 0, spawnGit })
   assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
   assert.equal(git(desk, ["status", "--porcelain"]), "")
   const status = readSyncStatus({ root: desk, env: process.env })

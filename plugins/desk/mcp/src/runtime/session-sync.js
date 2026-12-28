@@ -173,7 +173,8 @@ function unresolved({ root, reason, cause, failed, paths = [], spawnGit, timeout
   return { state: "unresolved", reason, diagnostic, cause, remote, error, conflicted: paths }
 }
 
-const WORKER_SHARED_MS = 15 * 60_000
+// Long enough for the two questions about history a worker asks first, at up to ten minutes each.
+const WORKER_SHARED_MS = 30 * 60_000
 
 // Desk roots whose waiting task logs this process has already looked for once.
 const logsChecked = new Set()
@@ -227,14 +228,18 @@ async function syncCheckout(options) {
   const warning = !result.nothingToSync && staleCheckoutWarning({ root: options.root, env: options.env, recorded })
   if (warning) result.checkout_warning = warning
   // Whatever could not be committed now is the worker's to finish, which waits longer for a busy machine.
-  return withDelivery(options, result, !["committed", "empty"].includes(logs) || hasWaitingSaves(options) || finishesLater(options, recorded))
+  return withDelivery(options, result, !["committed", "empty"].includes(logs) || hasWaitingSaves(options) || finishesLater(options, result, recorded))
 }
 
 // Only the worker waits long enough for a slow ancestry answer. Several sessions start at once on a busy machine, so they share one worker.
-function finishesLater({ root, env, now = Date.now }, recorded) {
-  if (!gitTimedOut(recorded?.checkout) || publicationDeferred(env) || now() - Date.parse(recorded.checkout.worker_at) < WORKER_SHARED_MS) return false
-  updateSyncStatus(root, env, current => gitTimedOut(current.checkout) ? { checkout: { ...current.checkout, worker_at: new Date(now()).toISOString() } } : {})
-  return true
+function finishesLater({ root, env, now = Date.now }, result, recorded) {
+  if (!gitTimedOut(recorded?.checkout) || OFFLINE.has(result.cause) || publicationDeferred(env)) return false
+  let mine
+  updateSyncStatus(root, env, (current) => {
+    mine = gitTimedOut(current.checkout) && !(now() - Date.parse(current.checkout.worker_at) < WORKER_SHARED_MS)
+    return mine ? { checkout: { ...current.checkout, worker_at: new Date(now()).toISOString() } } : {}
+  })
+  return mine
 }
 
 function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, { pending, ...result }, unsaved) {
