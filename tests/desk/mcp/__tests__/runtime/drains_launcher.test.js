@@ -9,6 +9,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
+import { offerRecord } from "./_remote_offer.js"
 import { installLauncher } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { launch, makeGit, withCallbackReceipt } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 
@@ -579,21 +580,6 @@ const digest = text => createHash("sha256").update(text).digest("hex")
 const ledger = (records, occurrence) => path.join(records, `${digest(occurrence).slice(0, 32)}.json`)
 const landedAt = "2026-12-01T11:59:00Z"
 const acknowledged = { phase: "acked", landedAt, ackedAt: "2026-12-01T12:00:00Z" }
-
-// A synthetic Shepherd contract-1 record: the wake id binds the exact offer, destination and callback.
-function offerRecord(manifest, done, { legacy = false, generation = 1, ...fields } = {}) {
-  const { occurrence, message } = manifest
-  const runner = "test", session = "11111111-2222-4333-8444-555555555555", host = "far", delivery = "immediate"
-  const offerId = randomUUID()
-  const payload = digest(message)
-  const wire = legacy ? occurrence : `offer:${digest(JSON.stringify([occurrence, runner, offerId, generation, manifest, session, host, delivery, done]))}`
-  const bytes = createHash("sha1").update(Buffer.from("6d1f3a5258c14a8e9a4e3f0b9c7d2e11", "hex")).update(JSON.stringify([wire, session, payload])).digest()
-  bytes[6] = 0x50 | (bytes[6] & 15)
-  bytes[8] = 0x80 | (bytes[8] & 63)
-  const wakeId = bytes.toString("hex", 0, 16).replace(/^(........)(....)(....)(....)(.*)$/u, "$1-$2-$3-$4-$5")
-  return { occurrence, runner, name: manifest.name, session, host, message, delivery, digest: payload, wakeId, phase: "pending", firstAt: landedAt, attempts: 1,
-    ...(!legacy ? { generation, offerId, manifest } : {}), done, ...fields }
-}
 
 function saveSlot(records, pin, held = []) {
   mkdirSync(records, { recursive: true })

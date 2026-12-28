@@ -63,7 +63,7 @@ Both live in Desk's state folder, `$XDG_STATE_HOME/ouroboros-skills/desk/drains/
 ] }
 ```
 
-For a named session, only `repo` and `session` are required. `session` is opaque to Desk: the runner decides what it means. `account` picks the `gh` login whose token the poll uses; without it the active account is used. `everySeconds` (a whole number, 60 or more) polls a busy repository no more often than that; the launcher's own cadence applies without it. An invalid entry fails the command with the reason; it is never dropped, because a dropped drain would stop watching its repository.
+For a named session, only `repo` and `session` are required. `session` is opaque to Desk: the runner decides what it means. By default, `account` picks the saved `gh` login; without it the active account is used. A runner without a saved login can [use GH_TOKEN](#run-without-a-saved-github-login). `everySeconds` (a whole number, 60 or more) polls a busy repository no more often than that; the launcher's own cadence applies without it. An invalid entry fails the command with the reason; it is never dropped, because a dropped drain would stop watching its repository.
 
 `state.json` holds, per repository, the revision last recorded for each issue, the events not yet delivered, and the last poll, wake and error. The first poll records existing issues without treating them as new. [Explicit handoffs](#carry-on-before-taking-new-work) and [overdue reviews](#review-a-wait) still count. A closed issue's record is kept for 30 days, so one that returns unchanged is not new. A repository dropped from the config loses its state.
 
@@ -87,6 +87,14 @@ Before joining, get the latest verified commit ID from an existing observer or i
   }
 }
 ```
+
+### Run without a saved GitHub login
+
+Set `"useGhToken": true` beside `"account": "maintainer"` in **that drain’s entry**, for either shared pickup or a named session. Supply the user token as `GH_TOKEN` in the runner’s environment, never in the config, command or journal URL. Leave `GITHUB_TOKEN` unset. On Windows, use only one spelling of `GH_TOKEN`.
+
+`poll`, `poll --pickup-receipts` and `poll --resume` use the same setting. Each time the drain polls, Desk checks the token’s login with GitHub before offering work, even a pending wake. A missing, ambiguous, refused or different user’s token stops that drain without trying a saved login. An installation token cannot identify a user. Check `errors` and retry with the configured account’s user token. If GitHub refuses that check because the token’s hourly limit is used up, only that drain pauses, until the limit resets or `GH_TOKEN` changes.
+
+**Git signs in separately for the journal.** For a GitHub HTTPS journal on a token-only runner, use the GitHub CLI’s `!gh auth git-credential` as the sole credential helper for `https://github.com` in the dedicated clone, with no competing authorization headers. Give the runner the same `GH_TOKEN` for polls and acknowledgements. It needs read access to the watched issues and read and push access to the journal. Desk does not configure Git or save the token.
 
 ### Deliver pickups with Shepherd
 
