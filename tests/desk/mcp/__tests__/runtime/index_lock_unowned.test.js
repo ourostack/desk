@@ -153,6 +153,7 @@ for (const [kind, words] of [["moving", "updating"], ["repairing", "repairing"]]
   assert.equal(lstatSync(lockOf(desk)).ino, ino)
   assert.ok(refused.commit.reason.includes(`Desk process ${process.ppid} is ${words} this checkout and holds '${lockOf(desk)}'`), refused.commit.reason)
   assert.match(refused.commit.reason, /removes the lock itself when it finishes/u)
+  assert.equal(/move the file out of the \.git folder/u.test(refused.commit.reason), kind === "moving")
   assert.equal(refused.commit.route_around.held, undefined)
   assert.match(refused.next, /run commit\.route_around\.steps now, in order/u)
   assert.match(refused.commit.route_around.steps[1].step, /^Go on only once the index\.lock named in the reason is gone, and then do step 1 again/u)
@@ -162,6 +163,18 @@ for (const [kind, words] of [["moving", "updating"], ["repairing", "repairing"]]
   writeFileSync(path.join(desk, "saved.md"), "saved.md\nadded while waiting\n")
   assert.equal((await finishSteps(desk, refused.commit.route_around)).status, "committed")
   assert.equal(git(desk, ["show", "HEAD:saved.md"]), "saved.md\nadded while waiting\n")
+})
+
+for (const [what, paths] of [["a deleted file", ["held.md"]], ["the whole desk", ["."]]]) test(`#4121: a save of ${what} beside a running Desk gets steps that commit it`, async () => {
+  const desk = await fresh()
+  unlinkSync(path.join(desk, "held.md"))
+  deskHolds(desk, process.ppid)
+  const refused = await desk_save({ deskRoot: desk, input: { message: "delete it", paths }, schedulePush: () => {} })
+  unlinkSync(lockOf(desk))
+  const route = refused.commit.route_around
+  for (const [command, ...args] of route.steps[0].argv) assert.equal(spawnSync(command, args).status, 0, args.join(" "))
+  assert.equal((await finishSteps(desk, route)).status, "committed")
+  assert.equal(git(desk, ["ls-tree", "--name-only", "HEAD", "held.md"]), "")
 })
 
 test("#4121: a lock that goes just after it refused a save gets the same steps, and only when it was the one that refused", async () => {

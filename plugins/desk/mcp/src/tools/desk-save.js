@@ -585,8 +585,8 @@ function unclassified(deskRoot, paths, message, unsaved) {
 
 // A stage or read failure: nothing was committed, and the route finishes the commit by hand (#623).
 function notCommitted(deskRoot, paths, message, reason) {
-  const rels = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"))
-  return { status: "failed", reason, route_around: commitRoute({ root: deskRoot, paths: rels, message, readback: "absent", reason }) }
+  const rels = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/") || ".")
+  return { status: "failed", reason, route_around: commitRoute({ root: deskRoot, paths: rels, message, readback: "absent", reason, deletes: true }) }
 }
 
 // Said in the answer so no agent pushes by hand or reads `desk_pushed: false` as a failure.

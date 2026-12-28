@@ -110,7 +110,11 @@ export function indexLockAdvice(index, refused) {
   const held = deskLock(index)
   if (held === null) return unownedLockAdvice(index) ?? (refused && !existsSync(lock) ? LOCK_IS_GONE : null)
   if (!holderIsAlive(held)) return null
-  return `Desk process ${held.pid} is ${held.kind === "moving" ? "updating" : "repairing"} this checkout and holds '${lock}', taken at ${new Date(held.at).toISOString()}. ${DESK_IS_WORKING} It removes the lock itself when it finishes, usually within seconds. If the lock is still there after ten minutes, look up the command process ${held.pid} was started with: if it is Desk's, leave the file there and report it, and if it is anything else, that number was reused, so move the file out of the .git folder.`
+  // A killed repair is recorded only in its lock, so without the file no Desk can finish it. A move has its own record.
+  const reused = held.kind === "moving"
+    ? "if it is anything else, that number was reused, so move the file out of the .git folder"
+    : "if it is anything else, that number was reused, so leave the file there too, because Desk needs it to finish the repair, and report it: the next save clears it once that process has ended"
+  return `Desk process ${held.pid} is ${held.kind === "moving" ? "updating" : "repairing"} this checkout and holds '${lock}', taken at ${new Date(held.at).toISOString()}. ${DESK_IS_WORKING} It removes the lock itself when it finishes, usually within seconds. If the lock is still there after ten minutes, look up the command process ${held.pid} was started with: if it is Desk's, leave the file there and report it, and ${reused}.`
 }
 
 /**

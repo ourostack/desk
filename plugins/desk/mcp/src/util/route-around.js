@@ -90,7 +90,7 @@ function localFinish(check, finish, proof, newer) {
 }
 
 function deskPaths(root, deskRoot, paths) {
-  return paths.map((p) => path.relative(deskRoot, path.resolve(root, p)).split(path.sep).join("/"))
+  return paths.map((p) => path.relative(deskRoot, path.resolve(root, p)).split(path.sep).join("/") || ".")
 }
 
 /**
@@ -149,9 +149,9 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * task_update changes and checks. Its route is finished from Desk's record of the change when `captureId` names one (see capture-record.js), and
  * held otherwise. So is any change with too many entries for a command line, which this records itself. `deskRoot` is the root a successful call hands `schedulePush`; the publish step uses exactly
  * it, never a nested `root`, because the push worker's delivery state is keyed by it (R6), and Desk tool steps name
- * paths relative to it.
+ * paths relative to it. `deletes` says a path that is not on disk is a deletion to commit.
  */
-export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null, unstagedArchive = null, reason = "" }) {
+export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null, unstagedArchive = null, reason = "", deletes = false }) {
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
   if (archiveRetry) {
@@ -208,7 +208,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     }
   }
   // Git refused before Desk staged anything, so the change is only on disk. Making the call again could write it twice or over a later edit.
-  if (namesIndexLock(reason) && !publicationDeferred() && paths.every((file) => existsSync(path.resolve(root, file)))) {
+  if (namesIndexLock(reason) && !publicationDeferred() && (deletes || paths.every((file) => existsSync(path.resolve(root, file))))) {
     const { steps: [look, save, push], ...route } = heldFileRouteFor({ dir: root, names: paths, message, change: "what it wrote", deskRoot })
     return {
       ...route,
