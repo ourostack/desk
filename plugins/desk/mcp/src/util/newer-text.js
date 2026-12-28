@@ -122,8 +122,10 @@ export function beforeWrite(file, { spawnGit = spawnSync, rewrite = false }) {
   const remember = (from) => git(["update-ref", refFor(rel), from])
   if (now === "") {
     // Nothing is there, so the new text is made from no version: the ref names an empty folder.
-    if (commit !== "") remember(git(["hash-object", "-t", "tree", "-w", "--stdin"], "").out.trim())
-    forgetOwnText(git, rel)
+    if (commit !== "") {
+      remember(git(["hash-object", "-t", "tree", "-w", "--stdin"], "").out.trim())
+      forgetOwnText(git, rel)
+    }
     return true
   }
   if (now !== at.made) {
