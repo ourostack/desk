@@ -16,7 +16,7 @@ const HEADING = /^#{1,6}\s/u
 const LABEL_LINE = /^\*\*[^*\n]+:\*\*/u
 
 /** One logical line: a note or next step never carries the line breaks that would split a bullet or paragraph. */
-function oneLine(text) {
+export function oneLine(text) {
   return text.trim().replace(/\s*\r?\n\s*/gu, " ")
 }
 

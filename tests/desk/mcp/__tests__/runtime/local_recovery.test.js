@@ -395,6 +395,37 @@ for (const [operation, value, expected] of [
   })
 }
 
+for (const file of [undefined, "notes.md"]) for (const [other, change, expected] of [
+  ["commits elsewhere", (root) => writeFileSync(path.join(root, "work/other.md"), "other\n"), "observed"],
+  ["replaces it", (root, to) => writeFileSync(path.join(root, to), "an unrelated card\n"), "unknown"],
+  ["moves it away", (root, to) => renameSync(path.join(root, to), path.join(root, "work/elsewhere.md")), "unknown"],
+  ["puts it back", (root, to, from) => { mkdirSync(path.dirname(path.join(root, from)), { recursive: true }); renameSync(path.join(root, to), path.join(root, from)) }, "unknown"],
+]) test(`an archived ${file ? "file" : "task"} reads ${expected} when another session then ${other}`, async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/notes.md"), "notes\n")
+  git(root, "add", ".")
+  git(root, "commit", "-m", "notes")
+  const from = file ? "work/one/notes.md" : "work/one/task.md"
+  const to = file ? "work/one/_archive/notes.md" : "work/_archive/one/task.md"
+  const launcher = async (options) => {
+    const session = await launch(options)
+    const seen = new PassThrough()
+    session.output.on("data", (chunk) => {
+      if (chunk.toString().includes('\\"archived\\"')) {
+        change(root, to, from)
+        git(root, "add", "-A", "work")
+        git(root, "commit", "-m", "Another session's work")
+      }
+      seen.write(chunk)
+    })
+    return { ...session, output: seen }
+  }
+  const { report } = await recover(root, { track: "work", slug: "one", ...(file ? { file } : { outcome: "cancelled" }) }, [], launcher, "task_archive")
+  assert.equal(report.result?.status, "archived", JSON.stringify(report))
+  assert.equal(git(root, "log", "-1", "--format=%s"), "Another session's work")
+  assert.equal(report.effects.commit, expected, JSON.stringify(report))
+})
+
 test("person authority denial preserves card and HEAD", async () => {
   const root = fixture()
   const head = git(root, "rev-parse", "HEAD")
@@ -739,7 +770,7 @@ async function mixed(during, answer = MIXED, extra = []) {
   })
   return { root, ...result }
 }
-const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n")
+const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`)
 
 test("a retained push failure does not override this log's actual worker dispatch", async () => {
   const { report } = await mixed(writeLog, { status: "logged", path: "work/one/log.md", commit: "queued", desk_push_blocked: "push_not_started", committer: "background_worker" })
@@ -749,7 +780,7 @@ test("a retained push failure does not override this log's actual worker dispatc
 
 test("a committed log with a failed card reports the card failure, keeps the log, and is not resent", async () => {
   const commitLog = (root) => {
-    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n\ncommitted by the fixture\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
   }
@@ -769,7 +800,7 @@ test("a card-only worktree-check failure with a committed log is not a card comm
   // commits the log. HEAD moves because of the log alone; recovery must read that as incomplete card publication, never a card write.
   const logCommittedCardOnDisk = (root) => {
     writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n\nnext step stays on disk\n") // edited, never committed
-    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n\ncommitted by the fixture\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
   }
@@ -854,6 +885,45 @@ test("a verified branch PR and the new committed log agree on successful worktre
   assert.equal(report.effects.log, "observed")
   assert.equal(report.effects.push, "pull_request")
   assert.equal(exitCode, 0)
+})
+
+// A clean filter that keeps blank lines and headings and drops the entry's text on its way into Git.
+function dropsEntryText(root) {
+  git(root, "config", "filter.striptext.clean", `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(d.split(String.fromCharCode(10)).filter(l=>!l||l[0]==='#').join(String.fromCharCode(10))))"`)
+  writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md filter=striptext\n")
+}
+const correction = { track: "work", slug: "one", correct: [{ wrong: "The API listens on 4410.", right: "It listens on 4700.", checked: "config" }] }
+for (const [name, value, text, answer] of [
+  ["a log entry", logOnly, logOnly.log, { status: "logged", path: "work/one/log.md" }],
+  ["a log entry beside a card change", { ...logOnly, status: "processing" }, logOnly.log, { status: "updated", log: { path: "work/one/log.md" } }],
+  ["a correction", correction, "- Was: The API listens on 4410.\n- Now: It listens on 4700.", { status: "updated", log: { path: "work/one/log.md" } }],
+]) for (const [when, prepare, expected] of [
+  ["reached HEAD", () => {}, "observed"],
+  ["was dropped by a clean filter", dropsEntryText, "unknown"],
+  ["was already there before the call", (root, log) => { writeFileSync(path.join(root, "work/one/log.md"), log); git(root, "add", "."); git(root, "commit", "-m", "older") }, "unknown"],
+]) test(`${name} published from a worktree reads ${expected} when it ${when}`, async () => {
+  const root = fixture()
+  const log = `# Log\n\n## 2026-12-28 12:00\n\n${text}\n`
+  prepare(root, log)
+  const reply = { ...answer, desk_root: root, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root), env: env(), cwd: root, input: input(value),
+    launch: fakeServer(root, { onDispatch: () => {
+      writeFileSync(path.join(root, "work/one/log.md"), log)
+      commitCard(root)
+      git(root, "add", "-A", "work", ...(expected === "unknown" && when.includes("filter") ? [".gitattributes"] : []))
+      git(root, "commit", "--allow-empty", "-m", "log")
+      const head = git(root, "rev-parse", "HEAD")
+      Object.assign(reply, { desk_commit: head, desk_pr: { url: "https://github.example/example/desk/pull/1", head } })
+    }, updateDelayMs: 0, result: reply }),
+  })
+  assert.equal(report.effects.log, expected, JSON.stringify(report))
+  assert.equal(exitCode, expected === "observed" ? 0 : 2)
+  if (expected === "unknown") {
+    assert.equal(report.code, "log_evidence_unknown")
+    assert.match(report.readback, /entry at work\/one\/log\.md .*Do not resend/u)
+  }
 })
 
 test("mixed update, log still pending after the card commit: card observed, log queued, exit 2", async () => {

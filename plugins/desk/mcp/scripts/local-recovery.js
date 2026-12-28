@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { resolveStartupStateBranch } from "../src/runtime/startup-resolve.js"
 import { redactCredentialLikeText } from "../src/util/redact.js"
 import { TOOL_COMMIT_ENV } from "../src/desk/card-commit-guard.js"
+import { oneLine } from "../src/tools/task-body.js"
 import { defineCli, defineCommand, parse } from "../src/lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../src/lib/ouro-ui/registry/ouro/ax/cli.ts"
 
@@ -319,6 +320,50 @@ function commitReachable(root, env, commit, ref) {
   return r.status === 0 ? true : r.status === 1 ? false : null
 }
 
+// What `<commit>:./<rel>` names: its object id, null when the commit has nothing there, undefined when Git could not say.
+function objectAt(root, env, commit, rel) {
+  const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${commit}:./${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
+  return r.status === 0 ? r.stdout.trim() : r.status === null ? undefined : null
+}
+
+// Whether HEAD still holds the archive this call reported: the newest commit since `before` on either path took the source away, and
+// HEAD has the destination exactly as that commit left it. Another session that has since moved, replaced or restored it fails this.
+function archiveStands(root, env, result, before, head) {
+  if (typeof result.path !== "string") return false
+  const to = typeof result.from === "string" ? result.path : path.posix.dirname(result.path)
+  const from = result.from ?? to.replace(/\/_archive\/([^/]+)$/u, "/$1")
+  if (from === to) return false
+  const newest = spawnSync("git", ["--literal-pathspecs", "log", "-1", "--full-history", "--format=%H", `${before}..${head}`, "--", from, to],
+    { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
+  const commit = newest.status === 0 ? newest.stdout.trim() : ""
+  if (commit === "") return false
+  const archived = objectAt(root, env, commit, to)
+  return Boolean(archived) && Boolean(objectAt(root, env, `${commit}^`, from)) && objectAt(root, env, commit, from) === null &&
+    objectAt(root, env, head, to) === archived && objectAt(root, env, head, from) === null
+}
+
+// The text this call asked Desk to add to the log: the entry itself, and each correction's old wording.
+function requestedLogTexts({ log, correct }) {
+  let corrections = correct ?? []
+  if (typeof corrections === "string") try { corrections = JSON.parse(corrections) } catch { corrections = [] }
+  return [log, ...[corrections].flat().map((item) => typeof item?.wrong === "string" ? `- Was: ${oneLine(item.wrong)}` : undefined)]
+    .filter((text) => typeof text === "string" && text.trim() !== "").map((text) => text.trim().replaceAll("\r\n", "\n"))
+}
+
+// Whether the log at `head` holds each requested text more often than at `before`. The working file can't show this: a clean filter can
+// drop the entry on its way into Git, and the filtered file still matches.
+function entryReached(root, env, rel, texts, before, head) {
+  const read = (commit) => {
+    const blob = objectAt(root, env, commit, rel)
+    if (blob === null) return ""
+    const r = blob && spawnSync("git", ["cat-file", "blob", blob], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true, maxBuffer: 1 << 28 })
+    return r && r.status === 0 && !r.error ? r.stdout.replaceAll("\r\n", "\n") : null
+  }
+  if (typeof rel !== "string" || texts.length === 0 || !before || !head) return false
+  const [old, now] = [read(before), read(head)]
+  return old !== null && now !== null && texts.every((text) => now.split(text).length > old.split(text).length)
+}
+
 /** One mutation at most, through the ordinary MCP bootstrap and admission. */
 export async function runRecovery({
   argv = process.argv.slice(2), options, env = process.env, cwd = process.cwd(),
@@ -454,7 +499,11 @@ export async function runRecovery({
     const headChanged = report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter
     const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
       result.desk_pr?.head === report.git.headAfter && /^https:\/\/.+\/pull\/\d+$/u.test(result.desk_pr.url)
-    const publishedLog = published && result.status === "logged" && logCommitState(root, env, result.path, report.git.headAfter) === "committed"
+    const logTexts = requestedLogTexts(payload)
+    const reached = (rel) => entryReached(root, env, rel, logTexts, report.git.headBefore, report.git.headAfter)
+    // A worktree's answer names the log without a commit marker, on its own or beside the card.
+    const publishedLog = published && queuedPath === null && logTexts.length > 0 && ["logged", "updated"].includes(result.status)
+    const publishedPath = result.status === "logged" ? result.path : result.log?.path
     const logState = queuedPath === null ? null : logCommitState(root, env, queuedPath, report.git.headAfter)
     if (response.isError || result.status === "error") throw failure("tool_error")
     if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {
@@ -463,11 +512,11 @@ export async function runRecovery({
     report.effects.mutation = ["nothing_to_commit", "already_archived"].includes(result.status)
       ? "reported_complete" : "reported_applied"
     const logOnly = result.status === "logged"
-    if (publishedLog) report.effects.log = "observed"
+    if (publishedLog) report.effects.log = reached(publishedPath) ? "observed" : "unknown"
     if (queuedPath !== null) {
       report.effects.log = committedLog
-        ? logState === "committed" && headChanged ? "observed" : "unknown"
-        : logState === "pending" ? "queued" : logState === "committed" && headChanged ? "observed" : "unknown"
+        ? logState === "committed" && reached(queuedPath) ? "observed" : "unknown"
+        : logState === "pending" ? "queued" : logState === "committed" && reached(queuedPath) ? "observed" : "unknown"
       // A committed log is not waiting for anyone; only a still-pending entry records who commits it later.
       if (!committedLog) {
         const waiting = options["publication"] === "deferred" || queuedLog.committer === "next_session_start"
@@ -476,7 +525,8 @@ export async function runRecovery({
     }
     // A HEAD move alone does not prove THIS card committed: a deferred log entry or a concurrent writer also moves HEAD (#3460). Credit
     // the card only when the tool's own commit (result.desk_commit) is reachable from the new HEAD and was not reachable before the
-    // call. task_archive returns no desk_commit, so it keeps the plain HEAD-move reading; a Git check that cannot decide stays unknown.
+    // call. An ordinary task_archive returns no desk_commit, so its move is read from the history of its two paths. A check that cannot
+    // decide stays unknown.
     const headsKnown = report.git.headBefore !== null && report.git.headAfter !== null
     const cardCommit = typeof result.desk_commit === "string" ? result.desk_commit : null
     const inAfter = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headAfter) : null
@@ -485,7 +535,8 @@ export async function runRecovery({
       : result.commit?.status === "failed" ? "failed"
       : result.commit?.status === "unknown" ? "unknown"
       : !headsKnown ? "unknown"
-      : report.operation === "task_archive" && report.git.headBefore !== report.git.headAfter ? "observed"
+      : report.operation === "task_archive" && result.status === "archived" && headChanged
+        ? archiveStands(root, env, result, report.git.headBefore, report.git.headAfter) ? "observed" : "unknown"
       : cardCommit === null ? "not_observed"
       : inAfter === null || inBefore === null ? "unknown"
       : inAfter && !inBefore ? "observed" : "not_observed"
@@ -501,7 +552,7 @@ export async function runRecovery({
     const commitExpected = ["updated", "created", "archived", "committed"].includes(result.status) || (logOnly && logState === "committed")
     const logPending = report.effects.log === "queued"
     if (report.effects.log === "unknown") {
-      report.readback = `The entry at ${queuedPath} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
+      report.readback = `The entry at ${queuedPath ?? publishedPath} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
     }
     if (logPending) {
       // --publication deferred schedules no background worker, so nothing in this run will commit the entry.
