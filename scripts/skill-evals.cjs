@@ -621,6 +621,7 @@ function validateWorld(suite, testCase, repoRoot, label) {
 }
 
 // Windows reports no execute permission on any file, so there it comes from Git, which keeps the bit in every checkout.
+// Ask the system itself: tests set process.platform to another one.
 function gitExecutables(root) {
   const listed = require("node:child_process").execFileSync("git", ["ls-files", "--stage", "-z", "--", "evals"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true });
   return new Set(listed.split("\0").filter((entry) => entry.startsWith("100755 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1)));
@@ -629,7 +630,7 @@ function gitExecutables(root) {
 // Include the inputs the runner copies, even when the suite lists only part of the fixture.
 function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
   const root = fs.realpathSync(repoRoot);
-  const executables = process.platform === "win32" ? gitExecutables(root) : null;
+  const executables = require("node:os").type() === "Windows_NT" ? gitExecutables(root) : null;
   const executeBits = (name, file) => executables ? (executables.has(name) ? 0o111 : 0) : fs.statSync(file).mode & 0o111;
   const files = [];
   function collect(relative, fixture) {
