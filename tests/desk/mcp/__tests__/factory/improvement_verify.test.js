@@ -792,6 +792,8 @@ test("a card an agent closed, alone or in a batch, has its issue closed as not p
     assert.deepEqual(w.comments, [[11, UNVERIFIED_COMMENT]])
     const card = await byKey(ctx, key)
     assert.deepEqual([card.state, card.close_reason, card.last_check_result], ["closed_unverified", "wont_fix", "issue_closed"])
+    // Writing to the card again doesn't bring its issue back.
+    assert.equal((await updateCard({ ...where, key, patch: { evidence: [`job:${JOB}`] } })).result, "updated")
     w.issues[11].state = "open"
     assert.equal((await go(ctx, w, { now: days(2) })).result, "nothing_to_verify")
     assert.equal(w.accessCalls, 1)
@@ -886,6 +888,10 @@ test("no issue is closed for a closed card until every card has been read, and t
     const readCardsImpl = async (input) => ({ ...(await readCards(input)), ...partial })
     assert.deepEqual(await go(ctx, w, { readCardsImpl }), { ok: false, result: "cards_not_all_read", counts: {} })
   }
+  // Work that doesn't need every card still goes on.
+  const recovered = { ...w, status: conditions(cond(filler)) }
+  const readCardsImpl = async (input) => ({ ...(await readCards(input)), truncated: true })
+  assert.deepEqual(await go(ctx, recovered, { readCardsImpl }), { ok: false, result: "cards_not_all_read", counts: { closed_unverified: 1, source_recovered: 1 } })
   assert.deepEqual(w.writes, [])
   // Files that aren't cards hold nothing up.
   const folder = path.dirname(cardFile(ctx.deskRoot, ctx.personPrefix, key))
