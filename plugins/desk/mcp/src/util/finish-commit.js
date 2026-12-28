@@ -43,7 +43,6 @@ import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { defineExitCodes, BASE_EXIT_CODES } from "../lib/ouro-ui/registry/ouro/ax/exit-codes.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
-import { readOnlyEnv } from "./read-only-git.js"
 
 /**
  * Where a captured change stands, and with `commit: true` the one commit that finishes it. `root` is the folder the paths are
@@ -171,7 +170,7 @@ function qualify(capture, parent) {
     const back = gone.length === 0 ? { ok: true, stdout: "" } : git(spawnGit, root, ["--literal-pathspecs", "ls-files", "-z", "--others", "--", ...gone])
     if (!back.ok) return { state: "unknown", reason: `Git could not say which deleted files are back: ${back.stderr}` }
     if (back.stdout.split("\0").some((file) => gone.includes(file))) return held("a file whose deletion was captured is on disk again")
-    const disk = git(spawnGit, root, ["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--", ...paths], { env: readOnlyEnv() })
+    const disk = git(spawnGit, root, ["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--", ...paths])
     if (!disk.ok && disk.status !== 1) return { state: "unknown", reason: `Git could not compare the files on disk: ${disk.stderr}` }
     if (!disk.ok) return held("the files on disk are not what was captured any more")
     const ignored = git(spawnGit, root, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--ignored", "--exclude-standard", "--", ...paths])

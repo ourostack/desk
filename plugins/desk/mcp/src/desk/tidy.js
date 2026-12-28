@@ -70,7 +70,6 @@ import {
   resolveActivationConfigPath,
   resolveDeskRootWithSource,
 } from "../util/paths.js"
-import { readOnlyEnv } from "../util/read-only-git.js"
 
 const parseFrontmatter = loadFrontmatterParser()
 
@@ -123,7 +122,7 @@ function tidied(record) {
 
 function run(spawn, command, args) {
   try {
-    return spawn(command, args, { windowsHide: true, encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS, env: readOnlyEnv() })
+    return spawn(command, args, { windowsHide: true, encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS })
   } catch {
     return { status: 1, stdout: "" }
   }

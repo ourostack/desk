@@ -17,10 +17,9 @@ import * as path from "node:path"
 
 import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
-import { clearDeadLock, deadLockClearsAt, unownedLockAdvice } from "./index-lock.js"
+import { clearDeadLock, deadLockClearsAt } from "./index-lock.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
-import { changedNames, readOnlyEnv, readsWorktreeNames } from "./read-only-git.js"
 
 // Bounds every git call so a hung hook or a held lock can never block a tool
 // call indefinitely. Git hooks stay enabled — disabling them is not this
@@ -55,7 +54,7 @@ export function commitBranchRefusal(root, spawnGit, stateBranch) {
 // because its hooks or filters may already have taken effect, unless Git refused it for the index lock, which it takes before them. Desk's background writers run with DESK_GIT_YIELD=1 and never wait.
 export const LOCK_WAIT_MS = 3000
 export const LOCK_RETRY_MS = 50
-const LOCK_HELD = /Unable to create '[^']*\.lock'|^EEXIST: .*\.lock'|\.lock': File exists|cannot lock ref/u
+const LOCK_HELD = /Unable to create '[^']*\.lock'|\.lock': File exists|cannot lock ref/u
 const INDEX_LOCK_HELD = /Unable to create '[^']*index\.lock'/u
 export const YIELD_ENV = "DESK_GIT_YIELD"
 
@@ -81,10 +80,7 @@ function run(spawnGit, root, args, extra = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
   if (fast !== null) return fast
   const timeout = extra.timeout ?? (spawnGit.budgeted ? COMMIT_RETRY_TIMEOUT_MS : GIT_TIMEOUT_MS)
-  const once = (limit = timeout) => {
-    const call = (argv, env) => spawnGit("git", ["-C", root, ...argv], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, ...extra, ...(env ? { env } : {}), timeout: limit })
-    return readsWorktreeNames(args) ? changedNames(args, call) : call(args, args[0] === "diff" ? readOnlyEnv() : undefined)
-  }
+  const once = (limit = timeout) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, ...extra, timeout: limit })
   let result = once()
   if (READ_ONLY.has(args[0]) && timedOut(result) && !spawnGit.budgeted) return once(timeout * 3)
   if (!LOCK_RETRY_READS.has(args[0]) || result?.error || yieldsGitLock()) return result
@@ -115,17 +111,11 @@ export function indexLockHeld(root, spawnGit) {
 }
 
 /**
- * `stderr` from a save a lock refused, with each lock that is there named, and what to do about it. A busy `index.lock` goes by itself; a branch lock
+ * `stderr` from a save a lock refused, with the branch's own lock named when it is there too. A busy `index.lock` goes by itself; a branch lock
  * that Desk can't trace to a dead Desk may stay until a person moves it, and nothing is committed until then (#4088).
  */
-export function withLocksNamed(root, stderr, spawnGit) {
-  if (!LOCK_HELD.test(String(stderr))) return stderr
-  const index = indexLockPath(root, spawnGit)
-  const advice = index === null ? null : unownedLockAdvice(indexOf(index))
-  return withBranchLockNamed(root, advice === null ? stderr : `${String(stderr).trim()}\n${advice}`)
-}
-
 function withBranchLockNamed(root, stderr) {
+  if (!LOCK_HELD.test(String(stderr))) return stderr
   const found = branchLock(root)
   if (found === null) return stderr
   const next = found.holder === null
@@ -373,7 +363,7 @@ export function readBackCommit(root, relPaths, message, before, expected, spawnG
 const patiently = (spawnGit) => (command, args, options) => spawnGit(command, args, { windowsHide: true, ...options, timeout: options.timeout * 3 })
 
 function afterFailedCommit(why, root, relPaths, message, before, expected, spawnGit, branch, made = false) {
-  const stderr = withLocksNamed(root, why, spawnGit)
+  const stderr = withBranchLockNamed(root, why)
   let answer = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
   if (answer.readback === "unknown" && answer.landed === undefined) answer = findLandedCommit(root, relPaths, message, before, expected, patiently(spawnGit))
   const { readback, landed, commit } = answer
@@ -477,7 +467,7 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   if (timedOut(result)) return { ok: false, stderr: "timeout" }
   const lock = lockHeld(result) ? indexLockPath(root, spawnGit) : null
   const clearsAt = lock === null ? null : deadLockClearsAt(indexOf(lock))
-  return { ok: result.status === 0, stderr: result.status === 0 ? result.stderr : withLocksNamed(root, result.stderr, spawnGit), ...(clearsAt === null ? {} : { clearsAt }) }
+  return { ok: result.status === 0, stderr: result.status === 0 ? result.stderr : withBranchLockNamed(root, result.stderr), ...(clearsAt === null ? {} : { clearsAt }) }
 }
 
 // A sparse-checkout pattern that matches every file under one folder, with Git's pattern characters escaped. `/dir/` alone would not: an exclusion

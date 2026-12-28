@@ -16,7 +16,6 @@ import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
 import { holdsOtherText, logHeader, recordLogEntry } from "../runtime/log-entries.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
-import { readOnlyEnv } from "../util/read-only-git.js"
 
 const GIT_TIMEOUT_MS = 10_000
 
@@ -25,7 +24,7 @@ const GIT_TIMEOUT_MS = 10_000
 // absent before this entry), commit only this one log locally — never a push, never another task's waiting log. A log
 // that was already changed or untracked is left for the operator and archive still refuses it, so nothing is lost.
 export function logAlreadyDirty(root, rel, spawnGit) {
-  const status = spawnGit("git", ["-C", root, "status", "--porcelain", "--", rel], { env: readOnlyEnv(), encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  const status = spawnGit("git", ["-C", root, "status", "--porcelain", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
   return status.status !== 0 || status.stdout.trim() !== ""
 }
 

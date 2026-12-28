@@ -310,7 +310,7 @@ for (const [fault,answer] of [["stage failure",failed],["stage error",{status:nu
     let active = false, staged = false, intercepted = false
     const spawnGit = (command,args,options) => {
       if (!active) return spawnSync(command,args,options)
-      if (args[2] === "update-index" && args.includes("--index-info") && !options.env?.GIT_INDEX_FILE) {
+      if (args[2] === "update-index" && args.includes("--index-info")) {
         staged = true
         if (fault.startsWith("stage")) { intercepted = true; return answer }
       }

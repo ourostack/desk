@@ -28,7 +28,6 @@ import { commandArgument, publicationPolicy, publicationRecovery, publishPullReq
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
-import { readOnlyEnv } from "./read-only-git.js"
 import { detailsAndPath, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { NEWER_TEXT_FILE, rememberVersion, saveEnded, takeNewerText } from "./newer-text.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
@@ -109,7 +108,7 @@ function landedOn(git, commit, defaultBranch, fetchedRef) {
 // parent, and only if the fetched tree and the index both equal the complete published tree.
 export function recoverCardPublication({ save, spawnGit }) {
   const { head, base, checkout: { top, branch, paths } } = save
-  const git = runner(spawnGit, top, { ...readOnlyEnv(gitEnv()), GIT_NO_REPLACE_OBJECTS: "1" })
+  const git = runner(spawnGit, top, { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" })
   const local = "Run git status in the original worktree and preserve all changes: the branch, index or files no longer match the recorded publication."
   if (!branch || !Array.isArray(paths) || !paths.length || process.env.GIT_INDEX_FILE || defaultBranchForPublication(top, spawnGit) !== base) return local
   // Content admission on the next write reads the tracking ref, which may still predate the merge.
