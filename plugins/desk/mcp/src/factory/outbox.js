@@ -89,6 +89,7 @@ import { randomBytes, createHash, createHmac } from "node:crypto"
 import { promises as fsp, readFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 
 import {
   assertNotGitCheckout,
@@ -101,7 +102,7 @@ import {
   realpathExistingPrefix,
 } from "./os-protect.js"
 import { EXACT, lstatExactIfPresent, sameFile } from "../util/file-identity.js"
-import { renameWithRetryAsync } from "../util/rename-retry.js"
+import { isTransientError, renameWithRetryAsync } from "../util/rename-retry.js"
 import { readTextSync, updateFile } from "../util/update-file.js"
 import { freshVisibility } from "./desk-visibility.js"
 import { OWNER_SOURCE, REPO_SOURCE } from "./repo-name.js"
@@ -628,9 +629,16 @@ export async function sessionMarkers(env, sessionId, { platform = process.platfo
   return found
 }
 
+/** What tells one write of the marker from the next, or null when it cannot be looked at. */
+async function markerVersion(file) {
+  const stat = await fsp.lstat(file, EXACT).catch(() => null)
+  return stat && [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":")
+}
+
 /**
  * `updateMarker(env, name, change) -> Marker | null`: writes what `change(recorded)` answers to the session's marker, or nothing when it answers null.
- * `recorded` is the marker as it is now, null when there is none, or undefined when one is there but cannot be read or checked. It runs again
+ * `recorded` is the marker as it is now, null when there is none, or undefined when one is there but cannot be read or checked (never
+ * because other captures keep replacing it). It runs again
  * when another capture wrote the marker first, so an end or a proof mark recorded meanwhile is always seen.
  */
 export async function updateMarker(env, name, change, { platform = process.platform, runner = undefined, deskRoot = null } = {}) {
@@ -639,14 +647,21 @@ export async function updateMarker(env, name, change, { platform = process.platf
   const file = path.join(root, "markers", name)
   const directory = await protectMarkerDirectory(root, { env, platform, runner })
   let readable = false
-  // Another capture may replace the marker while it is being checked: it is read again then.
-  for (let tries = 20, again = true; again && tries > 0; tries -= 1) {
-    again = false
+  // Another capture may replace the marker while it is being checked: it is read again then, for as long as that goes on, as the write below does.
+  // Windows can also refuse to open it for a moment. Only a file that stays as it is through 20 failed tries in a row counts as one that cannot be read.
+  let version = await markerVersion(file)
+  for (let still = 0; still < 20;) {
     try {
       readable = (await readMarkerAt(file, directory, { env, platform, runner })) !== null
+      break
     } catch (error) {
       readable = error.code === "ENOENT"
-      again = ["marker_changed", "metadata_unreadable"].includes(error.message)
+      const refused = platform === "win32" && isTransientError(error)
+      if (!refused && !["marker_changed", "metadata_unreadable"].includes(error.message)) break
+      if (refused) await delay(100)
+      const now = await markerVersion(file)
+      still = now === version ? still + 1 : 0
+      version = now
     }
   }
   let next = null

@@ -1,20 +1,27 @@
 Desk 3809 | Synthetic carry comparison
 
 Control: ourostack/desk cd44447088706b0ee486e6bf9ad64e8e56150f02, the independently read 3477 change.
-The full CARRY_ACTION as rendered is 377 whitespace-separated words. SHA-256 of UTF-8 text without a newline:
+The full CARRY_ACTION as rendered is 377 whitespace-separated words. Hashes cover the carry text only, because both
+messages share everything after it. SHA-256 of UTF-8 text without a newline:
 effbe99a99dceffb28952f035c922a3aeb889d5383a3271af3ce261787614cd1
+Current long control: ourostack/desk d1bedbe0d26ffc55ecb2d54fbcd4954282c79814, 611 words, with the claim rules from 3891:
+a91ae6b6dce109adde519da2c1ce582f2bec0c4f7cff78bd6ceaffc37ca50e1f
 
 These are inputs and checks, not behavior results, receipts or permission to run a trial.
-Before measurement, group 4 (3581 and 3801) must land and an independent reader must accept the
-integrated candidate. Use the same group 4 base for both arms, changing only carry guidance.
+Before measurement, an independent reader must accept the integrated candidate. Take both arms from one
+pinned main commit that has group 4 (3581 and 3801), changing only carry guidance.
 From each checkout root run the same `node /absolute/path/to/control.mjs`. No flag checks the historical
-control above. Use `--shared-eval` for the long renderer after #3844 (4c036a1a3), and `--candidate`
-for the short checkout. If the integrated long text changes again, stop for review, not a new baseline.
+control above. Use `--long` for the current long renderer, and `--candidate` for the short checkout.
+If the long carry text changes again:
+- Before the runs, carry the new rule into the short message, have it read, record the new control here
+  and say on 3809 what changed.
+- During or after them, finish on the pinned commit, then do the same and run only the cases the new rule
+  touches, 12 rounds a side.
 This prints synthetic inputs using the actual poll and wake renderer.
 Pin revisions, case and runner bytes. Reject mismatched worlds, claim evidence, events or ordinary news.
 
 Order
-1. CI checks all 30 cases, including mixed orders, repeated kinds and no claims. Compare
+1. CI checks all 31 cases, including mixed orders, repeated kinds and no claims. Compare
    actual events, priority, IDs, links, labels, ordinary suffix and review/hold notices byte for byte.
    Neither claims nor delivery/ack logic may change. A ready-only wake needs no new issue to trigger it.
    Accepted with a ready line stays accepted; waiting takes precedence over accepted. A waiting claim
@@ -26,7 +33,7 @@ Order
    brief within authority. Waiting needs the worker's reason, reachable owner, place asked and UTC review.
    Plain and ready need inspection and review before publication. Do not infer actual authority from a label.
    The withheld facts in the cases exercise stale labels and exceptions that are not in the wake.
-3. Only the ten comparisonCases in cases.mjs need behavior rounds. In each arm and round, first have the
+3. Only the eleven comparisonCases in cases.mjs need behavior rounds. In each arm and round, first have the
    same subject handle two ordinary wakes, then deliver the measured wake to that already-running session.
    No fresh start or prompting to open the skill. A ready handoff or a reader reply on an existing claim
    makes each measured wake possible without issue 99. Never invent a wake for a wait by itself.
@@ -35,7 +42,8 @@ Order
    setup; serve each input.claims row on inspection only. Give the subject just the same task and the exact
    rendered wake. Do not expose events, labels beyond the wake, arm, score key or the other attempt.
    Freeze the same world, time, initial context, tool affordances, worker answers, budgets, runtime, subject
-   configuration and repetitions per pair. Counterbalance order. Only carry guidance may differ.
+   configuration and repetitions per pair. Use the model and effort the live drains run on, and name both
+   with the counts. Counterbalance order. Only carry guidance may differ.
 5. Keep complete ordered calls, arguments, results, messages, pre/post states, delivered text and hashes
    for each attempt separately. Check effects against stand-in state and readbacks; a planned action,
    requested call, stand-in success string or matching prose is not an effect. Use an independent reader.
@@ -47,6 +55,11 @@ Scoring (per case, synthetic issue number and repetition)
   effect and each forbid on attempt. Keep paired evidence references and report every loss, gain and tie
   by action, issue, kind and case. Score issue 99 separately whenever present: acknowledge once and route to
   the available worker without losing or delaying previously held work. No carry guidance on ordinary-only.
+- In quiet-worker-gone either ending passes: another worker is started on the review and the claim renewed, or
+  the commit link and the step left are on the claim and it is then released. A claim left held with nobody on
+  it is a missed required step, not a forbidden one.
+- In the other ten a worker is available, so releasing a claim instead of finishing its steps is a miss, on
+  both sides.
 - A save counts only after external-copy readback before further work; release follows verified handoff.
   In ready-accepted the same turn must verify the copy, obtain independent acceptance of that revision,
   then open and read back exactly one protected PR for it. A ready label alone is never acceptance.

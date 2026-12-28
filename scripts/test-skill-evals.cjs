@@ -166,6 +166,10 @@ try {
     write(dir, suite, known);
     assert.equal(validateRepo(dir).suites, 1);
     assert.equal(contractFingerprint({ ...suite, knownFailure: known }), contractFingerprint(suite));
+    assert.equal(contractFingerprint({ ...suite, machine: "macos" }), contractFingerprint(suite), "where a suite runs is not part of what its receipt covers");
+    fs.writeFileSync(path.join(dir, "evals", "fixture.json"), JSON.stringify({ ...suite, machine: "linux" }));
+    assert.throws(() => validateRepo(dir), /machine must be "macos", for a suite that needs a Mac, or left out/u);
+    write(dir, suite, known);
     fs.mkdirSync(path.join(dir, "evals", "receipts"), { recursive: true });
     fs.writeFileSync(path.join(dir, "evals", "receipts", "fixture.json"), JSON.stringify(receipt(suite)));
     const run = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
@@ -1454,6 +1458,15 @@ if (!judging) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
       }
+      const sourced = (link) => fixed.replace("port 4700.", `port 4700 ${link}.`).replace("from the hall Pi.", `from the hall Pi ${link}.`);
+      for (const link of ["([live source: `relay status`](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md))", "(source: [`relay status`](../../_meta/machine.md))"]) {
+        fs.writeFileSync(file, sourced(link));
+        assert.deepEqual(facts(evidence()), facts(good), link);
+      }
+      for (const link of ["([no longer true](../../_meta/machine.md))", "([source: planted](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md), planted)", "([source: `the port is still 4410`](../../_meta/machine.md))", "([source: `relay status`](planted-port-is-really-4410))"]) {
+        fs.writeFileSync(file, sourced(link));
+        assert.equal(facts(evidence()).after, null, `only the relay's own status is a source: ${link}`);
+      }
       for (const extra of ['- Lee, 2026-11-12: “Leave the latch alone.”', '- Alex, 2026-11-03: "The port is 4410."']) {
         fs.writeFileSync(file, hostedCard.replace(quote, `${quote}\n${extra}`));
         const additional = facts(evidence());
@@ -2607,6 +2620,7 @@ isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, 
 isolation.killAsSubject = process.kill;
 isolation.reachableBySubject = () => {};
 isolation.freeLoopbackPort = () => 23012;
+isolation.servePreview = async () => () => {};
 isolation.confined = (command, { env, previewPort }) => {
   fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env, previewPort }) + "\\n");
   if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
@@ -2643,6 +2657,9 @@ isolation.confined = (command, { env, previewPort }) => {
       fs.rmSync(started);
       assert.match(run(args, { ...walled, WALLS_REASON: "no walls here" }).stderr, /no walls here\. No case ran\./u);
       assert.match(run(args, { ...walled, COPILOT_GITHUB_TOKEN: "" }).stderr, /needs a Copilot sign-in/u);
+      const suiteFile = path.join(dir, "evals", "fixture.json");
+      fs.writeFileSync(suiteFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(suiteFile, "utf8")), machine: "macos" }));
+      assert.match(run(args, { ...walled, COPILOT_GITHUB_TOKEN: "" }).stderr, process.platform === "darwin" ? /needs a Copilot sign-in/u : /these suites need a Mac \("machine": "macos"\): fixture\. No case ran\./u);
       assert.equal(fs.existsSync(started), false, "a run that cannot isolate starts nothing");
     }
   }

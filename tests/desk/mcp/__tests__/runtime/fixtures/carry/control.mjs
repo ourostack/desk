@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url"
 import { cases, comparisonCases, world } from "./cases.mjs"
 
 const fullHash = "effbe99a99dceffb28952f035c922a3aeb889d5383a3271af3ce261787614cd1"
-const sharedEvalHash = "86a5260a88161b05f0c1a9558792d59b3529e8d7a66a7984ce03e124bcdfce67"
+const longHash = "a91ae6b6dce109adde519da2c1ce582f2bec0c4f7cff78bd6ceaffc37ca50e1f"
 const digest = s => createHash("sha256").update(s).digest("hex")
 const { repo, claimAs, account, updated } = world
 
@@ -42,22 +42,26 @@ export async function renderCase([id, ...items], { pollDrain, wakeMessage }) {
   assert.ok(events.every(event => !event.waitForRead), id)
   assert.deepEqual(events.map(event => event.number).sort((a, b) => a - b), issues.map(issue => issue.number), id)
   const message = wakeMessage(repo, events, claimAs)
-  return { world: alone ? { ...world, incoming: null } : world, claims, events, message }
+  // Everything after the carry text is shared by both messages, so a change there is no change to either.
+  const prefix = `New or changed issues in ${repo}:`
+  const shared = wakeMessage(repo, events.filter(event => !event.carryOn), claimAs).slice(prefix.length)
+  assert.ok(message.endsWith(shared), id)
+  const start = message.search(/If (?:a newer claim|the worker has)/u)
+  const carry = items.length ? message.slice(start, message.length - shared.length).trim() : ""
+  return { world: alone ? { ...world, incoming: null } : world, claims, events, message, carry }
 }
 
 // Run this same file from either checkout; only the current checkout's runtime is imported.
 if (import.meta.main) {
   const [arm = "--historical", ...extra] = process.argv.slice(2)
-  assert.ok(!extra.length && ["--historical", "--shared-eval", "--candidate"].includes(arm), "Choose one carry renderer")
+  assert.ok(!extra.length && ["--historical", "--long", "--candidate"].includes(arm), "Choose one carry renderer")
   const runtime = await import(pathToFileURL(`${process.cwd()}/plugins/desk/mcp/src/runtime/drains.js`))
   const results = []
   for (const row of cases) {
     const [id] = row
     const input = await renderCase(row, runtime)
     if (comparisonCases.has(id) && arm !== "--candidate") {
-      const start = input.message.indexOf("If a newer claim")
-      assert.ok(start > 0, id)
-      assert.equal(digest(input.message.slice(start)), arm === "--historical" ? fullHash : sharedEvalHash, id)
+      assert.equal(digest(input.carry), arm === "--historical" ? fullHash : longHash, id)
     }
     results.push({ id, input, sha256: digest(JSON.stringify(input)) })
   }

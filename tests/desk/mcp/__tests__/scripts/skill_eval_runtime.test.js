@@ -135,7 +135,10 @@ function exercise(t, mode, platform = "linux", keep = null) {
       suite.cases[index].checks = ["check", "limit"].map(suffix => ({ id: `${prefix}-${suffix}`, evidenceType: "response" }))
     }
   }
-  if (mode === "known-failure" || mode === "listed-pass") suite.knownFailure = ids.map(id => ({ case: id, issue: "https://example.invalid/1" }))
+  const listedPass = ["listed-pass", "counted-pass", "mixed-pass"].includes(mode)
+  if (mode === "known-failure" || listedPass) suite.knownFailure = ids.map(id => ({ case: id, issue: "https://example.invalid/1" }))
+  if (mode === "counted-pass" || mode === "mixed-pass") suite.knownFailure[0].counts = {}
+  if (mode === "counted-pass") suite.knownFailure[1].counts = {}
   if (mode === "unchanged") suite.reviewedSourceFingerprint = "changed"
   const suites = mode === "concurrent" ? [suite, { ...suite, id: "peer" }] : [suite]
   const api = {
@@ -151,7 +154,7 @@ function exercise(t, mode, platform = "linux", keep = null) {
     t.mock.method(Date, "now", () => now)
     target.push("--keep", keep)
   }
-  if (mode !== "listed-pass") target.push("--no-receipt")
+  if (!listedPass) target.push("--no-receipt")
   const harness = mode === "unversioned" ? "unversioned" : "copilot"
   const run = runCommand([...target, "--harness", harness, "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
   return { run, trace }
@@ -255,6 +258,8 @@ for (const [mode, marker] of [
   ["judged-miss", ".judged-failure"],
   ["ready", ".judged-pass"],
   ["listed-pass", ".judged-pass"],
+  ["counted-pass", ".judged-pass"],
+  ["mixed-pass", ".judged-pass"],
   ["known-failure", ".known-failure"],
   ["unchanged", ".no-suites"],
 ]) test(`hosted round: ${mode} reports whether all cases were judged`, async t => {
@@ -283,6 +288,15 @@ for (const [mode, marker] of [
   if (mode === "listed-pass") {
     assert.match(lines.join("\n"), /passed this round.*evaluator must decide/u)
     assert.doesNotMatch(lines.join("\n"), /commit it with the fingerprint change/u)
+  }
+  if (mode === "counted-pass") {
+    assert.doesNotMatch(lines.join("\n"), /delete|clear|remove/u)
+    assert.match(lines.join("\n"), /commit it with the fingerprint change/u)
+  }
+  if (mode === "mixed-pass") {
+    const advice = lines.find(line => line.includes("Recorded "))
+    assert.match(advice, /without counts: two/u)
+    assert.doesNotMatch(advice, /without counts: one|delete its knownFailure/u)
   }
   assert.deepEqual(fs.readdirSync(keep).filter(name => name.startsWith(".")), marker ? [marker] : [])
 })
@@ -329,14 +343,34 @@ test("an unlisted miss retains every verdict, including the listed case that pas
   assert.equal(files.length, 1)
   const file = path.join(keep, files[0])
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), row)
-  const { verifyReceipt } = require("../../../../../scripts/skill-evals.cjs")
-  assert.throws(() => verifyReceipt(file, path.resolve(import.meta.dirname, "../../../../..")), /result receipt needs schemaVersion/u)
+  const { requireEvidence, sourceFingerprint, verifyReceipt } = require("../../../../../scripts/skill-evals.cjs")
+  const root = await mkTempRoot("eval-receipt-repo-")
+  fs.mkdirSync(path.join(root, "evals"))
+  fs.writeFileSync(path.join(root, "source.txt"), "fixture\n")
+  const suite = {
+    schemaVersion: 1, id: "fixture", description: "Fixture suite.", sources: ["source.txt"],
+    reviewedSourceFingerprint: sourceFingerprint(["source.txt"], root),
+    requirements: [{ id: "r1", description: "Fixture requirement." }],
+    cases: [{
+      id: "case-1", description: "Fixture case.", prompt: "Evaluate the fixture.",
+      checks: [
+        { id: "must", polarity: "must", evidenceType: "response", covers: ["r1"], description: "Required." },
+        { id: "must-not", polarity: "must_not", evidenceType: "response", covers: ["r1"], description: "Forbidden." },
+      ],
+    }],
+  }
+  fs.writeFileSync(path.join(root, "evals", "fixture.json"), JSON.stringify(suite))
+  fs.mkdirSync(path.join(root, "evals", "receipts"))
+  fs.writeFileSync(path.join(root, "evals", "receipts", "fixture.json"), JSON.stringify({ sourceFingerprint: "stale" }))
+  assert.throws(() => requireEvidence(root), /sourceFingerprint does not match current sources/u)
+  assert.throws(() => verifyReceipt(file, root), /result receipt needs schemaVersion/u)
 })
 
 test("the suite deadline still applies if work runs out of time before cloning a case", async t => {
   const lines = []
   t.mock.method(console, "log", line => lines.push(line))
   const { run, trace } = exercise(t, "ready", "darwin")
+  await new Promise(resolve => setImmediate(resolve))
   const expired = Date.now() + 31000
   t.mock.method(Date, "now", () => expired)
   await assert.rejects(run, /suite\(s\) failed: fixture\.[\s\S]*case one: fixture ran out of its 30 s/u)
