@@ -41,16 +41,21 @@ for (const [name,unrelated,batch] of [
 
 async function briefLock(f,afterRefusal) {
   const lock = path.join(f.root,".git","index.lock")
-  let refused
+  let held = false, released = false
   const result = await retry(f,{spawnGit(command,args,options) {
-    if (refused || args[2] !== "update-index" || !args.includes("--index-info")) return spawnSync(command,args,options)
-    writeFileSync(lock,"other writer",{flag:"wx"})
-    refused = spawnSync(command,args,options)
-    unlinkSync(lock)
-    afterRefusal(refused)
-    return refused
+    if (!held && args[2] === "rev-parse" && args.at(-1) === "index") {
+      held = true
+      writeFileSync(lock,"other writer",{flag:"wx"})
+      setTimeout(() => {
+        unlinkSync(lock)
+        afterRefusal()
+        released = true
+      },50)
+    }
+    return spawnSync(command,args,options)
   }})
-  assert.match(refused.stderr,/index\.lock/u)
+  assert.equal(held,true)
+  assert.equal(released,true)
   return result
 }
 
@@ -184,16 +189,22 @@ test(`#3790: a brief lock does not authorize a second write after ${fault}`,asyn
   const f = await taskWithLog()
   const head = git(f.root,"rev-parse","HEAD")
   let index
-  const result = await briefLock(f,refused => {
+  const change = () => {
     if (fault === "different log") {
       appendFileSync(path.join(f.destination,"log.md"),"another entry\n")
       git(f.root,"add","--",`${destination}/log.md`)
     }
     if (fault === "branch switch") git(f.root,"switch","-qc","another-branch")
     if (fault === "merge started") writeFileSync(path.join(f.root,".git","MERGE_HEAD"),`${head}\n`)
-    if (fault === "lost reply") refused.error = new Error("interrupted")
     index = git(f.root,"ls-files","-s")
-  })
+  }
+  const result = fault === "lost reply" ? await retry(f,{spawnGit(command,args,options) {
+    if (args[2] === "update-index" && args.includes("--index-info")) {
+      change()
+      return {status:128,stderr:"fatal: Unable to create '/desk/.git/index.lock': File exists.",error:new Error("interrupted")}
+    }
+    return spawnSync(command,args,options)
+  }}) : await briefLock(f,change)
   assert.equal(result.status,"archive_pending")
   assert.equal(git(f.root,"rev-parse","HEAD"),head)
   assert.equal(git(f.root,"ls-files","-s"),index)
@@ -204,15 +215,15 @@ test(`#3790: an archive recovers after an index lock outlasts the wait${saved ? 
   const f = await taskWithLog()
   const original = git(f.root,"rev-parse",`HEAD:${source}`)
   const lock = path.join(f.root,".git","index.lock")
-  let refused
+  let held = false
   const result = await retry(f,{spawnGit(command,args,options) {
-    if (!refused && args[2] === "update-index" && args.includes("--index-info")) {
+    if (!held && args[2] === "rev-parse" && args.at(-1) === "index") {
+      held = true
       writeFileSync(lock,"other writer",{flag:"wx"})
-      refused = spawnSync(command,args,options)
-      return refused
     }
     return spawnSync(command,args,options)
   }})
+  assert.equal(held,true)
   assert.equal(result.status,"archive_pending")
   assert.equal(await fs.readFile(lock,"utf8"),"other writer")
   await fs.unlink(lock)

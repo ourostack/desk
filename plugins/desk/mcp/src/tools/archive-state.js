@@ -238,8 +238,8 @@ function admittedRoute(git, paths, expected, message, move) {
 }
 // A writer can stage a file between the last two index reads. Hold Git's lock across one final comparison and the replacement.
 // Git updates a copy of the current index, so even unrelated work staged during preflight survives.
-// `refusal` is Git's own answer that the index was locked: wait for that writer, then stage once. Without it a held lock is an error.
-async function stageRetry(git, before, expected, update, refusal) {
+// A first move waits for a briefly held lock; a retry waits only after Git refused the first write for that lock.
+async function stageRetry(git, before, expected, update, refusal, firstMove = false) {
   // Ask Git itself: GIT_INDEX_FILE can select a different index even in a plain checkout.
   const args = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
   const index = gitOutput(args, git.spawnGit("git", ["-C", git.root, ...args],
@@ -252,8 +252,9 @@ async function stageRetry(git, before, expected, update, refusal) {
     try {
       handle = await fs.open(lock, "wx")
     } catch (error) {
-      if (!refusal || error.code !== "EEXIST") throw error
-      if (Date.now() >= deadline) return refusal
+      if (error.code !== "EEXIST" || (!refusal && !firstMove)) throw error
+      refusal ??= { status: 128, stderr: `fatal: Unable to create '${lock}': File exists.` }
+      if (yieldsGitLock() || Date.now() >= deadline) return refusal
       await delay(LOCK_RETRY_MS)
     }
   }
@@ -265,7 +266,15 @@ async function stageRetry(git, before, expected, update, refusal) {
       assertGitState(git)
     }
     if (!indexCovered(indexEntries(git.root, git.scope, git.spawnGit), before, expected)) return null
-    await fs.copyFile(index, lock)
+    try {
+      await fs.copyFile(index, lock)
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error
+      const empty = ["read-tree", "--empty"]
+      gitOutput(empty, git.spawnGit("git", ["-C", git.root, ...empty], {
+        windowsHide: true, encoding: "utf8", timeout: 10000, env: { ...process.env, GIT_INDEX_FILE: lock },
+      }))
+    }
     const result = update({ ...process.env, GIT_INDEX_FILE: lock })
     if (result.status === 0 && !result.error && !result.signal) {
       await fs.rename(lock, index)
@@ -289,14 +298,18 @@ async function publishExpected(git, files, expected, message, move, before) {
     const entry = expected.get(file)
     return entry ? `${entry.mode} ${entry.sha}\t${file}\0` : `0 ${none}\t${file}\0`
   }).join("")
-  const update = env => git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
-    { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
-  const guarded = refusal => stageRetry(git, before, expected, update, refusal).catch(error => ({ status: 1, stderr: error.message }))
+  let attempted = false
+  const update = env => {
+    attempted = true
+    return git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
+      { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
+  }
+  const guarded = (refusal, firstMove) => stageRetry(git, before, expected, update, refusal, firstMove).catch(error => ({ status: 1, stderr: error.message }))
   let updated
-  if (move) updated = indexCovered(indexEntries(git.root, paths, git.spawnGit), before, expected) ? update() : null
+  if (move) updated = await guarded(undefined, true)
   else updated = before ? await guarded() : update()
   // Git takes the index lock before it changes anything, so only that refusal is safe to follow with a second write.
-  if (move && updated && !updated.error && !updated.signal && INDEX_LOCKED.test(updated.stderr) && !yieldsGitLock()) updated = await guarded(updated)
+  if (move && attempted && updated && !updated.error && !updated.signal && INDEX_LOCKED.test(updated.stderr) && !yieldsGitLock()) updated = await guarded(updated)
   if (!updated) return withNext({ status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) })
   if (updated.status !== 0 || updated.error || updated.signal) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
