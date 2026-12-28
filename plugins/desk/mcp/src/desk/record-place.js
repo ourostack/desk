@@ -65,7 +65,7 @@ export async function chatPlace(env, deskRoot, scope = "desk") {
 
 // The directory travels with a card. One line on a shared shelf, or one
 // occurrence of a repeated log entry, needs a finer address than its file.
-export function recordAddress(file, kind, part, occurrence) {
+function recordAddress(file, kind, part, occurrence) {
   const base = path.basename(file)
   const name = kind === "task" && base === "merged-task.md" ? "task.md" : base
   return createHash("sha256").update(JSON.stringify([kind, name, part.replaceAll("\r\n", "\n"), occurrence])).digest("hex")
@@ -77,12 +77,12 @@ export function placeNames(file, kind, part = "", occurrence = 1) {
   return readdirSync(path.dirname(file)).filter(name => name.startsWith(start) && /^[0-9a-f-]{36}\.json$/u.test(name.slice(start.length)))
 }
 
-export function placeText(record, { session, machine, at }) {
+function placeText(record, { session, machine, at }) {
   return `${JSON.stringify({ version: 1, record, session, machine, at })}\n`
 }
 
 /** The place file a record beside `file` gets, as `{ name, text }`, or null when this chat isn't known. Nothing is written. */
-export function newPlace(place, file, kind, { part = "", occurrence = 1 } = {}) {
+export function newPlace(place, file, kind, { part = "", occurrence = 1 }) {
   if (place.status !== "known") return null
   const record = recordAddress(file, kind, part, occurrence)
   return { name: `${prefix(kind, record)}${randomUUID()}.json`, text: placeText(record, { ...place, at: new Date().toISOString() }) }
@@ -106,14 +106,14 @@ export function ensurePlace(file, { name, text }) {
   const target = path.join(path.dirname(file), name)
   try {
     writeFileSync(target, text, { flag: "wx", mode: 0o600 })
-  } catch (error) {
-    if (error.code !== "EEXIST") return false
+  } catch {
+    // Already there, or not writable. What is there now decides.
   }
   const stat = lstatSync(target, { throwIfNoEntry: false })
   return stat?.isFile() === true && stat.nlink === 1 && stat.size === Buffer.byteLength(text) && readFileSync(target, "utf8") === text
 }
 
-export function validPlace(row, record) {
+function validPlace(row, record) {
   return row.version === 1 && row.record === record && token(row.machine) && token(row.session) && new Date(row.at).toISOString() === row.at
 }
 

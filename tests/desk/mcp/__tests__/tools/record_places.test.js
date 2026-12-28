@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import fs, { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, linkSync } from "node:fs"
+import fs, { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, linkSync, renameSync, symlinkSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { randomUUID } from "node:crypto"
 import * as path from "node:path"
@@ -437,6 +437,34 @@ test("the worker refuses a replaced companion rather than committing someone els
   assert.equal(commitWaitingLogs(deskRoot), "stage_failed")
 })
 
+test("a log waits with its place when Git cannot store the place yet", async () => {
+  const options = await fixture()
+  const { deskRoot } = options
+  await task_create({ ...options, input: card })
+  await task_update({ ...options, input: { track: card.track, slug: card.slug, log: "Window seat" } })
+  const full = (cmd, args, opts) => args.includes("hash-object") && args.some(arg => arg.includes(".desk-place-log-")) ? { status: 128, stdout: "" } : spawnSync(cmd, args, opts)
+  assert.equal(commitWaitingLogs(deskRoot, full), "stage_failed")
+  assert.doesNotMatch(git(deskRoot, "log", "-p"), /Window seat/u)
+  assert.equal(commitWaitingLogs(deskRoot), "committed")
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+})
+
+test("a deferred log waits rather than committing a place somebody changed", async () => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  await task_create({ ...options, input: card })
+  const key = { track: card.track, slug: card.slug }
+  const { path: rel } = await task_update({ ...options, input: { ...key, log: "First" } })
+  git(deskRoot, "add", rel)
+  git(deskRoot, "commit", "-qm", "By hand")
+  const file = path.join(deskRoot, rel)
+  writeFileSync(path.join(path.dirname(file), places(file).find(name => name.startsWith(".desk-place-log-"))), "private draft")
+  const logged = await task_update({ ...options, env: { ...env, DESK_PUBLICATION: "deferred" }, input: { ...key, log: "Second" } })
+  assert.notEqual(logged.commit, "committed")
+  assert.match(readFileSync(file, "utf8"), /Second/u)
+  assert.doesNotMatch(git(deskRoot, "log", "--all", "-p"), /Second|private draft/u)
+})
+
 test("an ignored origin holds its log until both can be saved", async () => {
   const options = await fixture()
   const { deskRoot } = options
@@ -473,6 +501,23 @@ test("personal and Desk lessons, the friction note and its improvement card reta
   await lesson_add({ ...options, env: other, input: rule })
   assert.equal(read(shelf, "lesson", line).session, writer.session)
   assert.equal(read(improvement, "improvement").session, writer.session)
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+})
+
+test("a lesson already on the shelf clears its older copy without a second place", async () => {
+  const options = await fixture()
+  const { deskRoot } = options
+  const input = { scope: "personal", topic: "Save often", body: "Keep the first draft." }
+  const shelf = path.join(deskRoot, (await lesson_add({ ...options, input })).path)
+  const line = readFileSync(shelf, "utf8").split(/\r?\n/u).find(text => text.startsWith("- **"))
+  const agents = path.join(path.dirname(shelf), "AGENTS.md")
+  writeFileSync(agents, `# Rules\n\n## Lessons\n\n${line.replace("first draft", "second draft")}\n`)
+  git(deskRoot, "add", ".")
+  git(deskRoot, "commit", "-qm", "Older lesson")
+  const before = places(shelf)
+  await lesson_add({ ...options, input })
+  assert.doesNotMatch(readFileSync(agents, "utf8"), /second draft/u)
+  assert.deepEqual(places(shelf), before)
   assert.equal(git(deskRoot, "status", "--porcelain"), "")
 })
 
@@ -518,6 +563,20 @@ test("a failed improvement commit retries the original place without adopting a 
   const copy = await mkTempRoot("place-improvement-")
   git(copy, "clone", "-q", deskRoot, ".")
   assert.equal(read(path.join(copy, "_meta", "improvement", first.file_name), "improvement").session, writer.session)
+})
+
+test("a linked pending folder is refused, so nothing is pinned outside the checkout", async () => {
+  const options = await fixture()
+  const { deskRoot } = options
+  await improvement_open({ ...options, input: { source: "andon", id: "ourostack/factory#1" } })
+  const gitDir = path.join(deskRoot, ".git")
+  const queue = path.join(gitDir, readdirSync(gitDir).find(name => name.startsWith("desk-pending-places-")))
+  const outside = path.join(await mkTempRoot("place-outside-"), "queue")
+  renameSync(queue, outside)
+  symlinkSync(outside, queue, "junction")
+  const before = readdirSync(outside)
+  await assert.rejects(improvement_open({ ...options, input: { source: "andon", id: "ourostack/factory#2" } }), { code: "desk_place_queue_unsafe" })
+  assert.deepEqual(readdirSync(outside), before)
 })
 
 test("a merged task retains its original place when its card becomes merged-task.md", async () => {
