@@ -81,6 +81,21 @@ test("#4031: another version staged at publication stays staged",async () => {
   assert.equal(git(f.root,"rev-parse","HEAD"),head)
 })
 
+test("#4031: the first publication holds the index lock through its update",async () => {
+  const f = await taskWithLog()
+  let competing
+  const result = await retry(f,{spawnGit(command,args,options) {
+    if (args[2] === "update-index" && args.includes("--index-info")) {
+      competing = spawnSync("git",["-C",f.root,"update-index","--add","--cacheinfo",
+        `100644,${f.sha},${destination}/log.md`],{encoding:"utf8"})
+    }
+    return spawnSync(command,args,options)
+  }})
+  assert.notEqual(competing.status,0)
+  assert.match(competing.stderr,/index\.lock/u)
+  assert.equal(result.status,"archived",result.commit?.reason)
+})
+
 test("#4031: the first publication waits for a briefly held index lock",async () => {
   const f = await taskWithLog()
   const lock = path.join(f.root,".git","index.lock")
