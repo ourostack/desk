@@ -62,7 +62,7 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   // A log that only gained Desk's own entries since is finished as it is staged now, on top of the version HEAD has.
   const landing = new Map(grown.filter((log) => log.head !== undefined).map((log) => [log.file, log]))
   const wanted = expected.map((line) => landing.get(detailsAndPath(line)[1])?.staged ?? line).sort()
-  const capture = { root, paths, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk, wrote }
+  const capture = { root, paths, expected, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk, wrote }
   let checked = qualify(capture, before)
   if (!commit || checked.state !== "ready") return checked
   // Keep the original capture for every read-back, including the shared index check. Only the private index gets a new parent.
@@ -127,7 +127,7 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
 }
 
 function qualify(capture, parent) {
-  const { root, paths, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk } = capture
+  const { root, paths, expected, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk } = capture
   const operation = operationAnswer(spawnGit, root)
   if (operation) return operation
   const onBranch = readCurrentBranch(spawnGit, root)
@@ -141,7 +141,7 @@ function qualify(capture, parent) {
   if (checkArchive) return checkArchiveRetry(capture, head, now)
   if (same(now, wanted)) return committed(head)
   if (head !== before) {
-    const back = readBackCommit(root, paths, message, before, wanted, spawnGit)
+    const back = readBackCommit(root, paths, message, before, wanted, spawnGit, expected)
     if (back.landed) return held("the change was committed, but HEAD no longer holds it there; only a person can say what these paths should hold now", { landed: back.landed })
     // The check below then holds a file that somebody else's commit changed, except a log in `landing`: HEAD's version of it was read and is safe to add to.
     if (back.readback === "unknown" && !(back.others && landing.size > 0)) return { state: "unknown", reason: "HEAD moved and Git cannot say whether this change is among the new commits" }

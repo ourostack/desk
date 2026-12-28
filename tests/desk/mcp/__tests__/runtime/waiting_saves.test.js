@@ -331,6 +331,140 @@ for (const [what, change, staged] of [
   assert.deepEqual(named(root), [LOG])
 })
 
+// Commits `text` as the log with an index of its own, as another tool would, so the shared index and the file on disk stay as they were.
+function logCommittedElsewhere(root, text, message, mode = "100644") {
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(root, ".git", "other-index") }
+  const own = (args, input) => {
+    const result = spawnSync("git", ["-C", root, ...args], { env, encoding: "utf8", input })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  own(["read-tree", "HEAD"])
+  own(["update-index", "--cacheinfo", `${mode},${own(["hash-object", "-w", "--stdin"], text)},${LOG}`])
+  own(["commit", "-q", "--no-verify", "-m", message])
+}
+
+for (const [what, change, corrected] of [
+  ["a later draft on disk", (root) => appendFileSync(path.join(root, LOG), "\na draft\n")],
+  ["somebody's staged draft", (root) => { appendFileSync(path.join(root, LOG), "\na draft\n"); git(root, ["add", LOG]) }],
+  ["a line the save corrected", () => {}, true],
+]) test(`a card lands although the log saved with it is held for ${what}`, async () => {
+  const { root } = await desk()
+  if (corrected) writeFileSync(path.join(root, LOG), readFileSync(path.join(root, LOG), "utf8").replace("\nfirst\n", "\nfirst, corrected\n"))
+  await logSaveCutOff(root, { entry: "after", withCard: true })
+  assert.equal(commitWaitingLogs(root), "committed")
+  change(root)
+  await worker(root, { retryDelaysMs: [] })
+  assert.equal(onMain(root, CARD), "saved\n")
+  assert.doesNotMatch(onMain(root, LOG), /mine|a draft|corrected/u)
+  assert.deepEqual(named(root), [LOG])
+})
+
+test("one worker lands a card and its log when the log was saved again and both saves were cut off", async () => {
+  const shared = await desk()
+  const { root } = shared
+  await logSaveCutOff(root, { withCard: true })
+  appendFileSync(path.join(root, LOG), "\n## 2026-12-27 18:40\n\nagain\n")
+  await saveCutOff(root, [LOG])
+  await worker(root, { retryDelaysMs: [] })
+  level(shared, "first", "mine", "again")
+  assert.equal(onMain(root, CARD), "saved\n")
+  assert.deepEqual(named(root), [])
+})
+
+test("a cut-off save of a log doesn't bring back a line taken out of HEAD since", async () => {
+  const { root } = await desk()
+  await logSaveCutOff(root, {})
+  logCommittedElsewhere(root, git(root, ["show", `HEAD:${LOG}`]).replace("\nfirst\n", "\n"), "Take it out")
+  await worker(root, { retryDelaysMs: [] })
+  assert.doesNotMatch(onMain(root, LOG), /\nfirst\n|mine/u)
+})
+
+for (const entry of [undefined, "before"]) {
+  test(`a mode somebody staged over a log's cut-off save${entry ? " beside Desk's own entry" : ""} isn't published with it`, async () => {
+    const { root } = await desk()
+    await logSaveCutOff(root, { entry })
+    if (entry) assert.equal(commitWaitingLogs(root), "committed")
+    if (process.platform !== "win32") chmodSync(path.join(root, LOG), 0o755)
+    git(root, ["update-index", "--chmod=+x", LOG])
+    await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync })
+    assert.match(git(root, ["ls-tree", "HEAD", "--", LOG]), /^100644 /u)
+    assert.doesNotMatch(git(root, ["show", `HEAD:${LOG}`]), /mine/u)
+    assert.match(git(root, ["ls-files", "-s", "--", LOG]), /^100755 /u)
+    assert.deepEqual(named(root), [LOG])
+  })
+}
+
+test("a second copy of Desk's own entry, staged over a cut-off save that held it, isn't published with it", async () => {
+  const { root } = await desk()
+  const start = readFileSync(path.join(root, LOG), "utf8")
+  deskWrites(root, "ours")
+  const entry = readFileSync(path.join(root, LOG), "utf8").slice(start.length)
+  await logSaveCutOff(root, {})
+  assert.equal(commitWaitingLogs(root), "committed")
+  appendFileSync(path.join(root, LOG), entry)
+  git(root, ["add", LOG])
+  await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync })
+  assert.doesNotMatch(git(root, ["show", `HEAD:${LOG}`]), /mine/u)
+  assert.deepEqual(named(root), [LOG])
+})
+
+test("a mode somebody committed since isn't undone by a log's cut-off save", async () => {
+  const { root } = await desk()
+  await logSaveCutOff(root, {})
+  logCommittedElsewhere(root, git(root, ["show", `HEAD:${LOG}`]), "Make it executable", "100755")
+  await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync })
+  assert.match(git(root, ["ls-tree", "HEAD", "--", LOG]), /^100755 /u)
+  assert.deepEqual(named(root), [LOG])
+})
+
+test("an entry Desk commits while a log's cut-off save is being committed is kept, and both land once", async () => {
+  const shared = await desk()
+  const { root } = shared
+  await logSaveCutOff(root, { entry: "before" })
+  assert.equal(commitWaitingLogs(root), "committed")
+  let grew = false
+  const growing = (command, args, options) => {
+    if (args.includes("commit-tree") && !grew) {
+      grew = true
+      deskWrites(root, "meanwhile")
+      assert.equal(commitWaitingLogs(root), "committed")
+    }
+    return spawnSync(command, args, options)
+  }
+  await finishWaitingSaves({ root, env: process.env, spawnGit: growing })
+  assert.equal(grew, true)
+  assert.match(git(root, ["show", `HEAD:${LOG}`]), /meanwhile/u)
+  await worker(root)
+  level(shared, "first", "ours", "mine", "meanwhile")
+  assert.deepEqual(named(root), [])
+})
+
+test("a save that landed under a message a hook changed is not made again once its text was taken out", async () => {
+  const { root } = await desk()
+  await logSaveCutOff(root, {})
+  const before = git(root, ["show", `HEAD:${LOG}`])
+  logCommittedElsewhere(root, git(root, ["show", `:${LOG}`]), "Save them\n\nChange-Id: I1")
+  logCommittedElsewhere(root, before, "Take it out")
+  await worker(root, { retryDelaysMs: [] })
+  assert.doesNotMatch(onMain(root, LOG), /mine/u)
+})
+
+for (const [what, text] of [["words an older entry has", "first\n"], ["a blank line", "\n"]]) for (const entry of [undefined, "before"]) {
+  test(`${what}, staged over a cut-off save${entry ? " beside Desk's own entry" : ""}, isn't published with it`, async () => {
+    const { root } = await desk()
+    await logSaveCutOff(root, { entry })
+    if (entry) assert.equal(commitWaitingLogs(root), "committed")
+    appendFileSync(path.join(root, LOG), text)
+    git(root, ["add", LOG])
+    const staged = git(root, ["rev-parse", `:${LOG}`])
+    await worker(root, { retryDelaysMs: [] })
+    assert.doesNotMatch(onMain(root, LOG), /mine/u)
+    assert.equal(git(root, ["rev-parse", `:${LOG}`]), staged)
+    assert.deepEqual(named(root), [LOG])
+  })
+}
+
 test("a log somebody else changed in HEAD is not replaced by the version a cut-off save staged", async () => {
   const { root } = await desk()
   await logSaveCutOff(root, { entry: "before" })
