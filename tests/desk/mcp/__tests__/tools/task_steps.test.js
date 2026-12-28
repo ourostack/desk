@@ -86,6 +86,33 @@ test("a step needs only a name, and a repo outside the card is taken with a note
   await assert.rejects(update(root, { id: "b", depends_on: ["a"], repo: "—" }).then(() => update(root, { id: "a", state: "pending", depends_on: ["b"] })), /circle: a -> b -> a/u)
 })
 
+test("#4016: a step can name its repo as owner/name or name, and the card's own name for it is written", async () => {
+  const stored = (repo) => `## Outcome\n\nShip it.\n\n## Steps\n\n${HEAD}\n| a | — | ${repo} | in progress | — |\n`
+  const listed = [{ name: "widgets", url: "https://github.com/o/widgets" }, { name: "o/gadgets" }]
+  for (const [repo, step, expected] of [
+    ["o/widgets", { evidence: "branch up" }, ["widgets", "in progress"]],
+    ["o/widgets", { repo: "widgets" }, ["widgets", "in progress"]],
+    ["o/widgets", { state: "pending" }, ["widgets", "pending"]],
+    ["wrong", { repo: "O/Widgets" }, ["widgets", "in progress"]],
+    ["wrong", { repo: "gadgets" }, ["o/gadgets", "in progress"]],
+  ]) {
+    const { root, file } = await newCard(stored(repo), { repos: listed })
+    const answer = await update(root, { id: "a", ...step })
+    assert.deepEqual([answer.step.repo, answer.step.state], expected)
+    assert.equal(answer.steps_notes, undefined)
+    assert.equal((await rows(file))[0].repo, expected[0])
+  }
+})
+
+test("#4016: a repo name that fits two of the card's repos, or another owner's, is kept as given", async () => {
+  const { root } = await newCard(undefined, { repos: [{ name: "o/widgets" }, { name: "p/widgets" }] })
+  for (const repo of ["widgets", "q/widgets"]) {
+    const answer = await update(root, { id: "a", repo })
+    assert.equal(answer.step.repo, repo)
+    assert.match(answer.steps_notes.join("\n"), /the card lists o\/widgets, p\/widgets\.$/u)
+  }
+})
+
 test("depends_on and repo change whatever the step's state", async () => {
   const { root, file } = await newCard()
   await update(root, { id: "a", depends_on: [], repo: "widgets" })
