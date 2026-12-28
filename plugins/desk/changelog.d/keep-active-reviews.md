@@ -1,0 +1,1 @@
+When a drain [corrects a mistaken stop](./skills/draining-issues/SKILL.md#when-you-withdraw-a-reason-for-stopping), it keeps the claims on reviews it just started and on work that still has a real blocker or wait.
