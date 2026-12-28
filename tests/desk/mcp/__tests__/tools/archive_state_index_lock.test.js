@@ -54,6 +54,46 @@ async function briefLock(f,afterRefusal) {
   return result
 }
 
+test("#4031: another version staged at publication stays staged",async () => {
+  const f = await taskWithLog()
+  const head = git(f.root,"rev-parse","HEAD")
+  const file = `${destination}/log.md`
+  let staged = false
+  const result = await retry(f,{spawnGit(command,args,options) {
+    if (!staged && ((args[2] === "rev-parse" && args.at(-1) === "index") ||
+        (args[2] === "update-index" && args.includes("--index-info")))) {
+      staged = true
+      appendFileSync(path.join(f.root,file),"another version\n")
+      git(f.root,"add","--",file)
+    }
+    return spawnSync(command,args,options)
+  }})
+  assert.equal(staged,true)
+  assert.equal(result.status,"archive_pending")
+  assert.match(result.commit.reason,/index changed/u)
+  assert.match(git(f.root,"show",`:${file}`),/another version/u)
+  assert.match(await fs.readFile(path.join(f.root,file),"utf8"),/another version/u)
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+})
+
+test("#4031: the first publication waits for a briefly held index lock",async () => {
+  const f = await taskWithLog()
+  const lock = path.join(f.root,".git","index.lock")
+  let held = false, released = false
+  const result = await retry(f,{spawnGit(command,args,options) {
+    if (!held && ((args[2] === "rev-parse" && args.at(-1) === "index") ||
+        (args[2] === "update-index" && args.includes("--index-info")))) {
+      held = true
+      writeFileSync(lock,"other writer",{flag:"wx"})
+      setTimeout(() => { unlinkSync(lock); released = true },150)
+    }
+    return spawnSync(command,args,options)
+  }})
+  assert.equal(held,true)
+  assert.equal(released,true)
+  assert.equal(result.status,"archived",result.commit?.reason)
+})
+
 test("#3790: task_archive finishes after a brief index lock without taking staged work",async () => {
   const f = await taskWithLog()
   const original = git(f.root,"rev-parse",`HEAD:${source}`)
