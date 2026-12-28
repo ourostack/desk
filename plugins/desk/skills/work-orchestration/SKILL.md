@@ -171,7 +171,7 @@ Say how much checking the work needs:
 - **Migrations or hard-to-reproduce bugs:** name risks and check as needed.
 - **Visible work:** fresh reviewer, fixes, then another fresh reviewer; two look-and-wording rounds at most. Required checks, defect fixes and affected re-review still stand.
 
-Brief children meeting other agents to weigh objections on evidence: correct valid findings; answer disproven ones with evidence and carry on. Human instructions, required approvals and tool safeguards still stand.
+Brief children meeting other agents to weigh objections on evidence: correct valid findings; answer disproven ones with evidence and carry on. Human instructions, required approvals and tool safeguards still stand: tell the person about a valid finding they block, and tell the agent you're doing so.
 
 A peer handoff is not a child brief: the peer owns its task and method. Do not assume its progress or blockers. Share your changes and intended write set, decisions, boundaries, request and reply route, with a task-card link. Keep it short, without step lists or commands.
 
