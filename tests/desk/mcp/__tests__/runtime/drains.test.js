@@ -2227,6 +2227,24 @@ const claim = (id, text, when = T(0), name = owner.claimAs) => ({
   body: `${text}\n<!-- ouro-claim: ${name} -->\n${DRAIN_STATUS_MARKER}`,
 })
 
+for (const [name, body, wakes] of [
+  ["a worker's marker-only answer", `From another worker: here is the answer.\n${DRAIN_STATUS_MARKER}`, true],
+  ["another drain's named status", `Working.\n<!-- ouro-drain-status: peer -->\n${DRAIN_STATUS_MARKER}`, true],
+  ["the drain's named status", `Working.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}`, false],
+  ["the drain's legacy claim status", `Working.\n<!-- ouro-claim: widget-drain -->\n${DRAIN_STATUS_MARKER}`, false],
+  ["another worker's legacy claim status", `Working.\n<!-- ouro-claim: peer -->\n${DRAIN_STATUS_MARKER}`, true],
+]) {
+  test(`named drain: ${name}`, async () => {
+    const w = await world([{ ...issue(1, T(0)), comments: 0 }], { drain: owner })
+    w.api.claimChecks = async () => new Map([[1, false]])
+    await w.poll()
+    w.issues[0] = { ...issue(1, T(5)), comments: 1 }
+    w.comments = async () => [{ id: 11, body, created_at: T(5), updated_at: T(5), user: { login: "maintainer" } }]
+    assert.equal((await w.poll()).wakes.length, wakes ? 1 : 0)
+    assert.equal((await w.poll()).wakes.length, 0)
+  })
+}
+
 test("a named claim drain checkpoints quiet rows but rechecks ownership before offering new work", async t => {
   const w = await world(Array.from({ length: 100 }, (_, i) => issue(i + 1, T(1))), { drain: owner })
   await w.poll()
