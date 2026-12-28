@@ -2,7 +2,8 @@
 // in plain JavaScript: a text's vector is the average of its word pieces' vectors, so no neural network, native code or
 // service is needed. The model's two files are downloaded once, at a pinned revision, into the desk's state folder.
 import { createHash } from "node:crypto"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { closeSync, openSync, readSync } from "node:fs"
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises"
 import * as path from "node:path"
 
 const REVISION = "bf8b056651a2c21b8d2565580b8569da283cab23"
@@ -15,53 +16,108 @@ export const MODEL = Object.freeze({
   }),
 })
 
-const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex")
+// How many word pieces' vectors stay in memory (1 KB each). Common words repeat, so embedding a whole desk rarely rereads one.
+const ROWS_KEPT = 4096
 
-// Reads a model file from `dir`, downloading it first when it is missing or does not match its pinned hash.
+// Hashes a file through one small buffer, so checking the 30 MB of vectors does not hold them.
+async function fileSha256(file, signal) {
+  const handle = await open(file)
+  try {
+    const hash = createHash("sha256")
+    const buffer = Buffer.allocUnsafe(256 * 1024)
+    for (;;) {
+      signal?.throwIfAborted()
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length)
+      if (bytesRead === 0) return hash.digest("hex")
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+// The path of a model file in `dir`, downloading it first when it is missing or does not match its pinned hash.
 async function modelFile(dir, name, { model, fetchImpl, signal }) {
   signal?.throwIfAborted()
-  const ioOptions = signal ? { signal } : undefined
   const file = path.join(dir, name)
   try {
-    const bytes = await readFile(file, ioOptions)
-    if (sha256(bytes) === model.files[name]) return bytes
+    if (await fileSha256(file, signal) === model.files[name]) return file
   } catch { /* not downloaded yet */ }
   signal?.throwIfAborted()
-  const response = await fetchImpl(`${model.url}/${name}`, ioOptions)
+  const response = await fetchImpl(`${model.url}/${name}`, signal ? { signal } : undefined)
   if (!response.ok) throw Object.assign(new Error(`Run it again to retry the download: downloading ${name} failed with HTTP ${response.status}`), { code: "embedder_run_it_again_to_retry" })
-  const bytes = Buffer.from(await response.arrayBuffer())
-  signal?.throwIfAborted()
-  if (sha256(bytes) !== model.files[name]) throw Object.assign(new Error(`Run it again to download a fresh copy: downloaded ${name} does not match its pinned hash`), { code: "embedder_run_it_again_to_download" })
   await mkdir(dir, { recursive: true })
   const partial = `${file}.${process.pid}.partial`
-  await writeFile(partial, bytes)
-  await rename(partial, file)
+  try {
+    // Written as it arrives, so the 30 MB of vectors are never held in memory.
+    const hash = createHash("sha256")
+    const handle = await open(partial, "w")
+    try {
+      for await (const chunk of response.body) {
+        signal?.throwIfAborted()
+        hash.update(chunk)
+        await handle.writeFile(chunk)
+      }
+    } finally {
+      await handle.close()
+    }
+    signal?.throwIfAborted()
+    if (hash.digest("hex") !== model.files[name]) throw Object.assign(new Error(`Run it again to download a fresh copy: downloaded ${name} does not match its pinned hash`), { code: "embedder_run_it_again_to_download" })
+    await rename(partial, file)
+  } finally {
+    await rm(partial, { force: true })
+  }
+  return file
+}
+
+// Fills `bytes` from `position`. A file cut short since it was checked must not give a vector of zeros.
+function fill(fd, bytes, position) {
+  if (readSync(fd, bytes, 0, bytes.byteLength, position) !== bytes.byteLength) {
+    throw Object.assign(new Error("Run it again to download a fresh copy: the search model's file was cut short"), { code: "embedder_file_cut_short" })
+  }
   return bytes
 }
 
-/** Loads the model from `<stateDir>/embedding-model/`, downloading it on first use. Resolves to `{ id, embed(text) }`. */
+function readHeader(file) {
+  const fd = openSync(file, "r")
+  try {
+    const length = Number(fill(fd, Buffer.alloc(8), 0).readBigUInt64LE(0))
+    return { length, ...JSON.parse(fill(fd, Buffer.alloc(length), 8).toString("utf8")) }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Opens the model in `<stateDir>/embedding-model/`, downloading it on first use. Resolves to `{ id, embed(text) }`. The vectors stay on disk and `embed` reads the ones a text needs, because holding all of them took about 70 MB for as long as a card was being indexed. `embed` throws when the file is gone or cut short. */
 export async function loadEmbedder(options) {
   const { stateDir, fetch: fetchImpl, model, signal } = { fetch: globalThis.fetch, model: MODEL, ...options }
   const dir = path.join(stateDir, "embedding-model", model.id.replace(/[/@]/g, "-"))
-  const tokenizer = JSON.parse((await modelFile(dir, "tokenizer.json", { model, fetchImpl, signal })).toString("utf8"))
-  const weights = await modelFile(dir, "model.safetensors", { model, fetchImpl, signal })
-  const headerLength = Number(weights.readBigUInt64LE(0))
-  const { embeddings } = JSON.parse(weights.subarray(8, 8 + headerLength).toString("utf8"))
-  const [rows, dimension] = embeddings.shape
+  const tokenizer = JSON.parse(await readFile(await modelFile(dir, "tokenizer.json", { model, fetchImpl, signal }), "utf8"))
+  const file = await modelFile(dir, "model.safetensors", { model, fetchImpl, signal })
+  const { length: headerLength, embeddings } = readHeader(file)
+  const dimension = embeddings.shape[1]
   const start = 8 + headerLength + embeddings.data_offsets[0]
-  const offset = weights.byteOffset + start
-  const table = offset % 4 === 0
-    ? new Float32Array(weights.buffer, offset, rows * dimension)
-    : new Float32Array(weights.buffer.slice(offset, offset + rows * dimension * 4))
   const vocab = new Map(Object.entries(tokenizer.model.vocab))
-  return { id: model.id, dimension, embed: (text) => embedWith(text, { vocab, table, dimension }) }
+  const rows = new Map()
+  return { id: model.id, dimension, embed: (text) => embedWith(text, { vocab, file, start, dimension, rows }) }
 }
 
-function embedWith(text, { vocab, table, dimension }) {
+function embedWith(text, { vocab, file, start, dimension, rows }) {
   const vector = new Float32Array(dimension)
-  for (const id of tokenize(text, vocab)) {
-    const offset = id * dimension
-    for (let i = 0; i < dimension; i++) vector[i] += table[offset + i]
+  let fd = null
+  try {
+    for (const id of tokenize(text, vocab)) {
+      let row = rows.get(id)
+      if (row === undefined) {
+        fd ??= openSync(file, "r")
+        row = fill(fd, new Float32Array(dimension), start + id * dimension * 4)
+        if (rows.size >= ROWS_KEPT) rows.clear()
+        rows.set(id, row)
+      }
+      for (let i = 0; i < dimension; i++) vector[i] += row[i]
+    }
+  } finally {
+    if (fd !== null) closeSync(fd)
   }
   // Averaging then normalizing equals normalizing the sum.
   let norm = 0

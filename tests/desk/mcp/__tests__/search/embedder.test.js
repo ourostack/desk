@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { loadEmbedder, MODEL, tokenize } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -49,17 +50,45 @@ test("a damaged model file is downloaded again", async () => {
   assert.equal(readFileSync(path.join(dir, "tokenizer.json"), "utf8"), fixture.files["tokenizer.json"].toString("utf8"))
 })
 
+test("vectors are read from disk when a text needs them, and a file cut short is an error instead of a wrong vector (#3918)", async () => {
+  const stateDir = await mkTempRoot("desk-embedder-")
+  const fixture = fixtureModel()
+  const loaded = await loadEmbedder({ stateDir, fetch: fixture.fetch, model: fixture.model })
+  const car = loaded.embed("car")
+  truncateSync(path.join(stateDir, "embedding-model", "fixture-model-1", "model.safetensors"), 200)
+  assert.deepEqual(loaded.embed("car"), car, "a vector already read is kept")
+  assert.throws(() => loaded.embed("garden"), { code: "embedder_file_cut_short" })
+})
+
+test("a text with more word pieces than are kept in memory embeds the same", async () => {
+  const words = Array.from({ length: 5000 }, (_, i) => `w${i}`)
+  const table = Float32Array.from(words.flatMap((_, i) => [i + 1, 1]))
+  const tokenizer = Buffer.from(JSON.stringify({ model: { vocab: Object.fromEntries(words.map((word, i) => [word, i])) } }))
+  const header = Buffer.from(JSON.stringify({ embeddings: { shape: [words.length, 2], data_offsets: [0, table.byteLength] } }))
+  const length = Buffer.alloc(8)
+  length.writeBigUInt64LE(BigInt(header.length))
+  const files = { "tokenizer.json": tokenizer, "model.safetensors": Buffer.concat([length, header, Buffer.from(table.buffer)]) }
+  const model = { id: "fixture/many@1", url: "https://models.invalid/many", files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])) }
+  const loaded = await loadEmbedder({ stateDir: await mkTempRoot("desk-embedder-"), model, fetch: async (url) => new Response(files[path.posix.basename(url)]) })
+  const sum = [words.length * (words.length + 1) / 2, words.length]
+  const norm = Math.hypot(...sum)
+  for (let pass = 0; pass < 2; pass++) {
+    const vector = loaded.embed(words.join(" "))
+    assert.ok(Math.abs(vector[0] - sum[0] / norm) < 1e-6 && Math.abs(vector[1] - sum[1] / norm) < 1e-6)
+  }
+})
+
 test("a failed or tampered download is refused", async () => {
   const stateDir = await mkTempRoot("desk-embedder-")
   const fixture = fixtureModel()
   await assert.rejects(loadEmbedder({ stateDir, model: fixture.model, fetch: async () => ({ ok: false, status: 503 }) }),
     /downloading tokenizer\.json failed with HTTP 503/)
-  await assert.rejects(loadEmbedder({ stateDir, model: fixture.model, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) }) }),
+  await assert.rejects(loadEmbedder({ stateDir, model: fixture.model, fetch: async () => new Response(new Uint8Array(4)) }),
     /does not match its pinned hash/)
+  assert.deepEqual(readdirSync(path.join(stateDir, "embedding-model", "fixture-model-1")), [], "no part of a refused download is left behind")
 })
 
 test("loadEmbedder supports both 4-byte aligned and unaligned safetensors embedding offsets", async () => {
-  const { createHash } = await import("node:crypto")
   const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
   const base = fixtureModel()
   const tokBytes = base.files["tokenizer.json"]
@@ -83,7 +112,7 @@ test("loadEmbedder supports both 4-byte aligned and unaligned safetensors embedd
     const loaded = await loadEmbedder({
       stateDir,
       model,
-      fetch: async (url) => ({ ok: true, arrayBuffer: async () => (url.endsWith("tokenizer.json") ? tokBytes : weights) }),
+      fetch: async (url) => new Response(url.endsWith("tokenizer.json") ? tokBytes : weights),
     })
     assert.ok(Math.abs(dot(loaded.embed("car"), loaded.embed("car")) - 1) < 1e-6)
   }
@@ -121,7 +150,7 @@ test("loadEmbedder passes its AbortSignal to fetch and stops before writing when
   await assert.rejects(pending, /closed during download/)
   assert.equal(existsSync(modelDir(midDir)), false)
 
-  // Even if a fetch implementation ignores the signal, aborting during body read stops before hashing or writing.
+  // Even if a fetch implementation ignores the signal, aborting while the body arrives leaves no file behind.
   const postFetch = new AbortController()
   const postDir = await mkTempRoot("desk-embedder-abort-post-")
   await assert.rejects(
@@ -131,12 +160,12 @@ test("loadEmbedder passes its AbortSignal to fetch and stops before writing when
       signal: postFetch.signal,
       fetch: async (url) => {
         const res = await fixture.fetch(url)
-        return { ok: true, arrayBuffer: async () => { postFetch.abort(new Error("aborted during body")); return res.arrayBuffer() } }
+        return { ok: true, body: (async function* () { postFetch.abort(new Error("aborted during body")); yield* res.body })() }
       },
     }),
     /aborted during body/,
   )
-  assert.equal(existsSync(modelDir(postDir)), false)
+  assert.deepEqual(readdirSync(modelDir(postDir)), [])
 
   // A live, non-aborted signal completes normally and caches both files.
   const liveDir = await mkTempRoot("desk-embedder-signal-ok-")
