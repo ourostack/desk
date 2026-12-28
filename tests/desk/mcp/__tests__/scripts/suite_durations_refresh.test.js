@@ -27,6 +27,10 @@ test("a weight must move by 2 seconds and 25% to count, and added or dropped fil
   assert.deepEqual(movedFiles(previous, previous), [])
 })
 
+test("a file that outgrows one shard counts however little it moved, and one already over the target does not count again", () => {
+  assert.deepEqual(movedFiles({ files: { "a.test.js": 200, "b.test.js": 220 } }, { files: { "a.test.js": 212, "b.test.js": 230 } }), ["a.test.js"])
+})
+
 test("a run whose medians match the tables changes nothing, and one moved file of either suite reports changed=true", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-durations-refresh-"))
   try {

@@ -191,6 +191,54 @@ jobs:
           ../../../tests/desk/mcp/__tests__/crew/workspace_session.test.js
           ../../../tests/desk/mcp/__tests__/ci/windows_hide.test.js
 
+  # The two tests that need a real Shepherd beside Desk. Everywhere else they skip, so this job fails unless both ran.
+  # The pin is a released Shepherd; move it when a paired test needs something newer.
+  paired-shepherd:
+    name: Paired Shepherd tests
+    needs: quick-checks
+    if: needs.quick-checks.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out Shepherd v0.22.100
+        uses: actions/checkout@v4
+        with:
+          repository: ourostack/shepherd
+          ref: 6b2629215f6403f743f4a05e69282c30b621f332
+          path: paired-shepherd
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: plugins/desk/mcp/package-lock.json
+      - name: Install test dependencies
+        working-directory: plugins/desk/mcp
+        run: npm ci
+      - name: Run both paired tests
+        shell: bash
+        env:
+          DESK_TEST_SHEPHERD: ${{ github.workspace }}/paired-shepherd/bin/shepherd.mjs
+        run: |
+          node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-reporter=tap \
+            --test-name-pattern "^the paired CLI retires one legacy landing" \
+            --test-name-pattern "^paired Shepherd confirms four retired findings" \
+            tests/desk/mcp/__tests__/runtime/drains_launcher.test.js \
+            tests/desk/mcp/__tests__/runtime/schedules.test.js | tee "$RUNNER_TEMP/paired.tap"
+          # Node counts a file whose tests all miss the name patterns as one pass, so look for each test's own result.
+          for name in \
+            "the paired CLI retires one legacy landing and the next gate produces a fresh offer" \
+            "paired Shepherd confirms four retired findings without replay, even with a newer offer"; do
+            grep -Eq "^ok [0-9]+ - $name\$" "$RUNNER_TEMP/paired.tap" || { echo "::error::Must run and pass, and was skipped, renamed or removed: $name"; exit 1; }
+          done
+
   # Desk's black-box tester (tests/blackbox): installs the shipped plugins the way Copilot and Claude Code do, drives every user-facing
   # behavior through each host's own MCP config and hook manifest against a throwaway desk, compares the two hosts and measures them.
   blackbox:
@@ -924,6 +972,7 @@ jobs:
       - blackbox
       - browser
       - crew-member-binding
+      - paired-shepherd
       - desk-mcp-coverage-shards
       - offline-eval-tests
       - eval-walls
