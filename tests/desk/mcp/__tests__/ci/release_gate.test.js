@@ -6,7 +6,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 
 const scripts = path.resolve(import.meta.dirname, "..", "..", "..", "..", "..", ".github", "scripts")
-const { gate, gh, mainVerified } = await import(pathToFileURL(path.join(scripts, "release-gate.mjs")).href)
+const { gate, gh, mainVerified, requestedRelease } = await import(pathToFileURL(path.join(scripts, "release-gate.mjs")).href)
 
 const REPO = "o/r"
 const SHA = "a".repeat(40)
@@ -56,16 +56,26 @@ test("a commit no pull request's passing checks cover is released only after mai
   assert.equal(decide({ api: fakeApi({ prs: mergedPr, prRuns: [{ conclusion: "failure", created_at: "2026-11-14T01:00:00Z" }] }) }).release, false, "a pull request whose newest run failed is not evidence")
 })
 
-test("a successful workflow_run wakes the gate, but both latest main runs must have passed", () => {
-  const api = fakeApi({ prs: [], mainRuns: green })
-  const finished = (trigger) => gate({ repo: REPO, head: SHA, event: "workflow_run", trigger, api, redMain: () => [] })
-  assert.equal(finished({ sha: SHA, conclusion: "success" }).release, true)
-  for (const decision of [finished({ sha: SHA, conclusion: "success" }), finished({ sha: SHA, conclusion: "failure" })]) assert.deepEqual(decision.stale, [], "the command line reads stale on every decision")
-  assert.equal(finished({ sha: "e".repeat(40), conclusion: "success" }).sha, SHA, "a delayed notification still takes the newest verified commit")
-  assert.equal(finished({ sha: SHA, conclusion: "failure" }).release, false)
-  const half = gate({ repo: REPO, head: SHA, event: "workflow_run", trigger: { sha: SHA, conclusion: "success" }, api: fakeApi({ prs: [], mainRuns: { ...green, "desk-windows-suite.yml": [run(null, { status: "in_progress" })] } }), redMain: () => [] })
+test("a finished main run releases only when both latest main runs passed, whichever run started the release", () => {
+  const judge = (windows) => decide({ event: "push", api: fakeApi({ prs: [], mainRuns: { ...green, "desk-windows-suite.yml": [windows] } }) })
+  assert.equal(judge(run("success")).release, true)
+  assert.deepEqual(judge(run("success")).stale, [], "the command line reads stale on every decision")
+  assert.equal(judge(run("failure")).release, false)
+  const half = judge(run(null, { status: "in_progress" }))
   assert.equal(half.release, false)
   assert.match(half.reason, /still running/u)
+})
+
+test("an automatic run leaves the changes to an unfinished requested release", () => {
+  const title = "Desk release, rc requested"
+  const held = (runs, push) => decide({
+    api: fakeApi({ prs: mergedPr, mainRuns: green }),
+    requested: () => requestedRelease(REPO, (route) => route.includes("/jobs") ? { jobs: push ? [{ name: "Push the Desk release to main", status: push }] : [] } : { workflow_runs: runs }),
+  })
+  for (const status of ["pending", "queued", "in_progress"]) assert.equal(held([{ status, display_title: title }]).release, false, status)
+  assert.equal(held([{ status: "in_progress", display_title: title }], "in_progress").release, false)
+  assert.equal(held([{ status: "in_progress", display_title: title }], "completed").release, true, "a release that is published or failed and only reporting holds nothing")
+  assert.equal(held([{ status: "completed", display_title: title }, { status: "in_progress", display_title: "Desk release" }]).release, true)
 })
 
 test("a busy main releases the newest verified ancestor in main order, never a partial, foreign or superseded pass", () => {
@@ -75,9 +85,8 @@ test("a busy main releases the newest verified ancestor in main order, never a p
   const success = (head_sha, extra) => run("success", { head_sha, ...extra })
   const runs = [success(older), success(ready), success(pending)]
   const choose = (windows, overrides = {}) => decide({
-    event: "workflow_run", trigger: { sha: older, conclusion: "success" },
-    candidates: () => [pending, ready, older],
-    api: fakeApi({ mainRuns: { "desk-mcp-tests.yml": runs, "desk-windows-suite.yml": windows } }),
+    event: "push", candidates: () => [pending, ready, older],
+    api: fakeApi({ prs: [], mainRuns: { "desk-mcp-tests.yml": runs, "desk-windows-suite.yml": windows } }),
     ...overrides,
   })
   for (const extra of [
@@ -92,7 +101,6 @@ test("a busy main releases the newest verified ancestor in main order, never a p
   assert.equal(choose([success(older)], { candidates: () => [pending, ready] }).release, false, "no looking behind the release")
   assert.equal(choose(runs, { hasFragments: () => false }).release, false, "an empty ancestor is not a release")
   assert.equal(choose(runs, { redMain: () => [{ label: "red", shas: [] }] }).release, false)
-  assert.equal(choose(runs, { trigger: { sha: ready, conclusion: "failure" } }).release, false)
   assert.equal(choose([...runs, run("failure")]).release, false, "a failed tip blocks fallback even before a red-main issue opens")
   assert.equal(choose([success(pending, { conclusion: "failure" }), success(ready)]).release, false, "a failure between the tip and candidate has not been cleared")
   assert.throws(() => choose([success(pending, { created_at: null })]), /order/u)
