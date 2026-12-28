@@ -4,13 +4,14 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { bootFixtureEnv } from "../_boot_fixture.js"
 import { removeTreeSync } from "../_remove_tree.js"
+import { FRONT_DOOR_TOOLS } from "../../../../../plugins/desk/mcp/src/runtime/front-door.js"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url)).replace(/[\\/]$/u, "")
 const hook = path.join(plugin, "hooks", "claude-session-start.cjs")
@@ -48,6 +49,176 @@ function scratch(extra = {}, bootFixture = fixture) {
 
 const runNode = (args, env) => spawnSync(process.execPath, [hook, ...args], { env, encoding: "utf8", cwd: ROOT })
 const context = (stdout) => JSON.parse(stdout).hookSpecificOutput.additionalContext
+
+function sessionStart(env, source, session_id = "workshop") {
+  const result = spawnSync(process.execPath, [hook, foundationPath], {
+    env, cwd: ROOT, encoding: "utf8", timeout: 10_000,
+    input: JSON.stringify({ hook_event_name: "SessionStart", source, session_id }),
+  })
+  assert.equal(result.status, 0, result.stderr)
+  return context(result.stdout)
+}
+
+// Simulate an older release's tools/list without installing a second plugin or reading a conversation.
+function withTools({ dir, env }, tools) {
+  const root = path.join(dir, "earlier")
+  const runtime = path.join(root, "mcp", "src", "runtime")
+  mkdirSync(runtime, { recursive: true })
+  writeFileSync(path.join(runtime, "front-door.js"), `exports.FRONT_DOOR_TOOLS = ${JSON.stringify(tools)};\n`)
+  return { ...env, CLAUDE_PLUGIN_ROOT: root }
+}
+
+test("each Claude resume supplies the new input until the cached task_update is reset, even after an abandoned hook", async () => {
+  const run = scratch()
+  const earlier = structuredClone(FRONT_DOOR_TOOLS)
+  const loaded = earlier.find(tool => tool.name === "task_update")
+  loaded.description = "Update a card."
+  delete loaded.inputSchema.properties.correct
+  const old = withTools(run, earlier)
+  const cold = sessionStart(old, "startup")
+  assert.equal(sessionStart(old, "resume"), cold)
+  const abandoned = spawn(process.execPath, [hook, foundationPath], { env: run.env, cwd: ROOT, timeout: 10_000 })
+  abandoned.stdout.destroy()
+  abandoned.stdin.end(JSON.stringify({ hook_event_name: "SessionStart", source: "resume", session_id: "workshop" }))
+  assert.equal(await new Promise(resolve => abandoned.on("close", resolve)), 0)
+  const current = sessionStart(run.env, "startup", "another-session")
+  const resumed = sessionStart(run.env, "resume")
+  const preview = resumed.slice(0, 2000)
+  assert.match(preview, /task_update\.correct/u)
+  assert.equal(Object.hasOwn(loaded.inputSchema.properties, "correct"), false)
+  const schema = JSON.parse(preview.match(/task_update\.correct[^:{]*: (\{.*\})/u)[1])
+  assert.equal(schema.type, "array")
+  assert.deepEqual(schema.items.required, ["wrong", "right", "checked"])
+  assert.match(schema.items.properties.wrong.description, /match once/u)
+  assert.doesNotMatch(preview, /ToolSearch|^task_archive[.:]/mu)
+  assert.equal(sessionStart(run.env, "resume"), resumed)
+  assert.equal(sessionStart(run.env, "resume", "another-session"), current)
+  assert.equal(sessionStart(run.env, "compact"), current)
+  assert.equal(sessionStart(run.env, "resume"), current)
+})
+
+test("a resume distinguishes new, revised and retired tools and inputs without repeating stale instructions", () => {
+  const run = scratch()
+  const tool = (name, description, properties, required = []) => ({ name, description, inputSchema: { type: "object", properties, required } })
+  const earlier = [
+    tool("measure", "Stale guidance.", { width: { type: "string" }, depth: { type: "number" } }),
+    tool("weigh", "Stale guidance.", {}),
+    tool("obsolete", "Stale guidance.", {}),
+  ]
+  sessionStart(withTools(run, earlier), "startup")
+  const updated = [
+    tool("measure", "Measure a panel.", { width: { type: "integer", minimum: 1 } }, ["width"]),
+    tool("weigh", "Weigh a parcel.", {}),
+    tool("label", "Label a parcel.", { title: { type: "string" } }),
+  ]
+  const text = sessionStart(withTools(run, updated), "resume")
+  assert.match(text, /measure\.width.*required.*"integer".*"minimum":1/u)
+  assert.match(text, /Removed input.*measure\.depth/u)
+  assert.match(text, /Removed tools.*obsolete/u)
+  assert.match(text, /weigh.*Weigh a parcel/u)
+  assert.match(text, /label.*"title"/u)
+  assert.doesNotMatch(text, /Stale guidance/u)
+})
+
+function currentList(env, text) {
+  const locator = text.slice(0, 2000).match(/(\$XDG_STATE_HOME|~)\/([^`\n]*?\.json)/u)
+  assert.ok(locator, "the preview gives a path relative to the state home")
+  const file = path.join(locator[1] === "~" ? env.HOME : env.XDG_STATE_HOME, locator[2])
+  const tools = JSON.parse(readFileSync(file, "utf8"))
+  assert.deepEqual(tools.task_update.inputSchema.properties.correct.items.required, ["wrong", "right", "checked"])
+  return file
+}
+
+test("a rollback warns about an input first loaded after the update, until the context resets", () => {
+  const run = scratch()
+  const original = sessionStart(run.env, "startup")
+  const updated = structuredClone(FRONT_DOOR_TOOLS)
+  updated.find(tool => tool.name === "task_update").inputSchema.properties.extra = { type: "string" }
+  const newer = withTools(run, updated)
+  assert.match(sessionStart(newer, "resume"), /task_update\.extra.*string/u)
+  const rollback = sessionStart(run.env, "resume")
+  assert.match(rollback, /Removed input: task_update\.extra/u)
+  assert.equal(sessionStart(run.env, "resume"), rollback)
+  assert.match(sessionStart(newer, "resume"), /task_update\.extra.*string/u)
+  assert.equal(sessionStart(run.env, "clear"), original)
+  assert.equal(sessionStart(run.env, "resume"), original)
+})
+
+test("after three different lists the hook keeps pointing to the current inputs, including on a rollback", () => {
+  const run = scratch()
+  const original = sessionStart(run.env, "startup")
+  const second = structuredClone(FRONT_DOOR_TOOLS)
+  second.find(tool => tool.name === "task_update").inputSchema.properties.extra = { type: "string" }
+  const third = structuredClone(FRONT_DOOR_TOOLS)
+  third.find(tool => tool.name === "task_archive").description = "Archive a workshop task."
+  sessionStart(withTools(run, second), "resume")
+  for (const tools of [third, second, FRONT_DOOR_TOOLS]) {
+    const text = sessionStart(withTools(run, tools), "resume")
+    const file = currentList(run.env, text)
+    const current = JSON.parse(readFileSync(file, "utf8"))
+    assert.equal(Object.hasOwn(current.task_update.inputSchema.properties, "extra"), tools === second)
+    assert.equal(current.task_archive.description, tools.find(tool => tool.name === "task_archive").description)
+  }
+  assert.equal(sessionStart(run.env, "compact"), original)
+  assert.equal(sessionStart(run.env, "resume"), original)
+})
+
+test("a legacy or damaged record keeps pointing to the current list until reset, without exposing the state directory", () => {
+  const run = scratch()
+  run.env.XDG_STATE_HOME = path.join(run.dir, "workstationfolder2026")
+  const legacy = sessionStart(run.env, "resume")
+  assert.doesNotMatch(legacy, /workstationfolder2026|<redacted segment>/u)
+  const file = currentList(run.env, legacy)
+  assert.equal(sessionStart(run.env, "resume"), legacy)
+  writeFileSync(file, "corrupt record")
+  assert.equal(sessionStart(run.env, "resume"), legacy)
+  currentList(run.env, legacy)
+  const quiet = sessionStart(run.env, "clear")
+  assert.equal(sessionStart(run.env, "resume"), quiet)
+  const other = withTools(run, FRONT_DOOR_TOOLS.filter(tool => tool.name !== "task_update"))
+  sessionStart(other, "startup")
+  const changed = sessionStart(run.env, "resume")
+  assert.match(changed.slice(0, 2000), /task_update/u)
+  assert.equal(currentList(run.env, changed), file)
+  assert.ok(changed.length < quiet.length + 1800)
+})
+
+test("a long list of removals leaves the current list and the startup line in the preview", () => {
+  const run = scratch()
+  const retired = Array.from({ length: 34 }, (_, i) => ({ ...FRONT_DOOR_TOOLS[0], name: `retired_${"x".repeat(49)}_${i}` }))
+  sessionStart(withTools(run, [...FRONT_DOOR_TOOLS, ...retired]), "startup")
+  const text = sessionStart(run.env, "resume")
+  const preview = Buffer.from(text).subarray(0, 2000).toString("utf8")
+  assert.match(preview, /Removed/u)
+  assert.doesNotMatch(preview, /changed: \./u)
+  assert.match(preview, /Desk startup:/u)
+  currentList(run.env, preview)
+})
+
+test("a prior descriptor without declared properties still leads to the current inputs on every resume", () => {
+  const run = scratch()
+  delete run.env.XDG_STATE_HOME
+  const earlier = FRONT_DOOR_TOOLS.map(tool => tool.name === "task_update" ? { ...tool, inputSchema: { type: "object" } } : tool)
+  sessionStart(withTools(run, earlier), "startup")
+  const text = sessionStart(run.env, "resume")
+  currentList(run.env, text)
+  assert.equal(sessionStart(run.env, "resume"), text)
+})
+
+test("a missing session id, a read-only child and unavailable state never disturb startup or consume a resume", () => {
+  const run = scratch()
+  const expected = sessionStart(run.env, "startup", "")
+  const old = withTools(run, FRONT_DOOR_TOOLS.filter(tool => tool.name !== "desk_ready"))
+  sessionStart(old, "startup")
+  assert.equal(sessionStart({ ...run.env, DESK_READ_ONLY_CHILD: "1" }, "resume"), expected)
+  assert.equal(sessionStart({ ...run.env, XDG_STATE_HOME: fixture }, "resume"), expected)
+  assert.match(sessionStart(run.env, "resume"), /New tool desk_ready/u)
+  for (const source of ["clear", "compact"]) {
+    sessionStart(old, "startup")
+    assert.equal(sessionStart(run.env, source), expected)
+    assert.equal(sessionStart(run.env, "resume"), expected)
+  }
+})
 
 test("the hook prints the SessionStart envelope: the startup line first, then the foundation, then the one RFC line", () => {
   const { env } = scratch()

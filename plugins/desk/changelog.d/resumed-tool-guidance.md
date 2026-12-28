@@ -1,0 +1,1 @@
+When you resume a Claude Code session after a Desk update or rollback, Desk now tells the agent which tools changed and supplies their current inputs, even if Claude still shows an older description. When Desk can’t tell which version Claude kept, it points the agent to the current tool list.
