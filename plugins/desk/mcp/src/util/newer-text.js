@@ -220,29 +220,73 @@ function joinEdits({ base, main, mine, git, scratch }) {
   return repeatsField(text) && !repeatsField(mine) ? { clash: { main, mine } } : { text }
 }
 
+// How often each line is in `lines`.
+const countLines = (lines) => lines.reduce((counts, line) => counts.set(line, (counts.get(line) ?? 0) + 1), new Map())
+const textLines = (text) => countLines(text.split("\n").filter((line) => line.trim() !== "" && !line.startsWith("updated:")))
+
+// The lines `after` has more often than `before`, once for each time.
+const extraLines = (before, after) => [...after].flatMap(([line, times]) => Array(Math.max(0, times - (before.get(line) ?? 0))).fill(line))
+
+/**
+ * How many of `versions`, this branch's texts of a file from oldest to newest, the default branch has had: the position after the last one, or 0.
+ * `start` is the text they began from and `history` the changes made there since. Each change there answers one change here, so text that is
+ * added, removed and added again here is new the second time.
+ */
+function countTaken(start, versions, history) {
+  const left = ["+", "-"].map((sign) => countLines(history.split("\n").filter((line) => line.startsWith(sign)).map((line) => line.slice(1))))
+  let last = 0
+  let before = textLines(start)
+  for (const [i, version] of versions.entries()) {
+    const after = textLines(version)
+    const steps = [extraLines(before, after), extraLines(after, before)].map(countLines)
+    if (steps.every((step) => step.size === 0) || !steps.every((step, side) => [...step].every(([line, times]) => (left[side].get(line) ?? 0) >= times))) continue
+    steps.forEach((step, side) => step.forEach((times, line) => left[side].set(line, left[side].get(line) - times)))
+    before = after
+    last = i + 1
+  }
+  return last
+}
+
+/** The file's text in each of `commits`, "" where it isn't there, read in one call. */
+function textsIn(git, commits, file) {
+  const run = git(["cat-file", "--batch"], Buffer.from(commits.map((commit) => `${commit}:${file}\n`).join("")))
+  if (run.status !== 0) return { said: run.said }
+  let at = 0
+  return { texts: commits.map(() => {
+    const end = run.out.indexOf("\n", at)
+    const size = / blob (\d+)$/u.exec(run.out.slice(at, end))?.[1]
+    const text = size === undefined ? "" : run.out.slice(end + 1, end + 1 + Number(size))
+    at = end + 1 + (size === undefined ? 0 : text.length + 1)
+    return text
+  }) }
+}
+
 /**
  * `made`, the text a file here was made from, with what this branch has committed in it and the default branch has already had. A squash merge takes
  * a branch's text without its commits, so Git still counts that text as new here, and a save would put back what was removed there since (#3794).
- * `onto`'s own history says what it has had. `read` gives the file's text in a commit. Returns `{ text }`, or `{ said }` with Git's reason when it could not say.
+ * `onto`'s own history says what it has had. A remembered version already holds what was settled up to then, so only what was taken after it is added.
+ * `read` gives the file's text in a commit. Returns `{ text }`, or `{ said }` with Git's reason when it could not say.
  */
 function withTaken({ git, gitDir, file, onto, made, read }) {
-  const shared = git(["merge-base", "HEAD", onto]).out.trim()
-  if (shared === "") return { text: made }
-  const commits = git(["--literal-pathspecs", "rev-list", `${shared}..HEAD`, "--", file])
-  if (commits.status === 0 && commits.out === "") return { text: made }
-  const history = git(["--literal-pathspecs", "log", "-m", "-p", "-U0", "--text", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", `${shared}..${onto}`, "--", file])
-  const unread = [commits, history].find((answer) => answer.status !== 0)
-  if (unread) return { said: unread.said }
-  const [gained, lost] = ["+", "-"].map((sign) => new Set(history.out.split("\n").filter((line) => line.startsWith(sign)).map((line) => line.slice(1))))
-  const stored = (commit) => linesIn(git(["cat-file", "blob", `${commit}:${file}`]).out)
-  const before = stored(shared)
-  const taken = commits.out.split("\n").filter(Boolean).find((commit) => {
-    const { added, removed } = changes(before, stored(commit))
-    return added.length + removed.length > 0 && added.every((line) => gained.has(line)) && removed.every((line) => lost.has(line))
-  })
-  if (taken === undefined) return { text: made }
+  if (git(["merge-base", "HEAD", onto]).out.trim() === "") return { text: made }
+  const listed = git(["--literal-pathspecs", "rev-list", "--topo-order", "--reverse", `${onto}..HEAD`, "--", file])
+  if (listed.status !== 0) return { said: listed.said }
+  const commits = listed.out.split("\n").filter(Boolean)
+  if (commits.length === 0) return { text: made }
+  // Where this branch's first change began, which a later merge of the default branch into this one doesn't move.
+  const start = git(["merge-base", commits[0], onto]).out.trim()
+  // Only the default branch's own steps: a merge would otherwise count its lines twice.
+  const historyTo = (tip) => git(["--literal-pathspecs", "log", "--first-parent", "-m", "-p", "-U0", "--text", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", `${start}..${tip}`, "--", file])
+  const from = remembered(git, file)
+  const [since, until] = [from === "" ? { status: 0, out: "" } : historyTo(from), historyTo(onto)]
+  const stored = textsIn(git, [start, ...commits], file)
+  const said = [since, until].find((answer) => answer.status !== 0)?.said ?? stored.said
+  if (said) return { said }
+  const [first, ...versions] = stored.texts
+  const [settled, taken] = [since, until].map((history) => countTaken(first, versions, history.out))
+  if (taken <= settled) return { text: made }
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
-  const joined = joinEdits({ base: read(shared), main: read(taken), mine: made ?? "", git, scratch })
+  const joined = joinEdits({ base: read([start, ...commits][settled]), main: read(commits[taken - 1]), mine: made ?? "", git, scratch })
   rmSync(scratch, { recursive: true, force: true })
   return { text: joined.text ?? made }
 }
