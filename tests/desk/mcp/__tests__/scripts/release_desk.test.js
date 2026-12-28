@@ -569,6 +569,9 @@ test("the release workflow runs on main and daily, checks the release, pushes it
   assert.equal(stepNamed(report, "Report the failed release").if, "needs.main-ci.result == 'failure' || needs.build.result == 'failure' || needs.confirm.result == 'failure' || needs.push.result == 'failure' || needs.announce.result == 'failure'")
   assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.confirm\.result != 'failure'/u)
   assert.match(stepNamed(report, "Report the failed release").run, /gh issue create --repo "\$GITHUB_REPOSITORY" --title "\$ISSUE_TITLE"/u)
+  const refused = stepNamed(report, "Report the failed release").run.split(/\n(?=(?:el)?if |else$)/u).find(branch => branch.includes("needs.confirm.result"))
+  assert.match(refused ?? "", /built but not published/u, "a release main turned red under is not reported as a broken release (#4082)")
+  assert.doesNotMatch(refused, /fix the cause on main/u)
   assert.match(stepNamed(report, "Close the release issue after a successful run").if, /^needs\.main-ci\.outputs\.tip != ''/u, "the release's own push judged nothing, so it can't resolve another run's failure")
   // A run that handed its release to a new run leaves the issue open: its fragments are still pending.
   assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.push\.outputs\.handed_off != 'true'/u)
