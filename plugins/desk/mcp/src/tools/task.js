@@ -62,7 +62,6 @@ import { applyStep, readSteps, readyOf, setDerived } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
 import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
-import { unpushedAnswer, unpushedWork } from "../desk/unpushed-work.js"
 import { tableNotes } from "../desk/table-notes.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
 import { onlyDispositions, recordArchivedDisposition } from "./task-archived-resource.js"
@@ -1598,8 +1597,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const due = dueResources(newBody, { status: merged.status })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   if (finishes || due.some((item) => !dueBefore.includes(item.identity))) Object.assign(result, cleanupAnswer(due))
-  // Said while the card is open too, on every call for as long as it is true.
-  Object.assign(result, unpushedAnswer(await unpushedWork([{ name: `${track}/${slug}`, slug, body: newBody }], { env })))
   if (returnReason !== undefined) {
     const line = parseReturn(merged.returns.at(-1))
     result.return_recorded = `${line.from} to ${line.to}, ${line.reason}, caught ${line.caught}`

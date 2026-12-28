@@ -48,7 +48,7 @@
 // it found is healthy.
 
 import { execFile, spawn as nodeSpawn, spawnSync } from "node:child_process"
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -618,8 +618,12 @@ function scanTracks(scanRoot, deskRaw) {
 // The open cards' text, for the worktrees their `## Resources` rows name.
 function openCardBodies(cards) {
   return cards.filter((card) => !TERMINAL_STATUSES.has(card.data.status)).flatMap((card) => {
-    const body = readCardText(card.file)
-    return body === null ? [] : [{ name: `${redactName(card.track)}/${redactName(card.slug)}`, slug: card.slug, body, truncated: Buffer.byteLength(body) >= MAX_CARD_BYTES }]
+    // Whole, because a later note that says not to push is at the end.
+    try {
+      return [{ name: `${redactName(card.track)}/${redactName(card.slug)}`, slug: card.slug, body: readFileSync(card.file, "utf8") }]
+    } catch {
+      return []
+    }
   })
 }
 
