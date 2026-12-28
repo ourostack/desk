@@ -1,0 +1,1 @@
+Desk now requires Plain Language 0.2.22. Two sentences in the skill broke its own first rule, never answer a question that hasn't been asked, and are gone. The section on whose work it is now says it covers the prose you write or edit. Credit, sources and exact quotes are still kept.
