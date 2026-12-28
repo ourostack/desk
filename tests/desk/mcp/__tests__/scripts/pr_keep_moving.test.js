@@ -39,15 +39,22 @@ test("the message names the files or checks, says to merge main when behind, and
   assert.ok(!alreadySent([{ body: conflict }], "red", "abc1234567"))
 })
 
-test("a conflicting push can start the trusted job without a pull_request check or a push to main", () => {
+test("the sweep runs only trusted main code and serializes notices", () => {
   const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
-  assert.match(workflow, /^  pull_request_target:\n    branches: \[main\]\n    types: \[.*\bsynchronize\b.*\]/mu)
-  assert.match(workflow, /github\.event_name == 'pull_request_target' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/u)
-  assert.match(workflow, /PR_NUMBER: \$\{\{ github\.event\.pull_request\.number \}\}/u)
+  assert.match(workflow, /^  push:\n    branches: \[main\]/mu)
+  assert.match(workflow, /github\.event\.workflow_run\.event == 'pull_request' && github\.event\.workflow_run\.conclusion == 'failure'/u)
   assert.match(workflow, /ref: refs\/heads\/main\n\s+fetch-depth: 0\n\s+persist-credentials: false/u)
   assert.doesNotMatch(workflow, /pull_request\.head\.(?:sha|ref)|github\.head_ref|^  pull_request:/mu)
   assert.deepEqual(workflow.match(/run: .+/gu), ["run: node .github/scripts/pr-keep-moving.mjs"])
   assert.match(workflow, /queue: max/u, "one pending PR must not replace another")
+})
+
+test("a scheduled sweep can find a conflicting push without a pull request event", () => {
+  const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
+  assert.match(workflow, /^  schedule:\n    - cron: "2-59\/5 \* \* \* \*"\n    - cron: "34 \* \* \* \*"$/mu)
+  assert.match(workflow, /github\.event_name == 'schedule' \|\|/u)
+  assert.match(workflow, /CONFLICTS_ONLY: \$\{\{ github\.event\.schedule == '2-59\/5 \* \* \* \*' \}\}/u)
+  assert.doesNotMatch(workflow, /^  pull_request_target:/mu)
 })
 
 // Two heads change the same files as main. A bare object store gives merge-tree real commits but nothing to check out.
@@ -134,21 +141,20 @@ test("a missing head cannot suppress other notices or claim a false conflict", (
   assert.match(comments[0].body, /`CI gate`/u)
 })
 
-test("a branch push checks only its open PR, without waiting for checks, and ignores forks", (t) => {
+test("the five-minute sweep reads no checks, finds a conflict past the hundredth open PR, and ignores forks", (t) => {
   const { cwd, first, mainSha } = history(t)
   const pr = { number: 18, state: "OPEN", baseRefName: "main", baseRefOid: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "UNKNOWN" }
+  const clean = Array.from({ length: 150 }, (_, i) => ({ ...pr, number: 100 + i, isDraft: false, mergeable: "MERGEABLE" }))
   const { gh, comments } = github(pr)
-  const run = () => main([], { cwd, env: { GITHUB_REPOSITORY: "test/project", PR_NUMBER: "18" }, gh: (...args) => {
-    assert.ok(!args.includes("list") && !args.some((arg) => /rules\/branches|statusCheckRollup/u.test(arg)))
-    return gh(...args)
+  const run = () => main([], { cwd, env: { GITHUB_REPOSITORY: "test/project", CONFLICTS_ONLY: "true" }, gh: (...args) => {
+    assert.ok(!args.some((arg) => /rules\/branches|statusCheckRollup/u.test(arg)))
+    return args[1] === "list" ? JSON.stringify([...clean, ...JSON.parse(gh(...args))].slice(0, Number(args[args.indexOf("-L") + 1]))) : gh(...args)
   } })
   pr.isCrossRepository = true
   run()
-  pr.isCrossRepository = false
-  pr.state = "CLOSED"
-  run()
   assert.equal(comments.length, 0)
-  pr.state = "OPEN"
+  pr.isCrossRepository = false
+  run()
   run()
   assert.equal(comments.length, 1)
   assert.match(comments[0].body, /`a\.js`, `b file\.js`/u)
@@ -164,7 +170,7 @@ test("a correction or change of eligibility while reading comments cancels the p
       if (args[1].endsWith("/comments")) Object.assign(pr, change)
       return response
     }
-    main([], { gh: race, cwd, env: { GITHUB_REPOSITORY: "test/project", PR_NUMBER: "21" } })
+    main([], { gh: race, cwd, env: { GITHUB_REPOSITORY: "test/project", CONFLICTS_ONLY: "true" } })
     assert.equal(comments.length, 0, JSON.stringify(change))
   }
 })
@@ -175,8 +181,8 @@ test("a clean Git merge while GitHub says UNKNOWN still reports required failure
     mergeable: "UNKNOWN", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
   const { gh, comments } = github(pr)
   const env = { GITHUB_REPOSITORY: "test/project" }
-  main([], { gh, cwd, env: { ...env, PR_NUMBER: "22" } })
-  assert.equal(comments.length, 0, "the branch event only checks for conflicts")
+  main([], { gh, cwd, env: { ...env, CONFLICTS_ONLY: "true" } })
+  assert.equal(comments.length, 0, "the five-minute sweep only checks for conflicts")
   main([], { gh, cwd, env })
   assert.equal(comments.length, 1)
   assert.match(comments[0].body, /`CI gate`/u)
@@ -193,7 +199,7 @@ test("when main advances during pagination, only the sweep using the new main co
     if (args[1].endsWith("/comments")) pr.baseRefOid = newer
     return response
   }
-  main([], { gh: race, cwd, env: { ...env, PR_NUMBER: "23" } })
+  main([], { gh: race, cwd, env: { ...env, CONFLICTS_ONLY: "true" } })
   assert.equal(comments.length, 0, "same base name, different commit during pagination")
   main([], { gh, cwd, env })
   assert.equal(comments.length, 0, "GitHub already knew about the new base before the scan, but the checkout did not")

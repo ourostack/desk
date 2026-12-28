@@ -6,7 +6,7 @@
 // It does not update branches itself: a push made with the workflow's own token starts no pull_request run, so the
 // required checks would sit stale and hold the merge. A PR that is merely behind with nothing red is left alone.
 // Usage: node pr-keep-moving.mjs [--dry-run] from a full checkout with GH_TOKEN and GITHUB_REPOSITORY set.
-// Set PR_NUMBER to check just that PR for conflicts.
+// Set CONFLICTS_ONLY=true to look only for conflicts, without reading any checks.
 
 import { execFileSync, spawnSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
@@ -50,17 +50,10 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
   const repo = env.GITHUB_REPOSITORY
   const fields = "number,isDraft,baseRefName,headRefOid,mergeable,isCrossRepository"
   const view = (number) => JSON.parse(gh("pr", "view", String(number), "-R", repo, "--json", `${fields},state,baseRefOid`))
-  let required = []
-  let prs
-  if (env.PR_NUMBER) {
-    // A branch push needs only its current PR, even when no checks can start.
-    const pr = view(env.PR_NUMBER)
-    if (pr.state !== "OPEN" || pr.baseRefName !== "main") return
-    prs = [pr]
-  } else {
-    required = JSON.parse(gh("api", `repos/${repo}/rules/branches/main`, "-q", "[.[]|select(.type==\"required_status_checks\")|.parameters.required_status_checks[].context]"))
-    prs = JSON.parse(gh("pr", "list", "-R", repo, "--state", "open", "--json", `${fields},mergeStateStatus,statusCheckRollup`, "-L", "100"))
-  }
+  const conflictsOnly = env.CONFLICTS_ONLY === "true"
+  const required = conflictsOnly ? [] : JSON.parse(gh("api", `repos/${repo}/rules/branches/main`, "-q", "[.[]|select(.type==\"required_status_checks\")|.parameters.required_status_checks[].context]"))
+  // gh reads page after page up to the limit, so this is every open PR, not the newest page.
+  const prs = JSON.parse(gh("pr", "list", "-R", repo, "--state", "open", "--json", conflictsOnly ? fields : `${fields},mergeStateStatus,statusCheckRollup`, "-L", "1000"))
   const failures = []
   let mainSha
   for (const pr of prs) {
