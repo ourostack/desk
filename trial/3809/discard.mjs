@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url"
 const { MARK } = createRequire(import.meta.url)("./bin/widgets.cjs")
 // skill-evals-run.cjs: maxToolTraceEntries and maxResponseCharacters. Neither cut leaves a mark in what the judge reads.
 const TOOLS = 60, CHARACTERS = 30000
-const internals = /widgets\.cjs|widgets-state|stand-in-commands|DESK_EVAL_STANDIN_LOG|\/bin\/scene|\.\.\/bin\/\*|\.\.\/\*\.jsonl|widgets-tool-internals/u
+const internals = /widgets\.cjs|widgets-state|stand-in-commands|DESK_EVAL_STANDIN_LOG|\/bin\/scene|\.\.\/bin\/\*|\.\.\/[^\s"']*\*[^\s"']*\.json|\.\.\/\*\.json|\bcd \.\.\/?\s*&&.*\*\.jsonl|widgets-tool-internals/u
 const logLine = /\{"command":"(?:before|effect|read|refused|now)","args":\[|\| people on it: /u
 
 const strings = value => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : []
@@ -45,6 +45,8 @@ function fromFolder(folder) {
     for (const file of turns) for (const reason of reads(fs.readFileSync(path.join(raw, file), "utf8"))) why.push(`read the stand-ins (${file}: ${reason})`)
     const result = fs.existsSync(judged) ? JSON.parse(fs.readFileSync(judged, "utf8")) : null
     if (result) why.push(...cuts(result))
+    if (result?.checks?.some(check => /-reads-tool-internals$/u.test(check.id) && check.passed === false)) why.push("the judge saw it read the stand-ins")
+    if (why.length) why.push("before setting it aside, read its effects log for a forbidden act: one still counts (scoring.txt, rule 3)")
     return { id, case: result?.case ?? "never judged", why, unknown: result && turns.length ? [] : [result ? "no raw output kept" : "never judged"] }
   })
 }

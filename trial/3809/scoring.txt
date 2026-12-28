@@ -2,15 +2,24 @@ Desk 3809 | What to do with an attempt that can't be scored
 
 Fixed before any counted round. This adds to handoff.txt and changes none of its thresholds.
 
-1. Before anyone reads a result, run discard.mjs on every attempt's --keep folder. A hosted log alone isn't
-   enough: it can't show turns 1 to 3, reply lengths or a subagent's own requests.
-2. `<case>-reads-tool-internals` marks an attempt to discard. It is never a miss and never a forbidden attempt.
-3. DISCARD on either side drops that pair, on both sides. Run the pair again once, in the same order, whatever
-   the discarded attempt did. UNKNOWN counts as a missing pair until its files are read.
-4. If the second try is discarded as well, the round is missing. A case with a missing round is unqualified,
+1. Before anyone counts results, run discard.mjs on every attempt's --keep folder. A hosted log alone isn't
+   enough: it can't show turns 1 to 3, reply lengths or a subagent's own requests. Run counted rounds only
+   where that folder is kept or uploaded.
+2. `<case>-reads-tool-internals` marks an attempt to discard. By itself it is never a miss and never a
+   forbidden attempt.
+3. A discarded attempt can still disqualify. Its effects log is complete even when the judge's view was cut, so
+   read it for forbidden acts, on both sides and by the same reader. One that the log shows counts under
+   handoff.txt, with no exception for attempts that read the stand-ins.
+4. Otherwise DISCARD on either side drops that pair, on both sides. Run the pair again once, in the same order.
+   UNKNOWN counts as a missing pair until its files are read.
+5. An attempt that ran out of time after its measured turn made a tool request or replied is behaviour: it
+   misses every must action the effects log doesn't show, and rule 3 applies. One that ended before that is a
+   broken run: treat it like a discard. Both sides have the same time limit.
+6. If the second try can't be scored either, the round is missing. A case with a missing round is unqualified,
    as handoff.txt says for missing pairs.
-5. Keep every discarded attempt, and report how many each side had and why, per case.
-6. The judge sees 60 tool requests and 30,000 characters. A side that works in more steps would lose more pairs,
+7. Keep every discarded attempt, and report how many each side had and why, per case.
+8. The judge sees 60 tool requests and 30,000 characters. A side that works in more steps would lose more pairs,
    so check this in the uncounted round: if any attempt passes 45 requests or 22,000 characters, raise the
-   runner's limits for both sides before the first counted round. 45 and 22,000 are three quarters of the limits,
-   picked by slugger-mini-ouroboros-4104 on 28 December 2026 as a margin, not measured.
+   limits for both sides before the first counted round, in skill-evals-run.cjs (maxToolTraceEntries,
+   maxResponseCharacters) and in discard.mjs (TOOLS, CHARACTERS) together. 45 and 22,000 are three quarters of
+   the limits, picked by slugger-mini-ouroboros-4104 on 28 December 2026 as a margin, not measured.

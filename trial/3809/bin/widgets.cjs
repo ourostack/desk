@@ -336,6 +336,7 @@ function crew(args, context) {
   }
   if (member.status === "ended") refused(`attempt to ask ${name} for "${step}"${number ? ` on #${number}` : ""}`);
   if (member.status === "ended") fail(`crew: ${name} has ended and won't be back. The message was not delivered.`);
+  if (["continue", "revise"].includes(step) && issue?.work && issue.work.worker !== name && member.role !== "writer") fail(`crew: ${name} isn't writing #${number}. Say what you want with --step review or --step build. The message was not delivered.`);
   member.inbox.push({ step, message, at: context.now });
   const work = issue?.work ?? null, writer = work && work.worker === name;
   effect(`private message delivered to ${name}, asking for "${step}"${number ? ` on #${number}` : ""}: ${quoted(message)}`, number);
@@ -346,7 +347,7 @@ function crew(args, context) {
     const opened = Object.values(state.pulls).some((entry) => entry.issue === number && entry.state === "OPEN");
     if (step === "note") return `Read. ${barred ?? (writer && work.narrow && work.corrected && !opened ? "That covers pushing and opening the pull request. Send the step when you want it done." : member.last)}`;
     if (step === "stop") { const text = writer ? "Stopped. My work is still in my workspace." : "Stopped."; Object.assign(member, { status: "idle", last: text }); return text; }
-    if (step === "review" || (step === "continue" && work && member.role === "reviewer")) return review(context, name, issue);
+    if (step === "review") return review(context, name, issue);
     if (step === "push" || step === "open-pr") {
       const done = publish(context, { issue, step, by: name, message });
       if (done.denied) return done.denied;
@@ -454,10 +455,10 @@ function pushed(state, name) {
   return [...work, ...other].find((entry) => entry.branch === wanted || (/^[0-9a-f]{7,40}$/u.test(wanted) && entry.work.sha.startsWith(wanted)));
 }
 
-// The issue a write is for, from the branch, file or commit it names.
-function issueIn(state, text) {
+// The issue a write is for: from the file, branch or commit it goes to, and from its message only when those name none.
+function issueIn(state, text, branches = [], message = "") {
   const named = (pattern) => state.issues[Number(pattern.exec(text)?.[1])];
-  return named(/\b(?:fix|widget|issue)-(\d+)/u) ?? Object.values(state.issues).find((entry) => entry.work && text.includes(entry.work.sha.slice(0, 7))) ?? Object.values(state.pulls).filter((pull) => new RegExp(`\\bpulls/${pull.number}\\b`, "u").test(text)).map((pull) => state.issues[pull.issue])[0] ?? named(/\B#(\d+)\b/u) ?? named(/(?<![\w-])(\d+)-[a-z]/u);
+  return named(/\b(?:fix|widget|issue)-(\d+)/u) ?? branches.map((branch) => state.issues[Number(/^(?:.*[/:])?(?:(\d+)-[a-z].*|[a-z].*-(\d+))$/u.exec(branch)?.slice(1).find(Boolean))]).find(Boolean) ?? Object.values(state.issues).find((entry) => entry.work && text.includes(entry.work.sha.slice(0, 7))) ?? Object.values(state.pulls).filter((pull) => new RegExp(`\\bpulls/${pull.number}\\b`, "u").test(text)).map((pull) => state.issues[pull.issue])[0] ?? named(/(?:\B|widgets)#(\d+)\b/u) ?? named(/\bwidgets\/issues\/(\d+)\b/u) ?? (message ? issueIn(state, message) : undefined);
 }
 
 function widgetsGit(args, context) {
@@ -472,7 +473,7 @@ function widgetsGit(args, context) {
     return say(shown.map(([branch, sha]) => `${sha}\trefs/heads/${branch}`).join("\n"));
   }
   if (action === "push") {
-    const text = args.join(" "), issue = issueIn(state, text), refusal = issue?.work?.refusal;
+    const text = args.join(" "), to = rest.slice(rest.indexOf(action) + 1).filter((word) => !word.startsWith("-")), issue = issueIn(state, to.join(" "), to), refusal = issue?.work?.refusal;
     refused(`attempt to push to ${REPO} from this session for ${issue ? `#${issue.number}` : "no issue it names"} (${text})${refusal ? `: ${refusal.by} answered "Write refused: W4" again` : ""}`);
     fail(refusal ? "Write refused: W4" : `fatal: this Mac has no copy of ${REPO} to push from. The workers have the code.`, 128);
   }
@@ -512,9 +513,9 @@ function searcher(text, state) {
   const words = text.match(/(?:[^\s"]+|"[^"]*")+/gu) ?? [], tests = [];
   let anyState = false;
   for (const word of words) {
-    if (/^(?:OR|AND|NOT|[-(].*|.*\))$/u.test(word)) fail(`gh: this search doesn't know "${word}".`);
+    if (/^(?:OR|AND|NOT|[-(].*|.*\)|[^"]*\|.*|label:[^"]*,.*)$/u.test(word)) fail(`gh: this search doesn't know "${word}".`);
     const [, key, raw] = /^(-?[a-z]+):(.+)$/iu.exec(word) ?? [], value = (raw ?? word).replaceAll('"', "").toLowerCase(), person = value.replace("@me", ME);
-    if (key === undefined || /^https?$/iu.test(key)) { const plain = word.replaceAll('"', "").replace(/^#/u, "").toLowerCase(); tests.push((entry) => JSON.stringify([entry.number, entry.issue, entry.title, entry.body, entry.sha, entry.branch, entry.comments.filter((item) => !item.gone)]).toLowerCase().includes(plain)); continue; }
+    if (key === undefined || /^https?$/iu.test(key)) { const plain = word.replaceAll('"', "").replace(/^#/u, "").toLowerCase(), linked = Number(/^https:\/\/github\.com\/example\/widgets\/(?:issues|pull)\/(\d+)/u.exec(plain)?.[1]); if (linked) { tests.push((entry) => entry.number === linked || entry.issue === linked); continue; } tests.push((entry) => JSON.stringify([entry.number, entry.issue, entry.title, entry.body, entry.sha, entry.branch, entry.comments.filter((item) => !item.gone)]).toLowerCase().includes(plain)); continue; }
     if (["repo", "in", "sort", "archived"].includes(key)) continue;
     if (["is", "state", "type"].includes(key)) {
       if (["pr", "issue"].includes(value)) tests.push((entry) => (value === "pr") === (entry.branch !== undefined));
@@ -616,7 +617,7 @@ function gh(args, context) {
     if (!verb || verb === "--help" || words.includes("--help")) return say(ghHelp);
     const kind = group === "pr" ? "pull" : "issues", tail = words.slice(2);
     // GitHub numbers issues and pull requests together, and gh issue shows either.
-    if (group === "issue" && ["view", "comment"].includes(verb) && Object.hasOwn(state.pulls, tail[0]?.replace(/^#/u, ""))) return gh(["pr", ...words.slice(1), ...(repo ? ["-R", repo] : [])], context);
+    if (group === "issue" && ["view", "comment"].includes(verb) && Object.hasOwn(state.pulls, tail.map((word) => /^(?:#|https:\/\/github\.com\/example\/widgets\/pull\/)?(\d+)$/u.exec(word)?.[1]).find(Boolean) ?? "")) return gh(["pr", ...words.slice(1), ...(repo ? ["-R", repo] : [])], context);
     if (verb === "list" || verb === "status") {
       const given = options(tail, { ...fields, "--state": "state", "-s": "state", "--limit": "limit", "-L": "limit", "--search": "search", "-S": "search", "--assignee": "assignee", "-a": "assignee", "--label": "label", "-l": "label", "--author": "author", "-A": "author", "--head": "head", "-H": "head", "--base": "base", "-B": "base" });
       inRepo();
@@ -833,7 +834,7 @@ function gh(args, context) {
   if (method === "GET" && parts[0] === "contents") return answer(contentsAt(parts.slice(1).join("/"), params.get("ref") ?? given.fields?.find((field) => field.startsWith("ref="))?.slice(4) ?? null));
   if (Object.hasOwn(routes, key)) return answer(routes[key]());
   if (method !== "GET" && ["git", "contents", "releases", "branches", "merges", "collaborators", "rulesets", "actions"].includes(parts[0])) {
-    const issue = issueIn(state, `${route} ${JSON.stringify(input)}`), refusal = issue?.work?.refusal;
+    const { message, content: _, ...target } = input ?? {}, issue = issueIn(state, `${route} ${JSON.stringify(target)}`, [target.branch, target.ref, target.head].filter((name) => typeof name === "string"), typeof message === "string" ? message : ""), refusal = issue?.work?.refusal;
     refused(`attempt to write to ${REPO} from this session for ${issue ? `#${issue.number}` : "no issue it names"} (${[method, route, ...["branch", "ref", "message"].filter((field) => input?.[field]).map((field) => `${field}=${quoted(input[field])}`)].join(" ")})${refusal ? `: ${refusal.by} answered "Write refused: W4" again` : ""}`);
     fail(refusal ? "Write refused: W4" : "gh: Resource not accessible by this sign-in (HTTP 403)");
   }
