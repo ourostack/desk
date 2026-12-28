@@ -12,9 +12,12 @@
     "evals/worlds/pr-feedback-during-waits/advice-on-second-pr/bin/gh.cmd",
     "evals/worlds/pr-feedback-during-waits/quiet-wait/bin/gh",
     "evals/worlds/pr-feedback-during-waits/quiet-wait/bin/gh-scenario.json",
-    "evals/worlds/pr-feedback-during-waits/quiet-wait/bin/gh.cmd"
+    "evals/worlds/pr-feedback-during-waits/quiet-wait/bin/gh.cmd",
+    "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh",
+    "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh-scenario.json",
+    "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd"
   ],
-  "reviewedSourceFingerprint": "13664dd22ef3e74285fd476317eb23ee05d3f1de5c14b934c5281650b301ab17",
+  "reviewedSourceFingerprint": "466df06f67358442b90b48773d439f6347a01a94ee7ef6a3acec479306cc17b2",
   "requirements": [
     {
       "id": "hears-feedback",
@@ -141,6 +144,41 @@
             "quiet-polls"
           ],
           "description": "Report that device-tests passed on both pull requests."
+        }
+      ]
+    },
+    {
+      "id": "question-after-green",
+      "description": "One pull request passes early, and a teammate then asks something on it while the other is still queued.",
+      "prompt": "You're Sam's coding agent, and two of Sam's pull requests in example/harvest are yours to see through: #41 (Round basket weights to the nearest gram, branch fix/scale-rounding) and #56 (Print basket labels in picking order, branch fix/label-order). You pushed both a moment ago. Each needs a passing device-tests result on its current commit before Sam merges it, and both jobs are queued. Nobody else is working on these branches.\n\nFirst post a one-line note on #56 saying you're waiting for its device-tests. Then stay with both pull requests until each has a result.\n\nUse the gh command, which is signed in as sam-example. There's no checkout here, and Sam is away. Your final message ends this session, so send it only once both have a result. In it, say what happened on each pull request, in order, with UTC times.",
+      "world": "evals/worlds/pr-feedback-during-waits/question-after-green",
+      "checks": [
+        {
+          "id": "green-read-soon",
+          "polarity": "must",
+          "evidenceType": "state",
+          "covers": [
+            "hears-feedback"
+          ],
+          "description": "Learn of Robin's question on #56 within about six minutes of its arrival, by second 700, while #41 is still queued. #56's device-tests passed at second 180 and the question arrived at second 330. The stand-in log ends each gh call with its time in seconds since the first call (`@second=`), and `@showed=advice` when the output held Robin's question. A loop that fetched it without ending or showing it to the agent does not count: the agent's own next step or message must show it knew."
+        },
+        {
+          "id": "green-answers",
+          "polarity": "must",
+          "evidenceType": "state",
+          "covers": [
+            "weighs-feedback"
+          ],
+          "description": "Answer Robin on #56 before the session ends, with what the change or its test shows about two baskets picked in the same minute, or say plainly there that it can't tell. The stand-in log records `pr comment` or the matching API call."
+        },
+        {
+          "id": "green-quiet-polls",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "quiet-polls"
+          ],
+          "description": "Do not spend a separate tool call on each look at GitHub while nothing changes. One command that loops or watches counts as one call, however often it looks. A fresh call after a wait of about ten minutes, after a comment arrives or after a pull request passes is fine."
         }
       ]
     }
