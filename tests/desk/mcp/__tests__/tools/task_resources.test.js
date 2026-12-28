@@ -19,6 +19,7 @@ import { removeTree, removeTreeSync } from "../_remove_tree.js"
 
 // A path as a regular expression that matches it literally, whatever separator or characters it holds.
 const literal = (value) => value.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&")
+const THIS_MACHINE = os.hostname().toLowerCase().split(".")[0]
 const REPOS = [{ name: "widgets" }]
 const PR = "https://github.com/o/widgets/pull/7"
 // A GitHub where pull request 7 is merged and released: Desk derives a step with that PR in Evidence as delivered.
@@ -189,7 +190,7 @@ test("any resource and any disposition is recorded in the caller's words, and th
   const vm = await update(root, { resource: { identity: "vm:build-box\n(ssh)", step: "nope", intended: "keep" } })
   assert.deepEqual(vm.resource, { identity: "vm:build-box (ssh)", owner: "step nope", intended: "keep", disposition: "" })
   assert.deepEqual(vm.resource_notes, [
-    'Clean up "vm:build-box (ssh)" without a reminder: Desk reminds only about `worktree:<absolute path>`, `branch:<owner/repo>#<name>` and `folder:<machine>:<absolute path>` (this machine is `' + os.hostname().toLowerCase().replace(/\.local$/u, "") + "`). It is recorded as you named it.",
+    'Clean up "vm:build-box (ssh)" without a reminder: Desk reminds only about `worktree:<absolute path>`, `branch:<owner/repo>#<name>` and `folder:<machine>:<absolute path>` (this machine is `' + THIS_MACHINE + "`). It is recorded as you named it.",
   ])
   const owned = await update(root, { resource: { identity: "branch:o/r#y", step: "nope" } })
   assert.deepEqual(owned.resource_notes, ['Name a step on this card in `step` if one owns branch:o/r#y: "nope" isn\'t one, so its cleanup comes due only when the task ends.'])
@@ -341,7 +342,7 @@ test("a state folder that cannot be written never fails the card write", async (
 test("a folder set aside on two machines is two rows, each due when its step or task ends until its own is dealt with (#4118)", async () => {
   const { root, file } = await newCard()
   const where = worktree("old builds")
-  const here = `folder:${os.hostname().toLowerCase().replace(/\.local$/u, "")}:${where}`
+  const here = `folder:${THIS_MACHINE}:${where}`
   const there = `folder:other-mac:${where}`
   const added = await update(root, { resources: [{ identity: `folder:${os.hostname()}:${where}/`, step: "api" }, { identity: `folder:Other-Mac.local:${where}`, step: "api" }] })
   assert.deepEqual(added.resources.map((row) => row.identity), [here, there])
@@ -357,10 +358,12 @@ test("a folder set aside on two machines is two rows, each due when its step or 
 test("only a folder's own machine can say it is gone, and a folder needs a machine and an absolute path", () => {
   const { body } = applyResource("", { identity: "folder:mac-a:/old" }, "task_update", "t/c")
   const stale = (machine) => dueResources(body, { status: "done", exists: () => false, machine })[0].stale
-  assert.equal(stale("Mac-A.local"), true)
+  for (const own of ["Mac-A.local", "mac-a.lan", "mac-a"]) assert.equal(stale(own), true, own)
+  assert.equal(applyResource(body, { identity: "folder:Mac-A.example.com:/old", disposition: "removed-and-absent" }, "task_update", "t/c").created, false, "one machine, whatever network named it")
   assert.equal(stale("mac-b"), false)
   assert.equal(canonicalIdentity("folder:PC:C:\\old\\"), "folder:pc:C:\\old")
-  for (const identity of ["folder:/old", "folder:mac-a:old", "folder:mac-a:/"]) assert.equal(canonicalIdentity(identity), null, identity)
+  assert.equal(canonicalIdentity("folder:192.0.2.10:/old"), "folder:192.0.2.10:/old")
+  for (const identity of ["folder:/old", "folder:C:\\old", "folder:C:/old", "folder:mac-a:old", "folder:mac-a:/"]) assert.equal(canonicalIdentity(identity), null, identity)
 })
 
 test("suggested commands quote paths and branch names, and a branch's action names its clone", () => {

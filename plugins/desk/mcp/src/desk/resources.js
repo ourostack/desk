@@ -35,10 +35,11 @@ const COLUMNS = [
 const [IDENTITY, OWNER, WRITERS, INTENDED, POINTER, TERMINAL] = COLUMNS.map((_, index) => index)
 // `owner/repo`, or an Azure DevOps `org/project/repo`.
 const BRANCH = /^branch:([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){1,2})#(\S+)$/u
-const FOLDER = /^folder:([^\s:/\\]+):(.+)$/u
+// One letter is a Windows drive whose machine was left out, so it is no machine.
+const FOLDER = /^folder:([^\s:/\\]{2,}):(.+)$/u
 const KINDS = "`worktree:<absolute path>`, `branch:<owner/repo>#<name>` and `folder:<machine>:<absolute path>`"
-// A Mac's own name can end in `.local` or not, depending on the network, so both spellings are one machine.
-const machineName = (name) => name.toLowerCase().replace(/\.local$/u, "")
+// The network adds `.local`, `.lan` or a company's domain to a machine's own name, so only the first label counts. An address keeps all of it.
+const machineName = (name) => /^[\d.]+$/u.test(name) ? name : name.toLowerCase().split(".")[0]
 const EMPTY = /^(?:—|-)?$/u
 const STEP_OWNER = /^step ([a-z0-9]+(?:-[a-z0-9]+)*)$/u
 const oneLine = (value) => value.replace(/\s*\r?\n\s*/gu, " ").trim()
