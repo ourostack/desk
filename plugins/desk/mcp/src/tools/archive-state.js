@@ -461,7 +461,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         if (!own) continue
         entry.bytes = bytes
         rewritten.add(name)
-        moved.set(key, own)
+        // Desk records what it writes to a file Git ignores too, but that file never enters the index.
+        if (moved.has(key)) moved.set(key, own)
       }
       // Another writer may have committed part of the move, such as log.md. The index must hold the whole move or match HEAD on both sides.
       const published = headEntries(git, archiveDir)
@@ -682,7 +683,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
      * Whether a retry can't tell if the moved file `name` still holds its old links. Git ignores it, so no committed text shows whether the
      * archive, or another writer after it, has already updated them, and updating them twice would break them.
      */
-    unsure: (name) => relocated && ignoredNames.has(name) && !rewritten.has(name) && (recorded === null || recorded.has(`${gitPath(git, archiveDir)}/${name}`)),
+    unsure: (name) => relocated && ignoredNames.has(name) && !rewritten.has(name),
     /** Records the text this archive is about to write to the moved file `name`, unless the file holds edits from before the archive. */
     async cardWriting(text, name = "task.md") {
       if (!git?.head || (cardEdited && name === "task.md")) return

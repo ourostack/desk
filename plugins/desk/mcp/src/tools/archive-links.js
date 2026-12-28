@@ -15,7 +15,7 @@ const posixPath = (file) => file.split(path.sep).join("/")
 const deskPath = (root, file) => posixPath(path.relative(root, file))
 const under = (target, prefix) => target === prefix || target.startsWith(`${prefix}/`)
 const NOT_UTF8 = "the file is not UTF-8 text, so its links were not checked"
-const UNSURE = "Git ignores this file, so Desk can't tell whether the stopped archive already updated its links; check them by hand"
+const UNSURE = "Git ignores this file, so Desk can't tell whether its links are already up to date; check them by hand"
 
 async function markdownFiles(dir, out = []) {
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
