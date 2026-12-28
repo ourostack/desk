@@ -1,1 +1,0 @@
-Saving a card no longer loads the whole search model into memory. Desk now checks the model file in small pieces and reads only the vectors a text needs, so its server stays small on a machine with little memory ([#3918](https://github.com/ourostack/desk/issues/3918)).
