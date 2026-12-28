@@ -388,6 +388,23 @@ test("held findings cannot become actionable just by switching alert modes", asy
   assert.equal((await checkHeld(paths, 25, "C")).wakes.length, 0)
 })
 
+test("a held check that couldn't look says why, looks again within 5 minutes and leaves the baseline to one that could", async () => {
+  const { paths, save, schedule, poll } = await legacyDebt()
+  save({ offeredMessage: undefined, owedAt: undefined, lastGate: undefined, nextAt: undefined })
+  writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, whenEveryMinutes: 30, alertSession: undefined }] }))
+  await poll(NOW)
+  const check = (minute, gate) => pollSchedules({ paths, now: NOW + minute * MIN, ackCommand: [], gate })
+  const refused = await check(30, () => ({ exit: 75, stdout: "", stderr: "GitHub refused the read" }))
+  assert.deepEqual(refused.wakes, [])
+  assert.match(refused.status[0], /it couldn't look, so nothing was sent \(GitHub refused the read\)\./u)
+  const found = stdout => () => ({ exit: 0, stdout, stderr: "" })
+  await check(34, () => assert.fail("looked again too soon"))
+  const baseline = await check(35, found("already there"))
+  assert.deepEqual(baseline.wakes, [])
+  assert.doesNotMatch(baseline.status[0], /couldn't look/u)
+  assert.match((await check(65, found("new since"))).wakes[0].message, /new since/u)
+})
+
 test("held ordinary gates offer only new lines as findings overlap, reorder and shrink", async () => {
   const { paths, schedule, save, ack } = await legacyDebt()
   save({ offeredMessage: `${schedule.prompt}\n\nWhy now: A` })
@@ -2397,11 +2414,28 @@ test("a gate that exits 1 skips quietly, records it and rechecks one interval la
   assert.equal(later.wakes[0].message, WATCHDOG.prompt)
 })
 
+test("a gate that exits 75 and says why sends nothing, says it couldn't look and looks again within 5 minutes", async () => {
+  for (const [whenEveryMinutes, again] of [[undefined, 5], [2, 2]]) {
+    const refused = gateOf(75, { err: "GitHub refused the read\nmore" })
+    const w = await world([{ ...WATCHDOG, whenEveryMinutes, when: refused }])
+    await w.poll(NOW)
+    const due = NOW + 60 * MIN
+    const blind = await w.poll(due)
+    assert.deepEqual(blind.wakes, [])
+    assert.deepEqual(blind.errors, [])
+    assert.match(blind.status[0], new RegExp(`next run in ${again}m .*last gate: couldn't look, so nothing was sent \\(GitHub refused the read\\) under 1m ago$`, "u"))
+    writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, whenEveryMinutes, when: gateOf(0) }] }))
+    assert.deepEqual((await w.poll(due + (again - 1) * MIN)).wakes, [])
+    assert.equal((await w.poll(due + again * MIN)).wakes.length, 1)
+  }
+})
+
 test("a gate that exits 1 with stderr, exits 2, times out or cannot start still delivers the prompt, with a note saying why", async () => {
   const cases = [
     [gateOf(1, { err: "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/missing/gate.mjs'\n" }), undefined, /^Note: .*gate failed \(exited 1: Error \[ERR_MODULE_NOT_FOUND\]: Cannot find module '\/missing\/gate\.mjs'\), so the prompt is delivered anyway\.$/u],
     [[process.execPath, path.join(path.dirname(SCRIPT), "definitely-missing-gate.mjs")], undefined, /^Note: .*gate failed \(exited 1: .+\), so the prompt is delivered anyway\.$/u],
     [gateOf(2, { err: "gh: rate limited\nmore" }), undefined, /^Note: .*gate failed \(exited 2: gh: rate limited\), so the prompt is delivered anyway\.$/u],
+    [gateOf(75), undefined, /^Note: .*gate failed \(exited 75\), so the prompt is delivered anyway\.$/u],
     [gateOf(0, { sleep: 20_000 }), 1, /gate failed \(timed out after 1s\)/u],
     [["definitely-not-a-program-desk"], undefined, /gate failed \(could not start \(ENOENT\)\)/u],
     [["bad\0program"], undefined, /gate failed \(could not start \(ERR_INVALID_ARG_VALUE\)\)/u],
@@ -2539,6 +2573,12 @@ test("a new gate that skips cannot settle a previous offer without a receipt", a
       assert.equal(w.ack(wake.name, wake.id, due + 2 * MIN).changed, false)
       continue
     }
+    writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...ALERT, when: gateOf(75, { err: "refused" }), whenEveryMinutes }] }))
+    const blind = await w.poll(due + ((whenEveryMinutes ?? 60) + 1) * MIN)
+    assert.deepEqual(blind.wakes, [])
+    assert.match(blind.status[0], /next run in 5m /u)
+    assert.match(blind.status[0], /couldn't look, so nothing was sent \(refused\)/u)
+    assert.doesNotMatch(blind.status[0], /pending alert/u)
     assert.match(skipped.status[0], /delivery unconfirmed/u)
     assert.doesNotMatch(skipped.status[0], /never sent|not delivered/u)
     assert.equal(w.ack(wake.name, wake.id, due + 2 * MIN).changed, false)
