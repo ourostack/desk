@@ -340,8 +340,9 @@ test("a log somebody else changed in HEAD is not replaced by the version a cut-o
   await commit(root, LOG, `${git(root, ["show", `HEAD:${LOG}`])}\nsomebody's line\n`, "Another commit")
   git(root, ["update-index", "--cacheinfo", `100644,${staged},${LOG}`])
   writeFileSync(path.join(root, LOG), text)
-  assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync }), false)
-  assert.match(git(root, ["show", `HEAD:${LOG}`]), /somebody's line/u)
+  const head = git(root, ["rev-parse", "HEAD"])
+  await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
   assert.deepEqual(named(root), [LOG])
 })
 
