@@ -159,7 +159,14 @@ const prompt = value("-p"), judging = args.includes("-s");
 const project = path.join(process.env.HOME, "Projects", "kettle");
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ judging, prompt, effort: value("--reasoning-effort"), project: !judging && fs.existsSync(path.join(project, ".git")), card: !judging && fs.existsSync("kettle") }) + "\\n");
 if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => ({ id: match[1], passed: true, evidence: "seen" })) }));
-else console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer." } }));
+else {
+  const session = args.find((arg) => /^--(session-id|resume)=/u.test(arg));
+  if (session) fs.appendFileSync(${JSON.stringify(path.join(inputRoot, "turns.jsonl"))}, JSON.stringify({ prompt, session, turn: process.env.DESK_EVAL_TURN }) + "\\n");
+  if (session) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "gh", args: ["for", prompt] }) + "\\n");
+  if (prompt === "stop here") process.exit(3);
+  if (prompt === "say nothing") process.exit(0);
+  console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer to " + prompt } }));
+}
 `);
   const run = (...args) => spawnSync(process.execPath, [path.join(__dirname, "skill-evals.cjs"), "run", ...args, "--input-root", inputRoot, "--harness", harness], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, COPILOT_GITHUB_TOKEN: "synthetic" } });
   const calls = () => fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
@@ -202,6 +209,38 @@ else console.log(JSON.stringify({ type: "assistant.message", data: { content: "A
   assert.match(both.stdout, /reasoning effort low\n/u, "the log names the effort that was used, not the default it replaced");
   assert.equal(calls().length, 4);
   console.log("3376 private suite runs off-repo: ok");
+
+  // The measured prompt can reach a session that has already handled others.
+  const turnsFile = path.join(inputRoot, "turns.jsonl");
+  assert.equal(fs.existsSync(turnsFile), false, "an ordinary case names no session");
+  const withEarlier = (earlierPrompts, more = {}) => ({ ...suite, cases: [{ ...suite.cases[0], earlierPrompts, ...more }] });
+  const turns = () => fs.readFileSync(turnsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake", "second wake"])));
+  const warm = run("evals/private-trial.json");
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.deepEqual(turns().map(({ prompt, turn }) => [prompt, turn]), [["first wake", "1"], ["second wake", "2"], ["exact words", "3"]]);
+  const id = turns()[0].session.replace("--session-id=", "");
+  assert.match(id, /^[0-9a-f-]{36}$/u);
+  assert.deepEqual(turns().slice(1).map(({ session }) => session), [`--resume=${id}`, `--resume=${id}`], "every turn is the same session");
+  const judged = calls().at(-1).prompt;
+  assert.match(judged, /### Turn 1\nfirst wake\n\n### Turn 2\nsecond wake/u, "the judge is told what came before");
+  assert.match(judged, /### Reply 1\nAnswer to exact words/u, "only the measured turn's replies are judged");
+  assert.doesNotMatch(judged, /Answer to (?:first|second) wake/u);
+  assert.match(judged, /argv as JSON\):\n- gh \["for","exact words"\]/u, "only the measured turn's commands are judged");
+  assert.doesNotMatch(judged, /"for","(?:first|second) wake"/u);
+
+  for (const broken of ["stop here", "say nothing"]) {
+    fs.rmSync(turnsFile);
+    fs.writeFileSync(file, JSON.stringify(withEarlier([broken, "second wake"])));
+    assert.notEqual(run("evals/private-trial.json").status, 0);
+    assert.deepEqual([...new Set(turns().map(({ prompt }) => prompt))], [broken], "a turn that fails ends the case, and the measured prompt is never judged without it");
+    assert.equal(calls().at(-1).judging, false);
+  }
+
+  for (const bad of [withEarlier([]), withEarlier(["x", " "]), withEarlier("x"), withEarlier(["x"], { verbatimPrompt: undefined })]) {
+    assert.throws(() => validateSuite(bad, inputRoot, "evals/private-trial.json", repoRoot), /earlierPrompts needs one or more prompts, on a case with verbatimPrompt/u);
+  }
+  console.log("3809 one session handles earlier prompts first: ok");
 }
 
 try {
