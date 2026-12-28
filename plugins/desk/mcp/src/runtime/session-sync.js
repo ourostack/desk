@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, crewSyncAdvice, gitTimedOut, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -143,6 +143,12 @@ function syncFailure({ cause, root, remote, reason, paths, checkout }) {
       fix: checkout.fix,
     },
     publication_unverified: crewSyncAdvice(checkout.detail, checkout.recovery?.token),
+    git_timed_out: {
+      probably: checkout.detail,
+      look: "call desk_doctor, which says when this desk's Git upkeep has stopped",
+      keepWorking: deferred ?? "a background worker tries again with much more time and your own files were not touched; until it finishes, files read from this checkout may be out of date",
+      fix: null,
+    },
     moved: {
       probably: "the checkout or its fetched branch changed during sync",
       look: `run ${git("status")} before continuing`,
@@ -166,6 +172,8 @@ function unresolved({ root, reason, cause, failed, paths = [], spawnGit, timeout
   const diagnostic = syncFailure({ cause, root, remote, reason, paths, checkout })
   return { state: "unresolved", reason, diagnostic, cause, remote, error, conflicted: paths }
 }
+
+const WORKER_SHARED_MS = 15 * 60_000
 
 // Desk roots whose waiting task logs this process has already looked for once.
 const logsChecked = new Set()
@@ -219,7 +227,14 @@ async function syncCheckout(options) {
   const warning = !result.nothingToSync && staleCheckoutWarning({ root: options.root, env: options.env, recorded })
   if (warning) result.checkout_warning = warning
   // Whatever could not be committed now is the worker's to finish, which waits longer for a busy machine.
-  return withDelivery(options, result, !["committed", "empty"].includes(logs) || hasWaitingSaves(options))
+  return withDelivery(options, result, !["committed", "empty"].includes(logs) || hasWaitingSaves(options) || finishesLater(options, recorded))
+}
+
+// Only the worker waits long enough for a slow ancestry answer. Several sessions start at once on a busy machine, so they share one worker.
+function finishesLater({ root, env, now = Date.now }, recorded) {
+  if (!gitTimedOut(recorded?.checkout) || publicationDeferred(env) || now() - Date.parse(recorded.checkout.worker_at) < WORKER_SHARED_MS) return false
+  updateSyncStatus(root, env, current => gitTimedOut(current.checkout) ? { checkout: { ...current.checkout, worker_at: new Date(now()).toISOString() } } : {})
+  return true
 }
 
 function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, { pending, ...result }, unsaved) {
@@ -349,6 +364,7 @@ async function runSync({
   if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved, recorded))
   const problem = {
     moved: { reason: "checkout_changed", cause: "moved" },
+    git_timed_out: { reason: "git_timed_out", cause: "git_timed_out" },
     index_unverified: { reason: "checkout_index_unverified", cause: "index_unverified" },
     publication_unverified: { reason: "publication_unverified", cause: "publication_unverified" },
     local_changes: { reason: "local_changes_in_the_way", cause: "local_changes" },

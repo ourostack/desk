@@ -75,6 +75,10 @@ export function gitEnv() {
 
 // A read the clock cut off is asked again with more room. Some reads can fetch promised objects, but never retry a push or replay here.
 const LOCAL_READS = new Set(["rev-parse", "remote", "config", "merge-base", "rev-list", "symbolic-ref", "ls-tree", "show", "cat-file"])
+// Reads that can stop a catch-up without changing anything, so a timeout is all there is to report.
+const READS = new Set([...LOCAL_READS, "status", "diff", "diff-index", "diff-tree", "ls-files", "hash-object"])
+// Nobody waits for the push worker. An old commit-graph on a busy machine has made one ancestry answer take almost four minutes.
+const PATIENT_ANCESTRY_MS = 600_000
 
 // The Git subcommand of an argument list that may open with `-c key=value` pairs.
 function subcommand(args) {
@@ -83,19 +87,23 @@ function subcommand(args) {
   return args[at]
 }
 
-export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false } = {}) {
-  return (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
+/** Runs Git in `cwd`. `slow` on the answer is the last read that never answered: `{ args, limit }`. With `patient`, an ancestry question that timed out is asked again for much longer. */
+export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false, patient = false } = {}) {
+  const ask = (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
     const fast = !raw && spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
     if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: "", signal: null, error: null, retried: false }
     const env = remoteIdentityEnv({ root: cwd, args, env: { ...gitEnv(), ...extraEnv, ...(originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, spawn: spawnGit })
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: raw ? "buffer" : "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
-    let result = once(timeout)
+    let limit = timeout
+    let result = once(limit)
     let retried = false
     const retry = retryTimedOutExit ? result.error?.code === "ETIMEDOUT" : result.status === null
     if (retry && LOCAL_READS.has(subcommand(args))) {
       retried = true
-      result = once(timeout * 3)
+      limit = patient && subcommand(args) === "merge-base" ? Math.max(timeout * 3, PATIENT_ANCESTRY_MS) : timeout * 3
+      result = once(limit)
     }
+    if (result.error?.code === "ETIMEDOUT" && args.some(arg => READS.has(arg))) ask.slow = { args, limit }
     return {
       status: result.status,
       stdout: raw ? result.stdout : typeof result.stdout === "string" ? result.stdout : "",
@@ -105,6 +113,18 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
       retried,
     }
   }
+  ask.slow = null
+  return ask
+}
+
+// A catch-up that Git never answered is not an edit or a competing save, so it names the command instead (#4057).
+function namingSlowGit(git, result) {
+  if (!git.slow || result.state !== "behind" || !(result.reason === "moved" || (result.reason === "local_changes" && !result.paths?.length))) return result
+  const { args, limit } = git.slow
+  const named = { ...result }
+  delete named.paths
+  delete named.fix
+  return { ...named, reason: "git_timed_out", detail: `\`git ${args.join(" ").slice(0, 200)}\` did not answer within ${limit / 1000} seconds` }
 }
 
 // Git LFS's pre-push hook walks the pushed range to find objects to upload, which takes seconds on a big repository on a busy
@@ -1113,9 +1133,15 @@ export function crewHistoryHeld(root, git) {
  * being overwritten. Returns `{ state: "current" | "caught_up" | "behind" | "diverged" | "other_branch" | "no_upstream", ... }`.
  * Uses the last fetched tip. A patch comparison can still need promised blobs unless this is an inspection.
  * Only the explicit recovery caller must await the prepared Git transaction.
+ * `patient` is for a caller nobody waits for: it gives a slow ancestry answer minutes instead of seconds.
  */
-export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, known = null, delivered = [], recovery = null, inspectOnly = false, acceptsUpstream }) {
-  const git = runner(spawnGit, root)
+export function catchUpBehind({ patient = false, ...options }) {
+  const git = runner(options.spawnGit ?? spawnSync, options.root, { patient })
+  const result = catchUpWith(git, options)
+  return options.recovery || options.inspectOnly ? result : namingSlowGit(git, result)
+}
+
+function catchUpWith(git, { root, env = process.env, spawnGit = spawnSync, known = null, delivered = [], recovery = null, inspectOnly = false, acceptsUpstream }) {
   const upstream = known ?? upstreamOf(git)
   if (upstream === null || (acceptsUpstream && !acceptsUpstream(upstream))) return { state: "no_upstream" }
   const tip = args => {
@@ -1133,14 +1159,21 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
   if (head === target) return currentCheckout(git, move?.index)
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
-  if ((!known?.originalAncestor || isCrewWorkspace(root)) && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
-    if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly })
+  const slow = git.slow
+  const ancestry = !known?.originalAncestor || isCrewWorkspace(root) ? git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }) : null
+  if (ancestry && ancestry.status !== 0) {
+    const unanswered = git.slow !== slow
+    if (isCrewWorkspace(root)) return unanswered && move ? { state: "behind", reason: "moved" }
+      : followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly })
     const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target, localOnly: inspectOnly })
+    if (!pending.ok && unanswered) return { state: "behind", reason: "moved" }
     if (!pending.ok || pending.commits.length > 0) return { state: "diverged" }
+    // Holding nothing the remote lacks answers the ancestry question too.
+    git.slow = slow
   }
 
   if (recovery || inspectOnly) return { state: "behind", reason: "moved" }
-  return followsUpstream({ git, upstream, head, target, move })
+  return followUpstream({ git, upstream, head, target, move })
 }
 
 /** True when the checkout is on the branch its upstream names and already holds the upstream's last fetched commit, so it is not behind. Local only. */
@@ -2102,7 +2135,7 @@ export function deliver(request) {
 }
 
 function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map() }) {
-  const git = runner(spawnGit, root)
+  const git = runner(spawnGit, root, { patient: true })
   if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
   const known = spawnGit === spawnSync ? readUpstreamRefs(root, { forDelivery: true }) : null
@@ -3167,12 +3200,17 @@ function clearAbandonedMoves(git, head, blocked) {
  * Moves the checkout with its upstream only when both name the same branch. A checkout on another branch (a worktree on a
  * feature branch that tracks the default branch) keeps its branch: moving it would move the work it holds.
  */
-function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target, move }) {
+function followsUpstream(options) {
+  options.git.slow = null
+  return namingSlowGit(options.git, followUpstream(options))
+}
+
+function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, target, move }) {
   if (upstream.merge !== `refs/heads/${upstream.branch}`) return { state: "other_branch" }
   if (git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== upstream.branch) return { state: "other_branch" }
   if (root && isCrewWorkspace(root) && head !== target &&
       git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0)
-    return followCrewBatch({ root, env, spawnGit, delivered, git, upstream, head, target })
+    return git.slow ? { state: "behind", reason: "moved" } : followCrewBatch({ root, env, spawnGit, delivered, git, upstream, head, target })
   // A push can be the first move after a save, before the next session sync.
   move ??= checkoutMove(git, upstream, head, target)
   if (move.state) return move
