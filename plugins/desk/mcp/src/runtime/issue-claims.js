@@ -59,8 +59,8 @@ export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.
 export function readClaim(drain, issue, everyComment, waits) {
   const owned = reply => reply.user?.login?.toLowerCase() === drain.account.toLowerCase()
-  // Anybody can comment on a public issue, so a claim or release counts only from someone who can write, as in `gh ouro-pr`.
-  // GitHub can call the drain's own account NONE.
+  // Anybody can comment on a public issue, so a claim or release counts only from the repository's own people, as in `gh ouro-pr`.
+  // The drain's own account always counts: GitHub can call it NONE. `gh ouro-pr` makes that exception for one fixed account.
   const comments = everyComment.filter(comment => owned(comment) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association))
   const claims = []
   for (const comment of comments) {
