@@ -1200,6 +1200,32 @@ test("a commit effect Git cannot confirm is not credited to this call", async ()
   assert.equal(archivedAt("/anywhere", {}, { commit: "abc", before: "def", head: "abc", result: { path: "work/_archive/one/task.md" } }, broken), null)
 })
 
+test("a save is found by the paths as typed, and in a desk that is a subfolder of its repository", async () => {
+  const { archivedAt, headLogMatchesIntended, logCommitState, savedAt } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const top = fixture()
+  const root = path.join(top, "desk")
+  mkdirSync(path.join(root, "notes"), { recursive: true })
+  mkdirSync(path.join(root, "work", "one"), { recursive: true })
+  writeFileSync(path.join(root, "notes", "a.md"), "a\n")
+  writeFileSync(path.join(root, "notes", "b.txt"), "b\n")
+  writeFileSync(path.join(root, "work", "one", "task.md"), "card\n")
+  const commit = (message) => { git(top, "add", "-A"); git(top, "commit", "-m", message); return git(top, "rev-parse", "HEAD") }
+  const before = commit("before")
+  writeFileSync(path.join(root, "notes", "a.md"), "edited\n")
+  const after = commit("after")
+  for (const [typed, expected] of [["notes/*.md", true], [":/desk/notes/a.md", true], ["notes", true], ["notes/a.md", true], ["notes/*.txt", false], [":(literal)notes/*.md", false]])
+    assert.equal(savedAt(root, env(), after, before, [typed]), expected, typed)
+  assert.equal(savedAt(root, env(), after, before, []), null)
+
+  const text = "edited\n"
+  assert.equal(logCommitState(root, env(), "notes/a.md", after), "committed")
+  assert.equal(headLogMatchesIntended(root, env(), "notes/a.md", after, logProof(text)), true)
+  mkdirSync(path.join(root, "work", "_archive"))
+  renameSync(path.join(root, "work", "one"), path.join(root, "work", "_archive", "one"))
+  const moved = commit("archive")
+  assert.equal(archivedAt(root, env(), { commit: moved, before: after, head: moved, result: { path: "work/_archive/one/task.md" } }), true)
+})
+
 test("person authority denial preserves card and HEAD", async () => {
   const root = fixture()
   const head = git(root, "rev-parse", "HEAD")

@@ -854,7 +854,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
 
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
-  commitOwnLog(deskRoot, srcDir, spawnGit)
+  commitOwnLog(deskRoot, srcDir, spawnGit, env)
   assertClean({ tool: "task_update", root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   assertClean({
     tool: "task_update",

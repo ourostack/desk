@@ -86,7 +86,8 @@ const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spaw
 // A card path Git would read as a pattern — a glob character (`[ab]`, `*`, `?`), a backslash, or a leading `:` (pathspec magic) — can
 // stage another card or none; `:(literal)` makes Git take it verbatim so the card still commits. A plain path is passed unchanged (#3460).
 const PATHSPEC_MAGIC = /[*?[\]\\]/u
-const literal = (relPaths) => relPaths.map((p) => (PATHSPEC_MAGIC.test(p) || p.startsWith(":") ? `:(literal)${p}` : p))
+const isPattern = (p) => PATHSPEC_MAGIC.test(p) || p.startsWith(":")
+const literal = (relPaths) => relPaths.map((p) => (isPattern(p) ? `:(literal)${p}` : p))
 
 /**
  * What one typed desk_save path stages, as `[{ path, entry }]`: the real path relative to `root`, and its index entry as `mode sha`, or `""`
@@ -106,7 +107,7 @@ export function capturedChanges(root, typed, spawnGit) {
 // The paths a typed save publishes: a plain file or folder as typed (a folder carries its deleted children), and each pattern replaced by the
 // files it staged, since publication reads paths literally (#3460).
 function publicationPaths(root, relPaths, captured) {
-  const patterns = relPaths.filter((p) => PATHSPEC_MAGIC.test(p))
+  const patterns = relPaths.filter(isPattern)
   const plain = relPaths.filter((p) => !patterns.includes(p))
   const named = plain.map((p) => path.resolve(root, p))
   const matched = new Set(patterns.flatMap((p) => captured.get(p).map((change) => change.path)))

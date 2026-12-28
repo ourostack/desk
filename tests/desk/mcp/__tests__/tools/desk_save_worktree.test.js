@@ -321,6 +321,14 @@ test("a typed desk_save pattern publishes every file it matches, not the literal
   assert.equal(git(root, ["show", "origin/main:notes/b.md"]), "beta")
 })
 
+test("a typed desk_save path that starts at the repository's top folder is published", async () => {
+  const { root, worktree } = await fixture({ diverged: true })
+  await fs.writeFile(path.join(worktree, "notes/a.md"), "alpha\n")
+  const result = await desk_save({ deskRoot: worktree, input: { paths: [":/notes/a.md"], message: "Save notes" }, schedulePush() {} })
+  assert.equal(result.status, "committed", JSON.stringify(result))
+  assert.equal(git(root, ["show", "origin/main:notes/a.md"]), "alpha")
+})
+
 // A fresh bare remote and a worktree on its default branch, seeded with the given files. Simpler than fixture() for deletion cases.
 async function remoteFixture(files) {
   const base = await mkTempDeskRoot()

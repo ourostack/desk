@@ -60,12 +60,13 @@ export function headLogAt(root, head, rel, spawnGit) {
   const line = String(tree.stdout).split("\0").filter(Boolean)[0]
   if (line === undefined) return { absent: true }
   const mode = line.split("\t")[0].split(" ")[0]
+  // `./` starts the path at `root`: without it Git starts at the repository's top folder, which a desk in a subfolder isn't.
   // Read history as raw bytes (no `encoding`, so stdout is a Buffer) and keep it a Buffer: a tracked log with invalid UTF-8 (`93 41 94`)
   // decoded as a string comes back as U+FFFD and re-encodes to different bytes, rewriting earlier history under the new commit (#3460 R5.5).
   // A tracked log can exceed Node's default 1 MiB stdout cap (ENOBUFS at 1,048,577 bytes); give it the same 64 MiB the two `git show` reads
   // in local-recovery.js use (#3460 R7). Over maxBuffer Node truncates stdout and sets `error` while `status` can still be 0, so take the bytes
   // only on a clean run (cleanGitStdout): a cut-off read must leave the entry to the batched queue, never commit HEAD's log with its tail lost.
-  const show = spawnGit("git", ["-C", root, "show", `${head}:${relFwd}`], { windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 })
+  const show = spawnGit("git", ["-C", root, "show", `${head}:./${relFwd}`], { windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 })
   const bytes = cleanGitStdout(show)
   if (bytes === null) return { error: true }
   const content = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes))
@@ -84,6 +85,8 @@ const LOG_FILE = "log.md"
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
 // What this process last wrote to each log: a log holding exactly those bytes is Desk's own entry waiting for its commit, not a held draft.
 const written = new Map()
+// Every text this process added to each log, oldest first, so a deferred move can tell its own entries from a draft that was there before them.
+const added = new Map()
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
 // The byte length and SHA-256 of what Desk means the log to hold, taken from the raw bytes (a Buffer, never a UTF-8 string that would fold
 // invalid bytes like `93 41 94` to U+FFFD and describe the wrong length) and CRLF-normalised the same way recovery normalises HEAD's blob (a
@@ -97,14 +100,29 @@ const pad = (value) => String(value).padStart(2, "0")
 const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 
 /** Commits the task's log when it is still as this process last wrote it and the worker hasn't committed it yet, so a move that follows isn't told another session is working there. */
-export function commitOwnLog(root, taskDir, spawnGit) {
+export function commitOwnLog(root, taskDir, spawnGit, env) {
   const file = path.join(taskDir, LOG_FILE)
   if (!written.has(file) || !existsSync(file) || written.get(file) !== digest(file)) return
   const rel = deskRelativePath(root, file)
   // A log that is already staged goes out in one commit with the move that follows.
   if (!hasUnstagedWork(root, [rel], spawnGit)) return
-  // The file on disk is what this process wrote, so it is committed as it stands, not built from HEAD like a deferred entry.
+  if (publicationDeferred(env)) return commitOwnEntries(root, rel, file, spawnGit)
+  // The worker would commit the file as it stands, so a move that comes first does too.
   if (stagePaths(root, [rel], spawnGit).ok) commitPaths(root, [rel], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit)
+}
+
+// With publication deferred, only this process's own entries may be committed. The log is HEAD's text plus the last of them, or it also holds
+// somebody's draft and stays as it is for the move to refuse.
+function commitOwnEntries(root, rel, file, spawnGit) {
+  const head = headSha(root, spawnGit)
+  const prior = head === null ? { error: true } : headLogAt(root, head, rel, spawnGit)
+  if (prior.error) return
+  const lines = (bytes) => bytes.toString("latin1").replace(/\r\n/gu, "\n")
+  const base = prior.absent ? Buffer.alloc(0) : prior.content
+  const onDisk = lines(readFileSync(file))
+  const texts = added.get(file)
+  const waiting = texts.map((_, i) => Buffer.from(texts.slice(i).join(""))).find((own) => lines(base) + lines(own) === onDisk)
+  if (waiting !== undefined) commitDeskLogLocally(root, rel, Buffer.concat([base, waiting]), spawnGit, { mode: prior.absent ? "100644" : prior.mode, head })
 }
 
 /**
@@ -152,6 +170,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     const ourBytes = !captureOurBytes ? null : exists ? Buffer.concat([beforeAppend, Buffer.from(entry)]) : Buffer.from(`${header}${entry}`)
     written.set(file, digest(file))
+    added.set(file, [...(added.get(file) ?? []), exists ? entry : `${header}${entry}`])
     search?.noteChange(rel)
     const scratch = scratchPathWarning(text, "This entry")
     // A linked worktree publishes the log synchronously; carry the proof of what Desk meant it to hold so recovery can confirm it reached

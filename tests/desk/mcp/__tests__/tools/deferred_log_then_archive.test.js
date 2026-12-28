@@ -10,8 +10,9 @@ import { promises as fs, writeFileSync, appendFileSync, readFileSync } from "nod
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { logAlreadyDirty, commitDeskLogLocally, headSha, headLogAt, logIgnored } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
+import { commitOwnLog, logAlreadyDirty, commitDeskLogLocally, headSha, headLogAt, logIgnored } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { assertCleanContentTarget } from "../../../../../plugins/desk/mcp/src/desk/content-home.js"
+import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 
 // A spawnGit that runs git for real but makes the branch-moving `update-ref` look cut off (it never dispatches, so the
@@ -31,13 +32,14 @@ function git(cwd, args) {
 
 const dirty = (root, rel) => spawnSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=all", "--", rel], { encoding: "utf8" }).stdout.trim()
 
-async function fixture(extraTasks = []) {
+async function fixture(extraTasks = [], sub = "") {
   const outer = await mkTempDeskRoot()
-  const root = path.join(outer, "desk")
+  const top = path.join(outer, "desk")
+  const root = path.join(top, sub)
   const origin = path.join(outer, "origin.git")
-  await fs.mkdir(root)
+  await fs.mkdir(root, { recursive: true })
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin], { encoding: "utf8" })
-  git(root, ["init", "-q", "-b", "main"])
+  git(top, ["init", "-q", "-b", "main"])
   git(root, ["config", "user.email", "test@example.com"])
   git(root, ["config", "user.name", "Test"])
   for (const slug of ["existing", ...extraTasks]) {
@@ -53,6 +55,7 @@ async function fixture(extraTasks = []) {
 }
 
 const update = (root, input, env = deferredEnv) => task_update({ deskRoot: root, input: { track: "track", slug: "existing", ...input }, schedulePush() {}, env })
+const rename = (root) => moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed" }, schedulePush() {}, env: deferredEnv })
 // A completed task archives with neither `outcome` nor `evidence`; a dirty companion makes archive throw.
 const archive = (root, slug = "existing", env = deferredEnv) => task_archive({ deskRoot: root, input: { track: "track", slug }, schedulePush() {}, env })
 const ARCHIVED = new Set(["archived", "already_archived", "archive_pending"])
@@ -79,6 +82,61 @@ test("a deferred entry on an already-tracked log is committed and lets the sessi
   assert.equal(dirty(shared.root, "track/existing/log.md"), "")
   assert.ok(ARCHIVED.has((await archive(shared.root)).status))
   assert.equal(git(shared.origin, ["rev-parse", "HEAD"]), shared.originHead, "nothing was pushed")
+})
+
+// The local read of e46df559f: `<commit>:<path>` starts at the repository's top folder, so a desk in a subfolder never found its own tracked log.
+test("a deferred entry on a tracked log is committed when the desk is a subfolder of its repository", async () => {
+  const { root } = await fixture([], "desk")
+  await fs.writeFile(path.join(root, "track/existing/log.md"), "# Log: track/existing\n\nseed\n")
+  git(root, ["add", "track/existing/log.md"])
+  git(root, ["commit", "-q", "-m", "seed log"])
+  const logged = await update(root, { log: "Second note." })
+  assert.equal(logged.commit, "committed", JSON.stringify(logged))
+  assert.equal(git(root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]), "desk/track/existing/log.md")
+  assert.match(git(root, ["show", "HEAD:./track/existing/log.md"]), /seed[\s\S]*Second note\./u)
+  assert.equal(dirty(root, "."), "")
+  assert.ok(ARCHIVED.has((await archive(root)).status))
+})
+
+// Its second finding: the digest a move trusts also covers a draft that was in the file before Desk's entry.
+for (const tracked of [true, false]) test(`a deferred move never commits a draft someone left in ${tracked ? "a tracked" : "a new"} log before Desk's entry`, async () => {
+  const { root } = await fixture()
+  const log = path.join(root, "track/existing/log.md")
+  if (tracked) {
+    await fs.writeFile(log, "# Log\n\nseed\n")
+    git(root, ["add", "."])
+    git(root, ["commit", "-q", "-m", "seed log"])
+  }
+  await fs.appendFile(log, "\nA person's unsaved draft.\n")
+  const head = git(root, ["rev-parse", "HEAD"])
+  assert.equal((await update(root, { log: "Desk entry." })).commit, "queued")
+  await assert.rejects(rename(root), { code: "move_commit_or_finish_that_work" })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.match(readFileSync(log, "utf8"), /unsaved draft[\s\S]*Desk entry/u)
+})
+
+for (const tracked of [true, false]) test(`a deferred move commits its own waiting entries on ${tracked ? "a tracked" : "a new"} log first`, async () => {
+  const { root } = await fixture()
+  const log = path.join(root, "track/existing/log.md")
+  if (tracked) {
+    await fs.writeFile(log, "# Log\n\nseed\n")
+    git(root, ["add", "."])
+    git(root, ["commit", "-q", "-m", "seed log"])
+  }
+  for (const text of ["First entry.", "Second entry."]) assert.equal((await update(root, { log: text }, process.env)).commit, "queued")
+  await rename(root)
+  assert.equal(git(root, ["log", "--format=%s", "--grep=^task_update: log"]), "task_update: log track/existing")
+  assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /First entry[\s\S]*Second entry/u)
+})
+
+for (const [what, broken] of [["HEAD", "rev-parse"], ["the log at HEAD", "ls-tree"]]) test(`a deferred move leaves its waiting entry alone when Git cannot read ${what}`, async () => {
+  const { root } = await fixture()
+  await update(root, { log: "Waiting entry." }, process.env)
+  const head = git(root, ["rev-parse", "HEAD"])
+  const spawnGit = (command, args, options) => args.includes(broken) && args.at(-1) === (broken === "rev-parse" ? "HEAD" : "track/existing/log.md")
+    ? { status: 128, stdout: "", stderr: "fatal" } : spawnSync(command, args, options)
+  commitOwnLog(root, path.join(root, "track/existing"), spawnGit, deferredEnv)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
 })
 
 // R5.5 (#3460): a tracked log with invalid UTF-8 (`93 41 94`) in its history. Desk's deferred commit must carry those bytes through
