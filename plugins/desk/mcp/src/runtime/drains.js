@@ -1675,19 +1675,28 @@ function wakeWarning(drains, state, session, now) {
   return `, ${waitingBatch(watch, now)}; ${action}`
 }
 
+// Saved with every offer so a runner can check a prompt it did not build. The batch ID covers only the
+// events, so the text can change under the same ID and the digest must follow it.
+function saveOffer(drains, state, { id, session, events, message }, now) {
+  const messageSha256 = createHash("sha256").update(message).digest("hex")
+  const watch = state.wakeWatch
+  if (watch?.id !== id || !sameAlertTarget(drains, state, watch.session, session)) {
+    state.wakeWatch = { id, session, offeredSession: session, messageSha256, since: now, numbers: events.map(event => event.number) }
+    return true
+  }
+  Object.assign(watch, { offeredSession: session, messageSha256 })
+  if (session.length > watch.session.length) watch.session = session
+  return false
+}
+
 // A runner can keep an old reservation without calling done at all. A second offer after
 // one drain turn warrants a check, never a new batch, a receipt or a successor.
 function watchWake({ paths, drains, drain, state, wake, now, done, env, recovered }) {
   if (!state.pending.length) delete state.wakeWatch
   if (!wake) return
   const { repo, id, session, events } = wake
-  if (state.wakeWatch?.id !== id || !sameAlertTarget(drains, state, state.wakeWatch.session, session)) {
-    state.wakeWatch = { id, session, offeredSession: session, since: now, numbers: events.map(event => event.number) }
-    return
-  }
+  if (saveOffer(drains, state, wake, now)) return
   const watch = state.wakeWatch
-  watch.offeredSession = session
-  if (session.length > watch.session.length) watch.session = session
   // Throttled polls still offer a wake. Duplicate callbacks without another offer count only once.
   if (watch.refusal === "first") watch.refusal = "reoffered"
   const repeated = watch.refusal === "repeated"
@@ -2010,7 +2019,26 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     for (const file of recovered) rmSync(file, { force: true })
   }
   const offered = releases.filter(batch => !moved.has(batch.repo))
-  const wakes = named.map(drain => moved.has(drain.repo) ? namedWake(drain, states[drain.repo], true) : prepared.get(drain.repo)).filter(Boolean)
+  // Another writer won these. Rebuild each wake from the state its digest is saved in, or a third writer could part them.
+  const contested = named.filter(drain => moved.has(drain.repo))
+  if (contested.length) {
+    const rebuilt = updateStates(paths.state, live => {
+      const before = JSON.stringify(live)
+      const result = contested.map(drain => {
+        const state = live[drain.repo]
+        const wake = namedWake(drain, state, true)
+        if (wake) saveOffer(drains, state, wake, now)
+        return { repo: drain.repo, state, wake }
+      })
+      return { result, write: JSON.stringify(live) !== before }
+    })
+    for (const { repo, state, wake } of rebuilt) {
+      prepared.set(repo, wake)
+      if (state) states[repo] = state
+      else delete states[repo]
+    }
+  }
+  const wakes = named.map(drain => prepared.get(drain.repo)).filter(Boolean)
   const errors = drains.filter((drain) => states[drain.repo]?.lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (observations.has(drain.repo) ? states[drain.repo]?.calls?.total ?? 0 : 0), 0)
   const report = drainReport(paths, drains, states, now, { observations, moved, stored: before, wakes: [...wakes, ...offered], configured })
