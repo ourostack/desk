@@ -621,3 +621,36 @@ test("#3995: a save never removes the lock of a running Desk or of anyone else's
     assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
   }
 })
+
+test("#3995: while a killed sync's Git may still be writing, the save's reply says when to save again, and that save commits", async () => {
+  const desk = await usual()
+  killSync(desk)
+  const pid = /^Desk process (\d+)/u.exec(readFileSync(lockOf(desk), "utf8"))[1]
+  const writing = path.join(desk, ".git", `index.desk-${pid}.lock`)
+  writeFileSync(writing, "")
+  const refused = await saveTo(desk, { files: [{ path: "saved.md", content: "saved\n" }] })
+  assert.equal(refused.status, "nothing_to_commit")
+  const [, at, paths] = /After (\S+Z), call desk_save again with `paths`: (\[.*?\])/u.exec(refused.next)
+  assert.ok(Date.parse(at) > Date.now() && Date.parse(at) <= Date.now() + 600_000, at)
+  assert.ok(existsSync(lockOf(desk)))
+
+  const old = (Date.now() - 601_000) / 1000
+  await fs.utimes(writing, old, old)
+  assert.equal((await saveTo(desk, { paths: JSON.parse(paths) })).status, "committed")
+  assert.deepEqual(headFiles(desk), ["save after a killed sync", "saved.md"])
+})
+
+test("#3995: only one process clears a dead lock, and a claim left by one that died lapses", async () => {
+  const desk = await usual()
+  const lock = held(DEAD, git(desk, ["rev-parse", "@{u}"]), "moving")
+  const claim = path.join(desk, ".git", `index.desk-${DEAD}-clearing`)
+  writeFileSync(lockOf(desk), lock)
+  writeFileSync(claim, "")
+  await saveTo(desk, { files: [{ path: "saved.md", content: "saved\n" }] })
+  assert.equal(readFileSync(lockOf(desk), "utf8"), lock)
+
+  await fs.utimes(claim, 1, 1)
+  assert.equal((await saveTo(desk, { paths: ["saved.md"] })).status, "committed")
+  assert.equal(existsSync(lockOf(desk)), false)
+  assert.equal(existsSync(claim), false)
+})

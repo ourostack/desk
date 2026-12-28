@@ -11,6 +11,8 @@ import { renameWithRetry } from "./rename-retry.js"
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 // Five times the longest a checkout's Git call may run.
 const GIT_STILL_WRITING_MS = 600_000
+// Clearing takes milliseconds, so an older claim belongs to a process that died while clearing.
+const CLEARING_MS = 60_000
 
 // Git removes its own lock when it is stopped. Desk holds this one across several
 // Git calls, so a Desk that dies would leave it to refuse every later save here.
@@ -69,6 +71,34 @@ function bootedAt() {
   try { return Date.now() - uptime() * 1000 } catch { return 0 }
 }
 
+// After a restart another process can have the same ID.
+const holderIsAlive = held => held.at > bootedAt() && processIsAlive(held.pid)
+
+// A dead Desk's Git call can outlive it and still be writing files. When to stop waiting for it, or null when nothing is.
+function writingUntil(held) {
+  const writing = lstatSync(`${held.prepared}.lock`, { throwIfNoEntry: false })
+  const until = writing && writing.mtimeMs > bootedAt() ? writing.mtimeMs + GIT_STILL_WRITING_MS : 0
+  return until > Date.now() ? until : null
+}
+
+/** When a dead Desk's lock on `index` can be cleared, in ms, if its Git may still be writing. Null for any other lock, or none. */
+export function deadLockClearsAt(index) {
+  const held = deskLock(index)
+  return held && !holderIsAlive(held) ? writingUntil(held) : null
+}
+
+// Only the one process that claims a dead lock may take it away, so a lock taken right after it is never mistaken for it.
+function claimClearing(claim) {
+  try {
+    writeFileSync(claim, "", { flag: "wx" })
+    return true
+  } catch {
+    const other = lstatSync(claim, { throwIfNoEntry: false })
+    if (other && Date.now() - other.mtimeMs > CLEARING_MS) try { removeWithRetry(claim, { force: true }) } catch { /* The next try sees it again. */ }
+    return false
+  }
+}
+
 // Before a repair moves the branch, and at any point of an ordinary move, the index
 // in place is the right one and files already written match what is coming in. Once a
 // repair's branch did move, its prepared index is the right one, and nobody could
@@ -77,15 +107,11 @@ export function clearDeadLock(git, index) {
   const lock = `${index}.lock`
   if (!existsSync(lock)) return
   const held = deskLock(index)
-  if (!held) return
-  const started = bootedAt()
-  // After a restart another process can have the same ID.
-  if (held.at > started && processIsAlive(held.pid)) return
-  // Its Git call can outlive it and still be writing files.
-  const writing = lstatSync(`${held.prepared}.lock`, { throwIfNoEntry: false })
-  if (writing && writing.mtimeMs > started && Date.now() - writing.mtimeMs < GIT_STILL_WRITING_MS) return
+  if (!held || holderIsAlive(held) || writingUntil(held)) return
   const reached = held.kind === "repairing" ? git(["merge-base", "--is-ancestor", held.target, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status : 1
   if (reached !== 0 && reached !== 1) return
+  const claim = `${held.prepared}-clearing`
+  if (!claimClearing(claim)) return
   // Take the lock away in one step. If another session had already replaced it, give that one back.
   const taken = `${index}.desk-${process.pid}-dead`
   try {
@@ -96,5 +122,7 @@ export function clearDeadLock(git, index) {
     if (readFileSync(taken, "utf8") !== held.text) linkSync(taken, lock)
     else for (const file of [`${held.prepared}.lock`, `${held.prepared}-before`, held.prepared]) removeWithRetry(file, { force: true })
     removeWithRetry(taken, { force: true })
-  } catch { /* Another session cleared it first. */ }
+  } catch { /* Another session cleared it first. */ } finally {
+    try { removeWithRetry(claim, { force: true }) } catch { /* It lapses on its own. */ }
+  }
 }

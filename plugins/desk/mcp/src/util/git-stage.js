@@ -17,7 +17,7 @@ import * as path from "node:path"
 
 import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
-import { clearDeadLock } from "./index-lock.js"
+import { clearDeadLock, deadLockClearsAt } from "./index-lock.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 
@@ -92,16 +92,21 @@ function run(spawnGit, root, args, extra = {}) {
   return result
 }
 
+function indexLockPath(root, spawnGit) {
+  const result = (isRealGit(spawnGit) ? fastGitAnswer(root, ["rev-parse", "--git-path", "index.lock"]) : null) ?? spawnGit("git", ["-C", root, "rev-parse", "--git-path", "index.lock"], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
+  return result.status === 0 ? path.resolve(root, String(result.stdout).trim()) : null
+}
+
+const indexOf = (lock) => lock.slice(0, -".lock".length)
+
 /**
  * True when another process holds `root`'s index lock right now. False when Git cannot say.
  * A lock left by a Desk that died during a sync is cleared first, the way the next sync would. Any other lock is left alone.
  */
 export function indexLockHeld(root, spawnGit) {
-  const result = (isRealGit(spawnGit) ? fastGitAnswer(root, ["rev-parse", "--git-path", "index.lock"]) : null) ?? spawnGit("git", ["-C", root, "rev-parse", "--git-path", "index.lock"], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
-  if (result.status !== 0) return false
-  const lock = path.resolve(root, String(result.stdout).trim())
-  if (!existsSync(lock)) return false
-  clearDeadLock((args, timeout = GIT_TIMEOUT_MS, env = {}) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env: { ...process.env, ...env } }), lock.slice(0, -".lock".length))
+  const lock = indexLockPath(root, spawnGit)
+  if (lock === null || !existsSync(lock)) return false
+  clearDeadLock((args, timeout = GIT_TIMEOUT_MS, env = {}) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env: { ...process.env, ...env } }), indexOf(lock))
   return existsSync(lock)
 }
 
@@ -424,7 +429,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
 /**
  * `git add` exactly `relPaths` (relative to `root`); `all: true` adds `-A`, so a deletion in the working tree is staged too,
  * still only at those paths. Returns `{ ok, stderr }`; never throws on a Git failure. A call that runs past `COMMIT_RETRY_TIMEOUT_MS` is
- * killed and reported as `{ ok: false, stderr: "timeout" }`.
+ * killed and reported as `{ ok: false, stderr: "timeout" }`. `clearsAt` (ms) is there when a dead Desk's lock refused it and its Git may still be writing.
  */
 export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false } = {}) {
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
@@ -445,7 +450,9 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
     result = add()
   }
   if (timedOut(result)) return { ok: false, stderr: "timeout" }
-  return { ok: result.status === 0, stderr: result.stderr }
+  const lock = lockHeld(result) ? indexLockPath(root, spawnGit) : null
+  const clearsAt = lock === null ? null : deadLockClearsAt(indexOf(lock))
+  return { ok: result.status === 0, stderr: result.stderr, ...(clearsAt === null ? {} : { clearsAt }) }
 }
 
 // A sparse-checkout pattern that matches every file under one folder, with Git's pattern characters escaped. `/dir/` alone would not: an exclusion
