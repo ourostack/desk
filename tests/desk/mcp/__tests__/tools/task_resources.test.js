@@ -19,7 +19,7 @@ import { removeTree, removeTreeSync } from "../_remove_tree.js"
 
 // A path as a regular expression that matches it literally, whatever separator or characters it holds.
 const literal = (value) => value.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&")
-const THIS_MACHINE = os.hostname().toLowerCase().split(".")[0]
+const THIS_MACHINE = os.hostname().toLowerCase().replace(/\.(?:local|lan|home)$/u, "")
 const REPOS = [{ name: "widgets" }]
 const PR = "https://github.com/o/widgets/pull/7"
 // A GitHub where pull request 7 is merged and released: Desk derives a step with that PR in Evidence as delivered.
@@ -355,15 +355,42 @@ test("a folder set aside on two machines is two rows, each due when its step or 
   assert.deepEqual(openResources(await text(file)), [there])
 })
 
+test("machines that share a first name keep their own rows, and the agent is told they may be one machine (#4118)", () => {
+  const add = (body, identity, more = {}) => applyResource(body, { identity, ...more }, "task_update", "t/c")
+  const east = "folder:build.east.example.com:/old"
+  const west = "folder:build.west.example.com:/old"
+  const one = add("", east)
+  const two = add(one.body, west)
+  assert.deepEqual(two.notes, [`Use ${east} instead if it is the same machine as in ${west}: both rows are now on this card, and each is due until it has its own disposition. Desk can't tell from the names.`])
+  const cleared = add(two.body, east, { disposition: "removed-and-absent", details: "ls says no such file" })
+  assert.deepEqual(cleared.notes, [], "a row already on the card needs no warning")
+  const due = (body, machine) => dueResources(body, { status: "done", exists: () => false, machine })
+  assert.deepEqual(due(cleared.body, "build.west.example.com").map((row) => [row.identity, row.stale]), [[west, true]])
+  assert.deepEqual(due(one.body, "build.west.example.com").map((row) => row.stale), [false])
+  assert.match(due(one.body, "build.west.example.com")[0].action, /^on build\.east\.example\.com: /u)
+
+  assert.deepEqual(add(one.body, "folder:build.west.example.com:/other").notes, [], "another folder")
+  assert.deepEqual(add(one.body, "worktree:/old").notes, [])
+  assert.deepEqual(add(add("", "worktree:/old").body, east).notes, [])
+  assert.deepEqual(add(add("", "vm:build").body, east).notes, [])
+  assert.deepEqual(add(add("", "folder:192.0.2.10:/old").body, "folder:192.0.2.11:/old").notes, [], "two addresses are two machines")
+  assert.equal(add(add("", "folder:mac-a:/old").body, "folder:mac-a.example.com:/old").notes.length, 1)
+})
+
+test("a hand-written row for a one-letter machine is not reminded about, and never as a worktree", () => {
+  const { body } = applyResource("", { identity: "folder:mac-a:/old" }, "task_update", "t/c")
+  assert.deepEqual(dueResources(body.replace("folder:mac-a:", "folder:a.lan:"), { status: "done" }), [])
+})
+
 test("only a folder's own machine can say it is gone, and a folder needs a machine and an absolute path", () => {
   const { body } = applyResource("", { identity: "folder:mac-a:/old" }, "task_update", "t/c")
   const stale = (machine) => dueResources(body, { status: "done", exists: () => false, machine })[0].stale
   for (const own of ["Mac-A.local", "mac-a.lan", "mac-a"]) assert.equal(stale(own), true, own)
-  assert.equal(applyResource(body, { identity: "folder:Mac-A.example.com:/old", disposition: "removed-and-absent" }, "task_update", "t/c").created, false, "one machine, whatever network named it")
+  assert.equal(applyResource(body, { identity: "folder:Mac-A.lan:/old", disposition: "removed-and-absent" }, "task_update", "t/c").created, false, "one machine, whatever home network named it")
   assert.equal(stale("mac-b"), false)
   assert.equal(canonicalIdentity("folder:PC:C:\\old\\"), "folder:pc:C:\\old")
   assert.equal(canonicalIdentity("folder:192.0.2.10:/old"), "folder:192.0.2.10:/old")
-  for (const identity of ["folder:/old", "folder:C:\\old", "folder:C:/old", "folder:mac-a:old", "folder:mac-a:/"]) assert.equal(canonicalIdentity(identity), null, identity)
+  for (const identity of ["folder:/old", "folder:C:\\old", "folder:C:/old", "folder:mac-a:old", "folder:mac-a:/", "folder:a.lan:/old"]) assert.equal(canonicalIdentity(identity), null, identity)
 })
 
 test("suggested commands quote paths and branch names, and a branch's action names its clone", () => {

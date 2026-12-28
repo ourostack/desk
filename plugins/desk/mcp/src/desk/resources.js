@@ -38,8 +38,9 @@ const BRANCH = /^branch:([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){1,2})#(\S+)$/u
 // One letter is a Windows drive whose machine was left out, so it is no machine.
 const FOLDER = /^folder:([^\s:/\\]{2,}):(.+)$/u
 const KINDS = "`worktree:<absolute path>`, `branch:<owner/repo>#<name>` and `folder:<machine>:<absolute path>`"
-// The network adds `.local`, `.lan` or a company's domain to a machine's own name, so only the first label counts. An address keeps all of it.
-const machineName = (name) => /^[\d.]+$/u.test(name) ? name : name.toLowerCase().split(".")[0]
+// A home network adds one of these to a machine's own name. Any other domain stays, because it can be all that tells two machines apart.
+const machineName = (name) => name.toLowerCase().replace(/\.(?:local|lan|home)$/u, "")
+const firstLabel = (name) => /^[\d.]+$/u.test(name) ? name : name.split(".")[0]
 const EMPTY = /^(?:—|-)?$/u
 const STEP_OWNER = /^step ([a-z0-9]+(?:-[a-z0-9]+)*)$/u
 const oneLine = (value) => value.replace(/\s*\r?\n\s*/gu, " ").trim()
@@ -61,7 +62,8 @@ export function canonicalIdentity(identity) {
   const folder = FOLDER.exec(text)
   if (folder !== null) {
     const where = absolutePath(folder[2])
-    return where === null ? null : `folder:${machineName(folder[1])}:${where}`
+    const machine = machineName(folder[1])
+    return where === null || machine.length < 2 ? null : `folder:${machine}:${where}`
   }
   return BRANCH.test(text) ? text : null
 }
@@ -207,6 +209,16 @@ function terminalOf(cell, disposition, details) {
   return oldDisposition === disposition ? old : disposition
 }
 
+// Another open row for the same folder on a machine whose name starts the same, such as `mac` and `mac.example.com`: perhaps one machine, perhaps two.
+function openAlike(rows, identity) {
+  const [, machine, where] = FOLDER.exec(canonicalIdentity(identity) ?? "") ?? []
+  if (machine === undefined) return undefined
+  return rows.filter((row) => EMPTY.test(row.terminal)).map((row) => canonicalIdentity(row.identity)).find((other) => {
+    const folder = FOLDER.exec(other ?? "")
+    return folder !== null && folder[2] === where && firstLabel(folder[1]) === firstLabel(machine)
+  })
+}
+
 /**
  * The body with one resource row added or updated, and what it now says: `{ body, row, notes }`, where `notes` say what Desk won't do
  * for this row or what its readers will miss. `taskRef` (`<track>/<slug>`) names the owner of a new row that has no `step`. Refuses,
@@ -228,6 +240,8 @@ export function applyResource(body, input, tool, taskRef) {
   const notes = []
   const reminded = canonicalIdentity(identity) !== null
   if (!reminded && existing === undefined) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about ${KINDS} (this machine is \`${machineName(hostname())}\`). It is recorded as you named it.`)
+  const alike = existing === undefined ? openAlike(read.rows ?? [], identity) : undefined
+  if (alike !== undefined) notes.push(`Use ${alike} instead if it is the same machine as in ${identity}: both rows are now on this card, and each is due until it has its own disposition. Desk can't tell from the names.`)
   if (disposition && terminal === disposition) notes.push(`Add \`details\` for ${identity}: how you checked it is gone, who took it over, or why it stays and what ends that. The row only says ${JSON.stringify(terminal)}.`)
   if (step !== undefined && reminded && !(readSteps(body).rows ?? []).some((row) => row.id === step)) notes.push(`Name a step on this card in \`step\` if one owns ${identity}: ${JSON.stringify(step)} isn't one, so its cleanup comes due only when the task ends.`)
   const set = [[IDENTITY, identity]]
