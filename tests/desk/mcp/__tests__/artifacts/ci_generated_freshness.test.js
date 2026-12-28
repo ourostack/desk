@@ -114,7 +114,10 @@ const hostManifestFixtureFiles = [
   "plugins/desk/hooks/copilot-hooks.json",
   "plugins/desk/hooks/copilot-session-start.cjs",
   "plugins/desk/hooks/claude-session-start.cjs",
+  "plugins/desk/hooks/session-start.sh",
   "plugins/desk/hooks/lib/current-release.cjs",
+  "plugins/desk/hooks/lib/save-input",
+  "plugins/desk/hooks/lib/staged-answer.cjs",
   "plugins/desk/skills/operator-voice-comments/LICENSE-humanize",
   "plugins/desk/skills/operator-voice-comments/human-voice.md",
   "plugins/desk/skills/session-start/SKILL.md",
@@ -1436,7 +1439,8 @@ test("root host verifier reports each startup-composition drift and hook failure
       mutate: (root) => writeText(root, "plugins/desk/hooks/copilot-session-start.cjs", [
         "// spawnSync readdirSync path.join(pluginRoot, \"skills\", \"session-start\")",
         "// \"node:child_process\"",
-        "process.stdout.write(\"{}\")",
+        // session-start.sh takes only whole lines and would answer for the hook without this one's newline.
+        "process.stdout.write(\"{}\\n\")",
         "",
       ].join("\n")),
       patterns: [

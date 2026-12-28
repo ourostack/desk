@@ -76,7 +76,7 @@ const hasJq = process.platform !== "win32" && spawnSync("jq", ["--version"]).sta
 const jobIds = ["blackbox", "browser", "crew-member-binding", "paired-shepherd", "desk-mcp-coverage-shards", "offline-eval-tests", "eval-walls", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs", "desk-native-windows", "macos-checks", "unused-code"]
 function gateVerdict({ code, evals, quick = "success", results = {}, event = "pull_request" }) {
   const needs = { "quick-checks": { result: quick, outputs: quick === "success" ? { code: String(code), evals: String(evals) } : {} } }
-  for (const id of jobIds) needs[id] = { result: results[id] ?? "success", outputs: {} }
+  for (const id of [...jobIds, "checkout-copy"]) needs[id] = { result: results[id] ?? "success", outputs: {} }
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-ci-gate-"))
   try {
     const script = path.join(dir, "gate.sh")
@@ -95,6 +95,7 @@ test("the CI gate lets a pull request skip only the offline evals it cannot affe
   assert.equal(gateVerdict({ code: true, evals: true, results: skipped("macos-checks") }), 0, "a pull request never waits for a macOS runner")
   assert.equal(gateVerdict({ code: true, evals: true, event: "push", results: skipped("macos-checks") }), 1, "main runs the macOS checks")
   assert.equal(gateVerdict({ code: true, evals: true }), 0, "everything ran")
+  for (const lost of ["failure", "cancelled"]) assert.equal(gateVerdict({ code: true, evals: true, results: { "checkout-copy": lost } }), 0, "a copy of the code that no job needed")
 })
 
 test("the CI gate fails for a job that had to run but was skipped, failed or was cancelled, and for a failed Quick checks", { skip: !hasJq && "needs bash and jq, as on the gate's Linux runner" }, () => {
@@ -116,7 +117,8 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   assert.equal(windows.with, undefined, "a pull request runs every file")
   assert.equal(windows["continue-on-error"], undefined)
   // A Windows leg here would make the suite wait for a Windows machine before asking for one per shard.
-  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
+  // A copy of the code that couldn't be kept mustn't stop the suite, because each job then checks out for itself.
+  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "checkout-copy"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
   assert.deepEqual([...windows.needs].sort(), ubuntu.filter((id) => id !== "desk-mcp-coverage-shards").sort())
   const condition = windows.if.replace(/\s+/gu, " ")
   for (const part of ["!cancelled()", "github.event_name == 'pull_request'", "!github.event.pull_request.draft", "needs.quick-checks.outputs.code == 'true'", "needs.desk-mcp-tests.result == 'success'", "!contains(needs.*.result, 'failure')", "!contains(needs.*.result, 'cancelled')"]) assert.ok(condition.includes(part), part)
