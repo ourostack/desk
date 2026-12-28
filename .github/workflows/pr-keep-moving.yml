@@ -5,10 +5,9 @@ name: Keep pull requests moving
 on:
   push:
     branches: [main]
-  # Unlike pull_request, this runs even when GitHub cannot create a merge commit.
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize]
+  # A conflicting PR may start no checks, and pull_request_target is blocked by policy.
+  schedule:
+    - cron: "2-59/5 * * * *"
   workflow_run:
     workflows: ["desk MCP tests", "desk MCP tests on Windows"]
     types: [completed]
@@ -23,7 +22,7 @@ jobs:
     name: Nudge authors
     if: >-
       github.event_name == 'push' ||
-      (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'schedule' ||
       (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure')
     # Serialize the marker check and comment across triggers without dropping another PR's pending push.
     concurrency:
@@ -42,5 +41,4 @@ jobs:
       - name: Comment on pull requests that conflict or are red
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: node .github/scripts/pr-keep-moving.mjs

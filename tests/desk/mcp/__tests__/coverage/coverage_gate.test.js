@@ -576,6 +576,26 @@ function initFixtureGit(cwd) {
   return git
 }
 
+test("the merge checkout's first parent excludes changes made only on the base branch", async t => {
+  const { changedSinceMergeBase } = await loadRunner()
+  const root = makeTempDir()
+  t.after(() => removeTreeSync(root))
+  const git = initFixtureGit(root)
+  git("commit", "--allow-empty", "-qm", "common base")
+  const oldBase = git("rev-parse", "HEAD")
+  git("checkout", "-qb", "candidate")
+  writeFixture(root, "scripts/candidate.cjs", "module.exports = true\n")
+  git("add", ".")
+  git("commit", "-qm", "candidate change")
+  git("checkout", "-qb", "updated-base", oldBase)
+  writeFixture(root, "scripts/base-only.cjs", "module.exports = true\n")
+  git("add", ".")
+  git("commit", "-qm", "base change")
+  git("merge", "--no-ff", "-qm", "merge candidate", "candidate")
+  assert.deepEqual(changedSinceMergeBase({ repoRoot: root, env: { DESK_COVERAGE_BASE_REF: oldBase } }), ["scripts/base-only.cjs", "scripts/candidate.cjs"])
+  assert.deepEqual(changedSinceMergeBase({ repoRoot: root, env: { DESK_COVERAGE_BASE_REF: "HEAD^1" } }), ["scripts/candidate.cjs"])
+})
+
 test("offline paths survive Git quoting, embedded newlines and type-only changes", async t => {
   const { changedSinceMergeBase, collectChangedFiles } = await loadRunner()
   const root = makeTempDir()

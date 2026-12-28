@@ -307,7 +307,6 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     ...(stored[repo] ?? { seeded: false, seen: {}, pending: [] }), lastError, lastErrorCode,
     lastPollAt: new Date(now).toISOString(), calls: state.calls, quota: state.quota, graphqlQuota: state.graphqlQuota,
   })
-  state.calls = { total: 0, notModified: 0 }
   try {
     if (previous?.pickupPin && previous.pickupPin !== pin) throw invalid()
     if (previous?.seeded && !previous.pickupPin) throw invalid()
@@ -358,7 +357,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       if (!won) throw inventoryDeferred()
       current = checkpoint
     })
-    if (!observation || observation.cycle === "unknown") {
+    if (!observation || observation.cycle === "unknown" || (drain.useGhToken && state.lastErrorCode === "drains_gh_token_refused")) {
       if (!state.lastError) throw invalid()
       return failed(state.lastError, state.lastErrorCode)
     }
