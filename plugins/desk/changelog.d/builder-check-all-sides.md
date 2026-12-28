@@ -1,1 +1,0 @@
-Superpowers 7.1.4: brainstorming's [builder check](../superpowers/skills/brainstorming/builder-check-prompt.md) now walks through a design as everybody who meets it, starting with somebody new who is alone and changes no settings. It also reports any earlier request the design undoes without saying so; what nobody asked for can still go.
