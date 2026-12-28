@@ -424,6 +424,8 @@ test("a Node selected from a relative PATH runs after the proxy releases its lau
   writeFileSync(executable, `#!/bin/sh\nif [ "$1" = "-e" ]; then echo "v99.0.0 999"; exit 0; fi\necho launched > ${JSON.stringify(marker)}\nexec ${JSON.stringify(process.execPath)} "$@"\n`)
   chmodSync(executable, 0o755)
   const { session } = await openDesk(t, fixture, fixture.root, { env: { PATH: "tools/bin:/usr/bin:/bin", DESK: fixture.desk } })
+  // The proxy answers the handshake before it starts a server, so a call is what shows the server ran.
+  await session.call("desk_status")
   assert.equal(existsSync(marker), true, session.stderr())
 })
 
