@@ -8,18 +8,20 @@ import { setTimeout as delay } from "node:timers/promises"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
-import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, withLocksNamed, yieldsGitLock } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { defaultBranchLacking } from "./committed-card.js"
 import { commitFailure, commitRoute, recordCapture, withNext } from "../util/route-around.js"
-import { archiveCaptureRecord, removeCaptureRecord } from "../util/capture-record.js"
+import { archiveCaptureRecord, archiveCaptureRecords, removeCaptureRecord, settleCapture } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { archivedTrackTexts, planRetryTrackLinks, recoverLinkedFiles, retryLinkState } from "./archive-links.js"
+import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args, options.input, options.env) : null
-  return fast ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000, maxBuffer: GIT_MAX_OUTPUT, ...options })
+  const call = (argv, env) => spawnGit("git", ["-C", root, ...argv], { windowsHide: true, encoding: "utf8", timeout: 10000, maxBuffer: GIT_MAX_OUTPUT, ...options, ...(env ? { env } : {}) })
+  return fast ?? (readsWorktreeNames(args) ? changedNames(args, call) : call(args))
 }
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex")
@@ -305,7 +307,7 @@ async function publishExpected(git, files, expected, message, move, before) {
   // Git takes the index lock before it changes anything, so only that refusal is safe to follow with a second write.
   if (firstMove && updated && !updated.error && !updated.signal && INDEX_LOCKED.test(updated.stderr) && !yieldsGitLock()) updated = await guarded(updated)
   if (!updated) return withNext({ status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) })
-  if (updated.status !== 0 || updated.error || updated.signal) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
+  if (updated.status !== 0 || updated.error || updated.signal) return { status: "failed", reason: withLocksNamed(git.root, updated.stderr, git.spawnGit) || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
   git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
   const entries = indexEntries(git.root, paths, git.spawnGit)
@@ -365,6 +367,44 @@ function recordedArchive(git, source, destination) {
   }
   wrote.found = record.found ?? []
   return wrote
+}
+const stoppedRecords = (git, source, destination) =>
+  archiveCaptureRecords({ stateDir: resolveDeskStateDir(), root: git.root, source, destination }).filter(record => record.settled === undefined)
+// Nothing is left for these records to finish. They stay readable, because an agent may still be following a check that names one.
+function settleStopped(git, source, destination) {
+  for (const record of stoppedRecords(git, source, destination)) {
+    try {
+      settleCapture({ stateDir: resolveDeskStateDir(), record })
+    } catch {
+      // The archive itself is done; at worst a later retry checks this move's links again.
+    }
+  }
+}
+/**
+ * What is known of an archive that stopped after moving a folder which HEAD now holds: `git` is false for a desk without Git, and `stopped` says
+ * whether Desk has a record of such an archive that nothing has finished since. When it has, `waiting` lists the files that hold exactly what the
+ * archive wrote and that nobody has committed, `before(file)` is a file's text when the archive started (empty when Git has none), and
+ * `settle()` marks the record finished.
+ */
+export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnGit }) {
+  const git = await gitContext(effectiveRoot, spawnGit)
+  if (!git) return { git: false, stopped: false }
+  const source = gitPath(git, srcDir), destination = gitPath(git, archiveDir)
+  const records = stoppedRecords(git, source, destination)
+  if (records.length === 0) return { git: true, stopped: false }
+  const wrote = new Set(records.flatMap(record => record.wrote)), waiting = []
+  for (const key of new Set([...wrote].map(line => line.slice(line.indexOf("\t") + 1)))) {
+    const file = path.join(effectiveRoot, path.relative(git.physicalRoot, path.join(git.root, key)))
+    const stat = await present(file), [held] = headEntries(git, file)
+    if (!stat?.isFile() || !held) continue
+    const line = `${gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, held, git)} ${cleanHash(git, file, await fs.readFile(file))}\t${key}`
+    if (wrote.has(line) && line !== `${held.mode} ${held.sha}\t${key}`) waiting.push(file)
+  }
+  return {
+    git: true, stopped: true, waiting,
+    before: file => runGit(git.root, ["show", `${records[0].before}:${gitPath(git, file)}`], spawnGit).stdout,
+    settle: () => settleStopped(git, source, destination),
+  }
 }
 async function ancestry(boundary, destination) {
   const physical = await fs.realpath(boundary)
@@ -626,19 +666,20 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     if (!held) return null
     const own = recorded?.get(key)?.at(-1)
     // Another writer's uncommitted link to the old place counts as well as a committed one.
-    const unfinished = async () => {
+    const edited = { reason: "someone else has changed it" }
+    const unfinished = async (left = edited) => {
       const texts = [readGit(git.root, ["show", `${git.head}:${key}`], spawnGit), await fs.readFile(file, "utf8")]
-      return texts.every(text => archived(text) === text) ? null : false
+      return texts.every(text => archived(text) === text) ? null : left
     }
     if (!own) return unfinished()
     const stat = await present(file)
-    if (!stat?.isFile()) return false
+    if (!stat?.isFile()) return edited
     const bytes = await fs.readFile(file)
     const disk = { path: key, stage: "0", mode: gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, held, git), sha: cleanHash(git, file, bytes) }
     const index = indexEntries(git.root, [key], spawnGit)
-    // Another writer has committed this file or put it back, so only its links to the old place are worth naming.
-    if (entriesAgree([disk], byPath([held])) && indexMatches(index, byPath([held]))) return unfinished()
-    if (!entriesAgree([disk], byPath([own])) || !unchangedSince(git, own.before, key) || !indexCovered(index, byPath([held]), byPath([own]))) return false
+    // Another writer has committed this file or put it back, or the archive stopped just before it wrote it, so only its links to the old place are worth naming.
+    if (entriesAgree([disk], byPath([held])) && indexMatches(index, byPath([held]))) return unfinished({ reason: "it is as it was last committed, without the update the archive recorded for it" })
+    if (!entriesAgree([disk], byPath([own])) || !unchangedSince(git, own.before, key) || !indexCovered(index, byPath([held]), byPath([own]))) return edited
     git.scope.push(key)
     inbound.set(key, { file, after: bytes, mode: own.mode, sha: own.sha, previous: index[0] })
     wrote.add(`${own.mode} ${own.sha}\t${key}`)
@@ -819,7 +860,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const changed = [...expected].filter(([key, entry]) => untouched.get(key) !== entry.sha && !(cardEdited && key === `${destination}/task.md`))
       const move = { effectiveRoot, srcDir, archiveDir, srcFile, trackFile, slug, relocated, record, wrote: entryLines(changed), recordId: null }
       const failure = await publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message, move, before)
-      if (!failure && move.recordId) removeCaptureRecord({ stateDir: resolveDeskStateDir(), id: move.recordId })
+      if (!failure) {
+        if (move.recordId) removeCaptureRecord({ stateDir: resolveDeskStateDir(), id: move.recordId })
+        settleStopped(git, source, destination)
+      }
       return failure
     },
   }

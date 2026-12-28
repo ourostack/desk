@@ -31,6 +31,7 @@ import { ghRunner, signedInAccounts } from "../factory/flush.js"
 import { memberMessage, memberSourceLabel, resolveMember } from "../desk/crew-member.js"
 import { hasCloudLine, withCloudLine, withoutAiCredit } from "../runtime/merge-credit.js"
 import { resolveActivationConfigPath, resolveDeskRootWithSource } from "../util/paths.js"
+import { readOnlyEnv } from "../util/read-only-git.js"
 
 const GIT_TIMEOUT_MS = 120_000
 const MERGE_TRIES = 3
@@ -104,7 +105,7 @@ const route = (remote) => [
 function gitIn(cwd, spawnGit) {
   let link = { remote: "origin", token: undefined, config: [] }
   const run = (args, { network = false } = {}) => {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }
+    const env = { ...(args[0] === "status" ? readOnlyEnv() : process.env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }
     if (network && link.token !== undefined) env.GH_TOKEN = link.token
     const result = spawnGit("git", [...(network ? link.config : []), "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })
     return { ok: result.status === 0, stdout: String(result.stdout ?? "").trim(), stderr: String(result.stderr ?? "").trim() }

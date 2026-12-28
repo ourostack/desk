@@ -104,6 +104,7 @@ import { readDesks } from "../desk/read-desks.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { renameWithRetry } from "../util/rename-retry.js"
+import { readOnlyEnv } from "../util/read-only-git.js"
 
 const parseFrontmatter = loadFrontmatterParser()
 // Without gray-matter (a plugin run straight from its install folder) the
@@ -941,7 +942,7 @@ export async function repoStates({ cards, root, spawnGit = spawnSync, homeDir = 
   const states = []
   for (const [index, { repo, label, dir }] of repos.entries()) {
     const fetched = fetches[index]
-    const status = spawnGit("git", ["-C", dir, "status", "--porcelain", "-b"], { windowsHide: true, encoding: "utf8", timeout: 5000 })
+    const status = spawnGit("git", ["-C", dir, "status", "--porcelain", "-b"], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 5000 })
     if (!status || status.status !== 0 || typeof status.stdout !== "string") {
       states.push({ ...label, local_path: repo.local_path, path: dir, ...(cloneUrl(repo.url) === null ? {} : { url: cloneUrl(repo.url) }), present: false })
       continue

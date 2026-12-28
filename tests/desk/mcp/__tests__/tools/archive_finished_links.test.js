@@ -2,10 +2,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
-import { movedTargets } from "../../../../../plugins/desk/mcp/src/util/archive-links.js"
+import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`
 const trackText = (folder,peer = "processing") =>
@@ -165,7 +165,8 @@ test("#4091: in a desk without Git, a retry names the links the stopped archive 
   await stops["left only the moved folder"](f)
   const result = await retry(f)
   assert.equal(result.status,"already_archived")
-  assert.equal(result.links.not_rewritten_count,6)
+  assert.deepEqual(named(result),["_shared/record.json","other.md","plan.md","t/track.md"])
+  assert.match(result.links.not_rewritten[0].reason,/still names the task's old folder/u)
 })
 
 test("#4091: a retry still names a link the stopped archive couldn't update, in the card and beside it",async () => {
@@ -192,7 +193,98 @@ test("#4091: a linked file that can't be written keeps its text on disk and in t
   assertLinks(f,["plan.md"])
 })
 
-test("#4091: a moved file's links are told apart by where they lead",() => {
-  const text = "[a](../../plan.md#x) [b](notes.md) [c](https://example.com/) [d](#here) [e](/root.md) [f]()\n"
-  assert.deepEqual(movedTargets({text,filePath:card,sourcePrefix:source,destinationPrefix:destination}),[{now:"t/plan.md",meant:"plan.md"}])
+const commitMove = f => { git(f.root,"add","-A","--",source,destination); git(f.root,"commit","-qm","another session's save") }
+const reasons = result => Object.fromEntries((result.links?.not_rewritten ?? []).map(miss => [miss.file,miss.reason]))
+
+test("#4091: running a finished archive again says nothing, whatever it had to leave or people wrote since",async () => {
+  const f = await linkedTask("done")
+  await fs.writeFile(path.join(f.root,"my_file.md"),"x\n")
+  appendFileSync(path.join(f.source,"notes.md"),"[Outside](../../../outside.md) and [escaped](../../my\\_file.md)\n")
+  await fs.writeFile(path.join(f.root,"latin.md"),Buffer.from("mode-proof caf\u00e9\n","latin1"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","links the archive can't move")
+  appendFileSync(path.join(f.root,"plan.md"),"A draft\n")
+  const first = await retry(f)
+  assert.equal(first.status,"archived")
+  assert.deepEqual(named(first),["latin.md","plan.md",`${destination}/notes.md`].sort())
+  assert.equal((await retry(f)).links,undefined)
+  appendFileSync(path.join(f.root,"other.md"),"It used to be in `t/mode-proof/notes.md`.\n")
+  git(f.root,"commit","-qam","later note")
+  assert.equal((await retry(f)).links,undefined)
+})
+
+test("#4091: a retry that finishes a stopped archive leaves nothing for the next one to report",async () => {
+  const f = await linkedTask("done")
+  await stops["stopped after the move"](f)
+  appendFileSync(path.join(f.root,"plan.md"),"A draft\n")
+  assert.deepEqual(named(await retry(f)),["plan.md"])
+  assert.equal((await retry(f)).links,undefined)
+})
+
+test("#4091: a retry never asks for someone's edit to be committed, even one that only changes white space",async () => {
+  for (const change of [text => `${text}\n`,text => text.replace("\n","\r\n"),text => text.replace("\n","  \n")]) {
+    const f = await archiveWhileLocked(await linkedTask("done"))
+    commitMove(f)
+    writeFileSync(path.join(f.root,"plan.md"),change(read(f,"plan.md")))
+    assert.ok(!named(await retry(f)).includes("plan.md"))
+  }
+})
+
+test("#4091: once the moved folder is committed, a link that leads somewhere from both folders is still named",async () => {
+  const f = await linkedTask("done")
+  await fs.writeFile(path.join(f.source,"up.md"),"[Track](../) and [desk](../../)\n")
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","folder links")
+  await stops["stopped after the move"](f)
+  commitMove(f)
+  for (const file of ["plan.md","other.md","t/track.md","_shared/record.json"]) await fs.unlink(path.join(f.root,file))
+  assert.match(reasons(await retry(f))[`${destination}/up.md`],/still written for the task's old folder/u)
+  // Someone rewrites that line, so only a person can say what the new one means; then they update every link as the archive would have.
+  writeFileSync(path.join(f.root,destination,"up.md"),"The [track](../)\n")
+  git(f.root,"commit","-qm","reworded","--",destination)
+  assert.match(reasons(await retry(f))[`${destination}/up.md`],/can't tell/u)
+  writeFileSync(path.join(f.root,destination,"up.md"),"[Track](../../) and [desk](../../../)\n")
+  git(f.root,"commit","-qm","updated","--",destination)
+  assert.equal(reasons(await retry(f))[`${destination}/up.md`],undefined)
+})
+
+test("#4091: a file someone changed is named even when the plan also names one of its links",async () => {
+  const f = await linkedTask("done")
+  appendFileSync(path.join(f.root,"plan.md"),"[Escaped](t/mode-proof/my\\_file.md)\n")
+  await fs.writeFile(path.join(f.source,"my_file.md"),"x\n")
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","escaped link")
+  await archiveWhileLocked(f)
+  appendFileSync(path.join(f.root,"plan.md"),"Another writer\n")
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  const said = result.links.not_rewritten.filter(miss => miss.file === "plan.md")
+  assert.ok(said.some(miss => /someone else has changed it/u.test(miss.reason)),JSON.stringify(said))
+  assert.ok(said.some(miss => miss.destination),JSON.stringify(said))
+})
+
+test("#4091: a file put back to its last commit isn't blamed on someone else",async () => {
+  const f = await archiveWhileLocked(await linkedTask("done"))
+  git(f.root,"checkout","-q","HEAD","--","plan.md")
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.match(reasons(result)["plan.md"],/as it was last committed/u)
+})
+
+test("#4091: a retry still answers when Git or Desk's own record can't be used",async () => {
+  const f = await archiveWhileLocked(await linkedTask("done"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","another session's save of everything")
+  const records = path.join(resolveDeskStateDir(),"pending-captures")
+  const ours = readdirSync(records).filter(name => name.endsWith(".json") && readFileSync(path.join(records,name),"utf8").includes(f.root))
+  assert.ok(ours.length > 0)
+  // Desk writes a record beside the old one first, so a file already in that place makes the write fail.
+  const blocks = ours.map(name => path.join(records,`${name}.${process.pid}.tmp`))
+  for (const file of blocks) writeFileSync(file,"")
+  const unsettled = await retry(f)
+  assert.equal(unsettled.status,"already_archived")
+  assert.equal(unsettled.links,undefined)
+  for (const file of blocks) await fs.unlink(file)
+  assert.equal((await retry(f)).links,undefined)
+  assert.ok(ours.every(name => JSON.parse(readFileSync(path.join(records,name),"utf8")).settled))
 })
