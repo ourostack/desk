@@ -1,6 +1,7 @@
 // On its own because the status answer is ready before the push engine that overdue-saves.js needs has loaded.
 
 function ageWords(minutes) {
+  if (minutes < 2) return minutes < 1 ? "less than a minute" : "1 minute"
   if (minutes < 120) return `${minutes} minutes`
   const hours = Math.floor(minutes / 60)
   return hours < 48 ? `${hours} hours` : `${Math.floor(hours / 24)} days`

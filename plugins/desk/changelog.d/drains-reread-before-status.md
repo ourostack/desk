@@ -1,1 +1,0 @@
-An issue drain now [rereads the issue before it posts or changes a status](./skills/draining-issues/SKILL.md#acknowledge-and-claim-on-the-issue), counting from what it last read instead of from its own note's last edit, and corrects the note if something landed while it wrote. A reply older than that edit could otherwise be missed.

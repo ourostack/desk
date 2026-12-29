@@ -66,7 +66,9 @@ An overlay that resolves its own root (a crew launcher that maps the operator's 
 
 ### Keep authorized desk writes local
 
-Desk normally pushes card changes independently of project code. If a no-push instruction covers the desk, the trusted launcher must choose the checkout and publication mode **before startup**. The standard plugin and its session-start hooks sync normally. Grant text, an inherited `DESK_PUBLICATION` variable and tool arguments cannot change that.
+Desk normally pushes card changes independently of project code. When you tell an agent to push, publish or send nothing at all, it calls `desk_doctor` with `hold_pushes: true`. Its saves are then committed on this machine and not pushed, through restarts and when the session is resumed, until `hold_pushes: false` pushes what waited. Desk files no problem reports and sends no factory facts from that session either. On a feature branch, Desk doesn't push what was saved during the hold afterwards, and the reply says so; a linked worktree takes no Desk writes until the hold ends. In Claude Code the hold covers every session in the same project folder. A push already under way can still finish, and another session on the same desk can push the held commits with its own.
+
+When nothing may leave the machine whatever the agent does, the launcher must choose the checkout and publication mode **before startup** instead. No tool argument can undo that, and grant text or an inherited `DESK_PUBLICATION` variable can't choose it.
 
 Use a fresh disposable clone of the authorized desk, separate from every syncing checkout. For example, with `source` set to an authorized local desk and `isolated` to a new path, run these commands from `plugins/desk`:
 

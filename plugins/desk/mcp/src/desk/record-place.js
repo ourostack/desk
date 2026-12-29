@@ -5,6 +5,7 @@ import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { placeState } from "../factory/outbox.js"
 import { isHosted } from "../runtime/hosted.js"
+import { withoutLinkPaths } from "../util/archive-links.js"
 
 const HOSTS = ["COPILOT_AGENT_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "AGENCY_SESSION_ID", "CODEX_THREAD_ID"]
 const UNKNOWN = Object.freeze({ status: "unknown" })
@@ -63,13 +64,28 @@ export async function chatPlace(env, deskRoot, scope = "desk") {
   }
 }
 
+const lf = text => text.replaceAll("\r\n", "\n")
+
 // The directory travels with a card. One line on a shared shelf, or one
 // occurrence of a repeated log entry, needs a finer address than its file.
+// Moving a task updates the paths in its log's links, so they aren't part of a log entry's address.
 function recordAddress(file, kind, part, occurrence) {
   const base = path.basename(file)
   const name = kind === "task" && base === "merged-task.md" ? "task.md" : base
-  return createHash("sha256").update(JSON.stringify([kind, name, part.replaceAll("\r\n", "\n"), occurrence])).digest("hex")
+  return createHash("sha256").update(JSON.stringify([kind, name, kind === "log" ? withoutLinkPaths(lf(part)) : lf(part), occurrence])).digest("hex")
 }
+
+/** How many entries in the log `whole` have the address of `entry`, itself included: the `occurrence` of one just appended. Two that differ only in where a link leads count as copies. */
+export function logOccurrence(whole, entry) {
+  const [log, own] = [lf(whole), lf(entry)]
+  const plain = withoutLinkPaths(own)
+  // Only entries from the same minute can be copies.
+  const heading = own.slice(0, own.indexOf("\n", 1) + 1)
+  let copies = 0
+  for (let at = log.indexOf(heading); at !== -1; at = log.indexOf(heading, at + 1)) if (withoutLinkPaths(log.slice(at)).startsWith(plain)) copies += 1
+  return copies
+}
+
 const prefix = (kind, address) => `.desk-place-${kind}-${address}-`
 
 /** Whether `file` is the place file of a log entry, by its name. */
