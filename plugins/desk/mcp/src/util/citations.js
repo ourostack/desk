@@ -7,17 +7,18 @@ const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache", "_worktre
 const CITING_ROOTS = ["_shared", "pages"]
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-async function jsonFiles(dir, out) {
+async function jsonFiles(dir, unlisted, out = []) {
   let entries
   try {
     entries = await fs.readdir(dir, { withFileTypes: true })
-  } catch {
+  } catch (error) {
+    if (!["ENOENT", "ENOTDIR"].includes(error.code)) unlisted(dir, error)
     return out
   }
   for (const entry of entries) {
     const file = path.join(dir, entry.name)
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) await jsonFiles(file, out)
+      if (!SKIP_DIRS.has(entry.name)) await jsonFiles(file, unlisted, out)
     } else if (entry.isFile() && entry.name.endsWith(".json")) out.push(file)
   }
   return out
@@ -34,12 +35,13 @@ export function rewriteCitations(text, sourcePrefix, destinationPrefix) {
 }
 
 /** The JSON records under `_shared/` and `pages/` that cite a path of `pairs` (`[from, to]`, applied in order), as `[{ file, rel, before, after, rewritten }]`; `before` is a Buffer.
- * A record that can't be read goes to `unread(rel, error)`. */
+ * A record that can't be read, or that cites one and isn't UTF-8 text, goes to `unread(rel, error)`, and so does a folder that can't be listed. */
 export async function planCitationRewrites({ root, pairs, unread }) {
-  const planned = []
+  const planned = [], relOf = (file) => path.relative(root, file).split(path.sep).join("/")
+  const unlisted = (dir, error) => unread(relOf(dir), new Error(`this folder couldn't be listed (${error.code}), so the records in it were not checked`))
   for (const top of CITING_ROOTS) {
-    for (const file of await jsonFiles(path.join(root, top), [])) {
-      const rel = path.relative(root, file).split(path.sep).join("/")
+    for (const file of await jsonFiles(path.join(root, top), unlisted)) {
+      const rel = relOf(file)
       let before
       try {
         before = await fs.readFile(file)
@@ -48,7 +50,10 @@ export async function planCitationRewrites({ root, pairs, unread }) {
         continue
       }
       let text = before.toString("utf8")
-      if (!Buffer.from(text, "utf8").equals(before)) continue
+      if (!Buffer.from(text, "utf8").equals(before)) {
+        if (pairs.some(([from, to]) => rewriteCitations(text, from, to).count > 0)) unread(rel, new Error("the record is not UTF-8 text, so the task paths in it were left as they were"))
+        continue
+      }
       let rewritten = 0
       for (const [from, to] of pairs) {
         const linked = rewriteCitations(text, from, to)
