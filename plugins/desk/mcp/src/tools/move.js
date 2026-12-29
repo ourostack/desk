@@ -705,7 +705,7 @@ async function readOrNote(root, target, unread, read) {
 function noteUnread(result, unread, done, checkedFor) {
   if (unread.size === 0) return
   result.not_checked = [...unread].sort().map(shownPath)
-  result.not_checked_note = `The ${done} is done; don't run it again. Desk couldn't read what \`not_checked\` names, so it did not check there for ${checkedFor}. Check there once it can be read.`
+  result.not_checked_note = `The ${done} is done; don't run it again. The system refused Desk's read of each path in \`not_checked\`, so it wasn't checked for ${checkedFor}. Make those paths readable, then search them for the old path.`
 }
 
 /**
@@ -741,13 +741,14 @@ async function findMentions({ root, oldRelPath, exclude, unread }) {
 
 /**
  * Repoints citations of a moved folder (and, for a merge, its renamed card) in the JSON records under `_shared/` and `pages/`, so the
- * workspace's own record checks keep passing. A record with unstaged work on a Git desk is left alone and named, and one that can't be read is added to `unread`. Returns
+ * workspace's own record checks keep passing. A record with unstaged work on a Git desk, or one that isn't UTF-8, is left alone and named, and one that can't be read is added to `unread`. Returns
  * `{ files, left }`: absolute paths written, and `[{ file, reason }]`.
  */
 async function repointCitations({ root, pairs, spawnGit, unread }) {
   const files = [], left = []
   const git = isGitRepository(root, spawnGit)
-  for (const cited of await planCitationRewrites({ root, pairs, unread: (rel) => unread.add(rel) })) {
+  const missed = (file, reason, error) => error ? unread.add(file) : left.push({ file, reason })
+  for (const cited of await planCitationRewrites({ root, pairs, unread: missed })) {
     if (git && hasUnstagedWork(root, [cited.rel], spawnGit)) {
       left.push({ file: cited.rel, reason: "it has unstaged or untracked changes, so another session may be editing it" })
       continue
@@ -755,7 +756,7 @@ async function repointCitations({ root, pairs, spawnGit, unread }) {
     try {
       await fs.writeFile(cited.file, cited.after)
     } catch (error) {
-      left.push({ file: cited.rel, reason: `it couldn't be written (${error.code}), so check the task paths it cites` })
+      left.push({ file: cited.rel, reason: `the system refused the write (${error.code}), so it still cites the old path; make it writable, then change that path to the new one` })
       continue
     }
     files.push(cited.file)

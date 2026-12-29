@@ -18,8 +18,13 @@ export function oldCopyWords(copies) {
   return `A save held an older version of a file than the remote, so Desk keeps the remote's newer one: ${named}.`
 }
 
+/** The uncommitted files that kept the checkout from updating, or an empty string. */
+export function heldBackFiles(checkout) {
+  return checkout?.state === "behind" && checkout.reason === "local_changes" && checkout.paths?.length ? checkout.paths.join(", ") : ""
+}
+
 /** While a sync is blocked: the uncommitted files that would still hold the checkout back afterwards, or an empty string. */
 export function alsoHeldBackWords(checkout) {
-  if (checkout?.state !== "behind" || checkout.reason !== "local_changes" || !checkout.paths?.length) return ""
-  return `Settling that won't be enough to update this checkout: uncommitted changes to ${checkout.paths.join(", ")} are also in the way. Review them with git status, and keep what another session wrote.`
+  const files = heldBackFiles(checkout)
+  return files && `Settling that won't be enough to update this checkout: uncommitted changes to ${files} are also in the way. Review them with git status, and keep what another session wrote.`
 }

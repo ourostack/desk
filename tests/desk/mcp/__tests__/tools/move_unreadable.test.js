@@ -91,7 +91,28 @@ test("#4224: a move that happened names a record it can't write, instead of fail
   const result = await moveTask({ deskRoot: root, input: { track: "t", slug: "job", to_track: "u" } })
   assert.equal(result.to, "u/job")
   assert.deepEqual(result.citations_not_repointed.map((entry) => entry.file), ["_shared/locked.json"])
-  assert.match(result.citations_not_repointed[0].reason, /couldn't be written \(EACCES\)/u)
+  assert.match(result.citations_not_repointed[0].reason, /refused the write \(EACCES\)/u)
+  assert.equal(Object.hasOwn(result, "not_checked"), false)
+})
+
+test("#4224: a move keeps naming a record that isn't UTF-8 as one to repoint, because it was read", async () => {
+  const root = await fixture({ onGit: false })
+  await fs.writeFile(path.join(root, "_shared/locked.json"), Buffer.concat([Buffer.from(RECORD), Buffer.from([0xff])]))
+  const result = await moveTask({ deskRoot: root, input: { track: "t", slug: "job", to_track: "u" } })
+  assert.deepEqual(result.citations_not_repointed.map((entry) => entry.file), ["_shared/locked.json"])
+  assert.match(result.citations_not_repointed[0].reason, /not UTF-8/u)
+  assert.equal(Object.hasOwn(result, "not_checked"), false)
+})
+
+test("#4224: a file that goes away while Desk looks for mentions isn't named", async (t) => {
+  const root = await fixture({ onGit: false }), gone = path.join(root, "note.md"), { readFile } = fs
+  t.mock.method(fs, "readFile", async (file, ...rest) => {
+    if (file === gone) await fs.rm(gone, { force: true })
+    return readFile(file, ...rest)
+  })
+  const result = await moveTask({ deskRoot: root, input: { track: "t", slug: "job", to_track: "u" } })
+  assert.equal(result.to, "u/job")
+  assert.equal(result.mentions.includes("note.md"), false)
   assert.equal(Object.hasOwn(result, "not_checked"), false)
 })
 
@@ -118,4 +139,34 @@ test("#4224: without Git, running a stopped archive again names the links that l
     "t/_archive/job/task.md ../../../outside.md",
   ])
   assert.match(result.next, /links\.not_rewritten/u)
+})
+
+// The links out of the desk have to be told from right ones: a link to the desk's own root is right, though from the old folder it would lead out.
+test("#4224: without Git, a stopped archive's retry doesn't name a right link to the desk's root", async () => {
+  const root = path.join(await mkTempDeskRoot(), "desk")
+  await fs.mkdir(root)
+  await mkTrack(root, "t", { rows: ["job"] })
+  await task_create({ deskRoot: root, input: { track: "t", slug: "job", title: "Job" } })
+  await fs.writeFile(path.join(root, "t/job/log.md"), "[Desk](../../../)\n")
+  await fs.mkdir(path.join(root, "t/_archive"), { recursive: true })
+  await fs.rename(path.join(root, "t/job"), path.join(root, "t/_archive/job"))
+  const result = await task_archive({ deskRoot: root, input: { track: "t", slug: "job" } })
+  assert.equal(result.status, "already_archived")
+  assert.deepEqual((result.links?.not_rewritten ?? []).filter(({ destination }) => destination), [])
+})
+
+test("#4193: without Git, a stopped archive's retry names the file outside the folder that holds the card, while its links are old", async () => {
+  const root = await mkTempDeskRoot(), shared = path.join(root, "t/shared.md"), card = path.join(root, "t/job/task.md")
+  await mkTrack(root, "t", { rows: ["job"] })
+  await task_create({ deskRoot: root, input: { track: "t", slug: "job", title: "Job" } })
+  await fs.writeFile(path.join(root, "t/job/log.md"), "x\n")
+  await fs.appendFile(card, "\n[Log](job/log.md)\n")
+  await fs.rename(card, shared)
+  await fs.symlink(shared, card)
+  await fs.mkdir(path.join(root, "t/_archive"), { recursive: true })
+  await fs.rename(path.join(root, "t/job"), path.join(root, "t/_archive/job"))
+  const again = async () => (await task_archive({ deskRoot: root, input: { track: "t", slug: "job" } })).links?.not_rewritten.map(({ file }) => file) ?? []
+  assert.ok((await again()).includes("t/shared.md"))
+  await fs.writeFile(shared, (await fs.readFile(shared, "utf8")).replace("(job/log.md)", "(_archive/job/log.md)"))
+  assert.equal((await again()).includes("t/shared.md"), false)
 })
