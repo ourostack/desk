@@ -141,11 +141,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - *await-late-copy
-      - *download-copy
-      - *clean-partial-copy
-      - *download-copy-again
-      - *check-out-copy
 
       - name: Set up the shipped Windows Node ABI
         id: node
