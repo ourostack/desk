@@ -1374,6 +1374,50 @@ for (const [what, there, edits] of [["", "result"], [" and this session added to
   assert.throws(() => main(LOG))
 })
 
+const kept = (main, mine, place, entries) => {
+  for (const words of entries) for (const text of [main(place), readFileSync(path.join(mine, place), "utf8")]) assert.equal(count(text, words), 1, `${words}:\n${text}`)
+}
+
+// Git lists files in the order of their text, so each case runs with several texts.
+for (const slug of ["result", "early"]) for (const at of [1, 2, 3, 4]) test(`two logs that are both new on main are both kept when a task moves by hand to ${slug} (${at})`, async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  const place = `track/${slug}/log.md`
+  await theirs(LOG, () => HEADER + entry(at, "Their outcome entry"))
+  await theirs(place, () => HEADER.replace("outcome", slug) + entry(at, "Their other entry"))
+  await fs.mkdir(path.join(mine, `track/${slug}`), { recursive: true })
+  git(mine, "mv", "track/outcome/task.md", `track/${slug}/task.md`)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  kept(main, mine, place, ["Their outcome entry", "Their other entry"])
+  assert.match(answer.merge_note, /now also holds the entries main had in track\/outcome\/log\.md/u)
+  assert.throws(() => main(LOG))
+})
+
+for (const whole of [true, false]) for (const at of [2, 3, 4, 5]) test(`new entries in both logs are kept when ${whole ? "a task's folder" : "only a log"} moves to a place where main has a new log (${at})`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, (text) => text + entry(at, "Their outcome entry"))
+  await theirs(OTHER, () => HEADER.replace("outcome", "result") + entry(at, "Their result entry"))
+  if (!whole) await fs.mkdir(path.join(mine, "track/result"), { recursive: true })
+  if (whole) git(mine, "mv", "track/outcome", "track/result")
+  else git(mine, "mv", LOG, OTHER)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  kept(main, mine, OTHER, ["Seed entry", "Their outcome entry", "Their result entry"])
+  assert.match(answer.merge_note, /track\/result\/log\.md/u)
+})
+
+test("a save repeated after a refused push has each entry of two joined logs once", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(OTHER, () => HEADER.replace("outcome", "result") + entry(1, "Their first entry"))
+  git(mine, "pull", "-q", "--ff-only", "origin", "main")
+  await theirs(LOG, () => HEADER + entry(3, "Their outcome entry"))
+  taskMoves(mine)
+  assert.equal((await saveFolder(mine, ["track"], { spawnGit: refusing })).status, "commit_failed")
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  kept(main, mine, OTHER, ["Their first entry", "Their outcome entry"])
+})
+
 test("a save publishes nothing when Git can't say whether main has the log where a task moves", async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(OTHER, () => HEADER + entry(1, "Their first entry"))

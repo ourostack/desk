@@ -454,8 +454,8 @@ function joinEdits({ base, main, mine, git, scratch, join = joinPlace }) {
   return repeatsField(text) && !repeatsField(mine) ? { clash: { main, mine } } : { text }
 }
 
-// Desk dates every entry, so a `## ` line quoted inside one doesn't start another.
-const entriesOf = (text) => text.split(/^(?=## \d{4}-\d\d-\d\d)/mu).filter((part) => part.trim() !== "")
+// Desk dates every entry, so a `## ` line quoted inside one doesn't start another. Two logs joined in one file each have their title.
+const entriesOf = (text) => text.split(/^(?=## \d{4}-\d\d-\d\d|# Log: )/mu).filter((part) => part.trim() !== "")
 // Only these: in latin1, `trim` would also take the last byte of a letter such as "à".
 const bare = (text) => text.replace(/^[\r\n]+|[\r\n]+$/gu, "")
 
@@ -463,7 +463,7 @@ const bare = (text) => text.replace(/^[\r\n]+|[\r\n]+$/gu, "")
 function withShared(base, main, mine) {
   const times = (text, part) => `\n${text}`.replaceAll("\n", "\n\n").split(part.replaceAll("\n", "\n\n")).length - 1
   const met = new Map()
-  const shared = entriesOf(main).flatMap((part) => part.split(/^(?=# Log: )/mu)).map((part) => `\n${bare(part)}\n`).filter((part) => {
+  const shared = entriesOf(main).map((part) => `\n${bare(part)}\n`).filter((part) => {
     met.set(part, (met.get(part) ?? 0) + 1)
     return met.get(part) > times(base, part) && met.get(part) <= times(mine, part)
   })
@@ -578,7 +578,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   // The files this save takes out of their place here, and those as the default branch had them when this branch last took it in.
   const gone = [...theirs.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && held.has(file) && !entries.has(file) && !found.includes(file))
   const shared = gone.length === 0 ? null : filesAt(spawnGit, top, git(["merge-base", "HEAD", onto]).out.trim(), gone)
-  // Logs that go where their task went and join one there. They wait until that one holds what the default branch has at its own place.
+  // Logs that follow their task's card. They wait until the log at the new place holds what the default branch has there.
   const waiting = new Set()
   const queue = [...theirs]
   try {
@@ -595,12 +595,13 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
         if (!moved.has(file) || (head.sha !== main.sha && !kept)) continue
       }
       let target = here.has(file) ? file : moved.get(file)
-      let mine = here.get(target)
+      // Two files can go to one place, so each is joined with what the one before it left there.
+      let mine = next.get(target) ?? here.get(target)
       let bring = null
       const from = remembered(git, file)
       // This save never listed a `found` file, so its absence here isn't a removal, whatever this checkout held before.
       const base = found.includes(file) ? null : (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
-      const lost = from !== "" && mine && !rewritten.has(keyOf(top, file)) && wasPutBack({ git, head, made: base, mine })
+      const lost = from !== "" && mine && !rewritten.has(keyOf(top, file)) && wasPutBack({ git, head, made: base, mine: here.get(target) })
       if (main.sha === base?.sha && !lost && !holdsOwnText(git, file)) continue
       if (!mine && !base) {
         // New on main, and never here to remove: it stays with its folder, or goes where its task's card goes.
@@ -610,28 +611,29 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
         const card = moved.get(`${folder}task.md`)
         const home = stays ? file : card && path.posix.join(path.posix.dirname(card), path.posix.basename(file))
         if (home && asked(home)) {
-          // `entries` has every file staged under `full`, so one that is there and not in `entries` was taken out.
-          const covered = full.some((name) => name === "." || home === name || home.startsWith(`${name}/`))
           const had = filesAt(spawnGit, top, "HEAD", [home])?.get(home)
-          if (!here.has(home) && !covered && had) {
-            here.set(home, had)
-            held.set(home, had)
-            const there = filesAt(spawnGit, top, onto, [home])
-            if (there === null) return { failed: `git ls-tree did not say whether ${home} is on the default branch` }
-            queue.push(...there)
-          }
-          if (!here.has(home)) {
-            next.set(home, main)
-            continue
-          }
-          // A log was started at the new place too, so the two are joined.
-          if (!waiting.has(file)) {
+          if (home !== file && !waiting.has(file)) {
             waiting.add(file)
+            // `entries` has every file staged under `full`, so one that is there and not in `entries` was taken out.
+            if (!full.some((name) => name === "." || home === name || home.startsWith(`${name}/`))) {
+              const there = filesAt(spawnGit, top, onto, [home])
+              if (there === null) return { failed: `git ls-tree did not say whether ${home} is on the default branch` }
+              if (had) {
+                here.set(home, had)
+                held.set(home, had)
+              }
+              queue.push(...there)
+            }
             queue.push([file, main])
             continue
           }
-          target = home
           mine = next.get(home) ?? here.get(home)
+          if (!mine) {
+            next.set(home, main)
+            continue
+          }
+          // There is a log at the new place too, so the two are joined.
+          target = home
           bring = { home, file, had }
         }
       }
@@ -652,7 +654,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       const sha = stored.out.trim()
       if (sha === "") return { failed: `Git could not store ${target}: ${stored.said}` }
       next.set(target, { mode: mine.mode, sha })
-      taken.set(target, [file, target])
+      taken.set(target, [...(taken.get(target) ?? [target]), file])
       // Whether something this branch had committed at the new place is published here for the first time. What it took in from the default branch isn't.
       const textIn = (commit) => git(["cat-file", "blob", `${commit}:${bring.home}`]).out
       const known = bring?.had && [texts[1].out, textIn(onto), textIn(git(["merge-base", "HEAD", onto]).out.trim())].join("\n")
