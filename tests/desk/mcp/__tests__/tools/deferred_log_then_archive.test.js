@@ -172,6 +172,31 @@ test("a worktree branch with its own commits archives right after a log entry", 
   assert.match(git(origin, ["show", "main:track/_archive/existing/log.md"]), /Queued entry\./u)
 })
 
+// With a session id, each entry has a place file beside the log, which goes to main with it.
+for (const workerFirst of [false, true])
+  test(`a worktree branch with its own commits archives with the entry's place file${workerFirst ? " after the worker has published both" : ""}`, async (t) => {
+    const prior = process.env.COPILOT_AGENT_SESSION_ID
+    process.env.COPILOT_AGENT_SESSION_ID = "11111111-1111-4111-8111-111111111111"
+    t.after(() => {
+      if (prior === undefined) delete process.env.COPILOT_AGENT_SESSION_ID
+      else process.env.COPILOT_AGENT_SESSION_ID = prior
+    })
+    const env = { ...process.env, DESK_PUBLICATION: "" }
+    const { root, origin } = await worktree()
+    await task_update({ deskRoot: root, input: { track: "track", slug: "existing", log: "Queued entry." }, env, schedulePush: () => "pending" })
+    const place = (await fs.readdir(path.join(root, "track/existing"))).find((name) => name.startsWith(".desk-place-log-"))
+    assert.ok(place)
+    if (workerFirst) {
+      assert.equal(commitWaitingLogs(root), "committed")
+      git(root, ["checkout", "-q", "origin/main", "--", "track/existing/log.md"])
+      git(root, ["commit", "-qm", "The log alone"])
+    }
+    const archived = await archive(root, "existing", env)
+    assert.equal(archived.status, "archived", JSON.stringify(archived))
+    for (const [where, ref] of [[root, "HEAD"], [origin, "main"]]) assert.ok(git(where, ["ls-tree", "-r", "--name-only", ref]).includes(`track/_archive/existing/${place}`))
+    assert.equal(dirty(root, "track"), "")
+  })
+
 // Taking the entry along brings main's newer files into the checkout, which must happen before the archive reads them.
 const mainGains = (shared, rel, text) => {
   const clone = path.join(path.dirname(shared.root), "clone")

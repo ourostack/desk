@@ -11,7 +11,7 @@
 // branch's newest log plus those entries, whatever the file here holds, and the file is brought up to date afterwards.
 
 import { spawnSync } from "node:child_process"
-import { realpathSync, statSync } from "node:fs"
+import { existsSync, realpathSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { ensurePlace } from "../desk/record-place.js"
 import { operationAnswer } from "../util/cas-commit.js"
@@ -230,7 +230,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
 /**
  * Commits the waiting entries now, for an archive of the task in `taskDir` that can't wait for the worker (#3877). Call it before reading anything
  * the archive relies on: it can bring newer files in. A checkout on another branch publishes the entries to the default branch, which leaves its own
- * HEAD without them, so the log is then committed here too: the version the default branch holds, and only when the file is exactly that. Anything
+ * HEAD without them, so the log and its places are then committed here too: the versions the default branch holds, and only when the files are exactly those. Anything
  * else in the log stays uncommitted, for the archive to refuse. Throws when this task's own entries still wait, for example with the remote offline.
  */
 export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync) {
@@ -249,12 +249,19 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync)
   if (target === null) return
   const git = logGit(top, spawnGit)
   const head = headOf(top, spawnGit)
-  const entryIn = (commit) => entriesAt(git, commit, [file])?.get(file)
-  const published = entryIn(`refs/remotes/origin/${target}`)
-  const own = entryIn(`${head}`)?.sha
-  if (published === undefined || own === published.sha || git(["hash-object", "--path", file, "--", file])?.trim() !== published.sha) return
-  const staged = indexEntries(top, [file], spawnGit)
-  if (staged === null || staged.some((entry) => ![own, published.sha].includes(entry.sha))) return
-  const entry = { ...published, stage: "0", path: file }
-  if (setIndexEntries(top, [entry], spawnGit)) commitIndexPaths(top, [file], [entry], commitMessage([file]), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
+  const from = `refs/remotes/origin/${target}`
+  // The places that went out with the entries would otherwise stay behind as untracked files, which an archive refuses.
+  const places = (git(["ls-tree", "-z", "--name-only", from, "--", `${path.posix.dirname(file)}/`]) ?? "").split("\0")
+    .map((name) => Buffer.from(name, "latin1").toString("utf8")).filter((name) => path.posix.basename(name).startsWith(".desk-place-log-"))
+  const files = [file, ...places]
+  const there = entriesAt(git, from, files)
+  const here = entriesAt(git, `${head}`, files)
+  const asPublished = (name) => git(["hash-object", "--path", name, "--", name])?.trim() === there.get(name).sha
+  if (!there?.has(file) || here === null || !asPublished(file)) return
+  const behind = files.filter((name) => there.has(name) && here.get(name)?.sha !== there.get(name).sha && existsSync(path.join(top, name)) && asPublished(name))
+  if (behind.length === 0) return
+  const staged = indexEntries(top, behind, spawnGit)
+  if (staged === null || staged.some((entry) => ![here.get(entry.path)?.sha, there.get(entry.path).sha].includes(entry.sha))) return
+  const entries = behind.map((name) => ({ ...there.get(name), stage: "0", path: name }))
+  if (setIndexEntries(top, entries, spawnGit)) commitIndexPaths(top, behind, entries, commitMessage([file]), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
 }

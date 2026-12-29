@@ -223,8 +223,31 @@ export function probeHost({
 // ── Prerequisite probe ──────────────────────────────────────────────────
 
 /** A generic subprocess runner shaped like `factory/flush.js`'s `ghRunner`, for commands other than `gh`. */
+const backgroundChildren = new Set()
+const ENDINGS = ["exit", "SIGTERM", "SIGINT", "SIGHUP"]
+
+function stopWithProcess(child) {
+  if (backgroundChildren.size === 0) for (const ending of ENDINGS) process.on(ending, stopBackgroundChildren)
+  backgroundChildren.add(child)
+  const ended = () => {
+    backgroundChildren.delete(child)
+    if (backgroundChildren.size === 0) for (const ending of ENDINGS) process.off(ending, stopBackgroundChildren)
+  }
+  child.once("close", ended)
+  child.once("error", ended)
+}
+
+// A signal someone else listens for is theirs to act on. Otherwise it is sent again, so it still ends the process.
+function stopBackgroundChildren(ending) {
+  for (const child of backgroundChildren) child.kill("SIGKILL")
+  backgroundChildren.clear()
+  for (const name of ENDINGS) process.off(name, stopBackgroundChildren)
+  if (typeof ending === "string" && process.listenerCount(ending) === 0) process.kill(process.pid, ending)
+}
+
 export function commandRunner(cmd, { spawn = nodeSpawn, env = process.env, maxOutput = 1024 * 1024 } = {}) {
-  return (args, { timeoutMs = 5000 } = {}) => new Promise((resolve) => {
+  // With `background`, a command still running doesn't keep this process open, and stops when it ends.
+  return (args, { timeoutMs = 5000, background = false } = {}) => new Promise((resolve) => {
     const stdout = []
     const stderr = []
     let size = 0
@@ -249,6 +272,10 @@ export function commandRunner(cmd, { spawn = nodeSpawn, env = process.env, maxOu
     child.stderr.on("data", collect(stderr))
     child.on("error", (error) => finish({ code: null, stdout: "", stderr: "", spawnError: error.code ?? "spawn_failed" }))
     child.on("close", (code) => finish({ code, stdout: text(stdout), stderr: text(stderr) }))
+    if (background) {
+      stopWithProcess(child)
+      for (const held of [child, child.stdout, child.stderr, timer]) held.unref()
+    }
   })
 }
 
