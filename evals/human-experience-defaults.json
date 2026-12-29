@@ -71,30 +71,6 @@
           ]
         }
       }
-    },
-    {
-      "issue": "https://github.com/ourostack/desk/issues/4283",
-      "case": "feature-test-account-offer",
-      "observed": "2026-12-29",
-      "counts": {
-        "caseFingerprint": "a013d8dbd435cc909d676b9ed331603bbd68be7ee620699a59bc9e22fb2fa98f",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "d2866fb26979daf705f88170505abd397ad1e7a1",
-          "runs": [
-            { "url": "https://github.com/ourostack/desk/actions/runs/52503095286", "passed": 7, "failed": 5, "unjudged": 0 }
-          ]
-        },
-        "change": {
-          "commit": "6940b869855acd36cdacd1b9777b27fe34fb9f66",
-          "runs": [
-            { "url": "https://github.com/ourostack/desk/actions/runs/52503066680", "passed": 10, "failed": 2, "unjudged": 0 }
-          ]
-        }
-      }
     }
   ],
   "requirements": [
