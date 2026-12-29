@@ -1,0 +1,21 @@
+name: scratch signal hang
+on:
+  push:
+    branches: [arimendelow/scratch-signal-hang]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: cd plugins/desk/mcp && npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scratch-signal-hang.mjs
