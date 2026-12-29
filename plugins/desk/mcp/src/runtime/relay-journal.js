@@ -41,7 +41,7 @@ export function validateJournalBinding(binding, at, bad, dispatch = false) {
 
 const invalid = () => Object.assign(new Error("Check the relay journal clone, its single fetch and push origin, and the initialized record before polling"), { code: "relays_journal_invalid" })
 
-const unreachable = () => Object.assign(new Error("Let the next poll try again: Git couldn't reach the journal's repository, or didn't answer in time. That doesn't mean the journal is damaged. If it keeps happening, check this machine's network and the address in the clone's origin."), { code: "work_journal_unreachable" })
+const unreachable = () => Object.assign(new Error("Wait for the next poll, which tries again: Git got no usable answer from the journal's repository, probably because its server or this machine's network is down. That doesn't mean the journal is damaged. If it keeps happening, check this machine's network and the address in the clone's origin."), { code: "work_journal_unreachable" })
 
 /** What Git says when the journal's server broke off or failed inside an answer. Never add these to the pattern delivery shares: a push hook may print the same words, and its refusal would read as an outage. */
 const SERVER_FAILED = /Internal Server Error|fatal error in commit_refs|expected flush after ref listing|expected '(?:acknowledgments|packfile)'|bad pack header|early EOF|remote end hung up/iu

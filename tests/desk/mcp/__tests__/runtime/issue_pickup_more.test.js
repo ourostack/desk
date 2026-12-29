@@ -1606,7 +1606,7 @@ test("a journal Git cannot sign in to or reach says so, and one it cannot read f
     })
     const down = error => {
       assert.equal(error.code, "work_journal_unreachable")
-      assert.match(error.message, /next poll try again/u)
+      assert.match(error.message, /Wait for the next poll, which tries again/u)
       assert.doesNotMatch(error.message, /127\.0\.0\.1|fatal/u)
       return true
     }
@@ -1695,7 +1695,7 @@ test("a push and a pre-dispatch check each report a missing Git sign-in or an ou
     assert.doesNotMatch(JSON.stringify(result), /secret/u)
   }
   const signIn = ["work_journal_sign_in", /Sign Git in to the journal's repository/u]
-  const outage = ["work_journal_unreachable", /Git couldn't reach the journal's repository/u]
+  const outage = ["work_journal_unreachable", /Git got no usable answer from the journal's repository/u]
   const access = status => `fatal: unable to access 'https://secret@github.com/example/shared.git/': The requested URL returned error: ${status}`
   w.set(1)
   const pushing = status => async (...args) => {
