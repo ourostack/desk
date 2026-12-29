@@ -336,7 +336,7 @@ async function publishExpected(git, files, expected, message, move, before) {
       const show = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], git.spawnGit).stdout}`
       const ask = (...args) => `${runGit(git.root, ["log", "-1", ...args], git.spawnGit).stdout}`.trim(), places = [source, destination].map(folder => `${folder}/log.md`)
       // What this branch had committed by then is what it can have been put back to.
-      const until = Number(ask("--format=%ct", made)) - 1, older = [lastShared(git, commit), ask("--format=%H", `--until=${until}`, git.head, "--", ...places)]
+      const until = Number(ask("--format=%ct", made)) - 1, older = [lastShared(git, commit), ask("--format=%H", `--until=${until}`, git.head, "--", ...places)].filter(Boolean)
       const moved = text => archivedText({ ...move, text, rel: relative(move.effectiveRoot, path.join(move.archiveDir, "log.md")) })
       const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
       const had = older.flatMap(at => places.map(name => show(at, name))).flatMap(text => [text, moved(text)]).map(count)

@@ -390,6 +390,17 @@ test("#4143: a log put back to this branch's version after a Desk entry went out
   assert.deepEqual(text.match(/^(?:old entry|other \d|since)$/gmu).sort(),["old entry","other 1","since"],text)
 })
 
+for (const mode of ["main","feature"])
+test(`#4143: a file deleted both here and in the old folder stays deleted (${mode})`,async () => {
+  const f = await openTask({log:true}), elsewhere = await elsewhereOn(f,mode)
+  unlinkSync(at(f,companion))
+  elsewhere(other => unlinkSync(path.join(other,source,"companion.txt")))
+  assert.equal((await follow(f)).status,"archived")
+  assert.notEqual(onMain(f,companion).status,0)
+  assert.equal(existsSync(at(f,companion)),false)
+  assert.match(onMain(f,log).stdout,/old entry/u)
+})
+
 for (const [what,change,once] of [
   ["corrected",text => text.replace("since","sincE"),["old entry","other 1","sincE"]],
   ["taken out",text => text.replace(/\n## [^\n]*\n\nsince\n/u,""),["old entry","other 1"]],
