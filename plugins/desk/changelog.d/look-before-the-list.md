@@ -1,0 +1,1 @@
+- When someone says they're leaving, Desk looks at what it can check itself before listing what they need to do. It no longer asks them to check something, then says they needn't.
