@@ -1556,7 +1556,7 @@ contract("question guidance asks in chat and treats a blocked form as no answer"
 contract("interaction-style opens the reply to a human who is leaving with what it needs, or that it needs nothing", () => {
   const leaving = subsection("plugins/desk/skills/interaction-style/SKILL.md", "Frontload what you need from the human");
   for (const promise of [
-    /When they leave later, as in "I leave in an hour", there's time to do step 2 before you list anything it covers\. If a look is still going when they have to act, say so then, and what depends on it\./u,
+    /When they leave later, as in "I leave in an hour", there's time to do step 2 before you list anything it covers/u,
     /The reply to "I'm stepping away" opens with that list, before any tool call, status or other work, and holds only what you already know is theirs\./u,
     /A sign-in, setting or check you haven't tried isn't theirs, so leave it off the list, even as a fallback\./u,
     /Straight after the list, name each one that could still end with them, say you're on it and what depends on it, take it up next as step 2 allows, and tell them how it went\./u,
@@ -1571,7 +1571,7 @@ contract("interaction-style opens the reply to a human who is leaving with what 
   );
   assert.match(
     text("plugins/desk/skills/interaction-style/SKILL.md"),
-    /They leave later .*Until you've tried a sign-in, setting or check yourself, no message says it's theirs or might be\..*Raise their decisions, reviews, approvals and access at once; send the rest of the list after your looks, while they can still act on it\./u,
+    /They leave later .*A sign-in, setting or check is yours until every route you have has stopped at something only they can do, and until then no message says it's theirs or might be\. Write "I'm checking [^"]+", never "Before you leave, I need you to [^"]+" or "I may need you to [^"]+"\. Raise their decisions, reviews, approvals and access at once\. While they can still act on it, send a message that opens with everything that's theirs, then names any look still going and what depends on it\. Say "I need nothing from you for this" only when no look that could end with them is still going\./u,
   );
 });
 requires(
