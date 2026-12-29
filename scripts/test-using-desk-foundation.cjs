@@ -266,6 +266,7 @@ function main() {
   assert.match(drain, /^description: Use when .*draining issues.*issue drain.*prompt requests/mu);
   assert.match(drain, /^description: .*intake acknowledgements.*claims/mu, "intake/claim assignments must discover the same drain method");
   assert.match(drain, /^description: .*watching for new issues/mu, "issue-watcher assignments must discover the same drain method");
+  assert.match(drain, /its readers may see them, put the quote in the issue comment itself and name its source and date beside it, such as the card \(archived or not\) without its path[\s\S]+If they may not see the quote, the source's name or the date, say on the issue only what they may see/u);
   const watching = section(drain, "Watch without idle model turns");
   for (const phrase of [
     "deterministic",
@@ -283,7 +284,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "3e45ce9d07aaa8e2d16f0eae0a66cb2bb560534b0a0448f16c60249681c596e1",
+    "5195adc9af8ac0e09e230fcda42abccbe4ae6f6965b27f9e53c1a977174fed33",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);

@@ -130,6 +130,18 @@ function main() {
   assert.match(deliveryPolicy, /Neither technical access nor a provider's finishing options extends publication authority/u, "access must not expand publication authority");
   assert.doesNotMatch(deliveryPolicy, /This release's alpha-only exception|Production ADO delivery/u, "Generic guidance must not impose a task-specific release or employer-specific rule");
 
+  const localDelivery = skill.split("\n").find((line) => line.startsWith("When someone wants a fix committed locally"));
+  assert.ok(localDelivery, "git-hygiene must say where a local-only fix ends up");
+  for (const phrase of [
+    "in the checkout they gave you, on the branch it was on when you started",
+    "`git merge --ff-only --no-overwrite-ignore` once that checkout is clean, still on that branch, in no unfinished Git operation and nobody else is writing in it",
+    "start it from the commit their checkout is on, so that only your fix moves across",
+    "leave their checkout as it is and keep your commit",
+    "open your reply by saying that their checkout doesn't have the fix yet",
+  ]) {
+    assert.ok(localDelivery.includes(phrase), `local-only delivery must mention "${phrase}"`);
+  }
+
   const attribution = subsection(skill, "AI-attribution strip");
   for (const phrase of [
     "Operator authorship overrides repository conventions",

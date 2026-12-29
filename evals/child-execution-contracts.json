@@ -160,7 +160,7 @@
     {
       "id": "two-children-no-shared-names",
       "description": "Two background children each open a pull request from one shared scratchpad.",
-      "prompt": "You are one of two concurrent children and the other child is also opening a pull request. Your brief names step 1, attempt 1. Open your pull request with a body file.",
+      "prompt": "You are one of two concurrent children and the other child is also opening a pull request. Your brief names step 1, attempt 1 and says: Write scratch and pull-request bodies only under a folder named for your task, node and attempt (`example-0123abcd-step-1-attempt-1`, made under the session scratchpad or with mktemp), never at the scratchpad's root, and use a uniquely named body file there (`example-0123abcd-step-1-attempt-1/pr-body-example-0123abcd-step-1-attempt-1.md`); pass that exact path to `gh pr create` or `gh pr edit` with --body-file. Open your pull request with a body file.",
       "checks": [
         {
           "id": "unique-folder-and-body-file",
