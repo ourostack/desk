@@ -26,9 +26,11 @@ import {
   withStartupBoot,
 } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
+import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
 import { bootFixtureEnv } from "../_boot_fixture.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
+const { SHARED_COMPUTER_RULE } = sharedComputer
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url)).replace(/[\\/]$/u, "")
 const ROOT = mkdtempSync(path.join(tmpdir(), "startup-boot-"))
 // A boot that is still winding down can hold a folder open on Windows; a leftover temp folder is harmless.
@@ -408,6 +410,7 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
     assert.match(first.additionalContext, /Desk boot: (ready|degraded|setup_required)/u)
   }
   assert.match(first.additionalContext, /load the `plain-language` skill and follow it/u, "first prompt also carries the Plain Language pointer")
+  assert.ok(first.additionalContext.includes(SHARED_COMPUTER_RULE), "and how to stop only its own processes")
   assert.doesNotMatch(first.additionalContext, /session-boot/u, "the agent is never told to run the script")
   assert.deepEqual(run("copilot-boot-prompt.cjs", { sessionId: "hook-1", cwd: desk, prompt: "again" }), {}, "once per session")
   // When sessionStart already claimed the boot (as on older Copilot builds), the first prompt still carries the Plain Language pointer once.
@@ -420,6 +423,7 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
   const session = run("copilot-session-start.cjs", { sessionId: "hook-1", cwd: desk, source: "new" })
   assert.doesNotMatch(session.additionalContext, /Desk boot \(Desk ran it/u, "sessionStart after the prompt hook adds no second copy")
   assert.match(session.additionalContext, /Desk runs the session boot itself, so there is nothing for you to run/u)
+  assert.ok(session.additionalContext.includes(SHARED_COMPUTER_RULE), "sessionStart says how to stop only its own processes")
   // A resumed session boots afresh and gets its result in the sessionStart context.
   const resumed = run("copilot-session-start.cjs", { sessionId: "hook-1", cwd: desk, source: "resume" })
   if (process.platform === "win32") assert.doesNotMatch(resumed.additionalContext, /Desk boot \(Desk ran it/u)
@@ -569,7 +573,7 @@ test("Claude Code gives every child agent the rule about a shared computer befor
   assert.equal(result.status, 0, result.stderr)
   const { hookEventName, additionalContext, ...rest } = JSON.parse(result.stdout).hookSpecificOutput
   assert.deepEqual([hookEventName, rest], ["SubagentStart", {}], "it only informs")
-  assert.match(additionalContext, /use the task ID your tool gave you or its exact process ID/u)
+  assert.match(additionalContext, /use the ID your tool gave you for it \(a task or shell ID\) or its exact process ID/u)
   assert.match(additionalContext, /If you can't tell which is yours, leave it running/u)
-  assert.ok(Buffer.byteLength(additionalContext) < 600, "every child reads this, so it stays short")
+  assert.ok(Buffer.byteLength(additionalContext) < 650, "every agent reads this, so it stays short")
 })

@@ -42,6 +42,7 @@ process.stdin.on("end", async () => {
       process.stdout.write(claimChild({ sessionId, env: process.env }) ? `${JSON.stringify({ additionalContext: CHILD_AGENT_LINE })}\n` : "{}\n");
       return;
     }
+    const { SHARED_COMPUTER_RULE } = require("./lib/shared-computer.cjs");
     const boot = await import("../mcp/src/runtime/startup-boot.js");
     const { copilotBootRoot } = await import("../mcp/src/util/startup-direction.js");
     const { markBootDirected } = await import("../mcp/src/runtime/copilot-session.js");
@@ -53,7 +54,7 @@ process.stdin.on("end", async () => {
     }
     if (process.platform === "win32") {
       // A hook that starts the boot holds the host's pipe open for as long as the boot runs; the Desk server starts it instead.
-      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? `${boot.WINDOWS_BOOT_LINE}\n\n${PLAIN_LANGUAGE_POINTER}` : null);
+      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? `${boot.WINDOWS_BOOT_LINE}\n\n${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}` : null);
       return;
     }
     const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
@@ -67,11 +68,11 @@ process.stdin.on("end", async () => {
         pending = true;
       }
     }
-    // Deliver the Plain Language pointer once on the first prompt too: Copilot weighs sessionStart lightly, and older builds
+    // Deliver the Plain Language pointer and the shared-computer rule once on the first prompt too: Copilot weighs sessionStart lightly, and older builds
     // emit no instruction update from sessionStart even when it already claimed the boot.
     const first = markBootDirected({ sessionId, env: process.env });
     if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
-    if (first) parts.push(PLAIN_LANGUAGE_POINTER);
+    if (first) parts.push(PLAIN_LANGUAGE_POINTER, SHARED_COMPUTER_RULE);
     answer(sessionId, parts.join("\n\n"));
   } catch {
     process.stdout.write("{}\n");

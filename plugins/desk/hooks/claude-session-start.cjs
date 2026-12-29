@@ -46,6 +46,11 @@ function plainLanguagePointer() {
   try { return `${require("./lib/child-agent.cjs").PLAIN_LANGUAGE_POINTER}\n\n`; } catch { return ""; }
 }
 
+// How to stop only this session's own processes, with its blank line; a copy of the hook without the library adds nothing.
+function sharedComputerRule() {
+  try { return `${require("./lib/shared-computer.cjs").SHARED_COMPUTER_RULE}\n\n`; } catch { return ""; }
+}
+
 function contextJson(additionalContext) {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
 }
@@ -130,7 +135,7 @@ async function bootSection() {
     const sep = pluginRoot.includes("\\") ? "\\" : "/";
     const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
     // When the rest is late, the agent gets this much (session-start.sh).
-    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${rfc}\n`));
+    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`));
     soFar("");
     // Read the input first: the work below can hold up this process for longer than the read waits.
     const input = await sessionInput();
@@ -145,7 +150,7 @@ async function bootSection() {
     }
     const bootText = await bootResult;
     // Keep any changed inputs in the preview, ahead of the boot and the foundation.
-    emit(`${await updates}${direction}\n\n${await pushHoldSection()}${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
+    emit(`${await updates}${direction}\n\n${await pushHoldSection()}${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`);
   } catch {
     // Nothing may fail a session start.
   } finally {

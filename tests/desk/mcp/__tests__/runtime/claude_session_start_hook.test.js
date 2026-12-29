@@ -388,6 +388,9 @@ test("the hook prints the SessionStart envelope: the startup line first, then th
   const foundation = text.indexOf("Within the human's intent")
   assert.ok(text.startsWith("Desk startup:"), "the startup line leads")
   assert.ok(text.indexOf("Desk runs the session boot itself") < foundation)
+  // A main session is told how to stop only its own processes before it runs anything (ourostack/desk#4337).
+  assert.match(text, /use the ID your tool gave you for it \(a task or shell ID\) or its exact process ID/u)
+  assert.match(text, /On a Mac, an option after `pkill`'s pattern counts as another pattern/u)
   // The separator follows the plugin root's own spelling: a Windows root keeps its backslashes.
   const sep = plugin.includes("\\") ? "\\" : "/"
   assert.ok(text.endsWith(`Desk RFC: ${plugin}${sep}docs${sep}agentic-engineering-v3-rfc.md\n`))
