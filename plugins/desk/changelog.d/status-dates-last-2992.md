@@ -1,1 +1,1 @@
-Asked "are we on track?", agents say how the product feels to use today and what's broken before they mention the schedule. (#2992)
+Asked for a product's status or "are we on track?", agents are now told not to open with the schedule. (#2992)
