@@ -1,6 +1,6 @@
 ---
 name: evidence-discipline
-description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes or writing code that does, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, and when desk records disagree with a live source. Not needed for a routine status read from its source.
+description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes or writing code that does, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, when a computer, service or sign-in you depend on doesn't answer or is far slower than usual, and when desk records disagree with a live source. Not needed for a routine status read from its source.
 ---
 
 # Evidence discipline
@@ -44,6 +44,10 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 **One-sentence statement.** Decide which evidence answers a claim by the kind of claim, not by a fixed ranking of sources.
 
 **What to do.** The desk's curated records govern intent, approval, authority and the agreed endpoint: what was asked, what was approved, who decides, and where the work ends. Current source systems govern mutable facts, such as a branch head, a work-item state, a published artifact or a live configuration, because those move after any record was written. Bounded session history reconstructs execution only: what actually happened in a run, read within a stated range, never a source of intent or approval. A later source read may update a mutable fact but never erases an approved decision. When a current source shows a recorded fact is wrong, fix the record then and there, unasked (on a card, `task_update` with `correct`). Check at the source itself, because a comment or another note can repeat the mistake. When it contradicts a decision or a person's own words, leave those, record the fact beside them and take the conflict to their owner.
+
+## When something doesn't answer
+
+"Not answering" is where the look starts, not what you report. Find out why first: a second route, a longer wait and one check of whether it's on are usually enough. Then report the cause and stop looking, or say what you checked and that you're still finding out. "Slow" is a symptom too: when something answers but is far slower than usual, take one quick look at what's holding it back (load, memory, disk, network) and report that with the rest. If the look doesn't show it, or you can't look, say so. A refused sign-in is an answer, so don't repeat it.
 
 ## Record what the operator tells you, when they say it
 
