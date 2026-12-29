@@ -18,6 +18,7 @@ export async function openSession({ command, args = [], env, cwd, timeoutMs = 20
   let stdout = ""
   let stderr = ""
   let exited = null
+  const outputEnded = new Promise((resolve) => child.once("close", resolve))
   child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8") })
   child.stdout.on("data", (chunk) => {
     stdout += chunk.toString("utf8")
@@ -92,10 +93,9 @@ export async function openSession({ command, args = [], env, cwd, timeoutMs = 20
   // The session's controller children, noted while it is alive: the temp-root teardown waits for them before it deletes the fixture.
   const note = () => recordControllers(cwd, env?.HOME)
 
-  function close() {
+  async function close() {
     note()
-    if (exited) return Promise.resolve(exited)
-    return new Promise((resolve) => {
+    const result = exited ?? await new Promise((resolve) => {
       child.once("exit", (code, signal) => {
         // The controller can still be shutting down, with its owner record not yet removed.
         note()
@@ -105,6 +105,11 @@ export async function openSession({ command, args = [], env, cwd, timeoutMs = 20
       // Longer than the server's own 3 s shutdown limit, so a slow close ends its own way.
       setTimeout(() => { if (!exited) child.kill("SIGTERM") }, 5000).unref()
     })
+    // The last of stderr can arrive after the exit. A process the server left behind can hold the pipe open, so don't wait for it forever.
+    let timer
+    await Promise.race([outputEnded, new Promise((resolve) => { timer = setTimeout(resolve, 5000) })])
+    clearTimeout(timer)
+    return result
   }
 
   const initialize = await request("initialize", {
