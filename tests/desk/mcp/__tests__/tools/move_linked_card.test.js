@@ -60,10 +60,13 @@ for (const git of [true, false]) {
     }
   })
 
-  test(`task_update refuses to_track when task.md links out through a folder that only the old track has (${desk})`, async () => {
+  // Windows collapses `..` before it follows a link, so there the missing folder doesn't matter and the card stays linked.
+  test(`task_update ${process.platform === "win32" ? "allows" : "refuses"} to_track when task.md links out through a folder that only the old track has (${desk})`, async () => {
     const f = await linkedCard({ git, kept: "shared.md", link: () => "../keeper/../../shared.md" })
-    await assertRefused({ ...f, git, code: MOVE_REFUSED,
-      run: () => moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_track: "u" }, schedulePush: () => {} }) })
+    const run = () => moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_track: "u" }, schedulePush: () => {} })
+    if (process.platform !== "win32") return assertRefused({ ...f, git, code: MOVE_REFUSED, run })
+    await run()
+    await assertSameCard(f.root, "u/job", f.kept, "u")
   })
 
   for (const [name, options] of [

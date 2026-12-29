@@ -837,9 +837,11 @@ async function realpathAfterArchive(candidate, { realSrcDir, realArchiveDir }) {
     followedLinks += 1
     if (followedLinks > 40) return null
 
-    const linkTarget = await fs.readlink(inspectionPath)
-    // The link's own segments are walked one by one, as the system does: collapsing `..` first would skip a folder that
-    // is missing, or is a link, at the new place.
+    const linkText = await fs.readlink(inspectionPath)
+    // The link's own segments are walked one by one, as POSIX systems do: collapsing `..` first would skip a folder that is
+    // missing, or is a link, at the new place. Windows does collapse `..` first, and takes `/` as a separator too.
+    /* istanbul ignore next -- the Windows suite runs the first branch; coverage is measured on Linux. */
+    const linkTarget = process.platform === "win32" ? path.normalize(linkText) : linkText
     const targetRoot = path.parse(linkTarget).root
     if (targetRoot !== "") resolved = path.resolve(path.dirname(virtualPath), targetRoot)
     segments.unshift(...linkTarget.slice(targetRoot.length).split(path.sep).filter(Boolean))
