@@ -156,6 +156,16 @@ async function standingAuthorityLines(sessionFolder) {
   }
 }
 
+// How to keep Desk's own saves from being pushed, or that they already are kept (mcp/src/runtime/push-hold.js).
+async function pushHoldSection(sessionId) {
+  try {
+    const { pushHoldLine } = await import(pathToFileURL(path.join(pluginRoot, "mcp", "src", "runtime", "push-hold.js")).href);
+    return pushHoldLine(process.env, sessionId);
+  } catch {
+    return "";
+  }
+}
+
 // Starts the session's boot at once (it runs detached, in the background) and hands over its result when it finishes inside the hook's
 // budget. Copilot runs the first-prompt hook before this one on a new session, which has usually started it and delivered it already;
 // then this adds nothing. A resumed session boots afresh. A result that is not ready is left for the next message or the first Desk tool
@@ -197,9 +207,11 @@ async function startupDirection() {
     const { runBootChecks, migrationLine } = require("./lib/boot-checks.cjs");
     // Desk's own migration Detect blocks run alongside the boot checks, and
     // add one line only when a migration is pending.
+    // Copilot gives the session id on stdin only, and the checks look for this session's push hold by it.
+    const env = session.sessionId ? { ...process.env, COPILOT_AGENT_SESSION_ID: session.sessionId } : process.env;
     const optional = Promise.all([
-      runBootChecks({ host: "copilot", env: process.env, sessionFolder }),
-      migrationLine({ host: "copilot", env: process.env, sessionFolder }),
+      runBootChecks({ host: "copilot", env, sessionFolder }),
+      migrationLine({ host: "copilot", env, sessionFolder }),
     ]);
     // The awaits below must not leave a rejection here unhandled (it would end the hook with no output); the race still
     // rejects into this function's catch, as before.
@@ -218,7 +230,7 @@ async function startupDirection() {
     const standingText = standingLine || standing.deskOnly;
     const probe = String(standingText).split("\n")[3]?.replace(/^[-*\s]+/u, "").slice(0, 60);
     const granted = Boolean(probe) && bootText.includes(probe);
-    return [direction, bootText, granted ? "" : standingText, ...(lines ?? [])].filter(Boolean).join("\n\n");
+    return [direction, bootText, granted ? "" : standingText, await pushHoldSection(session.sessionId), ...(lines ?? [])].filter(Boolean).join("\n\n");
   } catch {
     return `Desk startup: Desk could not resolve its root in this hook, so the hook did not start the boot. Desk starts it with your first Desk tool reply; desk_status reports the root Desk actually bound. ${BOOT_STAND_DOWN}`;
   }

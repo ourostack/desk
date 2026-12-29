@@ -3622,3 +3622,30 @@ test("a task_focus declared before authority settles keeps its focus once the sa
   await second.session.admission.refresh()
   assert.deepEqual(second.session.focusSnapshot(), { declared: false, unknownPrior: true }, "never relabels a pre-authority focus when admitted person differs")
 })
+
+test("desk_doctor holds a session's pushes while Desk is still starting, desk_status says so, and ending the hold pushes what waited", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-"), COPILOT_AGENT_SESSION_ID: "held" }
+  const pushed = []
+  const { session, root } = await makeSession(t, { env, schedulePush: (options) => { pushed.push(options.root); return "pending" } })
+  const call = async (name, input) => JSON.parse((await session.callTool({ name, input })).content[0].text)
+  assert.equal((await call("desk_doctor", { hold_pushes: true })).pushes, "held")
+  await session.start()
+  assert.match((await call("desk_status", {})).pushes, /This session holds Desk's pushes/u)
+  assert.deepEqual(pushed, [])
+  assert.match((await call("desk_doctor", { hold_pushes: false })).note, /started pushing/u)
+  assert.deepEqual(pushed, [root])
+  assert.equal((await call("desk_status", {})).pushes, undefined)
+})
+
+test("desk_doctor refuses a hold it can't keep and an end to the launcher's deferral", async (t) => {
+  const XDG_STATE_HOME = await mkTempRoot("desk-hold-refused-")
+  for (const [extra, hold, code] of [
+    [{ COPILOT_AGENT_SESSION_ID: "", CLAUDE_PROJECT_DIR: "" }, true, "no_session_to_hold"],
+    [{ COPILOT_AGENT_SESSION_ID: "launched", DESK_PUBLICATION: "deferred" }, false, "launcher_deferred"],
+  ]) {
+    const { session } = await makeSession(t, { env: { ...process.env, XDG_STATE_HOME, ...extra } })
+    const reply = await session.callTool({ name: "desk_doctor", input: { hold_pushes: hold } })
+    assert.equal(reply.isError, true)
+    assert.equal(JSON.parse(reply.content[0].text).code, code)
+  }
+})

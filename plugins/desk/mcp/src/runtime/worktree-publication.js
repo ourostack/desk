@@ -11,7 +11,7 @@ import { readToolCommits, recordToolCommit } from "../util/tool-commits.js"
 import { runner } from "./deliver.js"
 import { batchPaths, publicationClient, publicationDifferences, publicationPolicy, repository } from "./pr-publication.js"
 import { isStateBranchName } from "./state-branch.js"
-import { publicationDeferred } from "./publication-mode.js"
+import { liftHoldHint, publicationDeferred } from "./publication-mode.js"
 import { updateSyncStatus } from "./sync-worker.js"
 import { claimSavedCheckout, clearCheckout, recordedPublication, rememberCheckout } from "./unmerged-saves.js"
 
@@ -435,7 +435,7 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
 }
 
 export async function withWorktreePublication(root, binding, env, invoke) {
-  requireSafe(!publicationDeferred(env), "Open this worktree with publication enabled: this session cannot push a pull request.")
+  requireSafe(!publicationDeferred(env), `Open this worktree with publication enabled: this session cannot push a pull request.${liftHoldHint(env)}`)
   const lane = prepare(root, binding, env)
   const result = await calls.run(lane, invoke)
   if (!lane.receipt) return { ...result, desk_root: root }

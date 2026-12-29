@@ -24,6 +24,8 @@ import { hostedRefusal, isHosted } from "./hosted.js"
 import { deskSkill } from "./skills.js"
 import { appendRepairLog, createLastStartWriter, lastStartPath, lastStartRootKey } from "./last-start.js"
 import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
+import { launchedDeferred } from "./publication-mode.js"
+import { canHoldPushes, heldBy, LIFT_HOLD, pushesHeld, setPushHold } from "./push-hold.js"
 import { compactStatus, startingStatus } from "./status-compact.js"
 import { memberMessage, settleMember } from "../desk/crew-member.js"
 import { readMachineDesks, resolveMachineDesk } from "../desk/machine-desks.js"
@@ -58,7 +60,7 @@ const rootRank = (root) => ROOT_SOURCE_PRIORITY.indexOf(root.hint === true ? "la
 // reads is a field added here in the same diff.
 // __tests__/tool_schema_parity.test.js checks this against the tool's
 // declared schema in tool-schemas.js.
-export const DESK_DOCTOR_FIELDS = ["format", "repair", "reindex", "factory_consent"]
+export const DESK_DOCTOR_FIELDS = ["format", "repair", "reindex", "factory_consent", "hold_pushes"]
 const STATUS_WAIT_MS = 50
 // The most desk_status spends on its own waits (a new admission attempt, then the runtime status), well inside the 200 ms it must answer in.
 const STATUS_BUDGET_MS = 90
@@ -1102,6 +1104,8 @@ export function createDeskSession(deps) {
     const hostedRefused = hostedRefusal(name, input, env)
     if (hostedRefused !== null) return { content: [{ type: "text", text: JSON.stringify(hostedRefused) }], isError: true }
     try {
+      // Before anything is awaited, so a save sent together with it is covered.
+      if (name === "desk_doctor" && typeof input?.hold_pushes === "boolean") return await holdPushes(input.hold_pushes)
       pokeRefresher(name)
       await swapPendingRuntime(name)
       if (disposed) return pendingRefusal(name)
@@ -1335,6 +1339,7 @@ export function createDeskSession(deps) {
     }
     // Compact unless asked: the full payload is tens of KB, and an agent only wants "ready or not, and what do I do".
     const answer = input?.detail === true ? full : compactStatus(full)
+    if (pushesHeld(env)) answer.pushes = `${heldBy(env)} Desk's pushes${context.root?.worktree ? ", and Desk refuses writes in this linked worktree meanwhile" : ", so saves stay on this machine"}. ${LIFT_HOLD}`
     Object.assign(answer, machineDeskAnswer({ root: full.root?.path ?? context.root?.root ?? null, env, wanted: input?.desk }))
     return jsonResult(withStaleCardLead(answer, context.root ? staleCard.lead() : null))
   }
@@ -1414,6 +1419,30 @@ export function createDeskSession(deps) {
         timer.unref?.()
       }),
     ]).finally(() => clearTimeout(timer))
+  }
+
+  async function holdPushes(hold) {
+    const refused = (code, fix) => jsonResult({ status: "refused", code, fix }, true)
+    if (isHosted(env)) return refused("hosted_pushes", "Save only what may be pushed: a hosted Desk keeps nothing except what it pushes.")
+    if (launchedDeferred(env)) {
+      return hold ? jsonResult({ status: "ok", pushes: "held", note: "Desk was started without pushing, so this session's saves already stay on this machine." })
+        : refused("launcher_deferred", "Start Desk without `--publication deferred` to push: whoever started this session turned pushing off.")
+    }
+    if (!canHoldPushes(env)) return refused("no_session_to_hold", "Make no Desk writes that must not be pushed: this host doesn't tell Desk which session it is, so it can't hold pushes. Starting Desk with `--publication deferred` can.")
+    const was = pushesHeld(env)
+    setPushHold(env, hold)
+    if (hold) {
+      const saves = context.root?.worktree ? "Desk refuses writes in this linked worktree meanwhile, because it could only publish them"
+        : "saves are committed on this machine and Desk doesn't push them, a save from a moment ago included"
+      return jsonResult({ status: "ok", pushes: "held", note: `${heldBy(env)} Desk's pushes: ${saves}. Desk files no problem reports either. A push already under way can still finish, and another session on this desk can push these commits with its own. ${LIFT_HOLD}` })
+    }
+    if (!was) return jsonResult({ status: "ok", pushes: "on", note: "Nothing was held. Desk pushes its saves as usual." })
+    const root = context.root?.root
+    const push = root === undefined ? "not_ready" : await (deps.schedulePush ?? (await import("./sync-worker.js")).schedulePush)({ root, env })
+    return jsonResult({ status: "ok", pushes: "on", note: push === "pending"
+      ? "The hold is over. Desk started pushing the waiting saves in the background; desk_status shows any problem."
+      : push === "skipped" ? "The hold is over. This checkout is a linked worktree or on a feature branch, and Desk won't push commits made there during the hold: run `git log '@{upstream}..HEAD'` in the desk, and take any it lists to the default branch yourself."
+      : "The hold is over, but Desk started no push, so what waited is still only on this machine. Run `git log '@{upstream}..HEAD'` in the desk to see it." })
   }
 
   async function deskDoctor(input, signal, release) {

@@ -1,9 +1,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { sharedWrite } from "../../../../../plugins/desk/mcp/src/tools/shared-write.js"
 import { applyPublicationMode, publicationArgs, publicationDeferred, PUBLICATION_ENV, withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
+import { pushesHeld, setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { schedulePush } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { parseArgs } from "../../../../../plugins/desk/mcp/index.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
@@ -96,3 +99,41 @@ test("session start and session sync set the mode from their own arguments, neve
   await runSessionSyncCli({ argv: ["--root", "/made-up/desk", "--publication", "deferred"], env: {}, io, syncFn })
   assert.deepEqual(seen, [undefined, "deferred"])
 })
+
+test("a session's hold defers its own pushes, for a new server of the same session too, and no other session's", async () => {
+  const XDG_STATE_HOME = await mkTempRoot("push-hold-")
+  const session = (id) => ({ XDG_STATE_HOME, COPILOT_AGENT_SESSION_ID: id })
+  const started = []
+  const push = (env) => schedulePush({ root: "/made-up/desk", env, spawnWorker: () => started.push(env.COPILOT_AGENT_SESSION_ID) })
+  setPushHold(session("told-not-to"), true)
+  assert.equal(push(session("told-not-to")), "deferred")
+  push(session("ordinary"))
+  assert.deepEqual(started, ["ordinary"])
+  assert.equal(pushesHeld({ XDG_STATE_HOME }), false, "a host with no session key holds nothing")
+  setPushHold(session("told-not-to"), false)
+  push(session("told-not-to"))
+  assert.deepEqual(started, ["ordinary", "told-not-to"])
+})
+
+for (const [host, hook, sessionEnv, input] of [
+  ["Copilot", "copilot-session-start.cjs", () => ({ COPILOT_AGENT_SESSION_ID: "held" }), (cwd) => ({ sessionId: "held", cwd, source: "resume" })],
+  ["Claude", "claude-session-start.cjs", (cwd) => ({ CLAUDE_PROJECT_DIR: cwd }), (cwd) => ({ session_id: "held", cwd, source: "resume" })],
+]) {
+  test(`${host}'s session start says how to hold Desk's pushes, and that they are held`, async () => {
+    const home = await mkTempRoot("push-hold-hook-")
+    const keyed = { XDG_STATE_HOME: home, ...sessionEnv(home) }
+    // Copilot gives its hook the session id on stdin only.
+    const { COPILOT_AGENT_SESSION_ID: _, ...hookEnv } = keyed
+    const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
+    const start = () => {
+      const result = spawnSync(process.execPath, [`${plugin}hooks/${hook}`, `${plugin}skills/using-desk/SKILL.md`], {
+        cwd: home, encoding: "utf8", input: JSON.stringify(input(home)), env: { HOME: home, PATH: process.env.PATH, DESK_AUTO_BOOT: "0", ...hookEnv },
+      })
+      assert.equal(result.status, 0, result.stderr)
+      return result.stdout
+    }
+    assert.match(start(), /call desk_doctor with `hold_pushes: true` before your first Desk write/u)
+    setPushHold(keyed, true)
+    assert.match(start(), /hold Desk's pushes|holds Desk's pushes/u)
+  })
+}

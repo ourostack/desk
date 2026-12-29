@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url"
 import { hookEntries, runHook } from "../../../../blackbox/lib/hooks.mjs"
 import { personEnv } from "../../../../blackbox/lib/world.mjs"
 import { waitForProcessesGone } from "./_controller_exit.js"
+import { setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
@@ -1136,4 +1137,16 @@ test("a push round whose upstream vanishes once delivers after a re-check finds 
   assert.equal(filed, false)
   assert.equal(originCommitCount(origin), 2, "the commit reached origin once the upstream was back")
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).blocked, false)
+})
+
+test("a hold started after a save keeps the worker already waiting from pushing, until it ends", async () => {
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-held-push-"), COPILOT_AGENT_SESSION_ID: "held" }
+  await writeAndCommit(root, "card.md", "card\n", "card")
+  const held = await runPushWorker({ root, env, clock: { ...instantClock, sleep: async () => setPushHold(env, true) } })
+  assert.deepEqual(held, { result: "skipped", reason: "pushes_held" })
+  assert.equal(originCommitCount(origin), 1)
+  setPushHold(env, false)
+  assert.equal((await runPushWorker({ root, env, clock: instantClock })).result, "ok")
+  assert.equal(originCommitCount(origin), 2)
 })
