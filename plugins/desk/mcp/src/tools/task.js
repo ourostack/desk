@@ -1074,9 +1074,12 @@ export async function task_create({ deskRoot, input, person = null, search, stat
 // The task itself is already saved. Only include the track in the commit if we wrote it.
 async function updateTrackRow({ trackFile, slug, status, spawnGit }) {
   try {
+    // A peer can commit while Git checks the track. Build the edit from the bytes after that check.
+    const dir = path.dirname(trackFile)
+    const unstaged = isGitRepository(dir, spawnGit) && hasUnstagedWork(dir, ["track.md"], spawnGit)
     const next = setTaskState(await readCardTextForUpdate(trackFile), slug, String(status))
     if (next === null) return null
-    if (isGitRepository(path.dirname(trackFile), spawnGit) && hasUnstagedWork(path.dirname(trackFile), ["track.md"], spawnGit)) {
+    if (unstaged) {
       return { note: `Desk left the row in track.md alone because the file has unstaged changes. Check those edits and set State to ${status}.` }
     }
     worktreePublication()?.capture(trackFile, next)

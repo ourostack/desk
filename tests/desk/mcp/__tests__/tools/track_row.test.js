@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs } from "node:fs"
+import { promises as fs, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
@@ -126,6 +126,31 @@ test("task_update preserves mixed line endings, literal replacement characters a
   assert.deepEqual(await fs.readFile(file), expected)
   assert.deepEqual(spawnSync("git", ["-C", root, "show", "HEAD:t/track.md"]).stdout, expected)
 })
+
+for (const valid of [true, false]) {
+  test(`task_update keeps a ${valid ? "UTF-8" : "non-UTF-8"} edit committed during the track's Git check`, async () => {
+    const root = await trackDesk({ useGit: true })
+    const file = path.join(root, "t", "track.md")
+    const peer = (await trackText(root)).replace("`other-task` | processing", "`other-task` | done") + "Peer: café\r\n"
+    const bytes = Buffer.from(peer, valid ? "utf8" : "latin1")
+    let changed = false
+    const spawnGit = (command, args, options) => {
+      if (!changed && args.includes("diff") && args.includes("--name-only") && args.at(-1) === "track.md") {
+        writeFileSync(file, bytes)
+        git(root, "commit", "-qm", "peer edit", "--", "t/track.md")
+        changed = true
+      }
+      return spawnSync(command, args, options)
+    }
+    const result = await task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", status: "processing" }, spawnGit })
+    assert.ok(changed)
+    assert.equal(result.status, "updated")
+    const expected = valid ? Buffer.from(peer.replace("`ship-it` | drafting", "`ship-it` | processing")) : bytes
+    assert.deepEqual(await fs.readFile(file), expected)
+    assert.deepEqual(spawnSync("git", ["-C", root, "show", "HEAD:t/track.md"]).stdout, expected)
+    if (!valid) assert.match(result.track_row_note, /row.*track\.md.*not .*UTF-8/iu)
+  })
+}
 
 for (const [name, relative, input] of [
   ["task_update", "t/ship-it/task.md", { track: "t", slug: "ship-it", status: "processing", log: "Starting" }],
