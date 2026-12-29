@@ -2035,7 +2035,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       archiveBump.record = applyMove(recordSource, { to: archiveBump.status, at: archiveBump.updated })
     }
     // Check the shared frontmatter writer's input before moving it. A plain move needs no decoding.
-    if (!relocated && (archiveBump || Object.hasOwn(sourceCard.data, "factory_report_unavailable"))) assertCardUtf8(sourceCardBytes, srcFile)
+    if (!relocated && archiveBump) assertCardUtf8(sourceCardBytes, srcFile)
   }
 
   if (sourceCardBytes !== null && !(await fs.readFile(relocated ? archivedFile : srcFile)).equals(sourceCardBytes))
@@ -2167,12 +2167,14 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/${card}`, readable: cardReadable })
       if (expected !== raw) {
         const takeBack = await prepared.cardWriting(expected)
-        // Recording the text runs Git, which gives another writer time to save, so the card is checked again just before it is replaced.
-        if (!(await fs.readFile(filePath)).equals(sourceCardBytes)) {
+        try {
+          // Recording the text runs Git, which gives another writer time to save, so the card is checked again just before it is replaced.
+          if (!(await fs.readFile(filePath)).equals(sourceCardBytes)) throw Object.assign(new Error("task_archive: Call task_archive again: card changed after admission; outside edits were retained"), { code: "task_archive_card_changed_after_admission_outside" })
+          await writeFileAtomic(filePath, expected)
+        } catch (error) {
           takeBack?.()
-          throw Object.assign(new Error("task_archive: Call task_archive again: card changed after admission; outside edits were retained"), { code: "task_archive_card_changed_after_admission_outside" })
+          throw error
         }
-        await writeFileAtomic(filePath, expected)
         search?.noteChange(relPath(deskRoot, filePath))
       }
       await prepared.cardWritten(cardReadable ? expected : sourceCardBytes)
