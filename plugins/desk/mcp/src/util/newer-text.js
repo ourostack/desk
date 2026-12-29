@@ -421,6 +421,19 @@ function joinLog(sides) {
   return { text: added.filter((part) => !take(part)).reduce((all, part) => `${bare(all)}\n\n${withNewline(part.replace(/^[\r\n]+/u, ""))}`, text) }
 }
 
+/** Joins two edits of the file `name`, as UTF-8: `{ text }`, or `{ clash }` when both changed the same lines. A null `base` is two new files. */
+export function joinTexts({ name, base, main, mine, top, gitDir, spawnGit }) {
+  const [inside, outside] = [["utf8", "latin1"], ["latin1", "utf8"]].map(([from, to]) => (text) => text === null ? null : Buffer.from(text, from).toString(to))
+  const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
+  try {
+    const sides = { base: inside(base), main: inside(main), mine: inside(mine), git: gitIn(spawnGit, top), scratch }
+    const { text, clash } = name === "log.md" ? joinLog(sides) : joinEdits(sides)
+    return clash ? { clash } : { text: outside(text) }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
 /** Where the staged change moves files, as Git pairs them by their text: a map of old path to new path. */
 function moves(git, full) {
   const parts = git(["--literal-pathspecs", "diff", "--cached", "-M", "--diff-filter=R", "--name-status", "-z", "HEAD", "--", ...full]).out.split("\0")

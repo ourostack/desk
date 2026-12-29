@@ -243,32 +243,39 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
   }
 }
 
-// Whether every file under `held`, the folder moved aside, is as the last commit and the index have it in `folder`, with no empty folder beside them.
-function asCommitted({ git, folder, held }) {
+// What a computer leaves in a folder somebody looked at. Nobody wrote it.
+const LEFT_BY_SYSTEM = new Set([".DS_Store", "Thumbs.db", "desktop.ini"])
+// The first file under `held`, the folder moved aside, that isn't as the last commit and the index have it in `folder`, by its name there; undefined when every one is. Empty folders hold nothing of anyone's.
+function firstOwn({ git, folder, held }) {
   const entries = (args) => {
     const { status, stdout } = git(args)
     return status === 0 ? new Map(`${stdout}`.split("\0").filter(Boolean).map((line) => [line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf("\t"))])) : new Map()
   }
   const index = entries(["ls-files", "-s", "-z", "--full-name", "--", folder]), head = entries(["ls-tree", "-r", "-z", "HEAD", "--", folder])
-  const same = (dir, rel) => {
-    const found = readdirSync(dir, { withFileTypes: true })
-    return found.length > 0 && found.every((entry) => {
+  const own = (dir, rel) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name), name = `${rel}/${entry.name}`
-      if (entry.isDirectory()) return same(file, name)
-      const [mode, , sha] = (head.get(name) ?? "").split(" ")
-      if (sha === undefined || index.get(name) !== `${mode} ${sha} 0`) return false
-      const link = entry.isSymbolicLink()
-      // Windows keeps no executable bit, so only elsewhere can the mode show a change.
-      if (process.platform !== "win32" && mode !== (link ? "120000" : (lstatSync(file).mode & 0o100) === 0 ? "100644" : "100755")) return false
-      return `${(link ? git(["hash-object", "--stdin"], readlinkSync(file)) : git(["hash-object", "--path", name, "--", file])).stdout}`.trim() === sha
-    })
+      const found = entry.isDirectory() ? own(file, name) : asCommitted(entry, file, name) ? undefined : name
+      if (found !== undefined) return found
+    }
+    return undefined
   }
-  return same(held, folder)
+  const asCommitted = (entry, file, name) => {
+    if (LEFT_BY_SYSTEM.has(entry.name) && !head.has(name) && !index.has(name)) return true
+    const [mode, , sha] = (head.get(name) ?? "").split(" ")
+    if (sha === undefined || index.get(name) !== `${mode} ${sha} 0`) return false
+    const link = entry.isSymbolicLink()
+    // Windows keeps no executable bit, so only elsewhere can the mode show a change.
+    if (process.platform !== "win32" && mode !== (link ? "120000" : (lstatSync(file).mode & 0o100) === 0 ? "100644" : "100755")) return false
+    return `${(link ? git(["hash-object", "--stdin"], readlinkSync(file)) : git(["hash-object", "--path", name, "--", file])).stdout}`.trim() === sha
+  }
+  return own(held, folder)
 }
 
 /**
  * Following the default branch writes a file somebody changed there back to `folder`, which the archive had moved. It goes again, unless anything in it
- * isn't exactly as committed. It is moved aside before it is checked, so an edit made meanwhile can't be deleted unseen.
+ * isn't exactly as committed. It is moved aside before it is checked, so an edit made meanwhile can't be deleted unseen. Returns the first file that
+ * keeps it there, or undefined.
  */
 export function clearOldFolder({ top, dir }, folder, spawnGit) {
   const live = path.join(top, folder), held = path.join(dir, `desk-old-folder-${process.pid}-${randomBytes(6).toString("hex")}`)
@@ -277,11 +284,13 @@ export function clearOldFolder({ top, dir }, folder, spawnGit) {
     renameSync(live, held)
   } catch {
     // There is no such folder, or something has it open: then the archive says that both folders exist.
-    return
+    return undefined
   }
-  if (asCommitted({ git, folder, held })) rmSync(held, { recursive: true, force: true })
+  const kept = firstOwn({ git, folder, held })
+  if (kept === undefined) rmSync(held, { recursive: true, force: true })
   // Somebody made the folder anew meanwhile: both versions stay in it.
   else renameSync(held, existsSync(live) ? path.join(live, path.basename(held)) : live)
+  return kept
 }
 
 /**
