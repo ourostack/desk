@@ -2251,6 +2251,7 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
 })
 
 // Desk can't name the PR or its base here, so the note hands over the lookup of this branch's own PR, whatever is being merged.
+// The lookup can miss a PR in another repository or under another branch name, so an empty answer isn't "no PR".
 test("a merge GitHub is too slow to answer about comes with Desk's own lookup, and what each answer means", async () => {
   const { dir } = await initRepo({ remoteUrl: "https://github.com/acme/app.git", branch: "fix-1" })
   const slow = { status: null, signal: "SIGTERM", error: Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" }
@@ -2258,25 +2259,24 @@ test("a merge GitHub is too slow to answer about comes with Desk's own lookup, a
     const gh = fakeGh({ graphql: slow })
     return { out: decide(claudeCall(command, dir), { phase: "pre", env: {}, spawnGh: gh.spawnGh }), calls: gh.calls }
   }
-  const lookedUp = (command, branch, place) => {
+  const lookedUp = (command, branch) => {
     const { out, calls } = ask(command)
     const lines = noteOf(out, command).split("\n")
     assert.equal(calls.length, 1, command)
     assert.equal(askedBranch(calls[0]), branch, command)
     assert.match(lines[0], /^If this merge conflicts, look up how your PR's merge queue merges before you settle anything\./u)
     assert.equal(lines[1].replaceAll("'", ""), `gh ${calls[0].join(" ")}`, "the lookup Desk ran")
-    assert.match(lines[2], /^REBASE on your PR: follow desk:git-hygiene/u)
-    assert.ok(lines[2].includes(place), lines[2])
-    assert.match(lines[3], /^SQUASH, MERGE, a null mergeQueue or no PR: settle the conflict here/u)
-    assert.match(lines[4], /^An error or a null repository says nothing about the queue: ask again/u)
-    assert.equal(lines.length, 5)
+    assert.match(lines[2], /^REBASE on your PR: follow desk:git-hygiene.*rebase on the PR's baseRefName as it is in the repository listed with the PR, and push to the PR's own branch\.$/u)
+    assert.match(lines[3], /^SQUASH, MERGE or a null mergeQueue on your PR: settle the conflict here/u)
+    assert.match(lines[4], /^Your PR isn't listed: if you have one open, ask again .*Settle the conflict here only if you have none\.$/u)
+    assert.match(lines[5], /^An error or a null repository says nothing about the queue: ask again/u)
+    assert.equal(lines.length, 6)
   }
-  const here = "Rebase on origin/ plus the PR's baseRefName, and push to fix-1 on origin,"
   for (const command of [
     "git merge origin/main", "git pull origin main", "git merge origin/release", "git merge origin/HEAD", "git merge origin/main~3",
     "git merge fix-other && git merge origin/main", "git merge origin/main && git merge fix-other",
-  ]) lookedUp(command, "fix-1", here)
-  lookedUp("git switch release && git merge origin/main", "release", "push to release on origin,")
+  ]) lookedUp(command, "fix-1")
+  lookedUp("git switch release && git merge origin/main", "release")
   for (const command of ["git merge --squash origin/main", "git merge --abort", "git pull --rebase origin main"]) assert.deepEqual(ask(command), { out: {}, calls: [] }, command)
 
   // The base comes from one remote and the branch is pushed to another, under another name.
@@ -2285,7 +2285,7 @@ test("a merge GitHub is too slow to answer about comes with Desk's own lookup, a
   okGit(dir, ["config", "branch.fix-1.remote", "origin"])
   okGit(dir, ["config", "branch.fix-1.merge", "refs/heads/fix-gh"])
   okGit(dir, ["config", "push.default", "upstream"])
-  lookedUp("git merge upstream/main", "fix-gh", "Rebase on upstream/ plus the PR's baseRefName, and push to fix-gh on origin,")
+  lookedUp("git merge upstream/main", "fix-gh")
 })
 
 test("merging the base finds a fork's PR in the parent repository", async () => {

@@ -3087,12 +3087,13 @@ function findBaseMerges(command, invocations, ctx) {
 }
 
 /** The note when GitHub didn't say in time how the PR's merge queue merges: Desk's own lookup, to run if this merge conflicts. */
-function slowQueueLookupNote({ lookup, remote, pushRemote, head }) {
+function slowQueueLookupNote(lookup) {
   return [
     "If this merge conflicts, look up how your PR's merge queue merges before you settle anything. GitHub didn't answer Desk in time, and a queue that rebases drops merge commits and the conflict fixes in them:",
     `gh ${lookup.map(shellWord).join(" ")}`,
-    `REBASE on your PR: follow desk:git-hygiene ("Fix a conflict in place when the queue rebases"). Rebase on ${shellWord(`${remote}/`)} plus the PR's baseRefName, and push to ${shellWord(head)} on ${shellWord(pushRemote)}, whatever names it uses.`,
-    "SQUASH, MERGE, a null mergeQueue or no PR: settle the conflict here and push normally.",
+    'REBASE on your PR: follow desk:git-hygiene ("Fix a conflict in place when the queue rebases"). Whatever names it uses, rebase on the PR\'s baseRefName as it is in the repository listed with the PR, and push to the PR\'s own branch.',
+    "SQUASH, MERGE or a null mergeQueue on your PR: settle the conflict here and push normally.",
+    "Your PR isn't listed: if you have one open, ask again with its own owner, repo and branch. Settle the conflict here only if you have none.",
     "An error or a null repository says nothing about the queue: ask again before you settle.",
   ].join("\n");
 }
@@ -3115,7 +3116,7 @@ function baseMergeNote({ inv, branch, remote, bases }, ctx) {
     "-f", `branch=${head}`,
   ];
   const result = ctx.spawnGh(lookup, { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: buildGhEnv(repo, ctx) });
-  if (result.error?.code === "ETIMEDOUT") return slowQueueLookupNote({ lookup, remote, pushRemote: resolvePushRemote(inv, branch, ctx), head });
+  if (result.error?.code === "ETIMEDOUT") return slowQueueLookupNote(lookup);
   let found;
   try {
     found = JSON.parse(String(result.stdout)).data.repository;
