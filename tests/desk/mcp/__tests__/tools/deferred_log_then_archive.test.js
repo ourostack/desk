@@ -534,6 +534,19 @@ for (const [what, change] of [
   assert.match(git(root, ["show", ":track/half/log.md"]), empty ? /^# Log$/u : /seed/u)
 })
 
+test("a new task that takes a deleted task's name can be moved before the deletion is committed", async () => {
+  const { root } = await fixture()
+  await draftLog(root)
+  git(root, ["rm", "-qr", "track/existing"])
+  await fs.mkdir(path.join(root, "track/existing"), { recursive: true })
+  await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("# Existing work", "# New work"))
+  git(root, ["add", "."])
+  await update(root, { log: "New task's entry." }, ordinaryEnv)
+  await moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed", allow_dirty: true }, schedulePush() {}, env: ordinaryEnv })
+  assert.match(readFileSync(path.join(root, "track/renamed/log.md"), "utf8"), /New task's entry/u)
+  assert.equal(await exists(path.join(root, "track/existing")), false)
+})
+
 test("a move keeps a log out of Git when a similar new log is staged", async () => {
   const { root } = await fixture(["another"])
   await draftLog(root)

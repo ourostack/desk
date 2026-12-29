@@ -305,14 +305,12 @@ export function stagedOnlyState(root, rel, spawnGit) {
     let [was, head] = [file, read("HEAD", file)]
     const git = logGit(top, spawnGit)
     if (staged === null) {
-      const [unmerged, changed] = [["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file], ["diff", "--cached", "--no-renames", "--diff-filter=AM", "--name-only", "-z"]].map((args) => git(args))
-      if (unmerged === null || changed === null) return null
+      const unmerged = git(["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file])
+      if (unmerged === null) return null
       if (unmerged !== "") return "conflict"
-      if (head === null || disk === null) return false
-      // One that a staged move took from here is safe where it went, and the file here is a new log. It may have been edited there, so one line that isn't in every log is enough.
-      const lines = (text) => text.split("\n").filter((line) => line !== "" && !/^(?:# Log|Append-only)/u.test(line))
-      const was = lines(head)
-      return !utf8Paths(changed).some((log) => path.posix.basename(log) === "log.md" && (was.length === 0 || lines(read("", log)).some((line) => was.includes(line))))
+      // Somebody took the log out of Git only when the file here is still that log. Else the old one was moved or deleted, and this is a new task's.
+      const [was, here] = [head, disk].map((text) => (text ?? "").split("\n").filter((line) => line !== "" && !/^(?:# Log|Append-only)/u.test(line)))
+      return was.length > 0 && was.filter((line) => here.includes(line)).length * 2 >= was.length
     }
     const other = otherTextState(root, rel, spawnGit, { staged: true })
     if (other !== true) return other
