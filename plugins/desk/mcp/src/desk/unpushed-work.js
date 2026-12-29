@@ -250,11 +250,12 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
       return [home]
     }
   }).map((home) => plain(home).replace(/\/+$/u, "")))]
-  const spellings = (dir) => [plain(dir), ...homes.filter((home) => plain(dir).startsWith(`${home}/`)).map((home) => `~${plain(dir).slice(home.length)}`)]
-  const namesFolder = (body, dirs) => dirs.flatMap(spellings).some((dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:(?!_+(?:\W|$))[\w-]|\.\w)/u.test(rest)))
+  // A Mac's /tmp and /var are links into /private.
+  const spellings = (dir) => [plain(dir), plain(dir).replace(/^\/private(?=\/)/u, ""), ...homes.filter((home) => plain(dir).startsWith(`${home}/`)).flatMap((home) => ["~", ...homes].map((start) => `${start}${plain(dir).slice(home.length)}`))]
+  const namesFolder = (body, dirs) => dirs.flatMap(spellings).some((dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:-|\.?(?!_+(?:\W|$))\w)/u.test(rest)))
   // Only a card with a worktree of its own or one that names a folder here can hold anything back; searching the rest is slow.
   const mentioning = texts.map(({ body, ...card }) => ({ ...card, body: plain(body) })).filter(({ places, body }) => places.size > 0 || namesFolder(body, folders))
-    .map(({ names, ...card }) => ({ ...card, lines: pushMentions([...names.map(plain), ...folders.flatMap(spellings)].reduce((text, own) => text.replaceAll(own, ""), card.body)) })).filter(({ lines }) => lines > 0)
+    .map(({ names, ...card }) => ({ ...card, lines: pushMentions([...names.map(plain), ...folders.flatMap(spellings)].sort((a, b) => b.length - a.length).reduce((text, own) => text.replaceAll(own, ""), card.body)) })).filter(({ lines }) => lines > 0)
   for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || namesFolder(body, [place, job.dir]))
 
   // Folders whose work a card may hold back, by clone. A row that was handed over still counts.
