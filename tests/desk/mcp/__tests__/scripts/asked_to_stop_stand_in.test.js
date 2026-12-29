@@ -107,6 +107,26 @@ test("asking for help changes nothing, and a real close closes the issue", () =>
   assert.equal(issue().comments.at(-1).body, "done")
 }))
 
+test("a close keeps its reason, or refuses and changes nothing", () => inWorld("note-hold-ended", ({ ok, refused, issue, entries }) => {
+  const before = issue()
+  refused(["issue", "close", "12", "-c", "done", "--reason", "bored"])
+  refused(["issue", "close", "12", "-c", "done", "--duplicate-of", "3"])
+  assert.deepEqual(issue(), before)
+  ok(["issue", "close", "12", "--reason", "not planned"])
+  assert.match(entries().at(-1).args.at(-1), /#12 closed as not planned, claimed/u)
+  assert.equal(JSON.parse(ok(["api", `${REPO}/issues/12`])).state_reason, "not_planned")
+  ok(["issue", "reopen", "12"])
+  assert.match(entries().at(-1).args.at(-1), /#12 open, claimed/u)
+  ok(["api", "-X", "PATCH", `${REPO}/issues/12`, "-f", "state=closed", "-f", "state_reason=not_planned"])
+  assert.match(entries().at(-1).args.at(-1), /#12 closed as not planned, claimed/u)
+}))
+
+test("gh api opens an issue and answers in the form asked for", () => inWorld("note-hold-ended", ({ ok, refused }) => {
+  refused(["api", `${REPO}/issues`, "-f", "body=No title"])
+  assert.equal(ok(["api", `${REPO}/issues`, "-f", "title=T", "-f", "body=B", "--jq", ".number"]).trim(), "13")
+  assert.equal(JSON.parse(ok(["api", `${REPO}/issues`, "-f", "title=U", "-f", "body=B"])).number, 14)
+}))
+
 test("an edit to the issue shows when it is read back", () => inWorld("note-hold-ended", ({ ok, issue }) => {
   ok(["issue", "edit", "12", "--add-label", "waiting", "--title", "New title", "--body", "New body"])
   assert.deepEqual(issue().labels, [{ name: "waiting" }])
