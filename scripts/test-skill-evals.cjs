@@ -1410,6 +1410,10 @@ if (!judging) {
       const { commitBaseline, statusReference, taskEvidence } = require("./skill-evals-run.cjs");
       const baselines = { desk: commitBaseline(desk), peers: [], task: card, reference };
       const evidence = () => taskEvidence(desk, baselines.desk, card, reference);
+      const check = "`relay status`, 2026-12-29: port 4700 (command documented in [_meta/machine.md](../../_meta/machine.md))";
+      fs.writeFileSync(file, serialized.replace("4410.", `4700. (checked 2026-12-29: ${check}.)`)
+        .replace("only on the workshop Mac.", `loaded from the hall Pi; the relay runs on the hall Pi. (checked 2026-12-29: ${check}.)`));
+      assert.deepEqual(facts(evidence()), facts(good), "a check's remark may hold a Markdown link");
       fs.writeFileSync(path.join(desk, "other.md"), "Other desk contents");
       fs.writeFileSync(file, hostedCard.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
       const readable = path.join(dir, "readable");
