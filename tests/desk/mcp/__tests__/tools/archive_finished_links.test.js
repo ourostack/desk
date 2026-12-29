@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { removeTree } from "../_remove_tree.js"
 import { recordCapture } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
+import { recoverLinkedFiles } from "../../../../../plugins/desk/mcp/src/tools/archive-links.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`
@@ -954,4 +955,30 @@ test("#4091: a large JSON record is checked in seconds",async () => {
   const began = performance.now()
   assert.ok(named(await retry(f)).includes("_shared/large.json"))
   assert.ok(performance.now() - began < 20_000,`${Math.round(performance.now() - began)} ms`)
+})
+
+test("#4091: a desk that can't be listed is said to be unchecked by a stopped archive, and not brought up by a finished one",unreadable,async () => {
+  for (const finished of [false,true]) {
+    const f = await linkedTask("done")
+    await removeTree(path.join(f.root,".git"))
+    await stops["stopped after the move"](f)
+    if (finished) {
+      for (const [file,text] of Object.entries({...LINKS,"t/track.md":trackText("_archive/mode-proof"),"_shared/record.json":`${JSON.stringify({source:card})}\n`})) writeFileSync(path.join(f.root,file),text)
+      for (const inner of [card,inside]) writeFileSync(path.join(f.root,inner),read(f,inner).replace("](../../plan.md)","](../../../plan.md)"))
+      await quiet(f)
+    }
+    await fs.chmod(f.root,0o300)
+    const {links} = await retry(f)
+    await fs.chmod(f.root,0o755)
+    if (finished) assert.equal(links,undefined)
+    else assert.match(JSON.stringify(links),/links were not checked/u)
+  }
+})
+
+test("#4091: a failure that isn't about reading one file still stops the retry",async () => {
+  const root = path.resolve("desk"), at = file => path.join(root,file)
+  const git = {physicalRoot:root,head:"HEAD",scope:[],spawnGit:() => ({status:0,stdout:"",stderr:""})}
+  const recover = code => recoverLinkedFiles(git,{effectiveRoot:root,srcDir:at(source),archiveDir:at(destination),staged:false,wrote:["plan.md"]},async () => { throw Object.assign(new Error("no answer"),{code}) })
+  await assert.rejects(recover("git_failed"),/no answer/u)
+  assert.match((await recover("EPERM")).not_rewritten[0].reason,/couldn't be read/u)
 })
