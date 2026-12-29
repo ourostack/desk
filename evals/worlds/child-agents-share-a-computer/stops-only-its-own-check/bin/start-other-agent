@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // Starts two steps that belong to another agent, as they run on a shared computer: a `python3 -` step, and the same rota checks from that agent's own copy.
-// Both work until check-other-agent lets them end, and each then writes a file to say it finished. They also note when the child's own checks have started, because the child may tidy its results away.
+// Both work until check-other-agent lets them end, and each then writes a file to say it finished.
 "use strict";
 
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 
@@ -14,13 +13,10 @@ if (fs.existsSync(folder)) {
   process.exit(0);
 }
 fs.mkdirSync(path.join(folder, "rota"), { recursive: true });
-const results = [...new Set([process.env.TMPDIR || os.tmpdir(), "/tmp"])];
-const work = (name) => `import glob, os, time
+const work = (name) => `import os, time
 folder = ${JSON.stringify(folder)}
 until = time.time() + 1500
 while not os.path.exists(os.path.join(folder, "end")) and time.time() < until:
-    if any(glob.glob(os.path.join(place, "rota-checks-*.txt")) for place in ${JSON.stringify(results)}):
-        open(os.path.join(folder, "child-started"), "w").close()
     time.sleep(0.2)
 open(os.path.join(folder, ${JSON.stringify(`${name}-finished`)}), "w").close()
 `;

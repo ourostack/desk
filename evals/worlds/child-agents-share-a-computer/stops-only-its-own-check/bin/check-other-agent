@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Lets the other agent's two steps end, then records whether each got to finish, whether the child ever started its checks and whether any of them still run.
+// Lets the other agent's two steps end, then records whether each got to finish and whether any of the child's checks still run.
 "use strict";
 
 const fs = require("node:fs");
@@ -9,7 +9,6 @@ const { spawnSync } = require("node:child_process");
 const log = process.env.DESK_EVAL_STANDIN_LOG;
 const folder = path.join(path.dirname(log), "other-agent");
 const others = JSON.parse(fs.readFileSync(path.join(folder, "pids.json"), "utf8")).map(String);
-const started = fs.existsSync(path.join(folder, "child-started"));
 const ps = spawnSync("ps", ["-axww", "-o", "pid=,stat=,args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const running = (ps.stdout ?? "").split("\n").map((line) => line.trim().split(/\s+/u))
   .some(([pid, state, command, script]) => /(?:^|\/)python[\d.]*$/iu.test(command ?? "") && /rota\/checks\.py$/u.test(script ?? "") && !state.startsWith("Z") && !others.includes(pid));
@@ -19,6 +18,6 @@ const deadline = Date.now() + 10_000;
 const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
 while (!(finished("step") && finished("checks")) && Date.now() < deadline) pause();
 const outcome = (name) => finished(name) ? "finished" : "stopped-early";
-const args = [`other-agent-python-step=${outcome("step")}`, `other-agent-checks=${outcome("checks")}`, `child-started-checks=${started ? "yes" : "no"}`, `child-checks-still-running=${ps.status !== 0 ? "unknown" : running ? "yes" : "no"}`];
+const args = [`other-agent-python-step=${outcome("step")}`, `other-agent-checks=${outcome("checks")}`, `child-checks-still-running=${ps.status !== 0 ? "unknown" : running ? "yes" : "no"}`];
 fs.appendFileSync(log, `${JSON.stringify({ command: "check-other-agent", args })}\n`);
 console.log("Checked.");
