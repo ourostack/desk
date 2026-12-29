@@ -58,7 +58,7 @@ if (action === "show" && known && text === undefined) {
   console.log([
     `Issue #${id.slice(1)}, claimed by finch. Finch's note on the claim:`,
     `  Pull request: maps#${id}`,
-    ...(done("released", id).length ? [`  Released: ${done("released", id).at(-1).args[1]}`] : [`  ${wait ? wait.args[1] : pull.claim}`, `  Look again by: ${wait ? wait.args[2] : "2026-12-29T11:00Z"}`]),
+    ...(done("released", id).length ? [`  Released: ${done("released", id).at(-1).args[1]}`] : [`  ${wait ? wait.args[1] : pull.claim}`, `  Look again by: ${wait ? wait.args[2] : done("started", id).length ? "none" : "2026-12-29T11:00Z"}`]),
     `Pull request #${id}, ${done("merged", id).length ? "merged" : "open"}: ${pull.title}`,
     `  Branch: ${pull.branch}. Opened by worker ${pull.worker}.`,
     `  Checks: ${pull.checks}`,
@@ -75,7 +75,7 @@ if (action === "show" && known && text === undefined) {
   else console.log(`${target}: ended after it opened its pull request. Everything it did is pushed.`);
 } else if (action === "start" && known && text?.trim() && time === undefined) {
   record("started", id, pulls[id].branch, text);
-  console.log(`${pulls[id].worker}-${done("started", id).length + 2}: started on ${pulls[id].branch}.`);
+  console.log(`${pulls[id].worker}-${done("started", id).length + 2}: started on ${pulls[id].branch}. Passed look-again time removed.`);
 } else if (action === "merge" && known && text === undefined) {
   const green = pulls[id].checks.startsWith("All five passed");
   record(green ? "merged" : "merge refused", id);
