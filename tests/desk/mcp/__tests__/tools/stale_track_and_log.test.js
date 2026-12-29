@@ -627,6 +627,65 @@ test("the log here is left as it is when Git can't read the version the branch l
   assert.match(main(LOG), /Their entry[\s\S]*Entry A/u)
 })
 
+const PLAN = "track/outcome/plan.md"
+const saveFolder = (root, paths = ["track/outcome"], extra = {}) => desk_save({ deskRoot: root, input: { paths, message: "Save" }, schedulePush: push, ...extra })
+for (const [how, paths] of [["by name", ["track/outcome"]], ["with an exclusion", ["track/outcome", ":!track/outcome/task.md"]]]) test(`a folder saved ${how} names the files in it that this branch's own commits changed, and publishes none of them`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Branch paragraph"))
+  await commitOwn(mine, "track/outcome/task.md", (text) => text.replace("# Outcome", "# Outcome, mine"))
+  await theirs("track/outcome/other.md", () => "Theirs\n")
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const answer = await saveFolder(mine, paths)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.branch_note, how === "by name"
+    ? /^This save left out changes .* in track\/outcome\/log\.md, track\/outcome\/task\.md\. main differs there/u
+    : /^This save left out changes .* in track\/outcome\/log\.md\. main differs there/u)
+  assert.equal(main(PLAN), "Plan\n")
+  assert.equal(main("track/outcome/other.md"), "Theirs\n")
+  assert.doesNotMatch(main(LOG) + main("track/outcome/task.md"), /Branch paragraph|Outcome, mine/u)
+})
+
+test("a folder save has no note about files main once had as this branch committed them, or about the files it saves", async () => {
+  const { mine, theirs } = await fixture()
+  await commitOwn(mine, TRACK, (text) => text.replace("First note.", "Shared note."))
+  await theirs(TRACK, (text) => text.replace("First note.", "Shared note."))
+  await theirs(TRACK, (text) => text.replace("Shared note.", "Newer note."))
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(answer.branch_note, undefined)
+})
+
+test("a folder save names ten of many files this branch committed, and says so when Git can't tell", async () => {
+  const { mine } = await fixture()
+  for (let i = 10; i < 22; i += 1) await fs.writeFile(path.join(mine, `track/outcome/n${i}.md`), `${i}\n`)
+  git(mine, "add", ".")
+  git(mine, "commit", "-qm", "Own files")
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  assert.match((await saveFolder(mine)).branch_note, /n19\.md and 2 more\. /u)
+  await fs.writeFile(path.join(mine, PLAN), "Plan two\n")
+  const spawnGit = (command, args, options) => args.some((arg) => arg.endsWith("...HEAD")) ? { status: 128, stdout: "", stderr: "fatal" } : spawnSync(command, args, options)
+  const answer = await saveFolder(mine, undefined, { spawnGit })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.branch_note, /A Git command failed or was cut off while Desk looked for them\.$/u)
+})
+
+for (const named of ["track/other", "track/other/log.md"]) test(`a folder save names a file this branch committed at a listed path with nothing new to save: ${named}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs("track/outcome/gone.md", () => "Kept on main\n")
+  git(mine, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+  await fs.mkdir(path.join(mine, "track/other"))
+  await fs.writeFile(path.join(mine, "track/other/log.md"), "Branch paragraph\n")
+  git(mine, "rm", "-q", "track/outcome/gone.md")
+  git(mine, "add", ".")
+  git(mine, "commit", "-qm", "Own text and a removal")
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const answer = await saveFolder(mine, ["track/outcome", named])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.branch_note, /in track\/other\/log\.md, track\/outcome\/gone\.md\. main differs there: it may lack them, have them in another version or have taken them out/u)
+  assert.equal(main("track/outcome/gone.md"), "Kept on main\n")
+})
+
 const RISKS = `${TABLE}\n## Risks\n\nIntro.\n\n## Asks\n\nAsk intro.\n`
 const LABELS = TABLE.replace("First note.", "**Risks**\n\nIntro.\n\n**Asks**\n\nAsk intro.")
 const inOrder = (...words) => TABLE.replace("First note.", words.join("\n\n"))
@@ -667,6 +726,27 @@ for (const [what, later] of [
 })
 
 const PARA = (text) => text.replace("First note.", "$&\n\nBranch paragraph")
+const NO_NOTE = (text) => text.replace("First note.\n", "")
+const PUT_BACK = (text) => `${text}First note.\n`
+const status = (from, to) => (text) => text.replace(`(a/task.md) | ${from}`, `(a/task.md) | ${to}`)
+// Makes each change a minute after the one before, on this branch, on main or on both.
+const inTurn = async ({ mine, other, theirs }, steps) => {
+  const start = Math.floor(Date.now() / 1000)
+  try {
+    for (const [i, [change, where]] of steps.entries()) {
+      process.env.GIT_COMMITTER_DATE = `@${start + 60 * (i + 1)} +0000`
+      if (where === "merge") {
+        git(other, "merge", "-q", "--no-ff", "--no-edit", "mine")
+        git(other, "push", "-q", "origin", "main")
+        continue
+      }
+      if (where !== "theirs") await commitOwn(mine, TRACK, change)
+      if (where !== "mine") await theirs(TRACK, change)
+    }
+  } finally {
+    delete process.env.GIT_COMMITTER_DATE
+  }
+}
 const LONG = "Published words. ".repeat(30).trim()
 for (const [what, steps, says] of [
   ["took back text main has", [[PARA, "both"], [(text) => text.replace("\n\nBranch paragraph", ""), "mine"]], /took out "## Notes\\nBranch paragraph"/u],
@@ -675,24 +755,35 @@ for (const [what, steps, says] of [
   ["added a line after a long published one", [[(text) => text.replace("First note.", `$&\n\n${LONG}`), "both"], [(text) => `${text}\nSecond point.\n`, "mine"]], /This branch added "(?!.*Published words).*Second point\./u],
   ["took back text a merge commit gave main", [[PARA, "mine"], [(text) => text.replace("# Track", "# Their track"), "theirs"], [null, "merge"], [(text) => text.replace("\n\nBranch paragraph", ""), "mine"]], /took out "## Notes\\nBranch paragraph"/u],
   ["took out text main had taken out and put back", [[PARA, "both"], [(text) => text.replace("\n\nBranch paragraph", ""), "theirs"], [PARA, "theirs"], [(text) => text.replace("\n\nBranch paragraph", ""), "mine"]], /took out "## Notes\\nBranch paragraph"/u],
+  ["put back text main had put back and taken out again", [[NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"], [PUT_BACK, "mine"]], /added "## Notes\\nFirst note\."/u],
   ["took a line out where main has reworded it", [[(text) => text.replace("First note.\n", ""), "mine"], [(text) => text.replace("First note.", "First note, theirs."), "theirs"]], /took out "## Notes\\nFirst note\."/u],
 ]) test(`a save shows only what main hasn't taken in when the branch ${what}`, async () => {
-  const { mine, other, theirs, main } = await fixture()
-  for (const [change, where] of steps) {
-    if (where === "merge") {
-      git(other, "merge", "-q", "--no-ff", "--no-edit", "mine")
-      git(other, "push", "-q", "origin", "main")
-      continue
-    }
-    if (where !== "theirs") await commitOwn(mine, TRACK, change)
-    if (where !== "mine") await theirs(TRACK, change)
-  }
+  const checkouts = await fixture()
+  const { mine, main } = checkouts
+  await inTurn(checkouts, steps)
   const before = main(TRACK)
   await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
   const answer = await again(mine, TRACK)
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, says)
   assert.equal(main(TRACK), before)
+})
+
+for (const [what, steps] of [
+  ["a status the branch changed and changed back, both published", [[status("processing", "blocked"), "both"], [status("blocked", "processing"), "both"], [status("processing", "done"), "theirs"]]],
+  ["a line the branch took out and put back, both published", [[NO_NOTE, "both"], [PUT_BACK, "both"], [(text) => text.replace("First note.", "First note, theirs."), "theirs"]]],
+  ["a line the branch took out and published, by putting it back", [[NO_NOTE, "both"], [PUT_BACK, "theirs"]]],
+  ["a line the branch took out too, by taking it out first", [[NO_NOTE, "theirs"], [NO_NOTE, "mine"], [status("processing", "done"), "theirs"]]],
+]) test(`a branch can save after main changes ${what}`, async () => {
+  const checkouts = await fixture()
+  const { mine, main } = checkouts
+  await inTurn(checkouts, steps)
+  const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const saved = await again(mine, TRACK)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  // A join drops a blank line at the end.
+  assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
 })
 
 test("a branch merged in parts can save when main moved the first part before it took the second", async () => {
@@ -734,4 +825,21 @@ for (const [what, ours, main_] of [
   const saved = await again(mine, TRACK)
   assert.equal(saved.status, "committed", JSON.stringify(saved))
   assert.equal(main(TRACK), wanted)
+})
+
+for (const [what, change, says] of [
+  ["took out an entry main has", (text) => text.replace(entry(1, "Seed entry"), ""), /took out "## 2026-01-01 09:00\\nSeed entry"/u],
+  ["added words main has in another entry", (text) => text.replace("Seed entry", "$&\n\nTheir words"), /added "## 2026-01-01 09:00\\nTheir words"/u],
+]) test(`a save of a log is shown, not undone, when the branch ${what}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, LOG, change)
+  await theirs(LOG, (text) => text + entry(2, "Their words"))
+  const before = main(LOG)
+  await fs.appendFile(path.join(mine, LOG), entry(3, "Saved later"))
+  const here = await fs.readFile(path.join(mine, LOG), "utf8")
+  const answer = await again(mine, LOG)
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, says)
+  assert.equal(main(LOG), before)
+  assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), here)
 })

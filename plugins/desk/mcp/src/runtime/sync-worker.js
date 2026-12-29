@@ -74,7 +74,7 @@ import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver
 import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { alsoHeldBackWords, oldCopyWords, recentOldCopies } from "./checkout-words.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
-import { adoptOlderEntries } from "./log-entries.js"
+import { adoptOlderEntries, checkoutOf, LOG_CHECK_BYTES, logVersion } from "./log-entries.js"
 import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
@@ -149,6 +149,65 @@ export function clearLogsPending({ root, env }) {
   try { if (readFileSync(logsPendingPath({ root, env }), "utf8") !== "") unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
 }
 
+// Completion order does not establish which worker saw the latest file. Only confirm a shared receipt if both agree.
+function combineLogHolds(current, incoming, desk) {
+  const previous = new Set(current.ids ?? [])
+  const next = new Set(incoming.ids)
+  const copies = { ...current.copies, ...incoming.copies }
+  // A delayed worker can finish last. Use the observation that matches the file still on disk.
+  const live = current.version && current.version === logVersion(path.join(desk, incoming.path)) ? current : incoming
+  for (const key of Object.keys(copies)) {
+    const id = key.split(":")[0]
+    if (previous.has(id) && next.has(id) && current.copies?.[key] !== incoming.copies?.[key]) copies[key] = null
+  }
+  return {
+    ...incoming, target: incoming.target ?? current.target, headerId: incoming.headerId ?? current.headerId,
+    version: live.version, queueVersion: live.queueVersion,
+    copies, ids: [...new Set([...previous, ...next])],
+  }
+}
+
+/** Remember only confirmed holds, never a generic failure or a log the worker sent in the same batch. */
+export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
+  const observed = readSyncStatus({ root, env })?.log_conflicts
+  const previous = Array.isArray(observed) ? observed : []
+  const report = { held: new Map() }
+  const result = commitWaitingLogs(root, spawnGit, { report, budgetMs })
+  if (!report.waiting || (!report.held.size && !previous.length)) return result
+  try {
+    const desk = realpathSync.native(root)
+    const top = checkoutOf(desk)?.top
+    if (!top) return result
+    const held = [...report.held.values()].filter(item => report.waiting.has(item.gitPath)).flatMap(item => {
+      const file = path.relative(desk, path.join(top, item.gitPath)).split(path.sep).join("/")
+      return file.startsWith("../") || path.isAbsolute(file) ? [] : [{ ...item, path: file }]
+    })
+    const replaced = previous.filter(item => item && (!report.waiting.has(item.gitPath) || report.held.has(item.gitPath)))
+    if (held.length || replaced.length) {
+      updateSyncStatus(root, env, current => {
+        const records = Array.isArray(current.log_conflicts) ? current.log_conflicts : []
+        const kept = records.filter(item => item && !replaced.some(seen => isDeepStrictEqual(item, seen)))
+        const next = new Map(kept.map(item => [item.path, item]))
+        for (const item of held) {
+          const concurrent = next.get(item.path)
+          next.set(item.path, concurrent ? combineLogHolds(concurrent, item, desk) : item)
+        }
+        return { log_conflicts: next.size ? [...next.values()] : undefined }
+      })
+    }
+  } catch {
+    const report = deskFailure({
+      code: "waiting_logs_status_failed", thing: "waiting logs",
+      probably: "Desk could not record which logs are waiting",
+      look: "check write access to the Desk state folder",
+      keepWorking: "keep the local entries and do not append them again",
+      fix: "Check the Desk state folder permissions and restart Desk to retry",
+    })
+    process.stderr.write(`${report}\n`)
+  }
+  return result
+}
+
 function readJsonIfPresent(file) {
   try {
     return JSON.parse(readFileSync(file, "utf8"))
@@ -186,6 +245,15 @@ export function reportGitReadFailure(reason) {
 }
 
 const gitReads = createGitReader({ onError: reportGitReadFailure })
+
+/** Check a waiting log without fetching objects, locking the index or blocking the status thread. */
+export async function readLogGit(root, args, signal) {
+  const result = await gitReads.read({
+    root, args: ["--no-optional-locks", "--literal-pathspecs", ...args],
+    env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
+  }, { signal })
+  return result.status === 0 ? result.stdout : null
+}
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.
 async function runAsync(root, args, signal, extraEnv = {}) {
@@ -1404,8 +1472,11 @@ async function pushRound({
   if ((delivery.target && !pushable) || !delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
   // Nobody waits for this process, so Git gets the time a busy machine needs.
   const saveGit = patientGit(spawnGit)
-  unsaved.saves = finishesSavesLater(root, spawnGit) && await finishWaitingSaves({ root, env, spawnGit: saveGit })
-  const logs = commitWaitingLogs(root, saveGit, { budgetMs: SLOW_COMMIT_MS })
+  const finishSaves = async () => finishesSavesLater(root, spawnGit) && await finishWaitingSaves({ root, env, spawnGit: saveGit })
+  unsaved.saves = await finishSaves()
+  const logs = commitPendingLogs({ root, env, spawnGit: saveGit, budgetMs: SLOW_COMMIT_MS })
+  // An entry written after a save of the same log held that save up until now.
+  if (logs === "committed") unsaved.saves = await finishSaves()
   // A publication cut off here may already have opened its pull request, so only a commit on the checkout's own branch is made again.
   unsaved.logs = deliveryIsPublication(root, spawnGit) ? null : logs
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })

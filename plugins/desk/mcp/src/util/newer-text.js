@@ -191,17 +191,23 @@ function heldPlace(base, main, mine) {
   return at === wanted.length ? main : null
 }
 
-// The texts `file` had in the commits `range` gives, oldest first.
+// The texts `file` had in the commits `range` gives, oldest first, each with when it was last committed.
 function versionsOf(git, file, range) {
-  const log = git(["--literal-pathspecs", "log", "--reverse", "-m", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=d", "--format=", ...range, "--", file]).out
-  const shas = [...new Set([...log.matchAll(/^:\S+ \S+ \S+ (\S+)/gmu)].map((match) => match[1]))]
+  const log = git(["--literal-pathspecs", "log", "--reverse", "-m", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=d", "--format=%ct", ...range, "--", file]).out
+  const times = new Map()
+  let at = 0
+  for (const [, time, sha] of log.matchAll(/^(?:(\d+)$|:\S+ \S+ \S+ (\S+))/gmu)) {
+    if (time) at = Number(time)
+    else times.set(sha, at)
+  }
+  const shas = [...times.keys()]
   let { out } = git(["cat-file", "--batch"], shas.map((sha) => `${sha}\n`).join(""))
-  return shas.map(() => {
+  return shas.map((sha) => {
     const start = out.indexOf("\n") + 1
     const end = start + Number(out.slice(0, start).split(" ")[2])
     const text = out.slice(start, end)
     out = out.slice(end + 1)
-    return text.replaceAll("\r\n", "\n")
+    return { text: text.replaceAll("\r\n", "\n"), at: times.get(sha) }
   })
 }
 
@@ -209,14 +215,15 @@ function versionsOf(git, file, range) {
 const sameText = (...texts) => new Set(texts.map((text) => text.replace(/\n+$/u, "").replace(UPDATED, ""))).size === 1
 
 // Whether `main`, a version on the default branch, has everything that changed from `held` to `next` on this branch: that change is all
-// that made `main` out of `earlier`, the version before it, or `main` has each part in its own place. A line `newest`, the default
-// branch's text now, has again doesn't count as taken out: this branch may have taken it out after that.
-function hasChange({ git, scratch }, { held, earlier, main, next, newest }) {
+// that made `main` out of `earlier`, the version before it, or `main` has each part in its own place. `isLater` says this branch made
+// that change after `main` was committed, so `main` made the same one by itself. When `newest`, the default branch's text now, undoes
+// any of it, the branch's was never published.
+function hasChange({ git, scratch }, { held, earlier, main, next, newest, isLater }) {
   const [old, there, now, last] = [held, main, next, newest].map(lineCounts)
   const [added, removed] = [[now, old], [old, now]].map(([more, less]) => [...more].filter(([line, times]) => times > (less.get(line) ?? 0)).map(([line]) => line))
   // Counting is quick, and rules out most versions before Git joins anything.
   if (!added.every((line) => there.has(line)) || (removed.length > 0 && !removed.some((line) => (there.get(line) ?? 0) < old.get(line)))) return false
-  if (removed.some((line) => (last.get(line) ?? 0) >= old.get(line))) return false
+  if (isLater && (removed.some((line) => (last.get(line) ?? 0) >= old.get(line)) || added.some((line) => (last.get(line) ?? 0) < now.get(line)))) return false
   const gives = (sides) => {
     const { text } = joinEdits({ base: held, mine: next, git, scratch, ...sides })
     return text !== undefined && sameText(text, main)
@@ -231,10 +238,10 @@ function lastPublished({ git, file, onto, fork, scratch }, before, newest) {
   let earlier = before
   let later = versionsOf(git, file, ["--ancestry-path", `${fork}..HEAD`])
   // After a merge commit, `--first-parent` alone also gives versions from before the merge, which never had this branch's text.
-  for (const main of versionsOf(git, file, ["--first-parent", "--ancestry-path", `${fork}..${onto}`])) {
+  for (const { text: main, at } of versionsOf(git, file, ["--first-parent", "--ancestry-path", `${fork}..${onto}`])) {
     const left = later
-    for (const [i, next] of left.entries()) {
-      if (sameText(held, next) || !hasChange({ git, scratch }, { held, earlier, main, next, newest })) continue
+    for (const [i, { text: next, at: made }] of left.entries()) {
+      if (sameText(held, next) || !hasChange({ git, scratch }, { held, earlier, main, next, newest, isLater: made > at })) continue
       held = next
       later = left.slice(i + 1)
     }
@@ -476,8 +483,9 @@ function stagedText({ git, live, file, sha }) {
  * `{ clash: { file, target, known, lost, own, main, mine } }` when both changed the same lines (with no texts when they can't be
  * joined for another reason, `lost` when the file here may have been put back to HEAD's version, and `own` when `mine` is text
  * this branch committed that the default branch doesn't have, and `main` text it took out that is still there); or `{ failed }` with the reason. Neither of those publishes anything.
+ * `folders` are more places a file may be put, and `found` the files in `full` that only `onto` has.
  */
-export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
+export function takeNewerText({ top, gitDir, entries, full, folders = [], found, onto, spawnGit }) {
   if (full.every((file) => entries.has(file) && !NEWER_TEXT_FILE.test(file))) return { entries, joined: [] }
   const git = gitIn(spawnGit, top)
   const theirs = filesAt(spawnGit, top, onto, full)
@@ -489,7 +497,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
   const next = new Map(entries)
   const moved = moves(git, full)
   // Only a path this save was asked to publish may be added to it.
-  const asked = (file) => full.some((name) => name === "." || file === name || file.startsWith(`${name}/`))
+  const asked = (file) => [...full, ...folders].some((name) => name === "." || file === name || file.startsWith(`${name}/`))
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
   const joined = []
   // What each file here will have been made from once it is written: its own path, and the old one when it moved.
@@ -498,20 +506,28 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
     for (const [file, main] of theirs) {
       if (!NEWER_TEXT_FILE.test(file) || main.sha === entries.get(file)?.sha) continue
       const head = held.get(file)
-      const target = entries.has(file) ? file : moved.get(file)
-      const mine = entries.get(target)
+      let target = entries.has(file) ? file : moved.get(file)
+      let mine = entries.get(target)
       const from = remembered(git, file)
-      const base = (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
+      // This save never listed a `found` file, so its absence here isn't a removal, whatever this checkout held before.
+      const base = found.includes(file) ? null : (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
       const lost = from !== "" && mine && !rewritten.has(keyOf(top, file)) && wasPutBack({ git, head, made: base, mine })
       if (main.sha === base?.sha && !lost && !holdsOwnText(git, file)) continue
       if (!mine && !base) {
         // New on main, and never here to remove: it stays with its folder, or goes where its task's card goes.
         const folder = `${path.posix.dirname(file)}/`
         const card = moved.get(`${folder}task.md`)
-        const home = [...entries.keys()].some((name) => name.startsWith(folder)) ? file : card && path.posix.join(path.posix.dirname(card), path.posix.basename(file))
+        const cardLeft = full.includes(`${folder}task.md`) && !entries.has(`${folder}task.md`)
+        const stays = [...entries.keys()].some((name) => name.startsWith(folder)) || (found.includes(file) && !cardLeft)
+        const home = stays ? file : card && path.posix.join(path.posix.dirname(card), path.posix.basename(file))
         if (home && asked(home)) {
-          next.set(home, main)
-          continue
+          if (!next.has(home)) {
+            next.set(home, main)
+            continue
+          }
+          // A log was started at the new place too, so the two are joined.
+          target = home
+          mine = next.get(home)
         }
       }
       const clash = { file, target: target ?? file, known: Boolean(head), main: "", mine: "" }
@@ -521,7 +537,7 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
       if (head) {
-        const { lines, removed } = onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit: from, head: from === "" ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out })
+        const { lines, removed } = onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit: from, head: base === head ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out })
         if (lines.length + removed.length > 0) return { clash: { ...clash, own: true, main: removed.join("\n"), mine: lines.join("\n") } }
       }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
