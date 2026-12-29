@@ -730,11 +730,11 @@ const NO_NOTE = (text) => text.replace("First note.\n", "")
 const PUT_BACK = (text) => `${text}First note.\n`
 const status = (from, to) => (text) => text.replace(`(a/task.md) | ${from}`, `(a/task.md) | ${to}`)
 // Makes each change a minute after the one before, on this branch, on main or on both.
-const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i) => 60 * (i + 1)), file = TRACK) => {
-  const start = Math.floor(Date.now() / 1000)
+const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i) => 60 * (i + 1)), file = TRACK, start = Math.floor(Date.now() / 1000)) => {
   try {
     for (const [i, [change, where]] of steps.entries()) {
       process.env.GIT_COMMITTER_DATE = `@${start + seconds[i]} +0000`
+      process.env.GIT_AUTHOR_DATE = process.env.GIT_COMMITTER_DATE
       if (where === "merge") {
         git(other, "merge", "-q", "--no-ff", "--no-edit", "mine")
         git(other, "push", "-q", "origin", "main")
@@ -745,6 +745,7 @@ const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i)
     }
   } finally {
     delete process.env.GIT_COMMITTER_DATE
+    delete process.env.GIT_AUTHOR_DATE
   }
 }
 const LONG = "Published words. ".repeat(30).trim()
@@ -790,6 +791,34 @@ for (const [what, track, steps, seconds, says] of [
   assert.equal(git(origin, "rev-parse", "main"), tip)
   assert.equal(main(TRACK), before)
   assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), mineNow)
+})
+
+test("a put-back before or after main's same-second put-back can have identical Git history", async () => {
+  const checkouts = await fixture()
+  const { mine, other, origin } = checkouts
+  const fork = git(mine, "rev-parse", "HEAD").trim()
+  const start = 1800000000
+  await inTurn(checkouts, [[NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"], [PUT_BACK, "mine"]], [1, 3, 4, 3], TRACK, start)
+  const tips = [git(mine, "rev-parse", "HEAD"), git(origin, "rev-parse", "main")]
+  git(origin, "update-ref", "refs/heads/main", fork)
+  git(other, "reset", "--hard", fork)
+  git(mine, "reset", "--hard", fork)
+  await inTurn(checkouts, [[NO_NOTE, "both"], [PUT_BACK, "mine"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"]], [1, 3, 3, 4], TRACK, start)
+  assert.deepEqual([git(mine, "rev-parse", "HEAD"), git(origin, "rev-parse", "main")], tips)
+})
+
+for (const [what, ours, theirs] of [
+  ["a bold label", "Intro.\n\n**Risks**\n\nNone yet.", "Intro.\n\n**Risks**\n\nNone yet.\n\n**Asks**\n\nHelp."],
+  ["a nested list", "Intro.\n\n- Risks\n  - None yet.", "Intro.\n\n- Risks\n  - None yet.\n- Asks\n  - Help."],
+]) test(`a branch can save after main took in ${what} and added another`, async () => {
+  const { mine, theirs: editMain, main } = await fixture({ track: inOrder("Intro.") })
+  await commitOwn(mine, TRACK, (text) => text.replace("Intro.", ours))
+  await editMain(TRACK, (text) => text.replace("Intro.", theirs))
+  const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
 })
 
 for (const [what, steps] of [
