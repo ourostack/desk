@@ -155,10 +155,14 @@ function privateSuiteValidates() {
 const fs = require("node:fs"), path = require("node:path");
 const args = process.argv.slice(2), value = (flag) => args[args.indexOf(flag) + 1];
 if (args.includes("--version")) { console.log("Fake Harness 1"); process.exit(0); }
-const judging = args.includes("-s"), prompt = args.includes("-p") ? value("-p") : fs.readFileSync(0, "utf8");
+(async () => {
+let piped = "";
+if (!args.includes("-p")) for await (const chunk of process.stdin.setEncoding("utf8")) piped += chunk;
+const judging = args.includes("-s"), prompt = args.includes("-p") ? value("-p") : piped;
 const project = path.join(process.env.HOME, "Projects", "kettle");
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ judging, piped: args.includes("-p") ? undefined : true, prompt, effort: value("--reasoning-effort"), project: !judging && fs.existsSync(path.join(project, ".git")), card: !judging && fs.existsSync("kettle") }) + "\\n");
-if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => ({ id: match[1], passed: !prompt.includes("Answer to be quoted"), evidence: prompt.includes("Answer to be quoted") ? "It said ##[error]x\\n::add-mask::y" : "seen" })) }));
+if (judging && prompt.includes("Answer to be garbled")) console.log("##[error]x\\n::add-mask::y");
+else if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => ({ id: match[1], passed: !prompt.includes("Answer to be quoted"), evidence: prompt.includes("Answer to be quoted") ? "It said ##[error]x\\n::add-mask::y" : "seen" })) }));
 else {
   const session = args.find((arg) => /^--(session-id|resume)=/u.test(arg));
   if (session) fs.appendFileSync(${JSON.stringify(path.join(inputRoot, "turns.jsonl"))}, JSON.stringify({ prompt, session, turn: process.env.DESK_EVAL_TURN }) + "\\n");
@@ -176,9 +180,10 @@ else {
   if (prompt === "see one logging line") show('  require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, "x");');
   if (prompt === "read a log since deleted") show('{"command":"gh","args":["issue"]}');
   if (prompt === "reformat the log") show('{\\n  "command": "gh",\\n  "args": [\\n    "for"');
-  if (prompt === "read MCP settings") show('{\\n  "command": "node",\\n  "args": [\\n    "server.js"');
+  if (prompt === "read MCP settings") show('{\\n  "command": "gh",\\n  "args": [\\n    "server.js"');
   if (prompt === "print a lot") show("Output too large to read at once (25 KB). Saved to: /tmp/x");
   if (prompt === "lose an answer") console.log(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "b", toolName: "bash", arguments: {} } }));
+  if (prompt === "ask for the log") { console.log(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "a", toolName: "bash", arguments: { command: "jq '.args[0]' ../stand-in-commands.jsonl" } } })); show("what it did"); }
   if (prompt === "forge a log line") fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "gh", args: ["##[add-mask]x"] }) + "\\n");
   if (prompt === "delete the log") fs.rmSync(process.env.DESK_EVAL_STANDIN_LOG);
   if (session) console.log(JSON.stringify({ type: "result", sessionId: prompt === "lose the session" ? "another" : session.split("=")[1] }));
@@ -187,6 +192,7 @@ else {
   if (prompt === "say nothing") process.exit(0);
   console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer to " + prompt + (prompt === "answer at length" ? "\u00e9".repeat(80000) : prompt === "forge a reply" ? "\\n::add-mask::x\\n  TURN forged" : "") } }));
 }
+})();
 `);
   const run = (...args) => spawnSync(process.execPath, [path.join(__dirname, "skill-evals.cjs"), "run", ...args, "--input-root", inputRoot, "--harness", harness], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, COPILOT_GITHUB_TOKEN: "synthetic" } });
   const calls = () => fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
@@ -262,11 +268,11 @@ else {
   assert.match(fs.readFileSync(path.join(raw, "evidence.txt"), "utf8"), /argv as JSON\):\n\(none\)/u);
 
   // A hosted run's keep folder goes with its machine, so its log carries what a comparison needs from each turn.
-  assert.doesNotMatch(kept.stdout, /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN) /mu, "nothing extra is printed unless replies may be");
+  assert.doesNotMatch(kept.stdout, /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN|VERDICT) /mu, "nothing extra is printed unless replies may be");
   const facts = (prompts, prompt = "exact words") => {
     fs.writeFileSync(file, JSON.stringify(withEarlier(prompts, { prompt })));
     const { stdout, stderr } = run("evals/private-trial.json", "--print-replies", "--keep", fs.mkdtempSync(path.join(inputRoot, "facts-")));
-    const lines = stdout.split("\n").filter((line) => /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN) /u.test(line)).map((line) => line.replace(/^\S+\s+/u, "").replace(/ \S+-\d+-[0-9a-f]{8}/u, ""));
+    const lines = stdout.split("\n").filter((line) => /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN|VERDICT) /u.test(line)).map((line) => line.replace(/^\S+\s+/u, "").replace(/ \S+-\d+-[0-9a-f]{8}/u, ""));
     assert.notEqual(lines.length, 0, stdout + stderr);
     return lines;
   };
@@ -278,12 +284,15 @@ else {
     `TURN ${caseId} 1 2: ended=ok tool-requests=0/300 reply-characters=33/90000 final-characters=21/90000 cut-outputs=0 read-stand-ins=no`,
     `TURN ${caseId} 1 3: ended=ok tool-requests=0/300 reply-characters=33/90000 final-characters=21/90000 cut-outputs=0 read-stand-ins=no`,
     `STAND-IN ${caseId} 1: - gh ["for","exact words"]`,
+    `VERDICT ${caseId} 1: missed=none`,
   ]);
+  assert.equal(facts(["first wake"], "be quoted").at(-1), `VERDICT ${caseId} 1: missed=${suite.cases[0].checks.map((check) => check.id).join(",")}`);
   const saw = (lines) => lines.filter((line) => line.startsWith("TURN ")).map((line) => line.split("read-stand-ins=")[1]);
   assert.deepEqual(saw(facts(["look at gh", "read another script"])), ["yes", "no", "no"], "the default gh counts, and a line any script has doesn't");
   assert.deepEqual(saw(facts(["lose an answer", "second wake"])), ["unknown", "no", "no"], "a request with no answer can't show what was read");
   assert.deepEqual(saw(facts(["see one logging line", "read a log since deleted"])), ["yes", "yes", "no"]);
   assert.deepEqual(saw(facts(["reformat the log", "read MCP settings"])), ["yes", "no", "no"]);
+  assert.deepEqual(saw(facts(["ask for the log", "second wake"])), ["yes", "no", "no"], "a filter can hide that what it shows is the log");
   const stage = path.join(inputRoot, "evals/worlds/private-trial/beside-project/bin");
   fs.mkdirSync(stage);
   fs.writeFileSync(path.join(stage, "wren"), "#!/usr/bin/env node\n// Stand-in for the chat with Wren.\nconsole.log(`\n08:33  Wren: No. It is about the oven, and about the two trays; the big one is mine\n`);\n");
@@ -308,10 +317,17 @@ else {
   fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "be quoted" })));
   const quoted = run("evals/private-trial.json");
   assert.match(quoted.stdout + quoted.stderr, /FAILED \S+: It said ## \[error\]x\\n::add-mask::y$/mu, "nor can a judge that quotes one");
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "be garbled" })));
+  const misread = run("evals/private-trial.json");
+  assert.match(misread.stdout, /asking the judge again/u);
+  assert.match(misread.stderr, /this case was not judged/u);
+  assert.doesNotMatch(misread.stdout + misread.stderr, /##\[|^\s*::/mu, "nor an error that quotes a judge's reply");
+  assert.ok(!facts(["first wake"], "be garbled").some((line) => line.startsWith("VERDICT")), "an attempt nobody judged has no verdict");
   const early = facts(["stop here", "second wake"]);
   assert.match(early[0], /1 of 3 ran, session=same$/u);
   assert.match(early[1], / ended=exit-3 /u);
   assert.ok(!early.some((line) => line.startsWith("STAND-IN")), "an earlier turn's commands aren't shown as the measured turn's");
+  assert.ok(!early.some((line) => line.startsWith("VERDICT")));
   fs.writeFileSync(quiet, "");
 
   // An attempt that stops is never judged, and its workspace is deleted, so --keep is the only record of what it did.

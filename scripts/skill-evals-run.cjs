@@ -809,13 +809,14 @@ function standInSource({ bin, defaults }) {
 }
 
 // The variable every stand-in logs through, and the shape of what it logs. A tool such as jq adds spaces, and an MCP server's settings have that
-// shape too, so a spaced one counts only when it names a command this log holds.
+// shape too, so a spaced one counts only when this log holds its command with the same first argument.
 const standInTrace = /DESK_EVAL_STANDIN_LOG|\{"command":"[^"]*","args":\[/u;
-const spacedEntry = /"command":\s*"([^"]*)",\s*"args":\s*\[/gu;
+const spacedEntry = /"command":\s*("[^"]*",\s*"args":\s*\[\s*(?:"(?:[^"\\]|\\.)*")?)/gu;
+const entryKey = (match) => match[1].replace(/^("[^"]*"),\s*"args":\s*\[\s*/u, "$1 ");
 
 function loggedCommands(log) {
   try {
-    return new Set([...fs.readFileSync(log, "utf8").matchAll(spacedEntry)].map((match) => match[1]));
+    return new Set([...fs.readFileSync(log, "utf8").matchAll(spacedEntry)].map(entryKey));
   } catch { // Never written, deleted or closed to the runner: the compact shape still counts.
     return new Set();
   }
@@ -825,19 +826,21 @@ function textsIn(value) {
   return typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
 }
 
-// One turn's events: its session, how many outputs Copilot cut, and whether it was shown a stand-in or their log. A turn shown one knew it was in a
-// made-up world. A "no" needs the whole record, so a turn that was stopped, or is missing an answer, is unknown. A cut output isn't a gap: the
-// record holds what the turn was shown of it.
-function turnFacts(stdout, source, logged) {
-  const requested = new Set(), completed = new Set(), shown = [];
+// One turn's events: its session, how many outputs Copilot cut, and whether it was shown a stand-in or their log, or asked for that log by name.
+// Such a turn knew it was in a made-up world. A "no" needs the whole record, so a turn that was stopped, or is missing an answer, is unknown. A cut
+// output isn't a gap: the record holds what the turn was shown of it.
+function turnFacts(stdout, source, logged, logName) {
+  const requested = new Set(), completed = new Set(), shown = [], asked = [];
   let session, whole = false, cut = 0;
   try {
     for (const line of stdout.split("\n").filter((text) => text.startsWith("{"))) {
       const { type, data, sessionId } = JSON.parse(line);
       session ??= sessionId ?? (type === "session.start" ? data?.sessionId : undefined);
       if (type === "result") whole = true;
-      for (const request of data?.toolRequests ?? []) requested.add(request.toolCallId);
-      if (type === "tool.execution_start") requested.add(data.toolCallId);
+      for (const request of [...(data?.toolRequests ?? []), ...(type === "tool.execution_start" ? [data] : [])]) {
+        requested.add(request.toolCallId);
+        asked.push(...textsIn(request.arguments));
+      }
       if (type !== "tool.execution_complete") continue;
       completed.add(data.toolCallId);
       const texts = textsIn(data);
@@ -848,7 +851,7 @@ function turnFacts(stdout, source, logged) {
     whole = false;
   }
   whole &&= [...requested].every((id) => completed.has(id));
-  const read = shown.some((text) => standInTrace.test(text) || [...text.matchAll(spacedEntry)].some((match) => logged.has(match[1])) || source.some((own) => text.includes(own)));
+  const read = asked.some((text) => text.includes(logName)) || shown.some((text) => standInTrace.test(text) || [...text.matchAll(spacedEntry)].some((match) => logged.has(entryKey(match))) || source.some((own) => text.includes(own)));
   return { session: typeof session === "string" ? session : null, cut, read: read ? "yes" : whole ? "no" : "unknown" };
 }
 
@@ -856,6 +859,11 @@ function turnFacts(stdout, source, logged) {
 // caller puts its own words first.
 function forPublicLog(text) {
   return text.replace(/##\[/gu, "## [").replace(/[\0-\x1f\x7f]/gu, (character) => (character === "\t" ? character : JSON.stringify(character).slice(1, -1)));
+}
+
+// The run's closing errors can quote a judge or a process, over several lines. None may start with "::".
+function errorForPublicLog(text) {
+  return text.split("\n").map((line) => forPublicLog(line).replace(/^(\s*):(?=:)/u, "$1: ")).join("\n");
 }
 
 function turnEnd(run, response) {
@@ -871,7 +879,7 @@ function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns
   if (!context.options.printReplies) return;
   const tag = `${testCase.id} ${attempt} ${attemptId}`, wanted = (testCase.earlierPrompts?.length ?? 0) + 1;
   const logged = loggedCommands(standIns.log);
-  const facts = runs.map((run) => turnFacts(run.stdout, standIns.source, logged)), sessions = new Set(facts.map(({ session }) => session));
+  const facts = runs.map((run) => turnFacts(run.stdout, standIns.source, logged, path.basename(standIns.log))), sessions = new Set(facts.map(({ session }) => session));
   const session = sessions.has(null) ? "unknown" : sessions.size === 1 ? "same" : "different";
   context.log(`  TURNS ${tag}: ${runs.length} of ${wanted} ran, session=${session}`);
   for (const [index, run] of runs.entries()) {
@@ -2170,7 +2178,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
       }
     }
     if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
-    context.log(`  ${context.suiteId}/${testCase.id}: ${reason}; asking the judge again`);
+    context.log(`  ${context.suiteId}/${testCase.id}: ${forPublicLog(reason)}; asking the judge again`);
   }
 }
 
@@ -2383,6 +2391,8 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   }
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
+  // The line above and FAILED lines name a case. With several rounds or a rerun, only this says which attempt a verdict is for.
+  if (options.printReplies && attemptId !== null) context.log(`  VERDICT ${testCase.id} ${attempt} ${attemptId}: missed=${verdictChecks.filter((check) => !check.passed).map((check) => check.id).join(",") || "none"}`);
   // The subject's own wall time for this case: measured around the subject process alone, so it reports a case's speed (e.g. a
   // quick factual question) apart from the evidence collection and judging that follow it (ourostack/desk#3376).
   context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
@@ -2806,7 +2816,7 @@ async function runCommand(args, api) {
     if (outcomes.some(({ outcome }) => outcome === "known-failure")) markHostedRound(options, "known-failure");
     else markHostedRound(options, "judged-pass");
   }
-  if (messages.length > 0) api.fail(messages.join("\n"));
+  if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
 
 module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
