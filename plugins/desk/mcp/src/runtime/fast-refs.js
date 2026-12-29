@@ -726,7 +726,7 @@ export function fastGitAnswer(root, args, input, env) {
       return localCoreBool(dirs, args[3].slice("core.".length), active)
     }
     if (args[0] === "hook" && args[1] === "run" && args[2] === "--ignore-missing" && /^[a-z-]+$/u.test(args[3] ?? "")) {
-      if (!configSilentOn(dirs, "hookspath", active)) return null
+      if (!configSilentOn(dirs, "(?:hookspath|hook\\.|\\[\\s*hook(?:\\s|\\]))", active)) return null
       const hookFile = path.join(dirs.commonDir, "hooks", args[3])
       const hookStat = lstatSync(hookFile, { throwIfNoEntry: false })
       if (hookStat === undefined) return { ...answer(""), stdout: "", skipped: true }
