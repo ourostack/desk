@@ -1567,7 +1567,25 @@ contract("question guidance asks in chat and treats a blocked form as no answer"
   assert.match(text("plugins/desk/skills/session-start/SKILL.md"), /the one question \(resume which, or start new\), written as a sentence in the reply and never put through the host's question form/u);
 });
 contract("interaction-style opens the reply to a human who is leaving with what it needs, or that it needs nothing", () => {
-  assert.match(subsection("plugins/desk/skills/interaction-style/SKILL.md", "Frontload what you need from the human"), /The reply to "I'm stepping away" opens with that list, before any tool call, status or other work\. When you need nothing, the reply opens with one line that says so/u);
+  const leaving = subsection("plugins/desk/skills/interaction-style/SKILL.md", "Frontload what you need from the human");
+  for (const promise of [
+    /When they leave later, as in "I leave in an hour", there's time to do step 2 before you list anything it covers/u,
+    /The reply to "I'm stepping away" opens with that list, before any tool call, status or other work, and holds only what you already know is theirs\./u,
+    /A sign-in, setting or check you haven't tried isn't theirs, so leave it off the list, even as a fallback\./u,
+    /Straight after the list, name each one that could still end with them, say you're on it and what depends on it, take it up next as step 2 allows, and tell them how it went\./u,
+    /If your attempt fails, try another route before you ask, and say what you tried\./u,
+    /If nothing is theirs yet but one of these could still end with them, don't say you need nothing; open with this: "Nothing for you so far\./u,
+    /Work that's yours however it turns out, such as tests still to run, doesn't count\./u,
+    /When you need nothing, the reply opens with one line that says so/u,
+  ]) assert.match(leaving, promise);
+  assert.match(
+    text("plugins/desk/skills/interaction-style/SKILL.md"),
+    /They are stepping away now:.*If nothing is theirs yet but something you're still trying could end with them, it says that instead/u,
+  );
+  assert.match(
+    text("plugins/desk/skills/interaction-style/SKILL.md"),
+    /They leave later .*A sign-in, setting or check is yours while you have a route left to try, and until the last one has failed to settle it no message says it's theirs or might be\. Write "I'm checking [^"]+", never "Before you leave, I need you to [^"]+" or "I may need you to [^"]+"\. Raise their decisions, reviews, approvals and access at once\. While they can still act on it, send a message that opens with everything that's theirs, then names any look not settled yet and what depends on it\. Say "I need nothing from you for this" only when every look that could end with them is settled\./u,
+  );
 });
 requires(
   "plugins/desk/skills/desk-problem/SKILL.md",

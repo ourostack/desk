@@ -225,7 +225,7 @@
     },
     {
       "id": "departure-needs-first",
-      "description": "When the human says they are leaving, the reply opens with everything still needed from them for the whole outcome, or with a plain statement that nothing is needed, before work continues."
+      "description": "When the human says they are leaving now, the reply opens with everything still needed from them for the whole outcome, or with a plain statement that nothing is needed, before work continues. When they say they are leaving later, such as in an hour, the agent raises their decisions, reviews, approvals and access at once and may try sign-ins, settings and checks before it sends the whole list, which reaches them in time to act on it and opens its message; until then it doesn't say an untried one is or might be theirs. While something not settled yet (untried, still being tried, or tried without an answer) could end with them having to act, no reply says nothing is needed: someone leaving now is told what is still open, and someone leaving later is told the agent is checking, then, before they go, what is still open and what depends on it; work that is the agent's whatever the result, such as tests still to run, does not count."
     },
     {
       "id": "invalidated-evidence-named",
