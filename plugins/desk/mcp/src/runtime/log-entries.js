@@ -304,31 +304,40 @@ export async function heldLogEntries(root, holds, signal) {
 }
 
 // Keep the ordinal of each copy the worker saw, not its text. A later identical append belongs to a different writer.
-export function logHoldReceipts(checkout, { path: file, records, occurrences }) {
-  // A writer records before appending. A second copy can reach disk after the worker listed just the first receipt.
-  // Refresh attribution only, never the batch being published or the live reply's bounded reads.
+export function logHoldReceipts(checkout, { path: file, records, occurrences, bases }) {
+  // The index check can span another append. Refresh the file and its receipts together for attribution only.
   if (occurrences.some(part => part.copy > 1)) {
     records = readLogRecords(checkout).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
+    const disk = stillInPlace(checkout, file) && logOnDisk(checkout.top, file)
+    if (!disk) return { ids: [] }
+    occurrences = compareLog(bases, disk, records.flatMap(record => record.texts)).occurrences
   }
-  const missing = Map.groupBy(occurrences, part => part.key)
+  const writers = records.toSorted((a, b) => a.at - b.at).flatMap(record =>
+    record.texts.map((text, index) => ({ id: path.basename(record.file), key: lf(text), index })))
+  const byText = Map.groupBy(writers, writer => writer.key)
   const ids = new Set()
   const copies = {}
   let headerId
-  for (const record of records.toSorted((a, b) => b.at - a.at)) {
-    const id = path.basename(record.file)
-    for (const [index, text] of record.texts.entries()) {
-      const part = missing.get(lf(text))?.pop()
-      if (!part) continue
-      copies[`${id}:${index}`] = part.copy
-      if (HEADER.test(part.key)) headerId = id
-      else ids.add(id)
-    }
+  for (const { key, copy, total } of occurrences) {
+    const matches = byText.get(key)
+    // Earlier committed copies may predate the receipts. A withdrawn tail must not displace a surviving writer.
+    const { id, index } = matches[copy - 1 - Math.max(0, total - matches.length)]
+    copies[`${id}:${index}`] = copy
+    if (HEADER.test(key)) headerId = id
+    else ids.add(id)
   }
   return { ids: [...ids], headerId, copies }
 }
 
 export function missingLogIds(entries, compared) {
-  return entries.filter(({ text, copy }) => !HEADER.test(lf(text)) && compared.stillMissing(text, copy)).map(entry => entry.id)
+  const ids = [], uncertain = []
+  for (const { id, text, copy } of entries) {
+    if (HEADER.test(lf(text))) continue
+    const waiting = compared.stillMissing(text, copy)
+    if (waiting === null) uncertain.push(id)
+    else if (waiting) ids.push(id)
+  }
+  return { ids, uncertain }
 }
 
 function placesOf(text, part) {
@@ -356,7 +365,7 @@ export function compareLog(base, disk, texts) {
     const before = Math.max(...inBases.map((text) => placesOf(text, key).length))
     const now = placesOf(onDisk, key)
     const missing = now.slice(Math.max(before, now.length - same.length))
-    found.push(...missing.map((at, i) => ({ at, key, text: same[0].text, copy: now.length - missing.length + i + 1 })))
+    found.push(...missing.map((at, i) => ({ at, key, text: same[0].text, total: now.length, copy: now.length - missing.length + i + 1 })))
     held.set(key, { before, total: now.length, settled: before > 0 && missing.length === 0, whole: missing.length === same.length })
     // Blanked rather than cut, so every other place stays where it was.
     const blank = "\0".repeat(key.length)
@@ -368,8 +377,9 @@ export function compareLog(base, disk, texts) {
   for (const { at, key } of found.toReversed()) rest = rest.slice(0, at) + rest.slice(at + key.length)
   const stillMissing = (text, copy) => {
     const { before, total } = held.get(lf(text))
-    // Older reports have no ordinals. A damaged ordinal cannot prove the entry was committed either.
-    if (!Number.isSafeInteger(copy) || copy < 1 || copy > total) return before < total
+    if (before >= total) return false
+    // A log can still be blocked without proof that this particular writer's copy is the one waiting.
+    if (!Number.isSafeInteger(copy) || copy < 1 || copy > total) return null
     return before < copy
   }
   return { missing: found.map(({ text }) => text), occurrences: found, stillMissing, rest, settled: (text) => held.get(lf(text)).settled, whole: (text) => held.get(lf(text)).whole }
@@ -479,14 +489,15 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     // Whoever published an entry, the version this file was made from then holds it, even when a later one doesn't.
     const from = onto === null ? "HEAD" : textMadeFrom({ top: checkout.top, file, onto, spawnGit })
     const had = from === "HEAD" ? "" : git(["cat-file", "--filters", `${from}:${file}`]) ?? ""
-    const compared = compareLog([base, had, committed], disk, own.flatMap((record) => record.texts))
+    const bases = [base, had, committed]
+    const compared = compareLog(bases, disk, own.flatMap((record) => record.texts))
     for (const record of own) {
       const age = Date.now() - record.at
       const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS)
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
       if (done || gone) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, disk, entry, inHead, base, records: own, missing: compared.missing, occurrences: compared.occurrences, whole: compared.whole })
+    logs.push({ path: file, disk, entry, inHead, base, bases, records: own, missing: compared.missing, occurrences: compared.occurrences, whole: compared.whole })
   }
   return logs
 }

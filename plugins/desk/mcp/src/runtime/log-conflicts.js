@@ -81,20 +81,19 @@ async function current(root, record, excerpts, signal) {
   const unmerged = stages.some(entry => entry[2] !== "0")
   const indexType = stages.length && !stages[0][0].startsWith("100")
   const remoteType = remote && !remote.startsWith("100")
-  if (!target && local && !local.startsWith("100")) return { ...record, cause: "head_type" }
-  if (!unmerged && !indexType && !remoteType && (local || remote || !listed)) return null
+  const headType = !target && local && !local.startsWith("100")
+  if (!headType && !unmerged && !indexType && !remoteType && (local || remote || !listed)) return null
 
   // A later index change cannot put a committed entry back in the queue. Other entries on the same path may still wait.
   const blobs = [local, remote].filter(entry => entry?.startsWith("100")).map(entry => entry.split(" ")[2].split("\t")[0])
-  if (blobs.length) {
-    const bases = await Promise.all([...new Set(blobs)].map(sha => readLogGit(root, ["cat-file", "blob", sha], signal)))
-    if (bases.includes(null)) return unavailable(record)
-    if (bases.some(text => Buffer.byteLength(text) * record.entries.length > LOG_CHECK_BYTES)) return { ...unavailable(record), limited: true }
-    const compared = compareLog(bases.map(text => Buffer.from(text).toString("latin1")), record.disk, record.entries.map(entry => entry.text))
-    const ids = missingLogIds(record.entries, compared)
-    if (!ids.length) return null
-    record = { ...record, ids }
-  }
+  const bases = await Promise.all([...new Set(blobs)].map(sha => readLogGit(root, ["cat-file", "blob", sha], signal)))
+  if (bases.includes(null)) return unavailable(record)
+  if (bases.some(text => Buffer.byteLength(text) * record.entries.length > LOG_CHECK_BYTES)) return { ...unavailable(record), limited: true }
+  const compared = compareLog(["", ...bases.map(text => Buffer.from(text).toString("latin1"))], record.disk, record.entries.map(entry => entry.text))
+  const { ids, uncertain } = missingLogIds(record.entries, compared)
+  if (!ids.length && !uncertain.length) return null
+  record = { ...record, ids, uncertain }
+  if (headType) return { ...record, cause: "head_type" }
   if (unmerged) {
     const text = excerpts ? await comparison(root, stages, signal) : ""
     return text === null ? unavailable(record) : { ...record, cause: "unmerged", comparison: text }
@@ -165,12 +164,13 @@ export async function logConflictFields({ root, env, person = null, siblingLogs,
     if (signal?.aborted) break
     const ours = await active(sibling, env, record => record.ids.some(id => ids.has(id)), false, signal)
     const ownRecords = ours.filter(record => record.ids?.some(id => ids.has(id)))
-    if (ownRecords.length) {
+    const uncertain = ours.some(record => record.uncertain?.some(id => ids.has(id)))
+    if (ownRecords.length || uncertain) {
       const waiting = ownRecords.some(record => !record.unavailable)
       const desk = redactCredentialLikeText(name)
       conflicts.push({ status: waiting ? "waiting" : "unknown", reason: waiting
         ? `A log entry you queued in ${desk} is still waiting. Open that desk and call desk_status to see why.`
-        : `Desk could not check the entry you queued in ${desk}. Open that desk and call desk_ready before repeating any write.` })
+        : `Desk cannot tell whether your entry in ${desk} still waits. Open that desk and call desk_ready before repeating any write.` })
     } else if (ours.some(record => !record.path)) conflicts.push(...notice(root, unavailable({})))
     else if (!logsMayBePending({ root: sibling, env })) siblingLogs.delete(sibling)
   }

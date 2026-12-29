@@ -20,6 +20,10 @@ function queue(root, file = LOG, texts = [entry(2, "Private entry")]) {
 }
 
 const notices = async (root, options) => (await logConflictFields({ root, excerpts: true, ...options })).desk_log_conflicts ?? []
+const writerNotice = async (bound, root, id) => {
+  const siblingLogs = new Map([[root, { name: "other", ids: new Set([id]) }]])
+  return (await notices(bound, { siblingLogs }))[0]
+}
 const blob = (root, text) => {
   writeFileSync(path.join(root, "version"), text)
   return git(root, "hash-object", "-w", "version").trim()
@@ -203,6 +207,94 @@ test("waiting logs: older or damaged copy numbers cannot hide a conflict or revi
   git(root, "commit", "-qm", "Commit the entry")
   stages(root, [[1, sha], [2, sha]])
   await check(false)
+})
+
+test("waiting logs: a third copy during index inspection never takes the second writer's place", async () => {
+  const { other: root, main } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const status = async id => (await writerNotice(bound, root, id))?.status
+  const link = blob(root, "elsewhere")
+  const block = () => git(root, "update-index", "--cacheinfo", `120000,${link},${LOG}`)
+  const [a] = queue(root).ids
+  git(root, "commit", "-qm", "A", "--", LOG)
+  const [b] = queue(root).ids
+  const throughB = git(root, "hash-object", "-w", LOG).trim()
+  block()
+  let c
+  const spawnGit = (cmd, args, opts) => {
+    if (!c && args.includes("ls-files") && args.includes("-s")) c = queue(root).ids[0]
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(commitPendingLogs({ root, spawnGit }), "stage_failed")
+  assert.ok(c)
+  assert.deepEqual(await Promise.all([a, b, c].map(status)), [undefined, "waiting", "waiting"])
+  git(root, "update-index", "--cacheinfo", `100644,${throughB},${LOG}`)
+  git(root, "commit", "-qm", "B")
+  block()
+  assert.deepEqual(await Promise.all([a, b, c].map(status)), [undefined, undefined, "waiting"])
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.deepEqual(readSyncStatus({ root }).log_conflicts[0].ids, [c])
+  git(root, "restore", "--staged", "--", LOG)
+  assert.equal(commitPendingLogs({ root }), "committed")
+  git(root, "push", "-q", "origin", "main")
+  assert.equal(count(main(LOG), "Private entry"), 3)
+  assert.deepEqual(await Promise.all([a, b, c].map(status)), [undefined, undefined, undefined])
+})
+
+test("waiting logs: withdrawing the last copy cannot claim the earlier writer's hold", async () => {
+  const { other: root } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const [a] = queue(root).ids
+  const file = path.join(root, LOG)
+  const first = await fs.readFile(file, "utf8")
+  const [b] = queue(root).ids
+  git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  await fs.writeFile(file, first)
+  for (const refresh of [false, true]) {
+    if (refresh) assert.equal(commitPendingLogs({ root }), "stage_failed")
+    assert.equal((await writerNotice(bound, root, a))?.status, "waiting")
+    assert.equal((await writerNotice(bound, root, b))?.status, refresh ? undefined : "unknown")
+    assert.equal((await notices(root))[0].status, "waiting")
+  }
+})
+
+test("waiting logs: a log that enters another checkout during index inspection is no longer ours", async () => {
+  const { other: root } = await fixture()
+  queue(root)
+  queue(root)
+  git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  const folder = path.dirname(path.join(root, LOG))
+  let moved = false
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (!moved && args.includes("ls-files") && args.includes("-s")) {
+      moved = true
+      git(folder, "init", "-q", "-b", "main")
+    }
+    return result
+  }
+  assert.equal(commitPendingLogs({ root, spawnGit }), "stage_failed")
+  assert.ok(moved)
+  assert.equal(readSyncStatus({ root })?.log_conflicts, undefined)
+})
+
+test("waiting logs: a legacy receipt cannot confirm who owns a later identical append", async () => {
+  const { other: root } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const held = queue(root)
+  const [a] = held.ids
+  git(root, "commit", "-qm", "A", "--", LOG)
+  const [b] = queue(root).ids
+  git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  updateSyncStatus(root, process.env, { log_conflicts: [{ ...held, cause: "index_type" }] })
+  const uncertain = await writerNotice(bound, root, a)
+  assert.equal(uncertain?.status, "unknown")
+  assert.doesNotMatch(uncertain.reason, /Private entry|track\/outcome|still waiting/u)
+  assert.equal(await writerNotice(bound, root, b), undefined)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.equal(await writerNotice(bound, root, a), undefined)
+  assert.equal((await writerNotice(bound, root, b)).status, "waiting")
 })
 
 test("waiting logs: identical same-minute entries only notify the writer whose copy still waits", async () => {
