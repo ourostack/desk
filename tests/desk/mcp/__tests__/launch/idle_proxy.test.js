@@ -840,6 +840,112 @@ test("an idle stop keeps the server's stdin open until its focus arrives, then e
   assert.deepEqual(silent.last().killed, [])
   await silent.advance(1)
   assert.deepEqual(silent.last().killed, ["SIGKILL"], "killed 5000 ms after the stop began, not 5000 ms after the stdin closed")
+  await resumedAfter(silent, silent.last())
+  assert.match(silent.stderr.join(""), /snapshot_unavailable: no answer before the server left/u)
+})
+
+test("a focus that arrives after the server's stdin was closed, or just after its exit, still reaches the next server (#4115)", async () => {
+  for (const when of ["before it leaves", "with its exit"]) {
+    const h = harness({ ipc: true })
+    const busy = await idleWithFocus(h, null)
+    await h.advance(when === "before it leaves" ? TOTAL - 1 : WINDOW)
+    assert.equal(busy.ended, true)
+    if (when === "with its exit") busy.leave(0)
+    busy.ipc("snapshot-result", { id: ipcOps(busy, "snapshot")[0].id, snapshot: SNAPSHOT })
+    busy.emit("disconnect")
+    const next = await resumedAfter(h, busy)
+    next.hello()
+    await h.flush()
+    assert.deepEqual(ipcOps(next, "restore")[0].snapshot, SNAPSHOT, when)
+    assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u, when)
+  }
+})
+
+test("a host that leaves while the server is being asked for its focus ends both, and no lost focus is reported", async () => {
+  for (const channel of ["closes before the exit", "closes after the exit", "is never seen to close"]) {
+    const h = harness({ ipc: true })
+    const asked = await idleWithFocus(h, null)
+    h.stdin.end()
+    await h.flush()
+    assert.equal(asked.ended, true, channel)
+    if (channel === "closes before the exit") asked.emit("disconnect")
+    asked.leave(0)
+    if (channel === "closes after the exit") asked.emit("disconnect")
+    await h.flush()
+    assert.deepEqual(h.exits, [0], channel)
+    assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u, channel)
+  }
+})
+
+test("a signal or the end of the host's stream just after an unanswered server left ends the proxy (#4115)", async () => {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    const h = harness({ ipc: true })
+    const gone = await idleWithFocus(h, null)
+    gone.leave(0)
+    h.signals.emit(signal)
+    assert.deepEqual(h.kills, [signal])
+    assert.deepEqual(gone.killed, [])
+  }
+  const asked = harness({ ipc: true })
+  const running = await idleWithFocus(asked, null)
+  asked.signals.emit("SIGTERM")
+  assert.deepEqual(running.killed, ["SIGTERM"], "a server still running gets the signal")
+  assert.deepEqual(asked.kills, [])
+
+  const h = harness({ ipc: true })
+  const gone = await idleWithFocus(h, null)
+  gone.leave(1)
+  h.stdin.emit("end")
+  await h.flush()
+  assert.deepEqual(h.exits, [0])
+  assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u)
+})
+
+test("a signal during an idle stop reaches the server, then ends the proxy without starting another", async () => {
+  for (const focus of ["answered", "unanswered"]) {
+    for (const waiting of [false, true]) {
+      for (const [code, signal, exit] of [[null, "SIGTERM", 1], [0, null, 0]]) {
+        const h = harness({ ipc: true })
+        const old = focus === "answered" ? await idleWithFocus(h) : await idleWithFocus(h, null)
+        if (waiting) await h.host(CALL(3))
+        h.signals.emit("SIGTERM")
+        assert.deepEqual(old.killed, ["SIGTERM"])
+        assert.deepEqual(h.exits, [])
+        old.leave(code, signal)
+        await h.flush()
+        const name = `${focus}, ${waiting ? "a call waiting" : "nothing waiting"}, exit ${exit}`
+        assert.deepEqual(h.exits, [exit], name)
+        assert.equal(h.children.length, 1, name)
+        assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u, name)
+      }
+    }
+  }
+})
+
+test("a channel that closed before the idle stop is named in the log, and the next server is told the focus is unknown (#4115)", async () => {
+  for (const [name, calls, hostLeft, reports] of [["served a call", true, false, true], ["served none", false, false, false], ["host left", true, true, false]]) {
+    const h = harness({ ipc: true })
+    await handshaken(h)
+    const old = h.last()
+    old.hello()
+    if (calls) {
+      await h.host(CALL(2))
+      answer(old, 2)
+      await h.flush()
+    }
+    old.emit("disconnect")
+    if (hostLeft) {
+      h.stdin.end()
+      await h.flush()
+    } else await h.advance(IDLE)
+    assert.equal(old.ended, true, name)
+    assert.equal(h.stderr.join("").includes("snapshot_unavailable: the channel closed\n"), reports, name)
+    if (hostLeft) continue
+    const next = await resumedAfter(h, old)
+    next.hello()
+    await h.flush()
+    assert.deepEqual(ipcOps(next, "restore").map((message) => message.unknown), reports ? ["snapshot_unavailable"] : [], name)
+  }
 })
 
 test("a supporting server's idle stop taken after the host's stream ended, or from a server with no private channel, keeps nothing and waits for nothing", async () => {
@@ -1247,6 +1353,8 @@ test("a snapshot that cannot be asked for or read leaves the focus unknown after
     next.hello()
     await h.flush()
     assert.equal(ipcOps(next, "restore")[0].unknown, "snapshot_unavailable", fail)
+    const why = { sendFails: "the request could not be sent", sendThrows: "the request could not be sent", disconnect: "the channel closed", malformed: "the answer could not be read" }
+    assert.ok(h.stderr.join("").includes(`snapshot_unavailable: ${why[fail]}\n`), fail)
   }
   const h = harness({ ipc: true })
   await handshaken(h)
