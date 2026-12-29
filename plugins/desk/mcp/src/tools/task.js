@@ -1090,7 +1090,7 @@ async function updateTrackRow({ trackFile, slug, status, spawnGit }) {
     if (error.code === "fm_invalid_utf8") {
       return { note: `Desk did not update the row in track.md because the file is not valid UTF-8. Open it in its original encoding, set State to ${status} and save it as UTF-8.` }
     }
-    return { note: `Desk could not update the row in track.md (${error.code ?? error.message}). Check the file and set State to ${status}.` }
+    return { note: `Desk left the row in track.md unchanged: ${error.code ?? error.message}. Check for pending edits and write access, then set State to ${status}.` }
   }
 }
 
