@@ -420,23 +420,31 @@ test("text a branch committed and main has after a squash merge doesn't stop a s
   assert.equal(count(main(TRACK), "Branch paragraph"), 1)
 })
 
-test("a log keeps each entry whole beside the branch's own, and text main removes later isn't published again", async () => {
+for (const identified of [false, true]) test(`a log keeps each entry whole beside the branch's own, and text main removes later isn't published again (${identified ? "identified" : "legacy"} entries)`, async () => {
   const { mine, theirs, main } = await fixture()
+  const append = async text => {
+    if (identified) return log(mine, text)
+    const part = entry(4, text)
+    assert.ok(recordLogEntry(mine, LOG, [part]))
+    await fs.appendFile(path.join(mine, LOG), part)
+  }
   const [own, private_] = [entry(3, "Own entry"), entry(2, "Private line")]
   await commitOwn(mine, LOG, (text) => text + own)
   await theirs(LOG, (text) => text + private_)
-  await log(mine, "Entry A")
+  await append("Entry A")
   assert.equal(commitWaitingLogs(mine), "committed")
   const here = await fs.readFile(path.join(mine, LOG), "utf8")
   for (const part of [own, private_]) assert.equal(count(here, part), 1, here)
   await theirs(LOG, (text) => text.replace(private_, "") + own)
-  await log(mine, "Entry B")
+  await append("Entry B")
   assert.equal(commitWaitingLogs(mine), "committed")
   await fs.appendFile(path.join(mine, LOG), "\nSaved later\n")
-  // main now has these entries in another order, so the save is refused rather than guessed.
-  assert.equal((await again(mine, LOG)).status, "commit_failed")
+  // Identity markers give Git distinct anchors; ambiguous legacy ordering still refuses the save.
+  const saved = await again(mine, LOG)
+  assert.equal(saved.status, identified ? "committed" : "commit_failed", JSON.stringify(saved))
   for (const text of ["Seed entry", "Own entry", "Entry A", "Entry B"]) assert.equal(count(main(LOG), `\n${text}\n`), 1, main(LOG))
   assert.doesNotMatch(main(LOG), /Private line/u)
+  assert.equal(count(main(LOG), "\nSaved later\n"), identified ? 1 : 0)
 })
 
 test("a save right after the branch's own entry reached main doesn't double it", async () => {
