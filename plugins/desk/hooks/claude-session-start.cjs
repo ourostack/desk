@@ -53,7 +53,7 @@ function contextJson(additionalContext) {
 // How to keep Desk's own saves from being pushed, or that they already are kept (mcp/src/runtime/push-hold.js).
 async function pushHoldSection() {
   try {
-    const { pushHoldLine } = await import(pathToFileURL(path.join(pluginRoot, "mcp", "src", "runtime", "push-hold.js")).href);
+    const { pushHoldLine } = await import("../mcp/src/runtime/push-hold.js");
     return `${pushHoldLine(process.env)}\n\n`;
   } catch {
     return "";
