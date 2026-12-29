@@ -4,7 +4,9 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
 import { promises as fs } from "node:fs"
+import { createRequire } from "node:module"
 import * as path from "node:path"
+import { pathToFileURL } from "node:url"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { linksIn, settledLinks, stepRuns } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -409,16 +411,15 @@ test("a card edit says that a finished check is an earlier answer", async () => 
 })
 
 const toldToEnd = "process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 100000)"
-// signal-exit, which the coverage run loads into every process, leaves a signal to whoever else listens for it.
-const politeListener = `process.on("SIGTERM", function polite() {
-        if (process.listenerCount("SIGTERM") > 1) return
-        process.off("SIGTERM", polite)
-        process.kill(process.pid, "SIGTERM")
-      })`
+// The coverage run loads signal-exit into every process, and it leaves a signal to whoever else listens for it. Loading the coverage tool's
+// own copy gives the same result in a plain run; a stand-in would leave the signal to the real one there, and hang.
+const mcpRequire = createRequire(new URL("../../../../../plugins/desk/mcp/package.json", import.meta.url))
+const signalExit = createRequire(mcpRequire.resolve("nyc")).resolve("signal-exit")
+const loadSignalExit = `(await import(${JSON.stringify(pathToFileURL(signalExit).href)})).default(() => {})`
 for (const [how, last, signal, first = ""] of [
   ["ends by itself", "", null],
   ["is told to end", toldToEnd, "SIGTERM"],
-  ["is told to end and another listener leaves the signal to Desk", toldToEnd, "SIGTERM", politeListener],
+  ["is told to end and signal-exit is listening too", toldToEnd, "SIGTERM", loadSignalExit],
 ])
   test(`a lookup that goes on after the reply does not keep the process open, and stops when the process ${how}`, { skip: signal !== null && process.platform === "win32" }, async () => {
     const module = new URL("../../../../../plugins/desk/mcp/src/runtime/boot.js", import.meta.url).href
