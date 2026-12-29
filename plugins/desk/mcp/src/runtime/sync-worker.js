@@ -65,13 +65,13 @@ import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
 import { gitDirs, readUpstreamRefs } from "./fast-refs.js"
 import { deskFailure } from "./desk-failure.js"
-import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
+import { hookRefusedFix, PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { defaultBranchForPublication, deliveryIsPublication, finishesSavesLater, recoverCardPublication } from "../util/main-publish.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
+import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, showHookRefusal, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockedPathsOf, blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { alsoHeldBackWords, heldBackFiles, oldCopyWords, recentOldCopies } from "./checkout-words.js"
@@ -1015,7 +1015,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
   return { acceptsUpstream, onOriginalBranch, pending, ageAfterBlock, patchIds, held, get target() { return target } }
 }
 
-async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, delivery }) {
+async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, retryRefused = false, delivery }) {
   const { acceptsUpstream } = delivery
   let pushedAt = null
   let deliveredCount = 0
@@ -1048,7 +1048,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           (current.reason === "publication_blocked" || current.reason === "auth_failed")) return {}
       return {
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
-        ...blockedCount(0), error: null, error_detail: null, pending_read_retry: undefined,
+        ...blockedCount(0), error: null, error_detail: null, pending_read_retry: undefined, hook_refusal: undefined,
         last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(checkout.state === "caught_up" ? caughtUpStatus(current, checkout, observed) : {}),
         ...(behind ? { checkout, delivered: deliveredWith(current, published) } : {}),
@@ -1136,7 +1136,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       return { result: "blocked", reason: "publication_blocked", unpushed }
     }
     const oldCopies = new Map()
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies })
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null })
     // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
     recordOldCopies(root, env, [...oldCopies.values()])
     if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
@@ -1210,6 +1210,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
       ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
       ...sloBreachPatch(current, breachReceipt),
+      ...(outcome.hook_refusal ? { hook_refusal: outcome.hook_refusal } : {}),
       ...quarantinePatch,
       ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
         ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
@@ -1284,6 +1285,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
       quarantine: effectiveQuarantine,
+      at: outcome.failed_at,
       ...(unreadable ? {
         unpushed: null,
         checkpoint: { before: statusBefore ?? {}, patch: deliveryPatch },
@@ -1300,7 +1302,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
 
 function recordBlocked({
   root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null, observedDelivery,
-  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, unpushed, fixAttempt, retryPendingRead, checkpoint,
+  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, unpushed, fixAttempt, retryPendingRead, checkpoint, at = new Date().toISOString(),
 }) {
   // null when Git could not list them: an unreadable count is never recorded as zero.
   const queue = unpushed === undefined && crewQueue(root, env, spawnGit, readSyncStatus({ root, env }))
@@ -1312,7 +1314,7 @@ function recordBlocked({
       (checkpoint?.preserveBlock && current.blocked && changedBlock(current, checkpoint.before))
     if (changed) return {}
     const failure = {
-      blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at: new Date().toISOString(),
+      blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at,
       replay_safe_error: reason === "replay_failed" ? error : undefined,
       pending_read_retry: retryPendingRead || undefined,
       ...blockedRef(root),
@@ -1513,7 +1515,7 @@ async function pushRounds(options, delivery) {
 
 async function pushRound({
   root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, spawnGit = spawnSync, clock = REAL_CLOCK, fileProblem = queueDeskProblemFiling,
-  stderr = process.stderr, quietMs, maxWaitMs, publicationClock, retryPendingRead, unsaved,
+  stderr = process.stderr, quietMs, maxWaitMs, publicationClock, retryPendingRead, retryRefused, unsaved,
 }, delivery) {
   try {
     assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
@@ -1549,7 +1551,7 @@ async function pushRound({
   unsaved.logs = deliveryIsPublication(root, spawnGit) ? null : logs
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
   if (!pushable) return { result: { result: "skipped" }, logs }
-  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, delivery, onHeadObserved: (head) => { observedHead = head } })
+  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, retryRefused, delivery, onHeadObserved: (head) => { observedHead = head } })
   return { result, logs, observedHead }
 }
 
@@ -1801,12 +1803,19 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "publish-saved": { type: "string", description: "Publish the exact linked worktree commit that stopped before push. Use the commit ID from the failed write." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },
+        "show-refusal": { type: "boolean", description: "Run this checkout's pre-push hook on the saves it refused and print what it says. Nothing is published." },
         branch: { type: "string", description: "Push only while the checkout is on this branch. Desk passes the branch of the save it is pushing." },
       },
       text: (result) => result.text,
       run: async (input) => {
         const root = input.root
         if (input["recover-crew"] !== undefined) return recoverCrew({ root, env, spawnGit, input })
+        if (input["show-refusal"]) {
+          const shown = showHookRefusal({ root, env, spawnGit, refusal: readSyncStatus({ root, env })?.hook_refusal })
+          if (shown === null) return { result: "nothing_to_push", text: "sync-push.js: this branch has no upstream, so Desk pushes nothing from it and the pre-push hook has refused nothing." }
+          const verdict = shown.hookRefused ? "the pre-push hook refused these saves" : shown.status === 0 ? "the pre-push hook accepts these saves now, so run this again without --show-refusal" : "Git stopped before or after the pre-push hook, so this is not the hook's refusal"
+          return { result: shown.hookRefused ? "refused" : shown.status === 0 ? "accepted" : "unknown", text: `sync-push.js: ${verdict}. Nothing was published.\n${redactCredentialLikeText(shown.output)}${shown.needsUntracked ? "\nIt accepts the same saves without the files in this checkout that no commit holds, untracked or only staged, so what it objects to depends on one of those files, such as a tool it runs or one somebody is still writing." : ""}` }
+        }
         const publishSaved = input["publish-saved"] !== undefined
         if (publishSaved || input["recover-publication"] !== undefined) {
           const head = input["publish-saved"] ?? input["recover-publication"]
@@ -1844,7 +1853,8 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           return { result: "reconciled", text: `sync-push.js: reconciled the feature checkout with published commit ${save.head}. Nothing was pushed. Continue with the next update.` }
         }
         const before = readSyncStatus({ root, env })
-        const ran = await runWorker({ root, env, debounceMs: input["debounce-ms"] ?? DEFAULT_DEBOUNCE_MS, ...(input.branch === undefined ? {} : { branch: input.branch }) })
+        // Every launch by Desk passes a debounce. Without one, somebody asked, perhaps after repairing what the hook checks, so a refused push is tried again.
+        const ran = await runWorker({ root, env, debounceMs: input["debounce-ms"] ?? DEFAULT_DEBOUNCE_MS, ...(input["debounce-ms"] === undefined ? { retryRefused: true } : {}), ...(input.branch === undefined ? {} : { branch: input.branch }) })
         const after = readSyncStatus({ root, env })
         // Workers run at once and share the record: a sibling may have moved the checkout up since one of them saw it behind, so Git decides.
         const behind = ran?.result === "behind" || (ran?.result === "ok" && after?.checkout?.state === "behind")
@@ -1907,7 +1917,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             look: conflicts ? `compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ${blocking.map((entry) => shellQuote(`:(top,literal)${entry.path}`)).join(" ")}`
               : "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
             keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
-            fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
+            fix: outcome.reason === "hook_refused" ? hookRefusedFix(root) : `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
           }) + (alsoHeldBack && ` ${alsoHeldBack}`) + newOldCopies(before, status))
           // These two verified Git IDs would otherwise be redacted as long tokens.
           throw new Error(message + (outcome.recover ? ` To keep unpublished saves separately and switch to the fetched files without pushing, add --recover-crew ${outcome.recover}.` : ""))
@@ -2009,8 +2019,8 @@ function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
 // ---------------------------------------------------------------------------
 
 /** `overdueSave` for desk_status, which never blocks on Git. */
-export function overdueSaveAsync({ root, env, signal }) {
-  return awaitReads(overdueSave({ root, env }), (args) => runAsync(root, args, signal, NO_NETWORK))
+export function overdueSaveAsync({ root, env, signal, blocked }) {
+  return awaitReads(overdueSave({ root, env, stuck: blocked === "hook_refused" }), (args) => runAsync(root, args, signal, NO_NETWORK))
 }
 
 // The reply waits for these reads, so together they get this long. After that the answer is "unknown".
@@ -2021,7 +2031,7 @@ function withOverdueSave(receipt, { root, env = process.env, spawnGit = spawnSyn
     // A linked checkout publishes through its own pull request.
     if (isLinkedCheckout(root)) return receipt
     const until = Date.now() + OVERDUE_READS_MS
-    const overdue = runReads(overdueSave({ root, env }), (args) => {
+    const overdue = runReads(overdueSave({ root, env, stuck: receipt.desk_push_blocked === "hook_refused" }), (args) => {
       // At least 1 ms: Node reads 0 as no limit.
       const timeout = Math.max(1, until - Date.now())
       return spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env: { ...gitEnv(), ...NO_NETWORK }, maxBuffer: 64 * 1024 * 1024 })
@@ -2089,6 +2099,9 @@ export function deskPushNote(options) {
   return result
 }
 
+// Said of a refusal by this machine's hook: what the hook reads outside the checkout can change without Desk seeing it.
+const RETRIES_ON_CHANGE = "Desk tries again by itself when the remote or the waiting saves change, but may not notice another repair"
+
 function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, hasPendingLocal = false }) {
   try {
     const state = syncStatusState({ root, env })
@@ -2105,7 +2118,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
     if (count) {
       const why = recorded.blocked ? ` The last push stopped${when} because ${blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blockingEntriesFor(recorded))}.` : ""
       return {
-        desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} Desk retries on the next write or session sync. To retry now, run ${publicationRecovery(root)}.`,
+        desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} ${recorded.blocked && recorded.reason === "hook_refused" ? `To recover, ${hookRefusedFix(root)}.` : `${recorded.hook_refusal ? RETRIES_ON_CHANGE : "Desk retries on the next write or session sync"}. To retry now, run ${publicationRecovery(root)}.`}`,
         desk_unpushed: count,
         ...(recorded.blocked ? { desk_push_blocked: recorded.reason, ...failedAt } : {}),
         ...(recorded.reason === "publication_blocked" ? { desk_publication: recorded.publication } : {}),
@@ -2130,6 +2143,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
     const why = recorded.reason === "publication_unverified" && recorded.error ? recorded.error
       : blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blocking)
     const publication = recorded.reason === "publication_blocked"
+    const hook = recorded.reason === "hook_refused"
     const partial = recorded.partial_delivery === true
     const unreadableStatus = recorded.reason === "status_unreadable"
     const detail = `${recorded.error ?? why}${when === "" ? "" : ` (last tried${when})`}`
@@ -2153,8 +2167,8 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
             ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because the last push stopped${when}: ${why}`
             : `Desk committed this, but it is not on the remote yet: the last push failed${when} because ${why}, so ${left} local Desk commit(s) are only on this machine`,
       look: "call desk_status and read its sync section",
-      keepWorking: "Desk retries with every write and at session start, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed, and run no git for it",
-      ...(publication ? {} : { fix: `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
+      keepWorking: `${hook || recorded.hook_refusal ? RETRIES_ON_CHANGE : "Desk retries with every write and at session start"}, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed${hook ? "" : ", and run no git for it"}`,
+      ...(publication ? {} : { fix: hook ? hookRefusedFix(root) : `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
     })
     const alsoHeldBack = alsoHeldBackWords(recorded.checkout)
     return {
