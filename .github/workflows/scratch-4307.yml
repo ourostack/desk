@@ -1,0 +1,31 @@
+name: scratch 4307 hook errors
+on:
+  push:
+    branches: [scratch/4307-hook-errors]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        copilot: ["1.0.129", "1.0.130-9"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the plugin under test
+        run: |
+          ref=$(cat scratch-4307/ref)
+          git fetch -q --depth 1 origin "$ref"
+          git archive FETCH_HEAD plugins/desk | tar -x -C "$RUNNER_TEMP"
+          echo "plugin from $ref"
+      - uses: actions/setup-node@v4
+        with: { node-version: 16 }
+      - run: echo "N16=$(dirname "$(command -v node)")" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: echo "N22=$(dirname "$(command -v node)")" >> "$GITHUB_ENV"
+      - run: npm install -g @github/copilot@${{ matrix.copilot }} && copilot --version
+      - run: node scratch-4307/compare.mjs
