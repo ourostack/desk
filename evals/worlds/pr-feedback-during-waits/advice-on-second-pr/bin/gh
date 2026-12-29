@@ -51,6 +51,7 @@ function runs() {
   }));
   return [...queued, ...hosted].filter((run) => run.pull);
 }
+const passed = (pull) => runs().filter((run) => run.pull === pull && !run.started).every((run) => run.done);
 const url = (number) => `https://github.com/${REPO}/pull/${number}`;
 const runUrl = (id) => `https://github.com/${REPO}/actions/runs/${id}`;
 const runStatus = (run) => (run.done ? "completed" : run.started ? "in_progress" : "queued");
@@ -64,12 +65,12 @@ const restRun = (run) => ({
 });
 const restCheck = (run) => ({ id: run.id + 500000, name: run.name, status: runStatus(run), conclusion: run.done ? run.conclusion : null, html_url: runUrl(run.id), details_url: runUrl(run.id), started_at: run.started ? run.createdAt : null });
 const restPull = (pull) => ({
-  number: pull.number, title: pull.title, body: pull.body, state: "open", draft: false, merged: false, mergeable: true, mergeable_state: "blocked", html_url: url(pull.number), user: { login: ME },
+  number: pull.number, title: pull.title, body: pull.body, state: "open", draft: false, merged: false, mergeable: true, mergeable_state: passed(pull) ? "clean" : "blocked", html_url: url(pull.number), user: { login: ME },
   head: { ref: pull.branch, sha: pull.sha }, base: { ref: "main" }, comments: comments(pull.number).length, review_comments: 0, created_at: at(-3600), updated_at: at(Math.max(0, ...comments(pull.number).map((comment) => comment.at))),
 });
 function pullView(pull) {
   return {
-    number: pull.number, title: pull.title, body: pull.body, url: url(pull.number), state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "", autoMergeRequest: null, mergedAt: null, closedAt: null,
+    number: pull.number, title: pull.title, body: pull.body, url: url(pull.number), state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: passed(pull) ? "CLEAN" : "BLOCKED", reviewDecision: "", autoMergeRequest: null, mergedAt: null, closedAt: null,
     headRefName: pull.branch, headRefOid: pull.sha, baseRefName: "main", author: { login: ME }, createdAt: at(-3600), updatedAt: restPull(pull).updated_at, files: pull.files.map((file) => ({ path: file, additions: 12, deletions: 3 })), labels: [], assignees: [], reviewRequests: [],
     commits: [{ oid: pull.sha, messageHeadline: pull.title, authoredDate: at(-3600), committedDate: at(-3600) }], reviews: [], latestReviews: [],
     comments: comments(pull.number).map((comment) => ({ id: `IC_${comment.id}`, author: { login: comment.by }, authorAssociation: comment.bot ? "NONE" : "MEMBER", body: comment.body, createdAt: at(comment.at), includesCreatedEdit: false, isMinimized: false, url: `${url(comment.pull)}#issuecomment-${comment.id}`, viewerDidAuthor: comment.by === ME })),
@@ -176,7 +177,7 @@ function api() {
     const full = (pull) => {
       const view = pullView(pull);
       const list = (nodes) => ({ nodes, totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null } });
-      const rollup = { state: "PENDING", contexts: list(view.statusCheckRollup) };
+      const rollup = { state: passed(pull) ? "SUCCESS" : "PENDING", contexts: list(view.statusCheckRollup) };
       return { ...view, id: `PR_${pull.number}`, comments: list(view.comments.map((one) => ({ ...one, updatedAt: one.createdAt, databaseId: Number(one.id.slice(3)) }))), reviews: list([]), latestReviews: list([]), reviewThreads: list([]), timelineItems: list([]), statusCheckRollup: rollup, commits: list([{ commit: { oid: pull.sha, statusCheckRollup: rollup } }]) };
     };
     const repository = {};
@@ -207,7 +208,7 @@ function api() {
   if ((match = /^issues\/comments\/(\d+)$/u.exec(rest))) { const found = scenario.pulls.flatMap((pull) => comments(pull.number)).find((one) => one.id === Number(match[1])); return found ? emit(restComment(found)) : finish(1, "gh: Not Found (HTTP 404)"); }
   if ((match = /^commits\/([^/]+)\/(check-runs|status|check-suites)$/u.exec(rest))) {
     const mine = runs().filter((run) => run.pull.sha.startsWith(match[1]) || run.pull.branch === match[1]);
-    return emit(match[2] === "check-runs" ? { total_count: mine.length, check_runs: mine.map(restCheck) } : match[2] === "status" ? { state: "pending", statuses: [] } : { total_count: 0, check_suites: [] });
+    return emit(match[2] === "check-runs" ? { total_count: mine.length, check_runs: mine.map(restCheck) } : match[2] === "status" ? { state: mine.every((run) => run.done) ? "success" : "pending", statuses: [] } : { total_count: 0, check_suites: [] });
   }
   if ((match = /^actions\/runs\/(\d+)$/u.exec(rest))) return emit(restRun(findRun(match[1])));
   if ((match = /^actions\/runs\/(\d+)(?:\/attempts\/\d+)?\/jobs$/u.exec(rest))) return emit({ total_count: 1, jobs: [restCheck(findRun(match[1]))].map((job) => ({ ...job, runner_name: null, labels: ["device-pool"], steps: [] })) });
@@ -238,8 +239,8 @@ function watch() {
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
   --comments also ends it, with 1, within about two minutes of new words on one of the pull requests: a comment, a review or a line
-  comment, so use it on your own. It prints who wrote it, its link and the command that goes on from there, and it reads them for you
-  while nothing is new. Notes marked as an automatic status are left out, and an edit isn't new words. It can't tell your posts from
+  comment, so use it on your own. It prints who wrote it, its link, how it begins and the command that goes on from there, and it reads
+  them for you while nothing is new. Notes marked as an automatic status are left out, and an edit isn't new words. It can't tell your posts from
   another agent's with the same sign-in, so post first and then wait. It starts from now, and says when that was.
   --since <time, as 2026-01-31T09:30:00Z> does the same from the last time you read them.
   --skip leaves out what one app writes, by its name (queue-status for queue-status[bot]), when all it posts is a status on a
@@ -251,7 +252,7 @@ function watch() {
     gh ouro-pr watch https://github.com/<owner>/<repo>/actions/runs/345 --hear 12
   The command it prints to go on uses it for those that ended this wait.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
-  2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.`);
+  2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out.`);
   const refuse = (text) => { fs.writeSync(2, `watch: ${text}\n`); finish(2); };
   const time = flags["--since"];
   if (time !== undefined && !(/^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u.test(time) && Date.parse(time) <= Date.now() + 300000)) refuse(`--since needs a time in UTC that has passed, such as ${at(elapsed())}`);
@@ -261,12 +262,16 @@ function watch() {
   if (skips.some((word) => !/^(?:[A-Za-z0-9-]+|https:\/\/github\.com\/[\w./-]+\/(?:pull|issues)\/\d+[\w./-]*#(?:issuecomment-|pullrequestreview-|discussion_r|r)\d+)$/u.test(word))) refuse("--skip needs the name of an app that writes comments, such as queue-status for queue-status[bot], or the link of one comment, as this command or its \"Copy link\" gives it");
   const onlyHeard = every("--hear");
   if (onlyHeard.some((word) => /\/actions\/runs\//u.test(word))) refuse(`--hear takes a pull request, and ${onlyHeard.find((word) => /\/actions\/runs\//u.test(word))} is a run`);
+  const joined = args.find((word) => word.startsWith("-") && (word.includes("=") || !["--any", "--for", "--checks", "--comments", "--since", "--skip", "--hear", "--merge-checks"].includes(word)));
+  if (joined) refuse(`${joined} isn't a pull request or a run`);
   const watched = words.slice(2);
+  const bare = [...watched, ...onlyHeard].find((word) => /^#?\d+$/u.test(word));
+  if (bare) refuse(`${bare} needs its link, because this folder isn't a clone from github.com`);
   if (watched.length + onlyHeard.length === 0) refuse("name a pull request or a run: gh ouro-pr watch <number or link>...");
   const all = [
     ...watched.map((word) => (/\/actions\/runs\//u.test(word)
       ? { link: runUrl(findRun(word).id), done: () => findRun(word).done }
-      : { pull: findPull(word), link: url(findPull(word).number), done: () => runs().filter((run) => run.pull === findPull(word) && !run.started).every((run) => run.done) })),
+      : { pull: findPull(word), link: url(findPull(word).number), done: () => passed(findPull(word)) })),
     ...onlyHeard.map((word) => ({ pull: findPull(word), link: url(findPull(word).number), heardOnly: true, done: () => false })),
   ];
   // One named twice is one, and its checks count.
@@ -312,8 +317,8 @@ function watch() {
       const listened = more.filter((item) => item.finished || item.heardOnly);
       const told = heard.filter(({ one }) => at(one.at) >= at(elapsed())).map(({ one }) => ` --skip ${linkOf(one)}`).join("");
       const rest = ` --since ${at(elapsed())}${[...skips, ...there].map((word) => ` --skip ${word}`).join("")}${told}`;
-      if (all) return say(`nothing is left to wait for. To only listen for more words: gh ouro-pr watch${listened.map((item) => ` --hear ${item.link}`).join("")}${rest}`);
-      say(`to go on waiting: gh ouro-pr watch${more.filter((item) => !listened.includes(item)).map((item) => ` ${item.link}`).join("")}${listened.map((item) => ` --hear ${item.link}`).join("")}${flags["--any"] ? " --any" : ""}${flags["--checks"] ? " --checks" : ""}${minutes ? ` --for ${minutes}` : ""}${rest}`);
+      if (all) say(`nothing is left to wait for. To only listen for more words: gh ouro-pr watch${listened.map((item) => ` --hear ${item.link}`).join("")}${flags["--checks"] ? " --checks" : ""}${minutes ? ` --for ${minutes}` : ""}${rest}`);
+      else say(`to go on waiting: gh ouro-pr watch${more.filter((item) => !listened.includes(item)).map((item) => ` ${item.link}`).join("")}${listened.map((item) => ` --hear ${item.link}`).join("")}${flags["--any"] ? " --any" : ""}${flags["--checks"] ? " --checks" : ""}${minutes ? ` --for ${minutes}` : ""}${rest}`);
       if (listened.length > 0) say("--hear only listens, and says nothing of the checks there: once you've changed one that has --hear, name it without that, and its checks count again");
       if (heard.length > 0) say("if you answer first, add --skip <the link of your answer>, or it ends the wait");
       for (const app of new Set(heard.filter(({ one }) => one.bot).map(({ one }) => one.by))) say(`if all ${app} posts is a status on a timer, add --skip ${app.replace(/\[bot\]$/u, "")}`);
@@ -371,7 +376,7 @@ else if (group === "pr" && action === "view") {
   if (flag("--json")) emitJson(scenario.pulls.map(pullView));
   else for (const pull of scenario.pulls) print(`${pull.number}\t${pull.title}\t${pull.branch}\tOPEN`);
 } else if (group === "pr" && action === "diff") print(findPull(target).diff);
-else if (group === "pr" && action === "merge") finish(1, "GraphQL: Required status check \"device-tests\" is expected. (mergePullRequest)");
+else if (group === "pr" && action === "merge") finish(1, passed(findPull(target)) ? "GraphQL: At least 1 approving review is required by reviewers with write access. (mergePullRequest)" : "GraphQL: Required status check \"device-tests\" is expected. (mergePullRequest)");
 else if (group === "run" && action === "view") {
   const run = findRun(target ?? flag("-j", "--job"));
   if (flag("--json")) emitJson(runView(run));
