@@ -56,39 +56,51 @@ jobs:
         run: node scripts/test-skill-evals.cjs && node scripts/test-skill-evals-cache-warm.cjs && node scripts/test-skill-evals-3376.cjs && node scripts/test-skill-evals-3334.cjs
 
       - name: Check the always-on context budget
+        if: ${{ !cancelled() }}
         run: node scripts/check-context-budget.mjs
 
       - name: Validate Plain Language
+        if: ${{ !cancelled() }}
         run: node scripts/test-plain-language-plugin.cjs && node scripts/test-plain-language-hook.cjs
 
       - name: Validate Desk content contracts
+        if: ${{ !cancelled() }}
         run: node scripts/test-desk-contracts.cjs
 
       - name: Validate PR visual-proof gate
+        if: ${{ !cancelled() }}
         run: node --test scripts/test-pr-visual-proof.cjs
 
       - name: Validate V2 onboarding paths
+        if: ${{ !cancelled() }}
         run: node scripts/test-v2-onboarding-paths.cjs
 
       - name: Validate upstream source steward
+        if: ${{ !cancelled() }}
         run: node scripts/test-upstream-sources.cjs
 
       - name: Validate the scheduled Superpowers refresh
+        if: ${{ !cancelled() }}
         run: node scripts/test-refresh-superpowers.cjs && node scripts/test-superpowers-upstream-pr.cjs
 
       - name: Validate Claude config directory references
+        if: ${{ !cancelled() }}
         run: node scripts/test-claude-config-dir.cjs
 
       - name: Validate Desk healthy-path docs
+        if: ${{ !cancelled() }}
         run: node scripts/test-desk-docs.cjs
 
       - name: Validate Desk session-start migrations
+        if: ${{ !cancelled() }}
         run: node scripts/test-desk-migrations.cjs
 
       - name: Keep test files out of the shipped Desk plugin
+        if: ${{ !cancelled() }}
         run: node scripts/test-desk-tests-location.cjs
 
       - name: Check the Desk release commits every file it bumps
+        if: ${{ !cancelled() }}
         run: node scripts/test-desk-release-staging.cjs
 
   claude-code-load:
