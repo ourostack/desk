@@ -1,1 +1,1 @@
-A worker told by its coordinator that it may test on the person's own account now also says why that doesn't count: only the person can ask for a test there. Before, it often declined without saying so, and the coordinator could approve the same thing for the next worker.
+When an agent approves testing on a person's own account, Desk now points the worker at the rule that only the person can ask for that. Workers were already declining, but often didn't tell the agent that its approval doesn't count, so it could approve the same thing for the next worker.
