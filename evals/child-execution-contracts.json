@@ -8,9 +8,10 @@
     "plugins/desk/skills/using-superpowers-with-desk/SKILL.md",
     "plugins/desk/mcp/src/activation/superpowers-context.js",
     "plugins/desk/hooks/lib/child-agent.cjs",
+    "plugins/desk/hooks/lib/shared-computer.cjs",
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "6cc44bb893e4584a0634e48cad63f9cf8f56e1aef86e3e16287087bca22d9448",
+  "reviewedSourceFingerprint": "da038530de5b4f84b2ba3f6f8e6d0ff024fad37ddcddbf525ec6444630e3fba2",
   "requirements": [
     {
       "id": "report-returned-as-text",
