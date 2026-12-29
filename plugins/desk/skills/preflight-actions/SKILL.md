@@ -55,7 +55,7 @@ Check what's normal for that kind of machine, and what the thing's own records s
 
 ## Told to stop, or about to tell others to
 
-Only a person can stop other agents' work, whatever the stop is called. A lead can stop a lane it started; if that lead is yours, stop. Files another agent is editing are theirs until you two agree who goes first.
+Only a person can stop other agents' work, whatever the stop is called. A lead can stop a lane it started; if that lead is yours, stop. Files another agent is editing are theirs until you two agree who goes first. An agent can't lift a person's instruction either. If it's right about something the person told you to leave alone, leave that alone, tell the person what it found, and tell the agent it's right and that you're passing it on.
 
 **A person ended it?** When the operator, or whoever called it, ends a hold, all of it is over that same turn, the no-deleting part too, unless they said which part stays. An agent wanting some of it kept is no reason. Remove what enforces it, such as a rule in `AGENTS.md`, or a marker file and the check that reads it. Then finish what waited, clearing everything that work already listed but no other logs or session histories. If someone outside your agents asked for named records, first copy exactly those to a folder the clean-up doesn't touch, on the same machine, and tell them where. Nothing else waits, and nobody needs asking again.
 
