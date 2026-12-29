@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
 import { task_archive, task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { readPlace as read, chatPlace, ensurePlace, logOccurrence, newPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
+import { readPlace as read, chatPlace, ensurePlace, logOccurrence, newPlace, placeNames } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { checkoutOf, readLogRecords } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 
@@ -144,6 +144,12 @@ test("damaged or duplicated entry identities stay unknown, never using a text fa
   writeFileSync(file, whole + entry)
   assert.equal(read(file, "log", entry).status, "unknown")
   const damaged = entry.replace(/desk-log-id: [^ ]+/u, "desk-log-id: broken")
-  writeFileSync(file, whole.replace(entry, damaged))
-  assert.equal(read(file, "log", damaged).status, "unknown")
+  const ambiguous = `${entry}\n<!-- desk-log-id: ${randomUUID()} -->\n`
+  const writer = await chatPlace(options.env, deskRoot)
+  for (const part of [damaged, ambiguous]) {
+    writeFileSync(file, whole.replace(entry, part))
+    assert.equal(read(file, "log", part).status, "unknown")
+    assert.equal(newPlace(writer, file, "log", { part }), null)
+    assert.deepEqual(placeNames(file, "log", part), [])
+  }
 })

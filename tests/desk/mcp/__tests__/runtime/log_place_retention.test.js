@@ -63,3 +63,34 @@ test("a present identity keeps its pending place when a hand save changes the lo
   assert.equal(readPlace(log, "log", changed).session, writer.session)
   assert.equal(existsSync(file), false)
 })
+
+test("a completed log save is not recreated when its writer finishes the companion write late", async () => {
+  const root = await fixture()
+  const log = path.join(root, "log.md")
+  const entry = `\n## 2026-01-02 03:04\n\n<!-- desk-log-id: ${randomUUID()} -->\n\nA ruling.\n`
+  const writer = { status: "known", session: "a".repeat(64), machine: "b".repeat(64) }
+  const place = newPlace(writer, log, "log", { part: entry })
+  const pending = recordLogEntry(root, "log.md", ["# Log\n", entry], { place, occurrence: 1 })
+  writeFileSync(log, `# Log\n${entry}`)
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(readPlace(log, "log", entry).session, writer.session)
+  assert.equal(pending.finished(), true)
+  pending.placed()
+  assert.deepEqual(readLogRecords(checkoutOf(root)), [])
+})
+
+test("an invalid identity in a recovered pending entry cannot restore its companion by matching marker text", async () => {
+  const root = await fixture()
+  const log = path.join(root, "log.md")
+  const entry = `\n## 2026-01-02 03:04\n\n<!-- desk-log-id: ${randomUUID()} -->\n\nA ruling.\n`
+  const writer = { status: "known", session: "a".repeat(64), machine: "b".repeat(64) }
+  const place = newPlace(writer, log, "log", { part: entry })
+  const damaged = entry.replace(/desk-log-id: [^ ]+/u, "desk-log-id: null")
+  assert.ok(recordLogEntry(root, "log.md", ["# Log\n", damaged], { place, occurrence: 1 }))
+  writeFileSync(log, `# Log\n${damaged}`)
+  assert.deepEqual(logPlaces(root, "log.md", spawnSync), [])
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(existsSync(path.join(root, place.name)), false)
+  assert.equal(readPlace(log, "log", damaged).status, "unknown")
+  assert.equal(git(root, "show", "HEAD:log.md"), `# Log\n${damaged}`)
+})
