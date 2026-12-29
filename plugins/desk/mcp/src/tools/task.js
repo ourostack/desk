@@ -1749,12 +1749,13 @@ async function archivedTaskStatus(archivedFile) {
 async function refillArchivedReport({ deskRoot, person, track, slug, env, archivedFile, search, spawnGit, schedulePush }) {
   let existing, before
   try {
-    before = await fs.readFile(archivedFile, "utf8")
-    existing = parseMarkdownText(before, archivedFile)
+    before = utf8Text(await fs.readFile(archivedFile))
+    existing = parseMarkdownText(before ?? "", archivedFile)
   } catch {
     return {}
   }
   const { data } = existing
+  // Desk never writes to a card that isn't UTF-8, so there is nothing to refill there.
   if (!Object.hasOwn(data, "factory_report_unavailable")) return {}
   const report = await factoryReportFor({ deskRoot, person, track, slug, env })
   const fields = reportFields(report)
@@ -2204,7 +2205,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     }
     if (!commit) {
       if (delivered !== null) Object.assign(result, delivered)
-      Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
+      // A card that couldn't take the report field isn't said to hold it.
+      if (cardReadable) Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
     }
     Object.assign(result, replacedStepAnswer(replacedNextStep))
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))

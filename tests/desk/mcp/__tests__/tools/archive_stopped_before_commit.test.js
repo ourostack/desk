@@ -528,7 +528,18 @@ test(`#4056: a done card that isn't UTF-8 and says why it has no report is archi
   git(f.root,"commit","-qam","latin-1 card")
   B()
   if (moved) await archiveWhileLocked(f,extra)
-  await assertFinished(f,extra)
+  const first = await retry(f,extra)
+  assert.equal(first.status,"archived",first.publication?.reason)
+  assert.equal(first.factory_report_unavailable,undefined,"the card doesn't hold the new reason")
+  assertMoved(f)
+  const head = git(f.root,"rev-parse","HEAD")
+  for (let run = 0; run < 2; run++) {
+    const again = await retry(f,extra)
+    assert.equal(again.status,"already_archived",again.publication?.reason)
+    assert.equal(again.factory_report_unavailable,undefined)
+  }
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  assert.equal(git(f.root,"status","--porcelain"),"")
   assert.ok((await fs.readFile(path.join(f.destination,"task.md"))).equals(bytes))
 }))
 
