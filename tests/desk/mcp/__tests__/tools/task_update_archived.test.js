@@ -96,15 +96,25 @@ test("a rename with a live status, or with frontmatter that can't be read, is re
   assert.equal(moved.update.path, "t/_archive/new/task.md")
 })
 
-test("the call that brings a task back works straight after a log entry, but not over a log someone else changed", async () => {
+test("the call that brings a task back works straight after a log entry", async () => {
+  const { root, update, call } = await archived({ onGit: true })
+  await update({ log: "Ruling: reopen." })
+  assert.equal((await call({ unarchive: true })).to, "t/old")
+  assert.match(await fs.readFile(path.join(root, "t", "old", "log.md"), "utf8"), /Ruling: reopen\./u)
+})
+
+test("the call that brings a task back leaves a line someone else is still writing in its log, also after another log entry, unless allow_dirty is passed", async () => {
   const { root, file, update, call } = await archived({ onGit: true })
   const log = path.join(path.dirname(file), "log.md")
   await update({ log: "Ruling: reopen." })
   await fs.appendFile(log, "\nA line from another session.\n")
   assert.equal((await call({ unarchive: true })).code, "move_commit_or_finish_that_work")
   await update({ log: "Ruling: reopen it now." })
-  assert.equal((await call({ unarchive: true })).to, "t/old")
-  assert.match(await fs.readFile(path.join(root, "t", "old", "log.md"), "utf8"), /reopen it now/u)
+  assert.equal((await call({ unarchive: true })).code, "move_commit_or_finish_that_work")
+  assert.match(await fs.readFile(log, "utf8"), /A line from another session\.[\s\S]*reopen it now/u)
+  assert.doesNotMatch(git(root, "log", "-p", "--format="), /A line from another session/u)
+  assert.equal((await call({ unarchive: true, allow_dirty: true })).to, "t/old")
+  assert.match(await fs.readFile(path.join(root, "t", "old", "log.md"), "utf8"), /A line from another session\.[\s\S]*reopen it now/u)
 })
 
 test("a move after a log entry that is already committed makes no commit of its own for the log", async () => {
@@ -162,6 +172,16 @@ test("an archived task is never renamed with an update to a name a live task has
   await task_create({ deskRoot: root, input: { track: "other", slug: "old", title: "Other" }, schedulePush: () => {} })
   assert.equal((await call({ to_track: "other", note: "Not for the live one." })).code, "task_update_move_live_task_has_that_name")
   await fs.access(file)
+})
+
+test("a resource disposition leaves a non-UTF-8 archived task untouched", async () => {
+  const { file, update } = await archived()
+  const identity = "branch:org/repo#fix"
+  await update({ resource: { identity, intended: "Merge it" } })
+  await fs.appendFile(file, Buffer.from([0xe9]))
+  const before = await fs.readFile(file)
+  await assert.rejects(update({ resource: { identity, disposition: "removed-and-absent" } }), /task\.md.*UTF-8/u)
+  assert.deepEqual(await fs.readFile(file), before)
 })
 
 test("a call that only records what became of a listed resource changes nothing else, whichever revision it was guarded with", async () => {

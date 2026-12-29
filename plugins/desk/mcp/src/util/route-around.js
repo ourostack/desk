@@ -268,7 +268,7 @@ export function commitFailure({ root, paths, message, committed, card = null, de
       status: "failed", reason: committed.stderr,
       route_around: {
         summary: own
-          ? "This branch committed text in this file that the default branch doesn't have. Decide which of it the default branch should have, then save the file on top of that branch's version."
+          ? "This branch committed a change to this file that the default branch doesn't have. Decide what the default branch should have, then save the file on top of that branch's version."
           : "Another session changed this card on the default branch first. Take that change in, then make yours again on top of it.",
         steps: [
           { step: "Read how your version differs from the one on the default branch.", argv: compare },
@@ -350,9 +350,9 @@ export function withNext(answer, kind = UNFINISHED.COMMIT) {
 }
 
 /** Desk's record of a change it could not finish, or null when the state folder cannot be written (the route is then held). */
-export function recordCapture({ root, paths, message, capture, deskRoot }) {
+export function recordCapture({ root, paths, message, capture, deskRoot, id = null }) {
   try {
-    return writeCaptureRecord({ stateDir: resolveDeskStateDir(), root, paths, message, capture, deskRoot })
+    return writeCaptureRecord({ stateDir: resolveDeskStateDir(), root, paths, message, capture, deskRoot, id })
   } catch {
     return null
   }

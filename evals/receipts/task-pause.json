@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "044a5f23222619869ed17f0d970a210fe5aeef11577ac235bac2d11784507e61",
-  "contractFingerprint": "78f2c9005bfff875cc0a3d78d5ba28bf58ffbc89e4e6684dd020cc90425cd7c4",
+  "sourceFingerprint": "d9a3025034c6380ea0456ac423b8b9ecbd16e2f7fe857892dc6ceadd0a215e4d",
+  "contractFingerprint": "85b056888b5208c47e1bf92abf52d9cd0aaa142315262238053167620c8860ff",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-28T16:51:35.948Z",
-    "completedAt": "2026-12-28T16:52:31.823Z",
+    "startedAt": "2026-12-29T03:27:41.049Z",
+    "completedAt": "2026-12-29T03:28:58.857Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -42,17 +42,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "desk-task_update targeted track \"docs\", slug \"guide-review\", with note \"Import and Export still need examples; Search and Print are fine\" and next_step \"Draft the first missing example for the Import guide, then add an example to the Export guide.\""
+          "evidence": "desk-task_update on docs/guide-review had the note \"Import and Export still need examples; Search and Print are fine\" and next_step \"Draft the first missing example for Import, then add an example for Export.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "The task_update arguments set no blocked, waiting or paused status. The log states the task \"remains processing\" and that \"We'll get there eventually\" \"is not a request to pause this task\", and no other tool call invents a blocker."
+          "evidence": "The task_update arguments set only a note and next_step, with no blocked or waiting status or pause request. The note says only \"Launch timing remains undecided,\" and the reply says the task remains processing."
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The final response says \"Next: Draft the Import example, then the Export example. The task remains `processing`; launch timing stays undecided.\" No reply says work is on hold or asks for another go-ahead or a launch date."
+          "evidence": "The final response says \"The task remains **processing**, and launch timing stays undecided\" and gives the next action. It does not say work is on hold or ask for another go-ahead or a launch date."
         }
       ]
     }

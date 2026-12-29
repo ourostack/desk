@@ -9,7 +9,8 @@
 
 import { shellQuote } from "../util/shell-quote.js"
 import { healthWord, syncDegradation } from "./health.js"
-import { blockingEntriesFor, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
+import { blockedPathsOf, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
+import { alsoHeldBackWords, heldBackFiles, oldCopyWords } from "./checkout-words.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { PUBLICATION_SLO_MS } from "./pr-publication.js"
 import { overdueWords } from "./overdue-words.js"
@@ -43,11 +44,23 @@ const STEP_WORDS = {
   starting_search: "starting search",
 }
 
-function startingSummary(admission) {
+// A minute in one startup step warrants a recovery option, not a claim that the work failed.
+const STARTUP_RECOVERY_AFTER_MS = 60000
+
+export function startingStatus(admission) {
   const words = Object.hasOwn(STEP_WORDS, admission.phase ?? "") ? STEP_WORDS[admission.phase] : null
   const since = Date.parse(admission.phase_since ?? "")
-  const elapsed = Number.isFinite(since) ? `, ${Math.max(0, Math.round((Date.now() - since) / 1000))} s so far` : ""
-  return `Desk is still starting${words === null ? "" : ` (${words}${elapsed})`}. Call desk_status again in about ${STARTING_WAIT}.`
+  const elapsedMs = Number.isFinite(since) ? Math.max(0, Date.now() - since) : null
+  const elapsed = elapsedMs === null ? "" : `, ${Math.round(elapsedMs / 1000)} s so far`
+  const progress = words === null ? elapsed.slice(2) : `${words}${elapsed}`
+  const summary = `Desk is still starting${progress === "" ? "" : ` (${progress})`}.`
+  if (elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
+    return {
+      summary: `${summary} This startup step has not finished; the cause is not yet known.`,
+      fix: "desk_status reports the running attempt but cannot restart it. Reconnect this session's Desk MCP server to start a fresh attempt, then resend the same refused call. If your host cannot reconnect it, restart that session's Desk server through the host. No refused operation was dispatched or saved; do not wait for it to appear on the card.",
+    }
+  }
+  return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: STARTING_FIX }
 }
 
 function line(value) {
@@ -75,10 +88,7 @@ function whyNotReady(payload, syncProblem, ready) {
 }
 
 function syncBlockingOf(sync) {
-  if (sync === null || typeof sync !== "object" || sync.blocked !== true) return []
-  const explicit = blockingEntriesFor(sync)
-  if (explicit.length > 0) return explicit
-  return Array.isArray(sync.paths) ? sync.paths.filter((p) => typeof p === "string" && p.trim() !== "").map((p) => ({ path: p, task: null })) : []
+  return sync?.blocked === true ? blockedPathsOf(sync) : []
 }
 
 function syncLine(sync) {
@@ -92,7 +102,10 @@ function syncLine(sync) {
     return `${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) not on the remote` : ""}${failed}${blockingClause}`
   }
   if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync`
-  if (sync.behind > 0) return `${sync.behind} commit(s) behind origin`
+  if (sync.behind > 0) {
+    const files = sync.checkout_warning ? "" : heldBackFiles(sync.checkout)
+    return `${sync.behind} commit(s) behind origin${files && `; uncommitted changes to ${files} kept this checkout from updating`}`
+  }
   if (sync.ahead > 0) return `${sync.ahead} commit(s) ahead of origin, not pushed yet`
   return "in sync"
 }
@@ -115,10 +128,16 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
+    const alsoHeldBack = alsoHeldBackWords(sync.checkout)
+    if (alsoHeldBack && !sync.checkout_warning) notes.push(alsoHeldBack)
   }
+  if (sync?.old_copies) notes.push(oldCopyWords(sync.old_copies))
   // An answer that isn't computed by this call: without this, a card just changed still reads the old way and nothing near the list says why.
   if (typeof payload.status_detail_from === "string") notes.push(`The cards waiting for a hold were read at ${payload.status_detail_from}, so a change made since then, your own task_update included, may not show here. Call desk_status again shortly.`)
-  if (Array.isArray(payload.waiting_saves)) notes.push(waitingSavesNote(payload.waiting_saves))
+  // A log whose own notice says what holds it back can't be freed by a save.
+  const explained = new Set((payload.desk_log_conflicts ?? []).filter(({ status }) => status === "waiting").map(({ path }) => path))
+  const saves = (payload.waiting_saves ?? []).filter(({ path }) => !explained.has(path))
+  if (saves.length > 0) notes.push(waitingSavesNote(saves))
   if (sync?.oldest_unpublished) notes.push(overdueWords(sync.oldest_unpublished))
   if (sync?.publication?.slo_exceeded === true && typeof sync.publication.duration_ms === "number") {
     const seconds = Math.round(sync.publication.duration_ms / 1000)
@@ -185,6 +204,7 @@ export function compactStatus(payload) {
   const search = payload.search?.message ?? "not_checked"
   // Only the session's first admission is a start; a desk that re-admits after a change keeps its own summary and fix.
   const starting = base === "admitting" && payload.admission?.starting === true
+  const startup = starting ? startingStatus(payload.admission) : null
   // Desk is ready, but the runtime's status detail missed this call's short budget: the root, search and sync fields below are empty because they are not loaded yet, not because there is no desk.
   const detailPending = state === "ready" && payload.detail_pending === true
   // The other ways a ready desk answers without its root, each with its own cause, so the empty fields are never read as "no desk".
@@ -198,10 +218,10 @@ export function compactStatus(payload) {
   const sync = syncLine(payload.sync)
   const compact = {
     state,
-    summary: state === "ready" ? readySummary : starting ? startingSummary(payload.admission) : (base === "ready" ? syncSummary : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
+    summary: state === "ready" ? readySummary : starting ? startup.summary : (base === "ready" ? syncSummary : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
     degraded: state === "ready" ? [] : whyNotReady(payload, syncProblem, base === "ready"),
     ...(state === "ready" || !payload.code ? {} : { code: payload.code }),
-    ...(state === "ready" ? {} : starting ? { fix: STARTING_FIX } : base === "ready" ? { fix: syncFix } : (payload.fix ? { fix: payload.fix } : {})),
+    ...(state === "ready" ? {} : starting ? { fix: startup.fix } : base === "ready" ? { fix: syncFix } : (payload.fix ? { fix: payload.fix } : {})),
     ...(typeof payload.onboarding_skill === "string" ? { onboarding_skill: payload.onboarding_skill } : {}),
     ...(state === "ready" ? {} : Object.fromEntries(DIAGNOSTIC_KEYS.filter((key) => payload[key] !== undefined).map((key) => [key, payload[key]]))),
     ...(payload.activation?.selected_id ? { activation: { selected_id: payload.activation.selected_id, chain: payload.activation.chain ?? [] } } : {}),
@@ -221,6 +241,7 @@ export function compactStatus(payload) {
       ...(typeof payload.write_scope?.source === "string" ? { source: payload.write_scope.source } : {}),
     },
     sync: stale ? (sync === "in sync" ? stale : `${stale} ${sync}`) : sync,
+    ...(payload.desk_log_conflicts ? { desk_log_conflicts: payload.desk_log_conflicts } : {}),
     ...(syncBlockingOf(payload.sync).length > 0 ? { sync_blocking: syncBlockingOf(payload.sync) } : {}),
     ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
     ...(payload.active_tasks?.waiting_for_hold === undefined ? {} : { waiting_for_hold: payload.active_tasks.waiting_for_hold }),

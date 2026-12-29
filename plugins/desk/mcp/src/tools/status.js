@@ -8,8 +8,9 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, retrySaves, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
+import { alsoHeldBackWords, recentOldCopies } from "../runtime/checkout-words.js"
 import { rootStatus } from "../runtime/status-root.js"
 import { savesStillWaiting } from "../runtime/waiting-saves.js"
 
@@ -47,6 +48,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
   const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded })
   const stale = checkoutWarning ? { checkout: recorded.checkout, checkout_warning: checkoutWarning } : {}
+  const oldCopies = recentOldCopies(recorded?.old_copies)
+  const settled = oldCopies.length ? { old_copies: oldCopies } : {}
   const overdue = await overdueSaveAsync({ root: deskRoot, env, signal })
   const oldest = overdue ? { oldest_unpublished: overdue } : {}
   const delivery = recorded?.crew_delivery
@@ -73,6 +76,9 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
           ? { error: recorded.error }
           : {}),
       ...sloBreaches,
+      ...settled,
+      // Named from the first sync, not after the hour a stale checkout waits: settling only the block would leave it stuck.
+      ...(alsoHeldBackWords(recorded.checkout) ? { checkout: recorded.checkout } : {}),
       ...stale,
       ...lastPull,
       ...oldest,
@@ -81,15 +87,18 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
   // A merge receipt can arrive before the worker knows which saves it skipped.
   const verified = delivery && recorded.checkout?.state === "behind" && recorded.unpushed === 0 && countMatches(recorded.checkout.counted)
+  const heldBack = !delivery && counts?.behind > 0 ? await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal }) : null
   return {
     blocked: false,
     ...(verified ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed }
-      : delivery ? { unpushed: null } : {}),
+      : delivery ? { unpushed: null }
+      : heldBack ? { checkout: heldBack } : {}),
     ahead: counts?.ahead ?? 0,
     behind: counts?.behind ?? 0,
     last_push_at: recorded?.last_push_at ?? null,
     ...(recorded?.publication ? { publication: recorded.publication } : {}),
     ...sloBreaches,
+    ...settled,
     ...(counts?.behind === 0 && recorded?.checkout?.reason !== "index_unverified" ? {} : stale),
     ...lastPull,
     ...oldest,
@@ -131,8 +140,11 @@ export async function waitForStatusInspection(signal, { callSettleMs = STATUS_CA
 }
 
 export function desk_status(request) {
-  const call = statusCall(request)
-  const { signal } = request
+  return trackStatusCall(request.signal, statusCall(request))
+}
+
+/** The same retirement barrier covers the independent log check's file reads. */
+export function trackStatusCall(signal, call) {
   if (signal !== undefined) {
     const calls = statusCalls.get(signal) ?? new Set()
     statusCalls.set(signal, calls)

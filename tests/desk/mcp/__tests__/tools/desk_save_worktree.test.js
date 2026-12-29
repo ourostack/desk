@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
+import { fitsCommandLine } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
 
@@ -306,4 +307,285 @@ for (const change of ["edited", "archived"]) test(`a card saved from a stale wor
   const again = await desk_save({ deskRoot: worktree, input: { paths: [file], message: "Save the card" }, schedulePush() {} })
   assert.equal(again.status, "committed", JSON.stringify(again))
   assert.match(git(root, ["--git-dir", path.join(path.dirname(root), "origin.git"), "show", `main:${file}`]), /Another session's progress[\s\S]*Mine/u)
+})
+
+// A linked worktree whose desk is at `desk` in the repository ("" for its top), with `files` on the default branch.
+async function remoteFixture(files, desk = "") {
+  const base = await mkTempDeskRoot()
+  const [root, origin, worktree] = ["desk", "origin.git", "worktree"].map((name) => path.join(base, name))
+  git(base, ["init", "-q", "--bare", "-b", "main", origin])
+  git(base, ["init", "-q", "-b", "main", root])
+  git(root, ["config", "user.email", "test@example.com"])
+  git(root, ["config", "user.name", "Test"])
+  for (const [name, text] of Object.entries(files)) {
+    const file = path.join(root, desk, name)
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, text)
+  }
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Seed"])
+  git(root, ["remote", "add", "origin", origin])
+  git(root, ["push", "-q", "-u", "origin", "main"])
+  git(root, ["remote", "set-head", "origin", "main"])
+  git(root, ["worktree", "add", "-q", "-b", "save-lane", worktree, "origin/main"])
+  const at = (name) => path.join(worktree, desk, name)
+  return {
+    root, worktree, deskRoot: path.join(worktree, desk), at,
+    write: (name, text) => fs.writeFile(at(name), text),
+    published: () => git(origin, ["ls-tree", "-r", "--name-only", "main"]).split("\n").map((name) => path.posix.relative(desk, name)),
+    show: (name) => git(origin, ["show", `main:${path.posix.join(desk, name)}`]),
+    save: (paths, extra = {}) => desk_save({ deskRoot: path.join(worktree, desk), input: { paths, message: "Save notes" }, schedulePush() {}, ...extra }),
+  }
+}
+
+test("a folder saved from a worktree that is behind leaves what others published in it", async () => {
+  const { root, write, published, show, save } = await remoteFixture({ "notes/a.md": "a\n", "notes/c.md": "c\n" })
+  await fs.writeFile(path.join(root, "notes/theirs.md"), "theirs\n")
+  await fs.writeFile(path.join(root, "notes/c.md"), "c2\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Theirs"])
+  git(root, ["push", "-q"])
+  await write("notes/a.md", "a2\n")
+  const answer = await save(["notes"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual(published(), ["notes/a.md", "notes/c.md", "notes/theirs.md"])
+  assert.deepEqual([show("notes/a.md"), show("notes/c.md")], ["a2", "c2"])
+})
+
+test("a folder save goes on when another session creates a file in the folder meanwhile", async () => {
+  const { write, at, published, save } = await remoteFixture({ "notes/a.md": "a\n" })
+  await write("notes/a.md", "a2\n")
+  const spawnGit = (command, args, options) => {
+    const result = spawnSync(command, args, options)
+    if (args.includes("add")) writeFileSync(at("notes/later.md"), "later\n")
+    return result
+  }
+  const answer = await save(["notes"], { spawnGit })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual(published(), ["notes/a.md"])
+})
+
+test("a submodule Git is told to ignore doesn't stop a folder save", async () => {
+  const { root, worktree, write, show, save } = await remoteFixture({ "notes/a.md": "a\n" })
+  const commit = git(root, ["rev-parse", "HEAD"])
+  const sub = path.join(worktree, "notes/sub")
+  git(root, ["clone", "-q", root, sub])
+  git(worktree, ["config", "submodule.sub.ignore", "all"])
+  await write(".gitmodules", '[submodule "sub"]\n\tpath = notes/sub\n\turl = ../sub\n\tignore = all\n')
+  git(worktree, ["update-index", "--add", "--cacheinfo", `160000,${commit},notes/sub`])
+  git(worktree, ["add", ".gitmodules"])
+  git(worktree, ["commit", "-qm", "Add a submodule"])
+  git(sub, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "Newer"])
+  await write("notes/a.md", "a2\n")
+  const answer = await save(["notes"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("notes/a.md"), "a2")
+})
+
+test("a save from a subfolder desk works when Git prints relative paths", async () => {
+  const { worktree, write, show, save } = await remoteFixture({ "notes/a.md": "a\n" }, "team/desk")
+  git(worktree, ["config", "diff.relative", "true"])
+  await write("notes/a.md", "a2\n")
+  const answer = await save(["notes/a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("notes/a.md"), "a2")
+})
+
+test("a save refuses when a file that was already staged is unstaged by another process", async () => {
+  const { worktree, write, show, save } = await remoteFixture({ "notes/a.md": "a\n", "notes/b.md": "b\n" })
+  await write("notes/a.md", "a2\n")
+  await write("notes/b.md", "b2\n")
+  git(worktree, ["add", "notes/b.md"])
+  let done = false
+  const spawnGit = (command, args, options) => {
+    if (!done && args.includes("add")) {
+      done = true
+      git(worktree, ["reset", "-q", "--", "notes/b.md"])
+    }
+    return spawnSync(command, args, options)
+  }
+  const answer = await save(["notes/a.md", "notes/b.md"], { spawnGit })
+  assert.equal(done, true)
+  assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+  assert.match(JSON.stringify(answer), /unstaged notes\/b\.md/u)
+  assert.equal(show("notes/a.md"), "a")
+})
+
+test("on the default branch, a folder save refuses when another process unstages one of its files before the commit", async () => {
+  const { root } = await remoteFixture({ "notes/old.md": "old\n" })
+  await fs.writeFile(path.join(root, "notes/a.md"), "a\n")
+  await fs.writeFile(path.join(root, "notes/b.md"), "b\n")
+  const head = git(root, ["rev-parse", "HEAD"])
+  let done = false
+  const spawnGit = (command, args, options) => {
+    if (!done && args.includes("ls-files") && args.includes("-s")) {
+      done = true
+      git(root, ["reset", "-q", "--", "notes/b.md"])
+    }
+    return spawnSync(command, args, options)
+  }
+  const answer = await desk_save({ deskRoot: root, input: { paths: ["notes"], message: "Save notes" }, schedulePush() {}, spawnGit })
+  assert.equal(done, true)
+  assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+  assert.match(JSON.stringify(answer), /changed what is staged for notes\/b\.md/u)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  const again = await desk_save({ deskRoot: root, input: { paths: ["notes"], message: "Save notes" }, schedulePush() {} })
+  assert.equal(again.status, "committed", JSON.stringify(again))
+  assert.deepEqual(git(root, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n"), ["notes/a.md", "notes/b.md", "notes/old.md"])
+})
+
+test("excluding an ignored file saves the rest", async () => {
+  const { write, published, save } = await remoteFixture({ ".gitignore": "*.log\n", "notes/a.md": "a\n" })
+  await write("notes/b.md", "b\n")
+  await write("notes/x.log", "x\n")
+  const answer = await save(["notes", ":!notes/x.log"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual(published(), [".gitignore", "notes/a.md", "notes/b.md"])
+})
+
+for (const when of ["before Desk lists what it saves", "before publication"]) {
+  test(`a save refuses when another process unstages one of its files ${when}`, async () => {
+    const { worktree, write, published, save } = await remoteFixture({ "notes/old.md": "old\n" })
+    await write("notes/a.md", "a\n")
+    await write("notes/b.md", "b\n")
+    let done = false
+    let added = false
+    const spawnGit = (command, args, options) => {
+      added ||= args.includes("add")
+      const now = when === "before publication" ? args.includes("--full-name") : added && args.includes("--raw")
+      if (!done && now) {
+        done = true
+        git(worktree, ["reset", "-q", "--", "notes/b.md"])
+      }
+      return spawnSync(command, args, options)
+    }
+    const answer = await save(["notes/a.md", "notes/b.md"], { spawnGit })
+    assert.equal(done, true)
+    assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+    assert.match(JSON.stringify(answer), when === "before publication" ? /changed before publication/u : /unstaged notes\/b\.md/u)
+    assert.deepEqual(published(), ["notes/old.md"])
+  })
+}
+
+for (const desk of ["", "team/desk"]) {
+  const where = desk === "" ? "the repository's top" : "a subfolder"
+  test(`a pattern that covers one side of a staged move is refused, and one that covers both saves it, on a desk at ${where}`, async () => {
+    const { deskRoot, published, save } = await remoteFixture({ "notes/old.md": "one\ntwo\nthree\n", "notes/keep.md": "keep\n" }, desk)
+    git(deskRoot, ["mv", "notes/old.md", "notes/new.md"])
+    await assert.rejects(save(["notes/n*.md"]), /add notes\/old\.md to `paths`/u)
+    await assert.rejects(save(["notes/o*.md"]), /add notes\/new\.md to `paths`/u)
+    assert.deepEqual(published(), ["notes/keep.md", "notes/old.md"])
+    assert.equal((await save(["notes/*.md"])).status, "committed")
+    assert.deepEqual(published(), ["notes/keep.md", "notes/new.md"])
+  })
+
+  test(`an excluded file is neither staged nor published, on a desk at ${where}`, async () => {
+    const { deskRoot, write, published, show, save } = await remoteFixture({ "notes/a.md": "a\n", "notes/b.md": "b\n", "other.md": "other\n" }, desk)
+    await write("notes/a.md", "a2\n")
+    await write("notes/b.md", "b2\n")
+    await write("other.md", "other2\n")
+    const answer = await save(["notes", ":!notes/b.md"])
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.equal(answer.unsaved_paths, undefined)
+    assert.deepEqual([show("notes/a.md"), show("notes/b.md"), show("other.md")], ["a2", "b", "other"])
+    assert.deepEqual(published(), ["notes/a.md", "notes/b.md", "other.md"])
+    assert.equal(git(deskRoot, ["diff", "--name-only", "--relative"]), "notes/b.md\nother.md")
+    // Nothing under notes is left to save, so the exclusion must not reach out to the rest of the desk.
+    assert.equal((await save(["notes", ":!notes/b.md"])).status, "nothing_to_commit")
+    assert.equal(git(deskRoot, ["diff", "--cached", "--name-only", "--relative", "--", "other.md", "notes/b.md"]), "")
+  })
+}
+
+test("a pattern publishes a change that was already staged, and a file whose own name is a pattern publishes only itself", { skip: process.platform === "win32" && "Windows has no `*` or `?` in names" }, async () => {
+  const { deskRoot, write, show, save } = await remoteFixture({ "notes/a.md": "a\n", "notes/[ab]?.md": "odd\n", "notes/ax.md": "ax\n" })
+  await write("notes/[ab]?.md", "odd2\n")
+  git(deskRoot, ["add", "--", ":(literal)notes/[ab]?.md"])
+  await write("notes/ax.md", "ax2\n")
+  const answer = await save([":(literal)notes/[ab]?.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual([show("notes/[ab]?.md"), show("notes/ax.md")], ["odd2", "ax"])
+})
+
+test("an exclusion on its own saves everything else", async () => {
+  const { write, show, save } = await remoteFixture({ "notes/a.md": "a\n", "notes/b.md": "b\n" })
+  await write("notes/a.md", "a2\n")
+  await write("notes/b.md", "b2\n")
+  const answer = await save([":!notes/b.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual([show("notes/a.md"), show("notes/b.md")], ["a2", "b"])
+})
+
+test("half of a move into the desk from elsewhere in the repository is refused, and the answer says to commit it with git", async () => {
+  const { worktree, published, save } = await remoteFixture({ "notes/a.md": "a\n", "../outside.md": "one\ntwo\nthree\n" }, "team")
+  git(worktree, ["mv", "outside.md", "team/notes/new.md"])
+  await assert.rejects(save(["notes/new.md"]), /Commit this move with git: its other side, outside\.md, is outside this desk/u)
+  assert.deepEqual(published(), ["../outside.md", "notes/a.md"])
+})
+
+// Each Git call a save makes that can fail, and what the answer says then.
+const reads = (args, name) => args.includes(name)
+for (const [name, paths, fails, reason] of [
+  ["place the desk in its repository", ["notes"], (args) => reads(args, "--show-prefix"), /git could not place the desk in its repository/u],
+  ["list the files an exclusion leaves", ["notes", ":!notes/b.md"], (args) => reads(args, "--ignore-submodules=dirty"), /git could not list the files to stage/u],
+  ["list what it staged", ["notes"], (args, added) => added && reads(args, "--raw"), /git could not list the staged changes/u],
+  ["look again for files left unstaged", ["notes"], (args, added) => added && reads(args, "--ignore-submodules=all"), /git could not list the files to stage/u],
+  ["compare the folder with the default branch", ["notes"], (args) => reads(args, "--diff-filter=D"), /git diff gave no comparison of the saved folders with origin\/main/u],
+]) test(`a save publishes nothing and says why when Git can't ${name}`, async () => {
+  const { write, show, save } = await remoteFixture({ "notes/a.md": "a\n", "notes/b.md": "b\n" })
+  await write("notes/a.md", "a2\n")
+  let added = false
+  let failed = false
+  const spawnGit = (command, args, options) => {
+    if (fails(args, added)) {
+      failed = true
+      return { status: 1, stdout: "", stderr: "refused" }
+    }
+    added ||= args.includes("add")
+    return spawnSync(command, args, options)
+  }
+  const answer = await save(paths, { spawnGit })
+  assert.equal(failed, true)
+  assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, reason)
+  assert.equal(show("notes/a.md"), "a")
+  assert.equal((await save(paths)).status, "committed")
+  assert.equal(show("notes/a.md"), "a2")
+})
+
+test("a submodule with only its own edits stages nothing beside an exclusion", async () => {
+  const { root, worktree, save } = await remoteFixture({ "notes/a.md": "a\n" })
+  const sub = path.join(worktree, "notes/sub")
+  git(root, ["clone", "-q", root, sub])
+  git(worktree, ["update-index", "--add", "--cacheinfo", `160000,${git(sub, ["rev-parse", "HEAD"])},notes/sub`])
+  git(worktree, ["commit", "-qm", "Add a submodule"])
+  await fs.writeFile(path.join(sub, "notes/a.md"), "edited in the submodule\n")
+  const calls = []
+  const answer = await save(["notes", ":!notes/b.md"], { spawnGit: (command, args, options) => { calls.push(args); return spawnSync(command, args, options) } })
+  assert.equal(answer.status, "nothing_to_commit", JSON.stringify(answer))
+  assert.equal(calls.some((args) => args.includes("add")), false)
+})
+
+test("a command line holds fewer files on Windows", () => {
+  const files = Array(300).fill("n".repeat(100))
+  assert.equal(fitsCommandLine(files, "linux"), true)
+  assert.equal(fitsCommandLine(files, "win32"), false)
+})
+
+test("more files than one command line holds are saved together on the default branch, and refused from a worktree", async () => {
+  const { root, write, published, save } = await remoteFixture({ "notes/a.md": "a\n", "notes/b.md": "b\n" })
+  const [count, length] = process.platform === "win32" ? [300, 80] : [2000, 200]
+  const names = Array.from({ length: count }, (_, i) => `notes/${String(i).padStart(length, "n")}.md`)
+  for (const name of names) {
+    await write(name, "new\n")
+    await fs.writeFile(path.join(root, name), "new\n")
+  }
+  await fs.writeFile(path.join(root, "notes/b.md"), "b2\n")
+  const refused = await save(["notes"])
+  assert.notEqual(refused.status, "committed", JSON.stringify(refused))
+  assert.match(refused.commit.reason, new RegExp(`these ${count} files are too many for one save from a worktree`, "u"))
+  assert.deepEqual(published(), ["notes/a.md", "notes/b.md"])
+  const answer = await desk_save({ deskRoot: root, input: { paths: ["notes", ":!notes/b.md"], message: "Save notes" }, schedulePush() {} })
+  assert.equal(answer.status, "committed", JSON.stringify(answer).slice(0, 2000))
+  assert.equal(git(root, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n").length, count + 2)
+  assert.equal(git(root, ["show", "HEAD:notes/b.md"]), "b")
 })

@@ -48,7 +48,7 @@
 // it found is healthy.
 
 import { execFile, spawn as nodeSpawn, spawnSync } from "node:child_process"
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -98,9 +98,11 @@ import { deferredToolsHint, deferredToolsHintShort } from "../util/deferred-tool
 import { recordUnsigned, signoffInstructions } from "../desk/unsigned-deliveries.js"
 import { noteSignoffListed } from "./signoff-listed.js"
 import { ownerWarningNote, stuckSaves } from "./unmerged-saves.js"
+import { logConflictFields } from "./log-conflicts.js"
 import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { readDesks } from "../desk/read-desks.js"
+import { unpushedWork } from "../desk/unpushed-work.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -222,30 +224,34 @@ export function probeHost({
 
 // ── Prerequisite probe ──────────────────────────────────────────────────
 
-/** A generic subprocess runner shaped like `factory/flush.js`'s `ghRunner`, for commands other than `gh`. */
-const backgroundChildren = new Set()
 const ENDINGS = ["exit", "SIGTERM", "SIGINT", "SIGHUP"]
 
-function stopWithProcess(child) {
-  // First in line, so it is gone before a listener that only acts when it is the last one left (as signal-exit does) counts who remains.
-  if (backgroundChildren.size === 0) for (const ending of ENDINGS) process.prependListener(ending, stopBackgroundChildren)
-  backgroundChildren.add(child)
-  const ended = () => {
-    backgroundChildren.delete(child)
-    if (backgroundChildren.size === 0) for (const ending of ENDINGS) process.off(ending, stopBackgroundChildren)
+/** Returns `(child) => void`, which stops that child when `host`, the process it is given, ends or is told to end. It listens only while a child runs. */
+export function stopsWith(host) {
+  const children = new Set()
+  const stop = (ending) => {
+    for (const child of children) child.kill("SIGKILL")
+    children.clear()
+    for (const name of ENDINGS) host.off(name, stop)
+    // A signal someone else still listens for is theirs to act on. Otherwise it is sent again, so it still ends the process.
+    if (typeof ending === "string" && host.listenerCount(ending) === 0) host.kill(host.pid, ending)
   }
-  child.once("close", ended)
-  child.once("error", ended)
+  return (child) => {
+    // First in line, and gone before the others hear it: a listener that ends the process only when nobody else listens would otherwise wait for this one while this one waits for it.
+    if (children.size === 0) for (const ending of ENDINGS) host.prependListener(ending, stop)
+    children.add(child)
+    const ended = () => {
+      children.delete(child)
+      if (children.size === 0) for (const ending of ENDINGS) host.off(ending, stop)
+    }
+    child.once("close", ended)
+    child.once("error", ended)
+  }
 }
 
-// A signal someone else listens for is theirs to act on. Otherwise it is sent again, so it still ends the process.
-function stopBackgroundChildren(ending) {
-  for (const child of backgroundChildren) child.kill("SIGKILL")
-  backgroundChildren.clear()
-  for (const name of ENDINGS) process.off(name, stopBackgroundChildren)
-  if (typeof ending === "string" && process.listenerCount(ending) === 0) process.kill(process.pid, ending)
-}
+const stopWithProcess = stopsWith(process)
 
+/** A generic subprocess runner shaped like `factory/flush.js`'s `ghRunner`, for commands other than `gh`. */
 export function commandRunner(cmd, { spawn = nodeSpawn, env = process.env, maxOutput = 1024 * 1024 } = {}) {
   // With `background`, a command still running doesn't keep this process open, and stops when it ends.
   return (args, { timeoutMs = 5000, background = false } = {}) => new Promise((resolve) => {
@@ -391,6 +397,12 @@ export async function checkPrereqs({ gh = ghRunner(), jq = commandRunner("jq"), 
 // ── Task-card frontmatter validation ────────────────────────────────────
 
 const MAX_CARD_BYTES = 64 * 1024
+const UNPUSHED_BUDGET_MS = 10_000
+// How much longer it may take once everything else is ready, so a remote that never answers doesn't hold up the report. The Claude Code
+// hook gives boot 7 seconds and leaves it to finish in the background after that, so this wait must not be what makes boot miss them.
+const UNPUSHED_LAST_WAIT_MS = 1500
+const HOOK_WAIT_MS = 7000
+export const unpushedLastWait = (elapsedMs) => elapsedMs >= HOOK_WAIT_MS ? UNPUSHED_LAST_WAIT_MS : Math.max(0, Math.min(UNPUSHED_LAST_WAIT_MS, HOOK_WAIT_MS - 500 - elapsedMs))
 const VALID_STATUSES = new Set(LIFECYCLE_STATES)
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
 const REQUIRED_TEXT_FIELDS = ["title", "status", "created", "updated", "track"]
@@ -531,7 +543,7 @@ function resolveCommittedBaseline(root, spawnGit) {
   }
   const prefixResult = git(["rev-parse", "--show-prefix"])
   if (prefixResult.status !== 0) return { state: "unreadable", reason: "git rev-parse --show-prefix failed" }
-  const prefix = prefixResult.stdout.trim()
+  const prefix = prefixResult.stdout.replace(/\r?\n$/u, "")
 
   const commitOf = (ref) => {
     const res = git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
@@ -639,6 +651,18 @@ function scanTracks(scanRoot, deskRaw) {
     }
   }
   return cards
+}
+
+// The open cards' text, for the worktrees their `## Resources` rows name.
+function openCardBodies(cards) {
+  return cards.filter((card) => !TERMINAL_STATUSES.has(card.data.status)).flatMap((card) => {
+    // Whole, because a later note that says not to push is at the end.
+    try {
+      return [{ name: `${redactName(card.track)}/${redactName(card.slug)}`, slug: card.slug, body: readFileSync(card.file, "utf8") }]
+    } catch {
+      return []
+    }
+  })
 }
 
 /**
@@ -1518,6 +1542,7 @@ export async function bootOnce({
   healCopiesFn = healReleaseCopies,
   pluginUpdateFn = checkPluginUpdate,
   otherSessionsFn = otherSessions,
+  unpushedFn = unpushedWork,
   releaseAlertFn = checkReleaseAlert,
   nestedCards = NESTED_CARD_FIELDS,
   unsignedFn = recordUnsigned,
@@ -1525,7 +1550,8 @@ export async function bootOnce({
 } = {}) {
   const gh = ghArg ?? ghRunner({ env })
   const ghAuth = ghAuthArg ?? (ghArg ?? commandRunner("gh", { env }))
-  const deadline = now() + budgetMs
+  const startedAt = now()
+  const deadline = startedAt + budgetMs
   const host = { ...probeHost({ env, now, cwd: () => cwd }), agent: detectAgentHost(env) }
 
   const degraded = []
@@ -1776,6 +1802,9 @@ export async function bootOnce({
     return !rel.startsWith("..") && !path.isAbsolute(rel)
   }
   const own = member?.crew === false ? cards : ownDesk === null ? [] : cards.filter(isOwn)
+  // Runs alongside the rest of boot, with its own limit; it never rejects.
+  const unpushedStop = new AbortController()
+  const unpushed = headless ? Promise.resolve([]) : Promise.resolve().then(() => unpushedFn(openCardBodies(own), { env, budgetMs: UNPUSHED_BUDGET_MS, stop: unpushedStop.signal })).catch(() => [])
   try {
     if (!root.worktree) await localOnlyFn({ cards: own, deskRoot: root.path, spawnGit, homeDir, stateBranch: stateBranchFn({ args: launch?.args, env, cwd, homeDir }) })
   } catch {
@@ -1824,6 +1853,9 @@ export async function bootOnce({
   const pluginUpdate = headless ? null : (() => { try { return pluginUpdateFn({ env, pluginRoot, agentHost: host.agent, homeDir, skip: staleFinding === null ? [] : ["desk"] }) ?? null } catch { return null } })()
   const otherWork = await others
   const releaseFinding = await releaseAlert
+  const lastWait = setTimeout(() => unpushedStop.abort(), unpushedLastWait(now() - startedAt))
+  const unpushedFound = await unpushed
+  clearTimeout(lastWait)
   const status = healthWord(degraded)
   const instructionContext = { root, prereqResults: prereqs, pushAccounts, cardValidationResult, sync, task, host, migrationEntries, pluginRoot, platform, env, taskQuery, agentHost: host.agent, noninteractive: isNoninteractive(env), repoStateList, syncSummaryText, unsigned, signoffSeen, notes }
   const instructions = buildInstructions(instructionContext)
@@ -1856,12 +1888,14 @@ export async function bootOnce({
     stale_desk: staleFinding,
     plugin_update: pluginUpdate,
     other_sessions: otherWork,
+    unpushed_commits: unpushedFound,
     machine_desks: readMachineDesks({ homeDir, root: root.path, env }),
     recall_desks: readDesks({ deskRoot: root.path, homeDir, env, person: member?.person, primary: root.primary }).targets.map(desk => desk.name),
     release_alert: releaseFinding?.release_alert ?? null,
     desk_problems: releaseFinding?.desk_problems ?? null,
     unmerged_saves: headless ? [] : stuckSaves({ root: root.path, env, now: Date.now }),
     unmerged_warnings: headless ? "" : ownerWarningNote({ root: root.path, env }),
+    ...await logConflictFields({ root: root.path, env, person: member?.person, excerpts: true }),
     needs_operator: needsOperator(instructionContext),
     // Only for the plain-text boot (`runBootCli` leaves it out of `--json`).
     text_instructions: buildTextInstructions(instructionContext),
@@ -1930,7 +1964,8 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
       full = result
       if (deliverTo !== null) {
         quiet = true
-        const output = formatBootText(result)
+        // This text can be attached much later, even to a doctor report. Only live replies may show excerpts and recovery commands.
+        const output = formatBootText({ ...result, desk_log_conflicts: undefined, check_waiting_logs: Boolean(result.desk_log_conflicts?.length) })
         try {
           deliverText(deliverTo, output)
         } catch (error) {

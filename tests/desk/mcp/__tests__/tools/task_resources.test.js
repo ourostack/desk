@@ -1039,3 +1039,12 @@ test("table notes are said once, leave another table alone, and the two headings
   assert.equal((await update(root, { replace_section: { heading: "RESOURCES", markdown: `${HEADER}\n${SEP}` } })).table_notes, undefined)
   assert.match(await text(file), /^## Resources$/mu)
 })
+
+test("words somebody wrote in the disposition cell by hand stay with what is added to them", () => {
+  const card = (cell) => `# T\n\n## Resources\n\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n| --- | --- | --- | --- | --- | --- |\n| branch:o/r#x | task t/c | — | — | — | ${cell} |\n`
+  const after = (cell, input) => applyResource(card(cell), { identity: "branch:o/r#x", ...input }, "task_update", "t/c").row.disposition
+  assert.equal(after("gone already", { disposition: "removed-and-absent" }), "removed-and-absent: gone already")
+  assert.equal(after("gone already", { details: "checked today" }), "gone already: checked today")
+  assert.equal(after("gone already", { details: "gone already" }), "gone already")
+  assert.equal(after("by hand: gone", { details: "checked today" }), "checked today")
+})

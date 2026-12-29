@@ -9,7 +9,7 @@
 //   - HEAD already holds exactly the captured entries at those paths: `committed`, so there is nothing left but to publish;
 //   - HEAD moved: Desk's own read-back. A commit of this call's that landed but is not what HEAD holds now is `held`
 //     (it happened, it is not in effect, and only a person can say what is right); anything it cannot attribute is `unknown`;
-//     another session's commit to these same paths since is `held`;
+//     another session's commit to these same paths since is `held`, unless it only added Desk's own entries to a log (`log-growth.js`);
 //   - the shared index holds exactly the captured entries at those paths. Anything else there (another session's staged
 //     selection, or a later edit staged over this one) is `held`: the index is someone's, and nothing here resets it.
 // When all of that passes the answer is `ready`.
@@ -33,8 +33,12 @@
 // an unrelated branch advance can start a new qualification. An uncertain result is never retried.
 
 import { spawnSync } from "node:child_process"
+import { realpathSync } from "node:fs"
+import path from "node:path"
 
 import { indexEntries, QUALIFY_AGAIN, readBackCommit, withoutChatIds } from "./git-stage.js"
+import { grownLogs } from "./log-growth.js"
+import { isLogPlace } from "../desk/record-place.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 import { commitCaptured, detailsAndPath, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
@@ -56,8 +60,12 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   if (checkArchive && commit) return held("The archive check only reads. Follow the task_archive step if the check reports ready.")
   if (!Array.isArray(paths) || paths.length === 0 || !Array.isArray(expected) || typeof before !== "string" || !branch || !message)
     return held("the route does not carry the captured change (paths, entries, HEAD, branch and message), so nothing can be checked")
-  const wanted = [...expected].sort()
-  const capture = { root, paths, wanted, before, branch, message, spawnGit, checkArchive, asOnDisk, wrote }
+  const grown = checkArchive ? [] : grownLogs({ root, expected, before }, spawnGit)
+  if (grown === null) return { state: "unknown", reason: "A Git command failed or ran out of time while Desk read the logs at these paths, so this check committed nothing. Keep the files and repeat the check." }
+  // A log that only gained Desk's own entries since is finished as it is staged now, on top of the version HEAD has.
+  const landing = new Map(grown.filter((log) => log.head !== undefined).map((log) => [log.file, log]))
+  const wanted = expected.map((line) => landing.get(detailsAndPath(line)[1])?.staged ?? line).sort()
+  const capture = { root, paths, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk, wrote }
   let checked = qualify(capture, before)
   if (!commit || checked.state !== "ready") return checked
   // Keep the original capture for every read-back, including the shared index check. Only the private index gets a new parent.
@@ -73,6 +81,14 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
 }
 
 const committed = head => ({ state: "committed", reason: "HEAD holds exactly the captured change at these paths", head })
+
+// The file that holds an archived card's text: task.md, or the one a linked card names. Null when there is none to read.
+function cardFile(root, destination) {
+  try {
+    const folder = realpathSync(path.join(root, destination))
+    return `${destination}/${path.relative(folder, realpathSync(path.join(folder, "task.md"))).split(path.sep).join("/")}`
+  } catch { return null }
+}
 
 // Validate the whole move before accepting even an exact match: a capture of the log alone can match HEAD.
 function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, head, now) {
@@ -91,10 +107,12 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   // Any other path is a file whose links the archive rewrote. task_archive checks each one and leaves it alone if another writer changed it.
   const folders = lines => lines.filter(line => [source, destination].some(folder => line.includes(`\t${folder}/`)))
   const trackOf = lines => lines.filter(onTrack)
-  const was = folders(original)
+  // The archive may have started after another commit saved the matching log.
+  const was = folders(original).filter(line => line !== saved)
   const moved = was.map(line => line.replace(`\t${source}/`, () => `\t${destination}/`)).sort()
   // The archive can rewrite the card and other Markdown it moves. Only Desk's record of doing so excuses different content.
   const pathOf = line => line.slice(line.indexOf("\t") + 1)
+  const pathsOf = lines => lines.map(pathOf).sort()
   const own = new Set(wrote.map(pathOf))
   const shape = lines => lines.map(line => own.has(pathOf(line)) ? line.replace(/ [0-9a-f]+\t/u, "\t") : line).sort()
   if (!was.every(line => line.includes(`\t${source}/`)) || !same(shape(moved), shape(folders(wanted))) ||
@@ -107,7 +125,11 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   // Only what these two folders hold now matters: other sessions' commits and merges land all the time (#3790), and task_archive rechecks both.
   const withLog = saved ? [...was, saved].sort() : was
   const nowFolders = folders(now)
-  if (!same(nowFolders, was) && !same(nowFolders, withLog)) return held("Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits.")
+  // Desk's background commit can land the move while a retry is still rewriting the card. task_archive then commits just that card.
+  const card = cardFile(root, destination)
+  const lateCard = same(pathsOf(nowFolders), pathsOf(folders(wanted))) &&
+    nowFolders.every(line => wanted.includes(line) || (pathOf(line) === card && (wrote.includes(line) || moved.includes(line))))
+  if (!lateCard && !same(nowFolders, was) && !same(nowFolders, withLog)) return held("Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits.")
   // task_archive works the link update out again from HEAD, so the card may hold what it held before or exactly that update, never another edit.
   if (!same(trackOf(now), trackOf(original)) && !same(trackOf(now), trackOf(wanted))) return held(`Another commit changed ${track}. Keep the files and inspect the new commits.`)
   const ancestor = git(spawnGit, root, ["merge-base", "--is-ancestor", before, head])
@@ -116,13 +138,17 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   const index = indexEntries(root, paths, spawnGit)
   if (index === null) return { state: "unknown", reason: "Keep the files and repeat the check. Git could not read the index at these paths." }
   const staged = index.map(entry => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
-  if (index.some(entry => entry.stage !== "0") || !same(trackOf(staged), trackOf(now)) ||
-      (!same(folders(staged), nowFolders) && !same(folders(staged), withLog))) return held("The archive paths have staged changes. Keep them and inspect the index.")
+  // An earlier run can have staged the whole move before a retry rewrote a file in it. task_archive replaces only entries Desk recorded writing.
+  const stagedMove = same(pathsOf(folders(staged)), pathsOf(folders(wanted))) && folders(staged).every(line => wanted.includes(line) || wrote.includes(line))
+  if (index.some(entry => entry.stage !== "0") || (!same(trackOf(staged), trackOf(now)) && !(stagedMove && same(trackOf(staged), trackOf(wanted)))) ||
+      (!stagedMove && !same(folders(staged), nowFolders) && !same(folders(staged), withLog))) return held("The archive paths have staged changes. Keep them and inspect the index.")
+  if (lateCard) return { state: "ready", reason: "HEAD holds the move with an earlier version of the card. Run task_archive to commit the version it wrote last.", head }
+  if (stagedMove) return { state: "ready", reason: "Only this archive's own move is staged. Run task_archive to check the move and finish it.", head }
   return { state: "ready", reason: "Nothing beyond a matching archived log is staged or committed. Run task_archive to check the move and finish it.", head }
 }
 
 function qualify(capture, parent) {
-  const { root, paths, wanted, before, branch, message, spawnGit, checkArchive, asOnDisk } = capture
+  const { root, paths, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk } = capture
   const operation = operationAnswer(spawnGit, root)
   if (operation) return operation
   const onBranch = readCurrentBranch(spawnGit, root)
@@ -138,10 +164,16 @@ function qualify(capture, parent) {
   if (head !== before) {
     const back = readBackCommit(root, paths, message, before, wanted, spawnGit)
     if (back.landed) return held("the change was committed, but HEAD no longer holds it there; only a person can say what these paths should hold now", { landed: back.landed })
-    if (back.readback === "unknown") return { state: "unknown", reason: "HEAD moved and Git cannot say whether this change is among the new commits" }
+    // The check below then holds a file that somebody else's commit changed, except a log in `landing`: HEAD's version of it was read and is safe to add to.
+    if (back.readback === "unknown" && !(back.others && landing.size > 0)) return { state: "unknown", reason: "HEAD moved and Git cannot say whether this change is among the new commits" }
     const was = before === "" ? [] : treeLines(spawnGit, root, before, paths)
     if (was === null) return { state: "unknown", reason: "Git could not read the earlier HEAD's entries at these paths" }
-    if (!same(was, now)) return held("another commit changed these paths after this change was captured")
+    // The logs in `landing` must be HEAD's as they were read. One that was new then has a line only in HEAD.
+    // The worker commits an entry's place file with it, exactly as captured, so that one is no other commit's change.
+    const placed = new Set(now.filter((line) => wanted.includes(line)).map((line) => detailsAndPath(line)[1]).filter(isLogPlace))
+    const others = (lines) => lines.filter((line) => !landing.has(detailsAndPath(line)[1]) && !placed.has(detailsAndPath(line)[1]))
+    const logsAsRead = [...landing.values()].every((log) => now.includes(log.head))
+    if (!logsAsRead || !same(others(was), others(now))) return held("another commit changed these paths after this change was captured")
   }
   if (parent && head !== parent) {
     const advance = git(spawnGit, root, ["merge-base", "--is-ancestor", parent, head])

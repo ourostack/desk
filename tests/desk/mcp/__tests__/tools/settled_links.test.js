@@ -5,10 +5,8 @@ import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { promises as fs } from "node:fs"
-import { createRequire } from "node:module"
 import * as path from "node:path"
-import { pathToFileURL } from "node:url"
-import { commandRunner } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
+import { stopsWith } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { linksIn, settledLinks, stepRuns } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -412,72 +410,60 @@ test("a card edit says that a finished check is an earlier answer", async () => 
   assert.match(second.report_as, /had finished at \d{4}-.*GitHub hasn't answered since\.$/u)
 })
 
-const toldToEnd = "process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 100000)"
-// The coverage run loads signal-exit into every process, and it leaves a signal to whoever else listens for it. Loading the coverage tool's
-// own copy gives the same result in a plain run; a stand-in would leave the signal to the real one there, and hang.
-const mcpRequire = createRequire(new URL("../../../../../plugins/desk/mcp/package.json", import.meta.url))
-const signalExit = createRequire(mcpRequire.resolve("nyc")).resolve("signal-exit")
-const loadSignalExit = `(await import(${JSON.stringify(pathToFileURL(signalExit).href)})).default(() => {})`
-for (const [how, last, signal, first = ""] of [
-  ["ends by itself", "", null],
-  ["is told to end", toldToEnd, "SIGTERM"],
-  ["is told to end and signal-exit is listening too", toldToEnd, "SIGTERM", loadSignalExit],
-])
+test("a background command stops with its process, and a signal is passed on only when nobody else listens for it", () => {
+  const host = Object.assign(new EventEmitter(), { pid: 7, sent: [], kill(pid, signal) { this.sent.push([pid, signal]) } })
+  const child = () => Object.assign(new EventEmitter(), { killed: [], kill(signal) { this.killed.push(signal) } })
+  const listening = () => ["exit", "SIGTERM", "SIGINT", "SIGHUP"].map((name) => host.listenerCount(name)).join("")
+  const stopWith = stopsWith(host)
+  const [done, failed] = [child(), child()]
+  stopWith(done)
+  stopWith(failed)
+  assert.equal(listening(), "1111")
+  done.emit("close")
+  assert.equal(listening(), "1111", "one still runs")
+  failed.emit("error", new Error("gone"))
+  assert.equal(listening(), "0000")
+
+  const told = child()
+  stopWith(told)
+  host.emit("SIGTERM", "SIGTERM")
+  assert.deepEqual([told.killed, host.sent, listening()], [["SIGKILL"], [[7, "SIGTERM"]], "0000"])
+
+  const ours = child()
+  stopWith(ours)
+  host.once("SIGINT", () => {})
+  host.on("SIGHUP", () => {})
+  host.emit("SIGHUP", "SIGHUP")
+  assert.deepEqual([ours.killed, host.sent.length], [["SIGKILL"], 1], "somebody else handles it")
+
+  // A library such as signal-exit also passes a signal on only when it is the last one listening.
+  host.removeAllListeners("SIGTERM")
+  host.on("SIGTERM", () => { if (host.listenerCount("SIGTERM") === 1) host.kill(7, "passed on by the other") })
+  stopWith(child())
+  host.emit("SIGTERM", "SIGTERM")
+  assert.deepEqual(host.sent.splice(1), [[7, "passed on by the other"]], "the two don't wait for each other")
+
+  const last = child()
+  stopWith(last)
+  host.emit("exit", 0)
+  assert.deepEqual([last.killed, host.sent.length], [["SIGKILL"], 1])
+})
+
+for (const [how, last, signal] of [["ends by itself", "", null], ["is told to end", "process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 100000)", "SIGTERM"]])
   test(`a lookup that goes on after the reply does not keep the process open, and stops when the process ${how}`, { skip: signal !== null && process.platform === "win32" }, async () => {
     const module = new URL("../../../../../plugins/desk/mcp/src/runtime/boot.js", import.meta.url).href
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import { writeSync } from "node:fs"
       import { spawn } from "node:child_process"
       import { commandRunner } from ${JSON.stringify(module)}
-      ${first}
       const shown = (...args) => { const child = spawn(...args); writeSync(1, String(child.pid)); return child }
       commandRunner(process.execPath, { spawn: shown })(["-e", "setTimeout(() => {}, 120000)"], { timeoutMs: 120000, background: true })
       ${last}
     `], { timeout: 90_000, killSignal: "SIGKILL", encoding: "utf8" })
-    assert.equal(result.signal, signal, `lookup process: ${result.stdout || "never started"}\n${result.stderr}`)
+    assert.equal(result.signal, signal, result.stderr)
     const running = () => {
       try { return process.kill(Number(result.stdout), 0) } catch { return false }
     }
     for (let waited = 0; running() && waited < 20_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(running(), false)
-  })
-
-// Run inside this process, because one that a signal really ends never records what it covered.
-for (const someoneElse of [false, true])
-  test(`with three lookups running, one ending leaves the others to stop with the process, and the signal is ${someoneElse ? "left to another listener" : "sent on"}`, async (t) => {
-    const endings = ["exit", "SIGTERM", "SIGINT", "SIGHUP"]
-    const others = process.rawListeners("SIGTERM")
-    process.removeAllListeners("SIGTERM")
-    t.after(() => { for (const listener of others) process.on("SIGTERM", listener) })
-    const heard = t.mock.fn()
-    if (someoneElse) process.on("SIGTERM", heard)
-    t.after(() => process.off("SIGTERM", heard))
-    const counts = () => endings.map((ending) => process.listenerCount(ending))
-    const before = counts()
-    const children = []
-    // Even when a check below fails, no lookup is left for the next test to count.
-    t.after(() => { for (const child of children) child.emit("close", null) })
-    const spawn = () => {
-      const stream = () => Object.assign(new EventEmitter(), { unref() {} })
-      const child = Object.assign(stream(), { stdout: stream(), stderr: stream(), kill: t.mock.fn() })
-      children.push(child)
-      return child
-    }
-    const lookUp = commandRunner("gh", { spawn })
-    const lookups = [1, 2, 3].map(() => lookUp([], { background: true }))
-    const during = counts()
-    assert.deepEqual(during, before.map((count) => count + 1), "the lookups share one listener for each ending")
-    children[0].emit("close", 0)
-    assert.deepEqual(counts(), during, "the lookups still running are still stopped with the process")
-
-    // Replaced until the test ends, so a signal sent late can't end the test run.
-    const sent = t.mock.method(process, "kill", () => true)
-    process.emit("SIGTERM", "SIGTERM")
-    await new Promise((resolve) => setImmediate(resolve))
-    assert.deepEqual(children.map((child) => child.kill.mock.calls.map((call) => call.arguments)), [[], [["SIGKILL"]], [["SIGKILL"]]])
-    assert.deepEqual(sent.mock.calls.map((call) => call.arguments), someoneElse ? [] : [[process.pid, "SIGTERM"]])
-    assert.equal(heard.mock.callCount(), someoneElse ? 1 : 0)
-    assert.deepEqual(counts(), before)
-    for (const child of children.slice(1)) child.emit("close", null)
-    assert.deepEqual((await Promise.all(lookups)).map((result) => result.code), [0, null, null])
   })

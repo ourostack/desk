@@ -9,7 +9,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
 
-import { claimNext, openImprovement, readCards, updateCard, cardKey, SOURCES, LOOP_ALARMS, EVALUATOR_NAMES, FLUSH_HEALTH_CODES, RECONCILE_REASONS, MEASURE_IDS } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
+import { cardFile, claimNext, openImprovement, readCards, updateCard, cardKey, SOURCES, LOOP_ALARMS, EVALUATOR_NAMES, FLUSH_HEALTH_CODES, RECONCILE_REASONS, MEASURE_IDS } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import { FRICTION_CLASSES } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
 import { readStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { frictionClassOf, runMirrorStep } from "../../../../../plugins/desk/mcp/src/factory/mirror-step.js"
@@ -263,4 +263,23 @@ test("bookkeeping failure never turns a finished run into a throw; bad arguments
   await assert.rejects(() => runMirrorStep(ctx.env, { deskRoot: ctx.deskRoot, personPrefix: "", now: "nope" }), TypeError)
   const defaults = await runMirrorStep(ctx.env, { deskRoot: ctx.deskRoot, personPrefix: "", now: NOW.getTime(), writeCardCommitted: commit, fileCard: filer(filed).fileCard })
   assert.equal(defaults.result, "nothing_to_mirror")
+}))
+
+test("a card past the 200th file gets its issue, and a folder too big to read whole is reported", () => scratch(async (ctx) => {
+  const filler = cardKey("andon", "ourostack/factory#1000")
+  await open(ctx, "andon", "ourostack/factory#1000")
+  const text = await fs.readFile(cardFile(ctx.deskRoot, "", filler), "utf8")
+  for (let n = 1001; n <= 1200; n += 1) await fs.writeFile(cardFile(ctx.deskRoot, "", cardKey("andon", `ourostack/factory#${n}`)), text.replaceAll("factory#1000", `factory#${n}`))
+  const last = cardKey("store_build", "ourostack/factory#5")
+  await open(ctx, "store_build", "ourostack/factory#5", { signal: SIGNAL })
+  const { fileCard } = filer(filed)
+  assert.deepEqual(await run(ctx, { fileCard }), { ok: true, result: "mirrored", mirrored: [last], counts: { no_signal: 201, filed: 1 } })
+
+  // The cards that were read still get their issues.
+  await open(ctx, "andon", "ourostack/factory#999", { signal: SIGNAL })
+  const readCardsImpl = async (input) => ({ ...(await readCards(input)), truncated: true, not_read: 3 })
+  const partial = { ok: false, result: "cards_not_all_read" }
+  assert.deepEqual(await run(ctx, { fileCard, readCardsImpl }), { ...partial, mirrored: [cardKey("andon", "ourostack/factory#999")], counts: { not_read: 3, no_signal: 201, filed: 1 } })
+  assert.deepEqual(await run(ctx, { fileCard, readCardsImpl }), { ...partial, mirrored: [], counts: { not_read: 3, no_signal: 201 } })
+  assert.equal((await stepRecord(ctx.env)).last_result, "cards_not_all_read")
 }))

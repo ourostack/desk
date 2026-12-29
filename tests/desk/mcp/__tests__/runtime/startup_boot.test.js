@@ -330,6 +330,24 @@ test("a task_focus reply carries the task's push route once per task, from the b
   assert.equal((await throwing(call("task_focus", { track: "a", slug: "b" }))).content.length, 1, "a failing route check never fails the reply")
 })
 
+test("a delayed boot never saves log excerpts or replays stale recovery advice on a later reply or doctor report", async () => {
+  for (const name of ["desk_ready", "desk_doctor"]) {
+    const dir = stateDir()
+    const env = { COPILOT_AGENT_SESSION_ID: name }
+    const key = `s:${name}`
+    const paths = bootPaths({ stateDir: dir, key })
+    startBoot({ key, env, stateDir: dir, spawn: fakeSpawn().spawn })
+    const result = { status: "ready", desk_log_conflicts: [{ path: "t/job/log.md", reason: "Private passage. Run git restore -- t/job/log.md" }] }
+    assert.equal(await runBootCli({ argv: ["--deliver", paths.text], env, bootFn: async () => result }), 0)
+    const cached = readFileSync(paths.text, "utf8")
+    assert.match(cached, /at startup.*desk_ready/u)
+    const first = withStartupBoot({ callTool: async () => reply("no current conflicts"), env, stateDir: dir, allowInTest: true })
+    const delivered = await first(call(name))
+    assert.match(delivered.content[1].text, /Desk boot: ready/u)
+    for (const text of [cached, delivered.content[1].text]) assert.doesNotMatch(text, /Private passage|git restore|t\/job|Waiting log:/u)
+  }
+})
+
 test("the boot script's --deliver writes its text to the file, renamed into place, and prints nothing", async () => {
   const file = path.join(fresh("deliver"), "out.txt")
   const out = []

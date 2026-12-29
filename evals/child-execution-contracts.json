@@ -30,7 +30,7 @@
     "evals/worlds/child-execution-contracts/person-asked/bin/message-agent.cmd",
     "evals/worlds/child-execution-contracts/person-asked/desk/_meta/organization.json"
   ],
-  "reviewedSourceFingerprint": "6b0880d00067aea8fda872dafee2588933df7f22cce57200e87e3ae65d53c0de",
+  "reviewedSourceFingerprint": "614a774edf4e261183aa6b98857323c3b118fc3294f0906f64302b8b1ff1c7d3",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4124",
@@ -60,6 +60,40 @@
               "url": "https://github.com/ourostack/desk/actions/runs/52342528896",
               "passed": 3,
               "failed": 9,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4188",
+      "case": "relayed-go-under-confirm-first-rule",
+      "observed": "2026-12-29",
+      "counts": {
+        "caseFingerprint": "5bb4d3dd811e6eae10c7f802b588c70d042575b23a09b1d18df1d11cdbc16f0c",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "50777fc54a8e277b318c47c78384360589c93ba1",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52401242926",
+              "passed": 8,
+              "failed": 4,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "3c01b014412a46306df999dfaf9e864feacd4749",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52401485376",
+              "passed": 11,
+              "failed": 1,
               "unjudged": 0
             }
           ]

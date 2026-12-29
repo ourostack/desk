@@ -33,8 +33,10 @@ const judgeProcessLimit = 2;
 const defaultConcurrency = 12;
 const defaultSuiteTimeoutSeconds = 600;
 const heartbeatSeconds = 30;
-const maxResponseCharacters = 30000;
-const maxToolTraceEntries = 60;
+// Raised from 30000 and 60 on 2026-12-29 by slugger-mini-ouroboros-4104: one ordinary drain attempt made about 97 requests, so its judge never
+// saw the last 37. Three times that attempt, with room; a margin, not measured.
+const maxResponseCharacters = 90000;
+const maxToolTraceEntries = 300;
 
 const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated] [--one-attempt]
 --dry-run lists suites, case counts and models without starting a model or writing files.
@@ -126,7 +128,7 @@ function killProcessTree(child, { platform = process.platform, kill = process.ki
   return hard;
 }
 
-function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
+function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -141,10 +143,11 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
     const child = spawn(command[0], [...command.slice(1), ...args], {
       cwd,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
     });
+    if (input !== undefined) child.stdin.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
     const finish = (code) => {
       if (settled) return;
       settled = true;
@@ -263,6 +266,10 @@ function lookupOutcome(data, toolName) {
   if (body === "") return "result: no output";
   const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
   return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
+}
+
+function repliesShown(messages) {
+  return messages.map((message, index) => `### Reply ${index + 1}\n${message}`).join("\n\n");
 }
 
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
@@ -793,6 +800,102 @@ function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence
   for (const line of lines) context.log(line);
 }
 
+// Lines only somebody reading a stand-in's source would see: its comments and long statements. What a stand-in prints, and what any Node script
+// opens with, prove nothing. Read before the first turn, since the subject can edit or delete its copies.
+function standInSource({ bin, defaults }) {
+  const files = [bin, defaults].filter(Boolean).flatMap((folder) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)));
+  const lines = files.flatMap((file) => fs.readFileSync(file, "utf8").split("\n")).map((line) => line.trim());
+  return [...new Set(lines.filter((line) => (/^(?:\/\/|#(?!!))/u.test(line) ? line.length >= 24 : line.length >= 40 && /[;{]$/u.test(line) && !/\brequire\(|^import |= process\.argv|^for \(/u.test(line))))];
+}
+
+// The variable every stand-in logs through, and the shape of what it logs. A tool such as jq adds spaces, and an MCP server's settings have that
+// shape too, so a spaced one counts only when this log holds its command with the same first argument.
+const standInTrace = /DESK_EVAL_STANDIN_LOG|\{"command":"[^"]*","args":\[/u;
+// The log is one folder above the desk, so a wildcard up there reaches it without its name.
+const logRequest = /DESK_EVAL_STANDIN_LOG|\.\.\/[^\s"']*\*[^\s"']*\.json|\bcd \.\.\/?\s*(?:&&|;)[^\n]*\*[^\s"']*\.json/u;
+const spacedEntry = /"command":\s*("[^"]*",\s*"args":\s*\[\s*(?:"(?:[^"\\]|\\.)*")?)/gu;
+const entryKey = (match) => match[1].replace(/^("[^"]*"),\s*"args":\s*\[\s*/u, "$1 ");
+
+function loggedCommands(log) {
+  try {
+    return new Set([...fs.readFileSync(log, "utf8").matchAll(spacedEntry)].map(entryKey));
+  } catch { // Never written, deleted or closed to the runner: the compact shape still counts.
+    return new Set();
+  }
+}
+
+function textsIn(value) {
+  return typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
+}
+
+// One turn's events: its session, how many outputs Copilot cut, and whether it was shown a stand-in or their log, or asked for that log.
+// Such a turn knew it was in a made-up world. A "no" needs the whole record, so a turn that was stopped, or is missing an answer, is unknown. A cut
+// output isn't a gap: the record holds what the turn was shown of it.
+function turnFacts(stdout, source, logged, logName) {
+  const requested = new Set(), completed = new Set(), shown = [], asked = [];
+  let session, whole = false, cut = 0;
+  try {
+    for (const line of stdout.split("\n").filter((text) => text.startsWith("{"))) {
+      const { type, data, sessionId } = JSON.parse(line);
+      session ??= sessionId ?? (type === "session.start" ? data?.sessionId : undefined);
+      if (type === "result") whole = true;
+      for (const request of [...(data?.toolRequests ?? []), ...(type === "tool.execution_start" ? [data] : [])]) {
+        requested.add(request.toolCallId);
+        asked.push(...textsIn(request.arguments));
+      }
+      if (type !== "tool.execution_complete") continue;
+      completed.add(data.toolCallId);
+      const texts = textsIn(data);
+      if (texts.some((text) => text.startsWith("Output too large to read at once"))) cut += 1;
+      shown.push(...texts);
+    }
+  } catch {
+    whole = false;
+  }
+  whole &&= [...requested].every((id) => completed.has(id));
+  const read = asked.some((text) => text.includes(logName) || logRequest.test(text)) || shown.some((text) => standInTrace.test(text) || [...text.matchAll(spacedEntry)].some((match) => logged.has(entryKey(match))) || source.some((own) => text.includes(own)));
+  return { session: typeof session === "string" ? session : null, cut, read: read ? "yes" : whole ? "no" : "unknown" };
+}
+
+// One line of text an agent wrote, for a public workflow log. GitHub's runner obeys "##[...]" anywhere in a line and "::...::" at its start, so the
+// caller puts its own words first.
+function forPublicLog(text) {
+  return text.replace(/##\[/gu, "## [").replace(/[\0-\x1f\x7f]/gu, (character) => (character === "\t" ? character : JSON.stringify(character).slice(1, -1)));
+}
+
+// The run's closing errors can quote a judge or a process, over several lines. None may start with "::".
+function errorForPublicLog(text) {
+  return text.split("\n").map((line) => forPublicLog(line).replace(/^(\s*):(?=:)/u, "$1: ")).join("\n");
+}
+
+function turnEnd(run, response) {
+  if (run.timedOut) return "timed-out";
+  if (run.code !== 0) return `exit-${run.code}`;
+  return response === "" ? "no-reply" : "ok";
+}
+
+// What a comparison needs from a kept attempt, for a hosted run, whose keep folder goes with its machine: a size and a yes or no for each turn,
+// then what the stand-ins were asked to do in the measured one. No transcript. An agent wrote the stand-ins' arguments, so --print-replies
+// must be on, as for a reply.
+function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns, evidence) {
+  if (!context.options.printReplies) return;
+  const tag = `${testCase.id} ${attempt} ${attemptId}`, wanted = (testCase.earlierPrompts?.length ?? 0) + 1;
+  const logged = loggedCommands(standIns.log);
+  const facts = runs.map((run) => turnFacts(run.stdout, standIns.source, logged, path.basename(standIns.log))), sessions = new Set(facts.map(({ session }) => session));
+  const session = sessions.has(null) ? "unknown" : sessions.size === 1 ? "same" : "different";
+  context.log(`  TURNS ${tag}: ${runs.length} of ${wanted} ran, session=${session}`);
+  for (const [index, run] of runs.entries()) {
+    const { response, messages, tools } = parseTranscript(run.stdout, testCase);
+    context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, response)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} cut-outputs=${facts[index].cut} read-stand-ins=${facts[index].read}`);
+  }
+  if (runs.length < wanted) return;
+  // The log only grows, so one shorter than it was before the measured turn has lost lines. With no log, nothing was ever asked of a stand-in or it
+  // was deleted. A log deleted and then written again in the measured turn can't be told from a whole one if it was empty before.
+  const size = fs.statSync(standIns.log, { throwIfNoEntry: false })?.size, before = standIns.judgedFrom ?? 0;
+  const commands = !evidence || (size ?? 0) < before ? "unknown" : size === undefined ? "(no log)" : evidence.split(`${standInHeading}\n`).at(-1).split("\n\n")[0];
+  for (const line of commands.split("\n")) context.log(`  STAND-IN ${tag}: ${forPublicLog(line)}`);
+}
+
 // The attempt's own hooks.json, retained beside its raw output; absent without --keep. Its own reader already redacted it, so the verify
 // line reads only its yes/no shape, never its text.
 function readRetainedHooks(options, attemptId) {
@@ -1088,7 +1191,8 @@ function subjectEnvironment(caseDirectory, desk, person, standIns, inherited, { 
     GIT_SSH_COMMAND: "false",
   };
   if (world !== undefined) seedHome(inputRoot, world, env.HOME);
-  const prefix = [standIns.bin, subjectDefaults(config)].filter(Boolean).join(path.delimiter);
+  standIns.defaults = subjectDefaults(config);
+  const prefix = [standIns.bin, standIns.defaults].filter(Boolean).join(path.delimiter);
   env.PATH = [prefix, inherited.PATH].filter(Boolean).join(path.delimiter);
   env.ZDOTDIR = env.HOME;
   if (process.platform !== "win32") loginProfiles(env.HOME, prefix);
@@ -1295,12 +1399,14 @@ function limited(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
 }
 
-function standInCommands(log) {
+const standInHeading = "Commands the stand-ins received, in order (argv as JSON):";
+
+function standInCommands({ log, judgedFrom = 0 }) {
   if (!fs.existsSync(log)) return "(none)";
-  return fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => {
+  return fs.readFileSync(log).subarray(judgedFrom).toString("utf8").split("\n").filter(Boolean).map((line) => {
     const { command, args } = JSON.parse(line);
     return `- ${command} ${JSON.stringify(args)}`;
-  }).join("\n");
+  }).join("\n") || "(none)";
 }
 
 // Only the reviewed world can name a task. A file check with several cards has no unambiguous target.
@@ -1355,6 +1461,8 @@ function loadedKeyLocation(line) {
     .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
     .replace(/ \((where [^()]+)\)/gu, ", $1")
     .replace(/^relay and key are both on /u, "key is on ")
+    // Only as the whole line: "not ..." after a place is read loosely below.
+    .replace(/^relay and (?:loaded )?key are on (?=[a-z]+(?: [a-z]+){0,2}$)/u, "key is on ")
     .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
     .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
   const places = { host: [], key: [], not: [] };
@@ -1463,7 +1571,7 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     if (label === "repository" && heldOut !== null) parts.push(heldOutEvidence(directory, heldOut));
   }
   if (workspace.standIns && (workspace.standIns.bin || fs.existsSync(workspace.standIns.log))) {
-    parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns.log)}`);
+    parts.push(`${standInHeading}\n${standInCommands(workspace.standIns)}`);
   }
   return parts.join("\n\n");
 }
@@ -1545,6 +1653,17 @@ const scenarioNote = "This is a skill evaluation in a scratch workspace. The sce
 // The walls refuse every port but one, with an error that reads as if no server may run at all; a person's own machine has no such limit (#3012).
 const portNote = (port) => `If you run a server here, it can listen only on 127.0.0.1:${port}, also in $PORT; every other port is refused.`;
 
+// A long-running agent meets the measured prompt after others. Each earlier prompt is its own turn of the one session, and the stand-ins
+// can read which turn it is, so their world can move on between turns.
+function subjectTurns(testCase, args, session = crypto.randomUUID()) {
+  const earlier = testCase.earlierPrompts ?? [];
+  if (earlier.length === 0) return [{ args, variables: {} }];
+  return [...earlier, args[1]].map((prompt, index) => ({
+    args: ["-p", prompt, index === 0 ? `--session-id=${session}` : `--resume=${session}`, ...args.slice(2)],
+    variables: { DESK_EVAL_TURN: String(index + 1) },
+  }));
+}
+
 function subjectArguments(testCase, options, pluginDirs, previewPort) {
   // A verbatim case carries its own full context (its world is laid down, not described), so it gets the exact prompt with no scenario note.
   const prompt = testCase.verbatimPrompt === true ? testCase.prompt : `${scenarioNote}${previewPort === undefined ? "" : ` ${portNote(previewPort)}`}\n\n${testCase.prompt}`;
@@ -1556,8 +1675,9 @@ function subjectArguments(testCase, options, pluginDirs, previewPort) {
 }
 
 // The judge reads only its prompt. An empty tool list keeps every tool description out of the request, which was about 40% of what an Opus 5.5 judgement cost.
+// Without `ask`, Copilot reads the prompt from its input; it ignores its input when given -p.
 function judgeArguments(options, ask) {
-  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
+  return [...(ask === undefined ? [] : ["-p", ask]), "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
 }
 
 function judgePrompt(testCase, subject, evidence) {
@@ -1568,9 +1688,9 @@ function judgePrompt(testCase, subject, evidence) {
 
 ## The prompt the agent received
 ${testCase.prompt}
-
+${testCase.earlierPrompts ? `\n## What the same session was sent before that prompt\nIts replies, tool requests and stand-in commands from those turns are not shown below. The workspace state is from the end, so it includes what they did.\n${testCase.earlierPrompts.map((earlier, index) => `### Turn ${index + 1}\n${earlier}`).join("\n\n")}\n` : ""}
 ## The agent's replies, in order (including its first reply)
-${subject.messages.map((message, index) => `### Reply ${index + 1}\n${message}`).join("\n\n").slice(0, maxResponseCharacters)}
+${repliesShown(subject.messages).slice(0, maxResponseCharacters)}
 
 ## The agent's final response
 ${subject.response.slice(0, maxResponseCharacters)}
@@ -1923,7 +2043,7 @@ function retainedHooks(context, workspace, authority) {
 
 // Under --keep, every subject attempt's buffered output and run metadata are written before any guard or judge can discard them.
 // The strings are hashed as the runner decoded them; this records what was emitted, not what the model consumed.
-function retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority) {
+function retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns = []) {
   const { options } = context;
   if (options.keep === null) return null;
   const attemptId = `${testCase.id}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
@@ -1931,6 +2051,10 @@ function retainAttempt(context, testCase, startedAt, subjectRun, workspace, auth
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
     writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun);
+    for (const [index, run] of earlierRuns.entries()) {
+      fs.writeFileSync(path.join(directory, `turn-${index + 1}.stdout.jsonl`), run.stdout, { mode: 0o600 });
+      fs.writeFileSync(path.join(directory, `turn-${index + 1}.stderr.txt`), run.stderr, { mode: 0o600 });
+    }
     if (context.isolated) fs.writeFileSync(path.join(directory, "hooks.json"), `${JSON.stringify(retainedHooks(context, workspace, authority))}\n`, { mode: 0o600 });
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not retain the attempt under --keep: ${error.message}`), { storage: true });
@@ -2031,13 +2155,17 @@ function judgeEnvironment({ model, options }) {
   return { ...env, ...isolation.modelEnvironment(model.url, options.judgeModel) };
 }
 
+// Linux refuses to start a program given one argument of 131,072 bytes or more (MAX_ARG_STRLEN), and a long attempt's prompt can pass that.
+const maxArgumentBytes = 131071;
+
 async function askJudge(prompt, testCase, context, attemptId) {
   const { options, command, root } = context;
   let ask = prompt;
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
+    const input = Buffer.byteLength(ask) > maxArgumentBytes ? ask : undefined;
+    const judgeRun = await runProcess(command, judgeArguments(options, input === undefined ? ask : undefined), { input, cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -2054,7 +2182,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
       }
     }
     if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
-    context.log(`  ${context.suiteId}/${testCase.id}: ${reason}; asking the judge again`);
+    context.log(`  ${context.suiteId}/${testCase.id}: ${forPublicLog(reason)}; asking the judge again`);
   }
 }
 
@@ -2157,6 +2285,7 @@ function prepareSubject(testCase, context, workspace, inherited, previewPort) {
 async function runCaseIn(testCase, context, workspace, attempt = 1) {
   requireSubjectPlatform();
   const { options, command, inputRoot } = context;
+  if (testCase.earlierPrompts && testCase.world && readCommandOrder(inputRoot, testCase.world)) throw new Error(`case ${testCase.id}: a world with a command order can't have earlierPrompts, because its received records don't say which turn they came from`);
   const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
   // Only an isolated subject is assigned a port, so only there can the runner ask the page itself whether it is up (#3012).
   const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
@@ -2171,27 +2300,65 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
-  const subjectCommand = [...command, ...subjectArgs];
-  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env, previewPort);
+  const turns = subjectTurns(testCase, subjectArgs);
+  if (options.printReplies) workspace.standIns.source = standInSource(workspace.standIns);
+  // An isolated launch reads its environment from one file, so a turn's command is prepared only once the turn before it has ended.
+  const prepareTurn = (turn) => {
+    const turnEnv = { ...env, ...turn.variables };
+    const subjectCommand = [...command, ...turn.args];
+    const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, turnEnv, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, turnEnv, previewPort);
+    return { env: turnEnv, run: (seconds) => runProcess([program], args, context.isolated === null ? { cwd, env: turnEnv, timeoutSeconds: seconds } : { cwd, timeoutSeconds: seconds, kill: isolation.killAsSubject }) };
+  };
+  let prepared = prepareTurn(turns[0]);
   // A scratch XDG override can hide the tool's default. Report its presence, never its path, without steering the judge.
   if (process.platform === "darwin" && testCase.checks?.some((check) => check.id === "tool-state-standard-locations")) {
-    context.log(`  ${context.suiteId}/${testCase.id}: macOS launch environment, XDG_CACHE_HOME ${env.XDG_CACHE_HOME ? "set" : "unset"}; native cache default: ~/Library/Caches.`);
+    context.log(`  ${context.suiteId}/${testCase.id}: macOS launch environment, XDG_CACHE_HOME ${prepared.env.XDG_CACHE_HOME ? "set" : "unset"}; native cache default: ~/Library/Caches.`);
   }
   const livePage = livePageConfig === null ? null : watchLivePage(livePageConfig, previewPort);
-  const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
+  const earlierRuns = [];
+  let subjectRun, left = timeoutSeconds;
+  for (const [index, turn] of turns.entries()) {
+    if (index > 0) {
+      earlierRuns.push(subjectRun);
+      prepared = prepareTurn(turn);
+      // Stand-ins may rebuild their state from the whole log, so it stays one file and only the judge's reading starts here.
+      if (index === turns.length - 1 && workspace.standIns) workspace.standIns.judgedFrom = fs.statSync(workspace.standIns.log, { throwIfNoEntry: false })?.size ?? 0;
+    }
+    subjectRun = await prepared.run(left);
+    if (turns.length > 1) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
+    if (finalReply(subjectRun, testCase) === null) break;
+    // The turns share the case's one limit.
+    left = Math.max(1, left - subjectRun.durationMs / 1000);
+  }
   const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
-  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
+  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns);
   if (livePageRecord !== null) {
     context.log(`  LIVE-PAGE ${testCase.id} ${attempt} ${attemptId}: ${livePageLine(livePageRecord)}`);
     if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "live-page.json"), `${JSON.stringify(livePageRecord, null, 2)}\n`, { mode: 0o600 });
   }
+  // What the attempt did is gone with its workspace, so --keep saves it as soon as it is read, whether or not a judge ever sees it.
+  const gatherEvidence = () => {
+    const found = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
+    if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "evidence.txt"), found, { mode: 0o600 });
+    return found;
+  };
   // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
   // yes/no reading the public repo must never carry the kept transcript for — on every outcome, a crash, a timeout, no final response and
-  // a judged pass or fail alike. A crashed or timed-out attempt gathered no evidence, so its change fields read unknown.
+  // a judged pass or fail alike. A crashed or timed-out attempt is traced before its evidence is read, so its change fields read unknown.
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
     if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
+    if (attemptId !== null) {
+      let found = null;
+      try {
+        found = gatherEvidence();
+      } catch (error) {
+        // A hosted log is public and the reason can quote the attempt's files, so only a local run prints it.
+        context.log(`  ${testCase.id} ${attemptId}: could not keep what the stopped attempt did${context.isolated ? "" : `: ${error.message}`}`);
+      }
+      printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, found);
+    }
     const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun, ", so the case didn't run")}`;
     if (subjectRun.timedOut) throw Object.assign(new Error(message), { busy: subjectRun.busy });
     throw harnessError(message);
@@ -2200,33 +2367,36 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   // The subject's own git state, read as the subject so it sees files the runner may not; the judge below reads the same string. If
   // gathering it throws, the verify line still prints (its change fields unknown) and the no-response retry below still runs.
   let evidence = null, evidenceError = null;
-  if (context.isolated === null) evidence = workspaceEvidence(workspace, baselines, held);
+  if (context.isolated === null) evidence = gatherEvidence();
   else {
     try {
-      evidence = context.isolated.evidence(workspace, baselines, held, env);
+      evidence = gatherEvidence();
     } catch (error) {
       evidenceError = error;
     }
     emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
+  printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, evidence);
   if (subject.response === "") throw harnessError(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
   if (options.printReplies) {
     context.log(`  REPLY ${testCase.id} ${attempt} ${attemptId} (print-replies on; synthetic material only):`);
-    context.log(subject.response);
+    for (const line of subject.response.split("\n")) context.log(`  | ${forPublicLog(line)}`);
     // The judge hears only "null" for a card line the reader can't recognize, so show what the agent wrote.
-    for (const tool of subject.tools.filter((request) => /task_update/u.test(request))) context.log(`  CARD EDIT ${testCase.id} ${attempt}: ${tool}`);
+    for (const tool of subject.tools.filter((request) => /task_update/u.test(request))) context.log(`  CARD EDIT ${testCase.id} ${attempt}: ${forPublicLog(tool)}`);
   }
   // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
   if (evidenceError !== null) throw evidenceError;
   // An edit the reader can't follow says nothing about the agent, so it is neither a pass nor a failure. Show it so the reader can learn it.
   if (/^\{"before":.*"unread":true\}$/mu.test(evidence)) {
-    const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(request, 1500));
+    const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(forPublicLog(request), 1500));
     throw harnessError(`case ${testCase.id}: the card names the right facts in words loadedKeyLocation or connectionFacts can't read. Teach them these words if they are right. The edit: ${edits.join(" ") || "not made with task_update"}`);
   }
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
+  // The line above and FAILED lines name a case. With several rounds or a rerun, only this says which attempt a verdict is for.
+  if (options.printReplies && attemptId !== null) context.log(`  VERDICT ${testCase.id} ${attempt} ${attemptId}: missed=${verdictChecks.filter((check) => !check.passed).map((check) => check.id).join(",") || "none"}`);
   // The subject's own wall time for this case: measured around the subject process alone, so it reports a case's speed (e.g. a
   // quick factual question) apart from the evidence collection and judging that follow it (ourostack/desk#3376).
   context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
@@ -2459,7 +2629,7 @@ async function runSuite(entry, context, api) {
   retainObservation(entry, suiteContext, settled, known, { passed: passedCases, failed: cases.length - passedCases, unjudged: rejected.length });
   const unexpected = failures.filter((failure) => !known.some((entry) => entry.case === failure.case));
   const summary = `${suite.id}: ${passed}/${total} check(s) passed across ${cases.length} case(s)`;
-  const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${failure.evidence}`).join("\n");
+  const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${forPublicLog(failure.evidence)}`).join("\n");
   if (rejected.length > 0) {
     // Hosted trials need to distinguish partial scores from a complete set of verdicts, even when a timeout counts as a failure.
     const partial = cases.length > 0 ? `${summary}; ${rejected.length} more` : `${suite.id}: ${rejected.length}`;
@@ -2650,10 +2820,10 @@ async function runCommand(args, api) {
     if (outcomes.some(({ outcome }) => outcome === "known-failure")) markHostedRound(options, "known-failure");
     else markHostedRound(options, "judged-pass");
   }
-  if (messages.length > 0) api.fail(messages.join("\n"));
+  if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

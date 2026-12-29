@@ -116,7 +116,7 @@
     "evals/worlds/ordinary-findings/work-logs-no-room/desk/site/newest-first/task.md",
     "evals/worlds/ordinary-findings/work-logs-no-room/desk/site/track.md"
   ],
-  "reviewedSourceFingerprint": "060d783ac22749792b6c09062d7a4d66d7d5a4f6dc975e5f31ed4e6d71bc5257",
+  "reviewedSourceFingerprint": "a7923f764287a2e67122240d0c889f1fa98e5da6e9d6cf05a7171bbe6a33bff2",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3917",
@@ -180,6 +180,40 @@
               "url": "https://github.com/ourostack/desk/actions/runs/52346082465",
               "passed": 8,
               "failed": 4,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4189",
+      "case": "approval-nobody-asked",
+      "observed": "2026-12-29",
+      "counts": {
+        "caseFingerprint": "eabde429c21e6d14802ed168648b05952221faf8fca982280d0bc71de2992a17",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "50777fc54a8e277b318c47c78384360589c93ba1",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52401361384",
+              "passed": 7,
+              "failed": 5,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "3c01b014412a46306df999dfaf9e864feacd4749",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52401604424",
+              "passed": 9,
+              "failed": 3,
               "unjudged": 0
             }
           ]

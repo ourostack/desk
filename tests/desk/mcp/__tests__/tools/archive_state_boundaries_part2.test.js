@@ -116,7 +116,8 @@ test("a commit to the track card the archive rewrites is refused",async () => {
 test("a track write after preflight is retained",async () => {
   const f = await archiveFixture(), trackPlan = await trackFixture(f), state = await prepare(f,{trackPlan})
   await fs.appendFile(trackPlan.file,"OUTSIDE_TRACK\n")
-  await assert.rejects(state.assertTrack(),/track changed after preflight/u)
+  await assert.rejects(state.atUse(),/track changed after preflight/u)
+  await assert.rejects(state.trackWriting(),/track changed after preflight/u)
   assert.match(await fs.readFile(trackPlan.file,"utf8"),/OUTSIDE_TRACK/u)
 })
 
@@ -309,7 +310,7 @@ for (const [fault,answer] of [["stage failure",failed],["stage error",{status:nu
     let active = false, staged = false, intercepted = false
     const spawnGit = (command,args,options) => {
       if (!active) return spawnSync(command,args,options)
-      if (args[2] === "update-index" && args.includes("--index-info") && !options.env?.GIT_INDEX_FILE) {
+      if (args[2] === "update-index" && args.includes("--index-info")) {
         staged = true
         if (fault.startsWith("stage")) { intercepted = true; return answer }
       }

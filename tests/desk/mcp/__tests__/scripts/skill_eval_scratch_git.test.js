@@ -635,16 +635,26 @@ test("an isolated attempt is traced and verified, tagged with its attempt id, be
 })
 
 test("a crashed isolated attempt and one whose evidence gathering throws are both still traced and verified", { skip: process.platform === "win32" }, async t => {
-  // A subject that exits non-zero gathers no evidence, so its verify line's change fields are unknown; it is still traced before it throws.
-  {
-    const { context, workspace } = await hookFixture(t)
+  // A subject that exits non-zero is traced before its evidence is read, so its verify line's change fields are unknown. What it did is
+  // kept beside its transcript; if that can't be read, the log says so without the reason, which could quote the attempt's files.
+  for (const readable of [true, false]) {
+    const { context, workspace, keep } = await hookFixture(t)
     context.command = ["/usr/bin/false"]
     context.deadline = Date.now() + 10000
     context.isolated.environment = () => ({})
     context.isolated.confined = () => context.command
+    context.isolated.evidence = () => { if (readable) return "what it did"; throw new Error("private detail") }
     const lines = []
     context.log = (line) => lines.push(line)
     await assert.rejects(runCaseIn({ id: "crashed", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /subject process exited 1/u)
+    const kept = path.join(keep, readdirSync(keep).find((name) => /^crashed-.*\.raw$/u.test(name)), "evidence.txt")
+    if (readable) {
+      assert.equal(readFileSync(kept, "utf8"), "what it did")
+      assert.equal(statSync(kept).mode & 0o077, 0)
+    } else {
+      assert.equal(existsSync(kept), false)
+      assert.match(lines.pop(), /^ {2}crashed crashed-\d+-[0-9a-f]{8}: could not keep what the stopped attempt did$/u)
+    }
     assert.equal(lines.length, 2)
     assert.match(lines[0], /^ {2}TRACE crashed 1 crashed-\d+-[0-9a-f]{8}: \(no events\)$/u)
     assert.match(lines[1], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
@@ -684,7 +694,7 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence/u)
   const header = lines.findIndex((line) => /^ {2}REPLY reply 1 reply-\d+-[0-9a-f]{8} \(print-replies on; synthetic material only\):$/u.test(line))
   assert.ok(header !== -1, `a REPLY header must be logged:\n${lines.join("\n")}`)
-  assert.equal(lines[header + 1], "the four things: ...")
+  assert.equal(lines[header + 1], "  | the four things: ...")
   // A card edit is shown too, so a line the card reader can't recognize can be read in the log. Other tool requests are not.
   const edits = lines.filter((line) => line.startsWith("  CARD EDIT reply 1: "))
   assert.equal(edits.length, 1, lines.join("\n"))
