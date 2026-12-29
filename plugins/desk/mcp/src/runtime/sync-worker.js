@@ -1312,6 +1312,8 @@ function recordBlocked({
     }
   })
   if (changed) return { result: "blocked", reason: after.reason ?? reason, unpushed: after.unpushed ?? null, preserved: true }
+  // This worker may go round again before it ends.
+  if (reason === "replay_failed") noteReplayRetry({ root, env }, after.at)
   // Only the retry loop sees "deadline". A restart still sees the unreadable list and its scrubbed cause.
   if (retryPendingRead) return { result: "blocked", reason: "deadline", unpushed: null }
   if (!NOT_A_DESK_DEFECT.has(reason)) {
@@ -1366,28 +1368,33 @@ function handOffToNewerRelease({ root, env, delivery, findNewerScript, spawnImpl
 
 const replayRetriesPath = ({ root, env }) => path.join(path.dirname(syncStatusPath({ root, env })), `${lastStartRootKey(root)}.replays.json`)
 
-// Kept apart from the sync record, which workers compare whole to notice each other's deliveries. A worker that was killed
-// cannot take its own entry out, so every change also drops the entries of processes that have ended.
-function noteReplayRetry({ root, env }, running) {
+// Kept apart from the sync record, which workers compare whole to notice each other's deliveries. `failed_at` is the failure
+// the workers are retrying. A killed worker cannot take its own entry out, so every change also drops those of ended processes.
+function noteReplayRetry({ root, env }, failedAt) {
   const file = replayRetriesPath({ root, env })
   try {
     assertNotRealStateUnderTest(path.dirname(file), { env })
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     updateFileSync(file, (text) => {
-      const retries = jsonObject(text)?.retries
-      const others = (Array.isArray(retries) ? retries : []).filter(retry => retry?.pid !== process.pid && processLives(retry?.pid))
-      return `${JSON.stringify({ retries: running ? [...others, { pid: process.pid, at: new Date().toISOString() }] : others })}\n`
+      const stored = jsonObject(text)
+      if (failedAt === undefined && stored === null) return null
+      const others = (Array.isArray(stored?.retries) ? stored.retries : []).filter(retry => retry?.pid !== process.pid && processLives(retry?.pid))
+      const retries = failedAt === undefined ? others : [...others, { pid: process.pid, at: new Date().toISOString() }]
+      return `${JSON.stringify({ failed_at: failedAt ?? stored.failed_at, retries })}\n`
     }, { newestWins: true })
   } catch {
     // Only the wording of a status depends on this file, so a worker delivers without it.
   }
 }
 
-/** Whether a worker is retrying a failed replay: `trying`, `stopped`, or `unknown` when nothing was recorded or a process number may have been reused. */
-export function replayRetryState({ root, env, now = Date.now() }) {
-  const retries = readJsonIfPresent(replayRetriesPath({ root, env }))?.retries
-  if (!Array.isArray(retries)) return "unknown"
-  const live = retries.filter(retry => processLives(retry?.pid))
+/**
+ * Whether a worker is still retrying the replay that failed at `failedAt`: `trying`, `stopped`, or `unknown` when no worker noted
+ * that failure or a process number may have been reused.
+ */
+export function replayRetryState({ root, env, failedAt, now = Date.now() }) {
+  const stored = readJsonIfPresent(replayRetriesPath({ root, env }))
+  if (!Array.isArray(stored?.retries) || !failedAt || stored.failed_at !== failedAt) return "unknown"
+  const live = stored.retries.filter(retry => processLives(retry?.pid))
   if (live.length === 0) return "stopped"
   return live.some(retry => now - Date.parse(retry.at) < LONGEST_WAIT_S * 1000) ? "trying" : "unknown"
 }
@@ -1406,14 +1413,12 @@ export function replayRetryState({ root, env, now = Date.now() }) {
  */
 export async function runPushWorker(options) {
   const desk = { root: options.root, env: options.env ?? process.env }
-  const retrying = readSyncStatus(desk)?.reason === "replay_failed"
-  if (retrying) noteReplayRetry(desk, true)
-  let result
+  const recorded = readSyncStatus(desk)
+  if (recorded?.reason === "replay_failed" && recorded.at) noteReplayRetry(desk, recorded.at)
   try {
-    result = await runPushWorkerLoop(options)
-    return result
+    return await runPushWorkerLoop(options)
   } finally {
-    if (retrying || result?.reason === "replay_failed") noteReplayRetry(desk, false)
+    noteReplayRetry(desk)
   }
 }
 

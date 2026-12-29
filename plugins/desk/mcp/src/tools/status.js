@@ -75,7 +75,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
         ...(recorded.replay_safe_error === recorded.error && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: scrubPublicGitText(recorded.error) }
           : replayDiagnostic(recorded.error) ? { error: replayDiagnostic(recorded.error) } : {}),
-        retry_state: replayRetryState({ root: deskRoot, env }),
+        retry_state: replayRetryState({ root: deskRoot, env, failedAt: recorded.at }),
       } : {}),
       ...(recorded.reason === "publication_blocked" || recorded.reason === "admission_blocked"
         ? { error: recorded.error ?? null, ...(recorded.reason === "publication_blocked" ? { publication: recorded.publication ?? null } : {}) }

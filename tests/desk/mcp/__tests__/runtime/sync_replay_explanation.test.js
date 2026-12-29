@@ -1,7 +1,8 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFile, spawnSync } from "node:child_process"
-import { readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
 import { promisify } from "node:util"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { replayDiagnostic } from "../../../../../plugins/desk/mcp/src/runtime/argv-safe-reason.js"
@@ -124,32 +125,40 @@ test("an old replay record claims neither a retry state nor private text", async
   assert.equal(status.sync.error, undefined)
 })
 
-test("the retry state follows the processes that are really retrying", async () => {
+test("the retry state follows the processes that are really retrying this failure", async () => {
   const { desk } = await mkDiverged()
   const state = { root: desk, env: process.env }
   const file = syncStatusPath(state).replace(/\.status\.json$/u, ".replays.json")
+  const failedAt = () => readSyncStatus(state).at
+  const retry = () => replayRetryState({ ...state, failedAt: failedAt() })
+  const seen = []
   const noTree = (cmd, args, opts) => args.includes("worktree") && args.includes("add")
     ? { status: 128, stdout: "", stderr: "" }
     : spawnSync(cmd, args, opts)
-  const run = clock => runPushWorker({ root: desk, clock, spawnGit: noTree, fileProblem() {} })
+  const run = () => runPushWorker({ root: desk, clock: instantClock, spawnGit: noTree, fileProblem: () => seen.push(retry()) })
   const at = new Date().toISOString()
   const ended = spawnSync(process.execPath, ["--eval", ""]).pid
-  assert.equal((await run(instantClock)).reason, "replay_failed")
 
-  // A killed worker leaves its entry behind.
-  writeFileSync(file, JSON.stringify({ retries: [{ pid: ended, at }] }))
-  assert.equal(replayRetryState(state), "stopped")
+  // An earlier failure's list must not make a new one read as stopped while its worker goes on.
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify({ failed_at: at, retries: [] }))
+  assert.equal((await run()).reason, "replay_failed")
+  assert.deepEqual(seen, ["trying"])
+  assert.equal(retry(), "stopped")
+  assert.equal(replayRetryState({ ...state, failedAt: at.replace(/^20/u, "19") }), "unknown")
 
-  // Another worker is still retrying when this one ends.
-  writeFileSync(file, JSON.stringify({ retries: [{ pid: ended, at }, { pid: process.ppid, at }] }))
-  assert.equal((await run(instantClock)).reason, "replay_failed")
+  // A killed worker leaves its entry behind, and another worker is still retrying when this one ends.
+  writeFileSync(file, JSON.stringify({ failed_at: failedAt(), retries: [{ pid: ended, at }] }))
+  assert.equal(retry(), "stopped")
+  writeFileSync(file, JSON.stringify({ failed_at: failedAt(), retries: [{ pid: ended, at }, { pid: process.ppid, at }] }))
+  assert.equal((await run()).reason, "replay_failed")
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).retries, [{ pid: process.ppid, at }])
-  assert.equal(replayRetryState(state), "trying")
-  assert.equal(replayRetryState({ ...state, now: Date.parse(at) + 3_600_000 }), "unknown")
+  assert.equal(retry(), "trying")
+  assert.equal(replayRetryState({ ...state, failedAt: failedAt(), now: Date.parse(at) + 3_600_000 }), "unknown")
 
   // A record nobody can use never stops a delivery.
   writeFileSync(file, JSON.stringify({ retries: "damaged" }))
-  assert.equal(replayRetryState(state), "unknown")
+  assert.equal(retry(), "unknown")
   assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, fileProblem() {} }), { result: "ok" })
 })
 
@@ -168,6 +177,7 @@ test("a replay diagnostic gives Git's cause and nothing around it", () => {
     ["Author identity unknown\n\n*** Please tell me who you are.", "Author identity unknown"],
     ["error: unable to write file private.md", "unable to write file"],
     [`error: could not apply ${"a".repeat(8)}... door: Permission denied for visitors`, null],
+    ["warning: unable to access '/private/example/attributes': Permission denied\nfatal: unable to read tree", null],
     ["private notes about permission denied errors", null],
     [undefined, null],
   ]) assert.equal(replayDiagnostic(input), expected)

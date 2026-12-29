@@ -61,8 +61,8 @@ const REPLAY_STEP = /(?:^|: )(unable to write file|not a git repository|(?:autho
 
 /** The fixed phrase in Git's `text` that says why a replay step failed, or null. The rest of the text can quote private content. */
 export function replayDiagnostic(text) {
-  // "could not apply" ends with the subject of a commit, which can say anything.
-  const lines = (typeof text === "string" ? text : "").split(/\r?\n/u).map(line => line.trim()).filter(line => !/could not apply/iu.test(line))
+  // A warning or hint isn't the failure, and "could not apply" ends with the subject of a commit, which can say anything.
+  const lines = (typeof text === "string" ? text : "").split(/\r?\n/u).map(line => line.trim()).filter(line => !/^(?:warning|hint):|could not apply/iu.test(line))
   if (lines.some(line => /^fatal: bad object [0-9a-f]{40}(?:[0-9a-f]{24})?(?:\s|$)/iu.test(line))) return "fatal: bad object <oid>"
   for (const line of lines) {
     const cause = REPLAY_CAUSE.exec(line.slice(line.lastIndexOf(": ") + 1).trim())
