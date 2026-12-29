@@ -9,7 +9,7 @@ import { parentPort, Worker, workerData } from "node:worker_threads"
 
 const FAILED = { status: 1, stdout: "" }
 
-/** Run one read from this thread: resolves with `{ status, stdout }`, where `status` is 0 only when Git ran and exited 0. Never rejects. Aborting `signal` kills the Git process, and the read then resolves as failed once that process has exited and its output has closed; a read asked with a signal that has already aborted starts no process. */
+/** Run one read from this thread: resolves with `{ status, stdout }`, where `status` is 0 only when Git ran and exited 0. Git answers some questions with exit 1, so that keeps its output; every other failure has none. Never rejects. Aborting `signal` kills the Git process, and the read then resolves as failed once that process has exited and its output has closed; a read asked with a signal that has already aborted starts no process. */
 export function runGitRead({ root, args, env, timeoutMs, maxBuffer = 64 * 1024 * 1024 }, { execGit = execFile, signal } = {}) {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve(FAILED)
@@ -18,7 +18,8 @@ export function runGitRead({ root, args, env, timeoutMs, maxBuffer = 64 * 1024 *
       const kill = () => child?.kill()
       const child = execGit("git", ["-C", root, ...args], { encoding: "utf8", timeout: timeoutMs, env, windowsHide: true, maxBuffer }, (error, stdout) => {
         signal?.removeEventListener("abort", kill)
-        resolve(error || typeof stdout !== "string" ? FAILED : { status: 0, stdout })
+        const answered = !error || (error.code === 1 && !error.killed)
+        resolve(answered && typeof stdout === "string" ? { status: error ? 1 : 0, stdout } : FAILED)
       })
       signal?.addEventListener("abort", kill, { once: true })
     } catch {

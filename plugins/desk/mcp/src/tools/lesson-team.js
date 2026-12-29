@@ -16,6 +16,7 @@ import { chooseAccount as chooseAccountDefault, ghRunner } from "../factory/flus
 import { withAmbientToken } from "../runtime/boot.js"
 import { printedPart } from "../runtime/agents-md.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
+import { chatPlace, savePlace } from "../desk/record-place.js"
 import { SECTION, lead, lessonLine, oneLine, withLesson } from "./lesson-lines.js"
 import { Failed, githubStore, pause, requireSharedPublication, runGit, sharedWrite } from "./shared-write.js"
 import { pullRequestRoute, retryRoute, UNFINISHED, withNext } from "../util/route-around.js"
@@ -115,6 +116,7 @@ export async function addTeamLesson({ deskRoot, person, topic, body, repo, sourc
   let late = false
   let line
   let sourceNote
+  const add = ["AGENTS.md"]
   const write = async (tree, rebuilt) => {
     if (!rebuilt) {
       const from = sourceOf(tree, cited, spawnGit)
@@ -126,6 +128,10 @@ export async function addTeamLesson({ deskRoot, person, topic, body, repo, sourc
     const built = await writeLesson(tree, line, topic)
     unprinted = built.unprinted
     if (built.unchanged) return null
+    // A team repository may be public. Its readers cannot correlate a session
+    // or machine with a personal desk using these names.
+    const place = await chatPlace(env, deskRoot, `team:${result.repo}`)
+    add.splice(1, add.length, ...savePlace(place, path.join(tree, "AGENTS.md"), "lesson", { part: line }))
     if (sourceNote !== undefined) result.source_note = sourceNote
     delete result.replaces
     if (built.replaces !== undefined) result.replaces = built.replaces
@@ -137,8 +143,8 @@ export async function addTeamLesson({ deskRoot, person, topic, body, repo, sourc
     outcome = await sharedWrite({
       top, origin, result, write, spawnGit, gh, chooseAccount, tmpRoot, wait, env,
       tmpPrefix: "desk-lesson-",
-      sparse: ["/AGENTS.md", "/CLAUDE.md"],
-      add: ["AGENTS.md"],
+      sparse: ["/AGENTS.md", "/CLAUDE.md", "/.desk-place-lesson-*.json"],
+      add,
       branch: `lesson/${slugify(topic).slice(0, 40)}-${Date.now().toString(36)}`,
       title: `Team lesson: ${topic}`,
       commitMessage: `Team lesson: ${topic}`,

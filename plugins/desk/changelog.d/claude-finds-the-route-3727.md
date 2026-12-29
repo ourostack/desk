@@ -1,0 +1,1 @@
+Tools that agents build on a Mac keep their cache in `~/Library/Caches`. When you've authorized agents to handle sign-ins for test tenants you own, the scripts they write fetch the password instead of asking you for it.

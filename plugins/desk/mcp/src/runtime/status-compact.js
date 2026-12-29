@@ -139,13 +139,22 @@ function notesFor(payload) {
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
     if (sync.reason === "hook_refused") notes.push(`This checkout's own pre-push hook refused it. To recover, ${sync.fix}.`)
+    if (sync.reason === "replay_failed") {
+      const attempt = sync.retry_state === "trying" ? "A recorded retry is still running."
+        : sync.retry_state === "stopped" ? "The last recorded attempt stopped; other attempts may not be recorded."
+          : "Whether another attempt is running is unknown."
+      notes.push(`${sync.error ? `${sync.error.replace(/[.]+$/u, "")}. ` : ""}${attempt} Desk retries on the next write or session sync; call desk_status to check again.`)
+    }
     const alsoHeldBack = alsoHeldBackWords(sync.checkout)
     if (alsoHeldBack && !sync.checkout_warning) notes.push(alsoHeldBack)
   }
   if (sync?.old_copies) notes.push(oldCopyWords(sync.old_copies))
   // An answer that isn't computed by this call: without this, a card just changed still reads the old way and nothing near the list says why.
   if (typeof payload.status_detail_from === "string") notes.push(`The cards waiting for a hold were read at ${payload.status_detail_from}, so a change made since then, your own task_update included, may not show here. Call desk_status again shortly.`)
-  if (Array.isArray(payload.waiting_saves)) notes.push(waitingSavesNote(payload.waiting_saves))
+  // A log whose own notice says what holds it back can't be freed by a save.
+  const explained = new Set((payload.desk_log_conflicts ?? []).filter(({ status }) => status === "waiting").map(({ path }) => path))
+  const saves = (payload.waiting_saves ?? []).filter(({ path }) => !explained.has(path))
+  if (saves.length > 0) notes.push(waitingSavesNote(saves))
   if (sync?.oldest_unpublished) notes.push(overdueWords(sync.oldest_unpublished))
   if (sync?.publication?.slo_exceeded === true && typeof sync.publication.duration_ms === "number") {
     const seconds = Math.round(sync.publication.duration_ms / 1000)

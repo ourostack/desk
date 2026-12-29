@@ -2,9 +2,11 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
+import { EventEmitter } from "node:events"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
+import { stopsWith } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { linksIn, settledLinks, stepRuns } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -341,7 +343,127 @@ test("one slow GitHub read cannot swallow another run's result or hold the card 
   const gh = (args) => args.at(-1).endsWith("/1") ? new Promise(() => {}) : runReply(2, "failure")
   const result = await stepRuns(body, { gh, budgetMs: 30 })
   assert.deepEqual(result.step_runs, [
-    { step: "compare", url: runUrl(1), status: "unavailable" },
+    { step: "compare", url: runUrl(1), status: "unavailable", note: "GitHub is slow to answer, so Desk is still asking. Open the card again in a minute." },
     { step: "compare", url: runUrl(2), status: "completed", conclusion: "failure" },
   ])
 })
+
+test("a run that GitHub answers for too late is shown the next time, until a newer answer replaces it", async () => {
+  const body = steps(`| compare | — | pumps | in progress | ${runUrl(1)} |`)
+  const waiting = []
+  const gh = (args, options) => new Promise((resolve) => waiting.push({ resolve, options }))
+  const look = async () => (await stepRuns(body, { gh, budgetMs: 30 })).step_runs?.[0]
+  const answer = async (reply) => {
+    waiting.shift().resolve(reply)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.equal((await look()).status, "unavailable")
+  assert.equal((await look()).status, "unavailable")
+  assert.equal(waiting.length, 1, "a lookup under way is not asked again")
+  assert.ok(waiting[0].options.timeoutMs >= 30_000 && waiting[0].options.background)
+  await answer(runReply(1, "failure"))
+  const late = await look()
+  assert.deepEqual([late.status, late.conclusion], ["completed", "failure"])
+  assert.match(late.note, /hasn't answered this time/u)
+  assert.ok(Math.abs(Date.now() - Date.parse(late.seen_at)) < 60_000)
+  await answer({ code: 1 })
+  assert.equal((await look()).conclusion, "failure", "a failed lookup does not take the result away")
+  await answer(runReply(1, null, "in_progress"))
+  assert.match((await look()).note, /^It was in_progress at \d{4}-.*still asking/u, "a run started again has no result yet")
+})
+
+test("with every lookup slow, opening the card again reaches the runs that were not asked about the first time", async () => {
+  const body = steps(`| compare | — | pumps | in progress | ${[1, 2, 3, 4, 5, 6].map(runUrl).join(" ")} |`)
+  const gh = (args) => new Promise((resolve) => setTimeout(() => resolve(runReply(Number(args.at(-1).split("/").at(-1)), "success")), 60))
+  const completed = async () => (await stepRuns(body, { gh, budgetMs: 20 })).step_runs.filter((run) => run.status === "completed").length
+  assert.equal(await completed(), 0)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(await completed(), 4)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(await completed(), 6)
+})
+
+test("runs that stay in progress do not keep a finished one from being asked about", async () => {
+  const body = steps(`| compare | — | pumps | in progress | ${[1, 2, 3, 4, 5].map(runUrl).join(" ")} |`)
+  const gh = async (args) => {
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const id = Number(args.at(-1).split("/").at(-1))
+    return id === 5 ? runReply(5, "success") : runReply(id, null, "in_progress")
+  }
+  const look = async () => {
+    const { step_runs } = await stepRuns(body, { gh, budgetMs: 20 })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    return step_runs.at(-1)
+  }
+  await look()
+  await look()
+  assert.equal((await look()).conclusion, "success")
+})
+
+test("a card edit says that a finished check is an earlier answer", async () => {
+  const { deskRoot, input } = await cardWith(`${steps(`| check | — | pumps | in progress | ${runUrl(1)} |`)}\n\n**Next step:** Wait for the check.`)
+  let replies = 0
+  const gh = async () => (replies += 1) === 1 ? runReply(1, "failure") : { code: 1 }
+  const first = await task_update({ deskRoot, input: { ...input, note: "Checked the valve" }, gh })
+  assert.match(first.report_as, /a GitHub Actions check has finished\.$/u)
+  const second = await task_update({ deskRoot, input: { ...input, note: "Checked it again" }, gh })
+  assert.match(second.report_as, /had finished at \d{4}-.*GitHub hasn't answered since\.$/u)
+})
+
+test("a background command stops with its process, and a signal is passed on only when nobody else listens for it", () => {
+  const host = Object.assign(new EventEmitter(), { pid: 7, sent: [], kill(pid, signal) { this.sent.push([pid, signal]) } })
+  const child = () => Object.assign(new EventEmitter(), { killed: [], kill(signal) { this.killed.push(signal) } })
+  const listening = () => ["exit", "SIGTERM", "SIGINT", "SIGHUP"].map((name) => host.listenerCount(name)).join("")
+  const stopWith = stopsWith(host)
+  const [done, failed] = [child(), child()]
+  stopWith(done)
+  stopWith(failed)
+  assert.equal(listening(), "1111")
+  done.emit("close")
+  assert.equal(listening(), "1111", "one still runs")
+  failed.emit("error", new Error("gone"))
+  assert.equal(listening(), "0000")
+
+  const told = child()
+  stopWith(told)
+  host.emit("SIGTERM", "SIGTERM")
+  assert.deepEqual([told.killed, host.sent, listening()], [["SIGKILL"], [[7, "SIGTERM"]], "0000"])
+
+  const ours = child()
+  stopWith(ours)
+  host.once("SIGINT", () => {})
+  host.on("SIGHUP", () => {})
+  host.emit("SIGHUP", "SIGHUP")
+  assert.deepEqual([ours.killed, host.sent.length], [["SIGKILL"], 1], "somebody else handles it")
+
+  // A library such as signal-exit also passes a signal on only when it is the last one listening.
+  host.removeAllListeners("SIGTERM")
+  host.on("SIGTERM", () => { if (host.listenerCount("SIGTERM") === 1) host.kill(7, "passed on by the other") })
+  stopWith(child())
+  host.emit("SIGTERM", "SIGTERM")
+  assert.deepEqual(host.sent.splice(1), [[7, "passed on by the other"]], "the two don't wait for each other")
+
+  const last = child()
+  stopWith(last)
+  host.emit("exit", 0)
+  assert.deepEqual([last.killed, host.sent.length], [["SIGKILL"], 1])
+})
+
+for (const [how, last, signal] of [["ends by itself", "", null], ["is told to end", "process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 100000)", "SIGTERM"]])
+  test(`a lookup that goes on after the reply does not keep the process open, and stops when the process ${how}`, { skip: signal !== null && process.platform === "win32" }, async () => {
+    const module = new URL("../../../../../plugins/desk/mcp/src/runtime/boot.js", import.meta.url).href
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { writeSync } from "node:fs"
+      import { spawn } from "node:child_process"
+      import { commandRunner } from ${JSON.stringify(module)}
+      const shown = (...args) => { const child = spawn(...args); writeSync(1, String(child.pid)); return child }
+      commandRunner(process.execPath, { spawn: shown })(["-e", "setTimeout(() => {}, 120000)"], { timeoutMs: 120000, background: true })
+      ${last}
+    `], { timeout: 90_000, killSignal: "SIGKILL", encoding: "utf8" })
+    assert.equal(result.signal, signal, result.stderr)
+    const running = () => {
+      try { return process.kill(Number(result.stdout), 0) } catch { return false }
+    }
+    for (let waited = 0; running() && waited < 20_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(running(), false)
+  })
