@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import childProcess, { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { join, relative } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
@@ -124,6 +125,16 @@ function removeProject(fixture, project) {
   renameSync(join(project, ".git"), join(fixture.root, "old-project.git"))
   rmdirSync(project)
 }
+
+test("a session bound by repository owner reports a malformed saved binding that appears before boot", async () => {
+  const { fixture, project, work } = await ownerDesk()
+  const env = isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: fixture.root })
+  const { root, launchBinding } = resolveAdmissionInputs({ args: {}, cwd: fixture.home, homeDir: fixture.home, env })
+  assert.equal(root.root, work)
+  writeFileSync(join(fixture.root, "desk.activation.json"), "{")
+  const boot = resolveBootRoot({ env, launch: { cwd: fixture.home, launchBinding } })
+  assert.deepEqual([boot.status, boot.reason], ["degraded", "ACTIVATION_CONFIG_INVALID"])
+})
 
 test("the same session keeps the repository owner's desk across repeated rechecks until it is unavailable", async () => {
   const { fixture, work, project } = await ownerDesk()
@@ -257,6 +268,66 @@ test("a session keeps its desk while only the project's .git can't be opened", {
   }
 })
 
+for (const name of ["config", "HEAD"]) {
+  test(`an unreadable .git/${name} warns a new session or stops it, and keeps a running session on its desk`, { skip: !canLockGit }, async (t) => {
+    const { fixture, work, personal, project } = await ownerDesk()
+    const input = { args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
+    const running = resolveAdmissionInputs(input)
+    const target = join(project, ".git", name)
+    const unlock = lock(t, target, { file: true })
+    const { root, launchBinding } = resolveAdmissionInputs(input)
+    assert.equal(root.root, personal)
+    assert.equal(root.cwd_mismatch?.kind, "project_unopenable")
+    assert.ok(root.cwd_mismatch.warning.includes(target))
+    assert.ok(root.cwd_mismatch.warning.includes(`reads and writes target ${personal}`))
+    const resumed = resolveAdmissionInputs({ ...input, launchBinding: running.launchBinding }).root
+    assert.deepEqual([resumed.root, resumed.cwd_mismatch], [work, undefined])
+    renameSync(personal, join(fixture.root, "old-desk"))
+    const { rootError } = resolveAdmissionInputs(input)
+    assert.equal(rootError.code, "project_unopenable")
+    assert.ok(rootError.message.includes(target))
+    unlock()
+    assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).root.root, work)
+  })
+}
+
+test("a running session keeps its desk if access changes during Git's owner lookup", { skip: !canLockGit }, async (t) => {
+  const { fixture, work, personal, project } = await ownerDesk()
+  const input = { args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
+  const { launchBinding } = resolveAdmissionInputs(input)
+  const spawn = childProcess.spawnSync
+  const deny = () => lock(t, join(project, ".git", "config"), { file: true })
+  for (const fallback of [true, false]) {
+    if (!fallback) renameSync(personal, join(fixture.root, "old-desk"))
+    for (const when of ["before", "during", "after"]) {
+      let unlock
+      const lookup = t.mock.method(childProcess, "spawnSync", (command, args, options) => {
+        if (command !== "git" || !args.includes(project) || unlock) return spawn(command, args, options)
+        if (when !== "after") unlock = deny()
+        const result = spawn(command, args, options)
+        if (when === "after") unlock = deny()
+        if (when === "during") unlock()
+        return result
+      })
+      syncBuiltinESMExports()
+      try {
+        const resumed = resolveAdmissionInputs({ ...input, launchBinding })
+        assert.ok(unlock)
+        assert.equal(resumed.root?.root, work, when)
+        assert.equal(resolveAdmissionInputs({ ...input, launchBinding: resumed.launchBinding }).root.root, work, when)
+        unlock()
+        unlock = undefined
+        const boot = resolveBootRoot({ ...input, launch: { cwd: input.cwd, launchBinding } })
+        assert.deepEqual([boot.status, boot.path], ["ready", work], when)
+      } finally {
+        lookup.mock.restore()
+        syncBuiltinESMExports()
+        unlock?.()
+      }
+    }
+  }
+})
+
 test("a session that starts where only the .git can't be opened says which desk it uses unchecked, or stops without one", { skip: !canLockGit }, async (t) => {
   const { fixture, work, personal, project } = await ownerDesk()
   // Git walks past a .git it can't open, so the repository around this one would answer for it.
@@ -265,7 +336,14 @@ test("a session that starts where only the .git can't be opened says which desk 
   git(nested, "init")
   const linked = linkedWorktree(fixture, project)
   const input = (opened) => ({ args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: opened }) })
-  for (const [opened, target, file] of [[project, join(project, ".git")], [nested, join(nested, ".git")], [linked, join(linked, ".git"), true]]) {
+  for (const [opened, target, file] of [
+    [project, join(project, ".git")],
+    [nested, join(nested, ".git")],
+    [nested, join(nested, ".git", "HEAD"), true],
+    [linked, join(linked, ".git"), true],
+    [linked, join(project, ".git", "config"), true],
+    [linked, join(git(linked, "rev-parse", "--absolute-git-dir"), "HEAD"), true],
+  ]) {
     const unlock = lock(t, target, { file })
     const { root, launchBinding } = resolveAdmissionInputs(input(opened))
     assert.equal(root.root, personal)

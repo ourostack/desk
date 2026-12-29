@@ -202,10 +202,11 @@ test("a retry finds the open card by its fingerprint and files nothing again", (
   const first = fakeGh()
   await fileKaizenCard(env, { deskRoot, title: "Shell calls fail often", body: "b", frictionClass: "mcp_tool", runner: first.runner })
   const body = first.created()[0].body
-  const existing = { number: 7, html_url: "https://github.com/ourostack/factory/issues/7", title: "t", body, labels: [{ name: "kaizen" }], state: "open", user: { login: "contributor" } }
+  const existing = { number: 8, html_url: "https://github.com/ourostack/factory/issues/8", title: "t", body, labels: [{ name: "kaizen" }], state: "open", user: { login: "contributor" } }
   // The same friction in other words normalizes to the same fingerprint.
   const retry = fakeGh({ issues: [existing] })
   assert.deepEqual(await fileKaizenCard(env, { deskRoot, title: "shell calls: FAIL often!", body: "other words", frictionClass: "mcp_tool", runner: retry.runner }), { result: "duplicate", store: STORE, url: existing.html_url, visibility: "public" })
+  assert.deepEqual((await readStatus(env)).kaizen_desks, { [deskRoot]: ["https://github.com/ourostack/factory/issues/7", existing.html_url] }, "this desk is recorded as using what it filed and what it found")
   assert.equal(retry.created().length, 0)
   // Another author's issue, a pull request or another class is not this card.
   const others = fakeGh({ issues: [{ ...existing, user: { login: "someone-else" } }, { ...existing, pull_request: {} }] })

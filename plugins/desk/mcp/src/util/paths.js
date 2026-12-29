@@ -42,7 +42,7 @@
 
 import * as path from "node:path"
 import * as os from "node:os"
-import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync, promises as fs } from "node:fs"
+import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, readFileSync, realpathSync, statSync, promises as fs } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { agencySessionPluginParents } from "./agency-session.cjs"
 import { isCrewWorkspace, readCrewRoster } from "../desk/crew-roster.js"
@@ -390,6 +390,11 @@ function gitDirNamedIn(text, top) {
   return pointer === null ? null : canonicalPath(path.resolve(top, pointer[1]))
 }
 
+function sharedGitDir(gitDir) {
+  const common = readTextIfFile(path.join(gitDir, "commondir")).trim()
+  return common ? canonicalPath(path.resolve(gitDir, common)) : null
+}
+
 function gitCheckoutOf(dir) {
   const found = nearestGit(dir)
   if (!found?.stats) return null
@@ -397,15 +402,15 @@ function gitCheckoutOf(dir) {
   if (stats.isDirectory()) return { top, commonDir: canonicalPath(dot) }
   const gitDir = gitDirNamedIn(readTextIfFile(dot), top)
   if (gitDir === null) return null
-  const common = readTextIfFile(path.join(gitDir, "commondir")).trim()
+  const common = sharedGitDir(gitDir)
   // A gitfile pointing straight at the primary .git shares its index. Make it fail the registration check.
   const linked = common || path.basename(gitDir) === ".git"
-  return { top, commonDir: common ? canonicalPath(path.resolve(gitDir, common)) : gitDir, ...(linked ? { gitDir } : {}) }
+  return { top, commonDir: common ?? gitDir, ...(linked ? { gitDir } : {}) }
 }
 
 /**
- * What keeps Desk from telling which repository `folder` belongs to: `{ what, path }` for a project folder or a `.git`
- * that is there but can't be opened, or null. A linked worktree's `.git` is a file, and the Git folder it names counts too.
+ * What keeps Desk from checking the repository owner: `{ what, path }` for a project folder, `.git` or Git file that
+ * is there but can't be opened, or null. Linked worktrees have their own HEAD but share the repository's config.
  */
 export function unopenableProject(folder) {
   if (folderProblem(folder) === CANNOT_BE_OPENED) return { what: "project folder", path: folder }
@@ -418,7 +423,19 @@ export function unopenableProject(folder) {
     try { text = readFileSync(found.dot, "utf8") } catch { return blocked(found.dot) }
     gitDir = gitDirNamedIn(text, found.top)
   }
-  return folderProblem(gitDir) === CANNOT_BE_OPENED ? blocked(gitDir) : null
+  if (gitDir === null) return null
+  const problem = folderProblem(gitDir)
+  if (problem !== null) return problem === CANNOT_BE_OPENED ? blocked(gitDir) : null
+  const common = found.stats?.isFile() ? sharedGitDir(gitDir) : null
+  for (const file of [path.join(gitDir, "HEAD"), path.join(common ?? gitDir, "config")]) {
+    // accessSync misses Windows deny rules. Open for reading without loading the project's config.
+    try {
+      closeSync(openSync(file, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK))
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return blocked(file)
+    }
+  }
+  return null
 }
 
 function registeredWorktree({ top, gitDir, commonDir }) {
