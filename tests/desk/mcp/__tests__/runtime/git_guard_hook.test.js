@@ -2223,19 +2223,6 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
     assert.deepEqual(ask("git merge origin/main", reply).out, {}, label)
   }
 
-  // GitHub too slow to answer: the note can't say what the queue does, so it gives the check to run if the merge conflicts.
-  const slow = { status: null, signal: "SIGTERM", error: Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" }
-  for (const command of ["git merge origin/main", "git pull origin main"]) {
-    const { out, calls } = ask(command, slow)
-    const note = noteOf(out, command)
-    assert.equal(calls.length, 1, command)
-    assert.match(note, /^If this merge conflicts, look up how the merge queue merges before you settle anything\./u)
-    assert.match(note, /\ngh api graphql --hostname github\.com -f owner=acme -f repo=app -f base=main -f query='query\(/u)
-    assert.match(note, /says REBASE, follow desk:git-hygiene/u)
-    assert.doesNotMatch(note, /acme\/app#7|force-with-lease/u, "claims nothing it doesn't know")
-  }
-  assert.deepEqual(ask("git merge --squash origin/main", slow).out, {})
-
   // A failed lookup leaves the guard's other notes alone.
   assert.match(noteOf(ask("git merge origin/main && gh run watch 1", "<html>").out), /--interval 120/u)
 
@@ -2261,6 +2248,44 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
   assert.match(noteOf(ask("git pull origin main").out), /acme\/app#7/u, "the branch's own setting wins")
   okGit(dir, ["remote", "set-url", "origin", "https://git.example.invalid/acme/app.git"])
   assert.deepEqual(ask("git merge origin/main").calls, [], "not on GitHub")
+})
+
+// Desk can't name the PR or its base here, so the note hands over the lookup of this branch's own PR, whatever is being merged.
+test("a merge GitHub is too slow to answer about comes with Desk's own lookup, and what each answer means", async () => {
+  const { dir } = await initRepo({ remoteUrl: "https://github.com/acme/app.git", branch: "fix-1" })
+  const slow = { status: null, signal: "SIGTERM", error: Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" }
+  const ask = (command) => {
+    const gh = fakeGh({ graphql: slow })
+    return { out: decide(claudeCall(command, dir), { phase: "pre", env: {}, spawnGh: gh.spawnGh }), calls: gh.calls }
+  }
+  const lookedUp = (command, branch, place) => {
+    const { out, calls } = ask(command)
+    const lines = noteOf(out, command).split("\n")
+    assert.equal(calls.length, 1, command)
+    assert.equal(askedBranch(calls[0]), branch, command)
+    assert.match(lines[0], /^If this merge conflicts, look up how your PR's merge queue merges before you settle anything\./u)
+    assert.equal(lines[1].replaceAll("'", ""), `gh ${calls[0].join(" ")}`, "the lookup Desk ran")
+    assert.match(lines[2], /^REBASE on your PR: follow desk:git-hygiene/u)
+    assert.ok(lines[2].includes(place), lines[2])
+    assert.match(lines[3], /^SQUASH, MERGE, a null mergeQueue or no PR: settle the conflict here/u)
+    assert.match(lines[4], /^An error or a null repository says nothing about the queue: ask again/u)
+    assert.equal(lines.length, 5)
+  }
+  const here = "Rebase on origin/ plus the PR's baseRefName, and push to fix-1 on origin,"
+  for (const command of [
+    "git merge origin/main", "git pull origin main", "git merge origin/release", "git merge origin/HEAD", "git merge origin/main~3",
+    "git merge fix-other && git merge origin/main", "git merge origin/main && git merge fix-other",
+  ]) lookedUp(command, "fix-1", here)
+  lookedUp("git switch release && git merge origin/main", "release", "push to release on origin,")
+  for (const command of ["git merge --squash origin/main", "git merge --abort", "git pull --rebase origin main"]) assert.deepEqual(ask(command), { out: {}, calls: [] }, command)
+
+  // The base comes from one remote and the branch is pushed to another, under another name.
+  okGit(dir, ["remote", "set-url", "origin", "https://github.com/me/app.git"])
+  okGit(dir, ["remote", "add", "upstream", "https://github.com/upstream/app.git"])
+  okGit(dir, ["config", "branch.fix-1.remote", "origin"])
+  okGit(dir, ["config", "branch.fix-1.merge", "refs/heads/fix-gh"])
+  okGit(dir, ["config", "push.default", "upstream"])
+  lookedUp("git merge upstream/main", "fix-gh", "Rebase on upstream/ plus the PR's baseRefName, and push to fix-gh on origin,")
 })
 
 test("merging the base finds a fork's PR in the parent repository", async () => {

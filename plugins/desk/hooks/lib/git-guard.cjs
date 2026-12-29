@@ -96,10 +96,6 @@ const BASE_MERGE_QUERY =
   "repository(owner: $owner, name: $repo) { ...found parent { ...found } } } " +
   "fragment found on Repository { nameWithOwner pullRequests(headRefName: $branch, states: OPEN, first: 20) { nodes { " +
   "number baseRefName headRepository { nameWithOwner } mergeQueue { configuration { mergeMethod } } } } }";
-// Short enough to paste. A fork's pull request lands in the parent repository.
-const QUEUE_METHOD_QUERY =
-  "query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){...q parent{...q}}} " +
-  "fragment q on Repository{nameWithOwner mergeQueue(branch:$base){configuration{mergeMethod}}}";
 const MERGE_VALUE_OPTS = new Set([
   "-m", "--message", "-F", "--file", "-s", "--strategy", "-X", "--strategy-option", "--into-name", "--cleanup",
   "--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-o", "--server-option", "--upload-pack", "-j", "--jobs", "--refmap",
@@ -3090,36 +3086,36 @@ function findBaseMerges(command, invocations, ctx) {
   return found;
 }
 
-/** The note when GitHub didn't say in time how the merge queue merges: the check to run if this merge conflicts. */
-function slowQueueLookupNote(repo, base) {
+/** The note when GitHub didn't say in time how the PR's merge queue merges: Desk's own lookup, to run if this merge conflicts. */
+function slowQueueLookupNote({ lookup, remote, pushRemote, head }) {
   return [
-    "If this merge conflicts, look up how the merge queue merges before you settle anything. GitHub didn't answer Desk in time, and a queue that rebases drops merge commits and the conflict fixes in them:",
-    `gh api graphql --hostname ${shellWord(repo.host)} -f owner=${shellWord(repo.owner)} -f repo=${shellWord(repo.repo)} -f base=${shellWord(base)} -f query='${QUEUE_METHOD_QUERY}'`,
-    'If the repository your PR is in says REBASE, follow desk:git-hygiene ("Fix a conflict in place when the queue rebases"). Otherwise settle the conflict here and push normally.',
+    "If this merge conflicts, look up how your PR's merge queue merges before you settle anything. GitHub didn't answer Desk in time, and a queue that rebases drops merge commits and the conflict fixes in them:",
+    `gh ${lookup.map(shellWord).join(" ")}`,
+    `REBASE on your PR: follow desk:git-hygiene ("Fix a conflict in place when the queue rebases"). Rebase on ${shellWord(`${remote}/`)} plus the PR's baseRefName, and push to ${shellWord(head)} on ${shellWord(pushRemote)}, whatever names it uses.`,
+    "SQUASH, MERGE, a null mergeQueue or no PR: settle the conflict here and push normally.",
+    "An error or a null repository says nothing about the queue: ask again before you settle.",
   ].join("\n");
 }
 
 /**
  * The note for merging a PR's base branch into it when the PR's merge queue rebases, or null. Asks GitHub once. When GitHub
- * is too slow, which is most of the time on a busy machine, it says how to look. It says nothing when it can't tell for any
+ * is too slow, as it often is on a busy machine, it says how to look. It says nothing when it can't tell for any
  * other reason, because merging the base is right everywhere else.
  */
 function baseMergeNote({ inv, branch, remote, bases }, ctx) {
   const repo = parseGitHubRemote(gitText(inv, ["remote", "get-url", remote], ctx));
   if (!repo) return null;
   const head = resolveHeadPushBranch(inv, branch, ctx);
-  const result = ctx.spawnGh(
-    [
-      "api", "graphql",
-      "--hostname", repo.host,
-      "-f", `query=${BASE_MERGE_QUERY}`,
-      "-f", `owner=${repo.owner}`,
-      "-f", `repo=${repo.repo}`,
-      "-f", `branch=${head}`,
-    ],
-    { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: buildGhEnv(repo, ctx) },
-  );
-  if (result.error?.code === "ETIMEDOUT") return slowQueueLookupNote(repo, bases[0]);
+  const lookup = [
+    "api", "graphql",
+    "--hostname", repo.host,
+    "-f", `query=${BASE_MERGE_QUERY}`,
+    "-f", `owner=${repo.owner}`,
+    "-f", `repo=${repo.repo}`,
+    "-f", `branch=${head}`,
+  ];
+  const result = ctx.spawnGh(lookup, { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: buildGhEnv(repo, ctx) });
+  if (result.error?.code === "ETIMEDOUT") return slowQueueLookupNote({ lookup, remote, pushRemote: resolvePushRemote(inv, branch, ctx), head });
   let found;
   try {
     found = JSON.parse(String(result.stdout)).data.repository;
