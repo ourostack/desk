@@ -588,6 +588,7 @@ contract("PR wait guidance covers feedback and expiry even if a check never star
   covers("a wait with nothing left ends", /nothing is left to wait for/iu, /only `--hear` links/iu, /stop waiting/iu);
   covers("a stopped wait goes on from the same time", /was stopped/iu, /same `--since`/u);
   covers("a reply in the operator's name needs their approval", /approval/iu, /DRAFT REPLY/u, /ask for their yes/iu);
+  covers("a suggestion turned down is reported with who, what and why", /who suggested what, that you didn't do it, and why/iu);
   covers("your own note does not end the wait", /--skip <link>/u, /just posted/iu);
   covers("skip noise without losing advice", /--skip/u, /status on a timer/iu, /advice/iu);
   covers("one loop covers every PR where the command is missing", /one attached/iu, /every PR/iu, /\bfive minutes\b/iu, /60 minutes/iu);
