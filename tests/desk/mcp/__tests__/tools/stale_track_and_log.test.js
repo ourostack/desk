@@ -1100,6 +1100,42 @@ for (const more of ["", `\n${manyLines}\n`]) for (const [what, file, seed, chang
   assert.equal(main(file), before)
 })
 
+test("a branch's own track status is shown when everything else in a small track is reworded in the rename", async () => {
+  const small = "---\nschema_version: 1\ntitle: Track\nstatus: active\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\nscope: garden work\n---\n\n# Track\n\n| Task | Status |\n|---|---|\n| [a](a/task.md) | processing |\n"
+  const { mine, main } = await fixture({ track: small })
+  await commitOwn(mine, TRACK, (text) => text.replace("status: active", "status: paused"))
+  git(mine, "mv", "track", "garden")
+  const there = path.join(mine, "garden/track.md")
+  await fs.writeFile(there, (await fs.readFile(there, "utf8")).replace("title: Track", "title: Garden").replace("garden work", "yard work").replace("| processing |", "| done |"))
+  const answer = await saveFolder(mine, ["track", "garden"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /status: paused/u)
+  assert.equal(main(TRACK), small)
+})
+
+test("a branch's own child session line is shown when its task moves and the log's other line is corrected", async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Child session: child-0001"))
+  git(mine, "mv", "track/outcome", "track/result")
+  await fs.writeFile(path.join(mine, OTHER), (await fs.readFile(path.join(mine, OTHER), "utf8")).replace("Seed entry", "Corrected entry"))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /Child session: child-0001/u)
+  assert.throws(() => main(OTHER))
+})
+
+test("a moved log can be saved beside another task's log that says what an entry taken back here said", async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Tests pass."))
+  git(mine, "mv", "track/outcome", "track/result")
+  await fs.writeFile(path.join(mine, OTHER), (await fs.readFile(path.join(mine, OTHER), "utf8")).replace(entry(2, "Tests pass."), ""))
+  await fs.mkdir(path.join(mine, "track/next"))
+  await fs.writeFile(path.join(mine, "track/next/log.md"), HEADER + entry(3, "Tests pass."))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.doesNotMatch(main(OTHER), /Tests pass/u)
+})
+
 test("a renamed track can be saved beside a plan that repeats one of its lines once the branch's change is undone", async () => {
   const { mine, main } = await fixture()
   await commitOwn(mine, TRACK, (text) => text.replace("First note.", "Own wording."))

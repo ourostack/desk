@@ -184,10 +184,11 @@ function linesUnder(text) {
 const tellingLines = (text) => linesUnder(text).filter(({ telling }) => telling)
 const keysOf = (lines) => new Set(lines.flatMap(({ line, at }) => [line, at]))
 
-// The lines of `head` that `published` doesn't have, or has only under another heading, and, with `text`, that are in it too. `among` picks the lines that count.
-function ownLines(head, published, text = head, among = linesUnder) {
+// The lines of `head` that are in `text` and that `published` doesn't have, or has only under another heading. `among` picks the lines that count, and with
+// `placed` one counts only under its own heading.
+function ownLines(head, published, text, { among = linesUnder, placed = false }) {
   const [there, here] = [published, text].map((side) => keysOf(among(side)))
-  const own = among(head).filter((entry) => [entry.line, entry.at].some((key) => !there.has(key) && here.has(key)))
+  const own = among(head).filter(({ line, at }) => (placed ? [at] : [line, at]).some((key) => !there.has(key) && here.has(key)))
   return [...new Set(own.map(({ line }) => line))]
 }
 
@@ -205,9 +206,12 @@ function ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, ful
   if (unread(both)) return failed(unread(both))
   const [mine, published, paired] = both.map((answer) => answer.out)
   const said = tellingLines(mine).map(({ line }) => line)
-  const holds = (text) => said.some((line) => keysOf(linesUnder(text)).has(line))
-  // One that says nothing went wherever Git pairs it with.
-  const kept = pair !== undefined && (said.length === 0 || holds(paired))
+  const holds = (text) => {
+    const here = keysOf(linesUnder(text))
+    return said.some((line) => here.has(line))
+  }
+  // One that says nothing went wherever Git pairs it with, and so did one whose other lines were all reworded when a line of this branch's is still in its place.
+  const kept = pair !== undefined && (said.length === 0 || holds(paired) || ownLines(mine, published, paired, { placed: true }).length > 0)
   if (said.length === 0) return { kept }
   // Git searches what is staged, so nothing but a file with one of the lines is read here. `-a`, because `.gitattributes` can call a log binary.
   const found = git(["--literal-pathspecs", "grep", "--cached", "--no-color", "-a", "-l", "-z", "-F", "--full-name", "-f", "-", "--", ...full], Buffer.from(said.map((line) => `${line}\n`).join(""), "latin1"))
@@ -219,7 +223,8 @@ function ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, ful
     if (unread(texts)) return failed(unread(texts))
     const [text, there] = texts.map((answer) => answer.out)
     if (kept) {
-      const own = ownLines(mine, `${published}\n${there}\n${paired}`, text)
+      // Another log can say the same words in an entry of its own.
+      const own = ownLines(mine, `${published}\n${there}\n${paired}`, text, { placed: path.posix.basename(target) === "log.md" })
       if (own.length > 0) return { target, own, cut: [] }
     } else if (holds(text)) {
       const { lines, removed } = changeIn({ git, scratch }, published, mine)
@@ -632,7 +637,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       // Whether something this branch had committed at the new place is published here for the first time. What it took in from the default branch isn't.
       const textIn = (commit) => git(["cat-file", "blob", `${commit}:${bring.home}`]).out
       const known = bring?.had && [texts[1].out, textIn(onto), textIn(git(["merge-base", "HEAD", onto]).out.trim())].join("\n")
-      const committed = Boolean(bring?.had) && ownLines(textIn("HEAD"), known, texts[2].out, tellingLines).length > 0
+      const committed = Boolean(bring?.had) && ownLines(textIn("HEAD"), known, texts[2].out, { among: tellingLines }).length > 0
       if (bring && (sha !== mine.sha || committed)) brought.push({ home: bring.home, file, committed })
       else if (sha !== mine.sha) joined.push(target)
     }
