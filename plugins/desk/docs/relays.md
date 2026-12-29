@@ -134,7 +134,7 @@ An observer that polls while another writer is waiting for a reply reports `rela
 
 ## Visibility
 
-`status` and `relays status` print one line per relay: when it last polled, its last fire or merge, and what it is waiting on (the next successful run, or each labelled pull request with the checks it lacks), plus `held:` when the quota paused it and `last error:` when the last poll failed. A dispatch line also names the head it last fired for and any pending head with its settle. `why` answers for one relay (`--relay <name>`, which gives a dispatch's `lastFiredHead`, `pending` and `settleSeconds`) or one pull request.
+`status` and `relays status` print one line per relay: when it last polled, its last fire or merge, and what it is waiting on (the next successful run, or each labelled pull request with the checks it lacks), plus `held:` when the quota paused it and `last error:` when the last poll failed. Every labelled pull request the last poll found is named, including after a poll that merged one or stopped early: one the relay hasn't looked at yet is `waiting on its first look`, and one the last poll didn't look at again keeps its last answer with its age, such as `(as of 2m ago)`. A dispatch line also names the head it last fired for and any pending head with its settle. `why` answers for one relay (`--relay <name>`, which gives a dispatch's `lastFiredHead`, `pending` and `settleSeconds`) or one pull request.
 
 ## Quota
 
