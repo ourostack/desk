@@ -24,7 +24,7 @@ import { hostedRefusal, isHosted } from "./hosted.js"
 import { deskSkill } from "./skills.js"
 import { appendRepairLog, createLastStartWriter, lastStartPath, lastStartRootKey } from "./last-start.js"
 import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
-import { compactStatus } from "./status-compact.js"
+import { compactStatus, startingStatus } from "./status-compact.js"
 import { memberMessage, settleMember } from "../desk/crew-member.js"
 import { readMachineDesks, resolveMachineDesk } from "../desk/machine-desks.js"
 import { startupChangesNothing } from "../factory/headless-flag.js"
@@ -1149,6 +1149,19 @@ export function createDeskSession(deps) {
         fix: `Send the same ${name} call again. Nothing was done, and there is nothing to repair.`,
       }, true)
     }
+    const phase = {
+      phase: context.phase?.name ?? null,
+      phase_since: context.phase?.since ?? null,
+    }
+    if (!disposed && state === "admitting") {
+      const startup = startingStatus(phase)
+      return jsonResult({
+        status: "degraded", state, tool: name, code: "admitting",
+        ...phase,
+        summary: `${startup.summary} ${name} needs ${REQUIREMENT_TEXT[toolRequirement(name)] ?? "a verified desk destination"} and was not run.`,
+        fix: `${startup.fix} ${name} was not dispatched or saved.`,
+      }, true)
+    }
     return degradedResult(name, {
       state,
       code: "admitting",
@@ -1494,19 +1507,25 @@ export function createDeskSession(deps) {
 
   function withAdmission(payload, snapshot) {
     const ready = snapshot.state === "ready"
+    const starting = !disposed && snapshot.state === "admitting" && admission.snapshot().state === "admitting"
+    const startup = starting ? startingStatus({
+      phase: context.phase?.name,
+      phase_since: context.phase?.since,
+    }) : null
     return {
       ...payload,
       status: ready ? payload.status ?? "ok" : STATUS_BY_STATE[snapshot.code] ?? (snapshot.state === "admitting" ? "admitting" : "degraded"),
       state: snapshot.state,
       code: snapshot.code,
-      fix: snapshot.fix,
+      fix: startup?.fix ?? snapshot.fix,
+      ...(startup === null ? {} : { summary: startup.summary }),
       repair: snapshot.repair,
       admission: {
         state: snapshot.state,
         code: snapshot.code,
         // The session's first admission is still running (no attempt has settled yet): every tool call waits for it, so the compact answer says Desk is still starting. A re-check of an admitted desk is not a start.
-        starting: !disposed && admission.snapshot().state === "admitting",
-        summary: snapshot.summary,
+        starting,
+        summary: startup?.summary ?? snapshot.summary,
         blockers: snapshot.blockers,
         attempts: snapshot.attempts,
         failures: snapshot.failures,
