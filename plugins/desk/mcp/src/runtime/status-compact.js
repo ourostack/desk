@@ -101,11 +101,10 @@ function syncLine(sync) {
     const failed = sync.failed_at ? `; the last push failed${failedWhen(sync.failed_at)}` : ""
     return `${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) not on the remote` : ""}${failed}${blockingClause}`
   }
-  if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync`
-  if (sync.behind > 0) {
-    const files = sync.checkout_warning ? "" : heldBackFiles(sync.checkout)
-    return `${sync.behind} commit(s) behind origin${files && `; uncommitted changes to ${files} kept this checkout from updating`}`
-  }
+  const files = sync.checkout_warning ? "" : heldBackFiles(sync.checkout)
+  const heldBack = files && `; uncommitted changes to ${files} kept this checkout from updating`
+  if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync${heldBack}`
+  if (sync.behind > 0) return `${sync.behind} commit(s) behind origin${heldBack}`
   if (sync.ahead > 0) return `${sync.ahead} commit(s) ahead of origin, not pushed yet`
   return "in sync"
 }
@@ -211,7 +210,7 @@ export function compactStatus(payload) {
   const syncSummary = index ? `${index.detail}.` : stale ? "This checkout is out of date." : "Desk works, but the last sync failed."
   const git = `git -C ${shellQuote(payload.root?.path ?? "<desk>")}`
   const slowGit = payload.sync?.checkout?.reason === "git_timed_out"
-  const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
+  const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale || (payload.sync?.last_pull?.cause === "local_changes" && heldBackFiles(payload.sync.checkout)) ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
   const sync = syncLine(payload.sync)
   const compact = {
     state,
