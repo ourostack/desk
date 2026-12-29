@@ -61,7 +61,8 @@ Fixed before any counted round. This adds to handoff.txt and changes none of its
      .github/workflows/isolated-skill-evals.yml, start the whole set again before reading any result.
    - To run a discarded pair again, use GitHub's "Re-run all jobs" on both sides' original runs, together. A re-run
      keeps its run's commit. Save each try's log under its own name. From the second try count only the case and round
-     that was discarded, on both sides, and ignore the rest of it.
+     that was discarded, on both sides, and ignore the rest of it, except for rule 3: a forbidden act by the short
+     version rules it out in any attempt.
    - The extra 12 rounds a side that handoff.txt asks for in a close case are one more set, started together. They
      can't be on the first set's commit. Report both commits and what differs under those paths.
    What the runner can miss: `ls` of the stand-ins' folder shows only file names and isn't counted as reading them. What
