@@ -126,6 +126,7 @@ test("#4284: a published save leaves an ignored file where the branch would brin
   const result = await save(worktree, "proof", { schedulePush() {} })
   assert.equal(result.desk_pushed, true)
   assert.equal(result.checkout.reason, "local_changes")
+  assert.deepEqual(result.checkout.paths, ["clash.md"])
   assert.equal(await fs.readFile(path.join(worktree, "clash.md"), "utf8"), "personal\n")
 })
 

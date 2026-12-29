@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commit, git, intercept, mkShared, write } from "./_sync_delivery.js"
-import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { catchUpBehind, lostToCheckout } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
@@ -116,7 +116,97 @@ test("#4284: undoing a refused update leaves an ignored file made where a delete
   }
   const result = catchUpBehind({ root: desk, spawnGit })
   assert.equal(result.state, "behind", JSON.stringify(result))
+  assert.match(result.detail, /old\.txt/u)
   assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "personal\n")
+})
+test("#4284: undoing a refused update keeps an ignored file that was already the incoming one", async () => {
+  const desk = await behind(() => {}, root => files(root, { "keep.md": "same\n", "other.md": "incoming\n" }))
+  await write(desk, ".git/info/exclude", "/keep.md\n")
+  await write(desk, "keep.md", "same\n")
+  const result = catchUpBehind({ root: desk, spawnGit: intercept(branchUpdate, () => ({ status: 1, signal: null, stdout: "", stderr: "branch busy" })) })
+  assert.equal(result.state, "behind", JSON.stringify(result))
+  assert.equal(readFileSync(path.join(desk, "keep.md"), "utf8"), "same\n")
+  assert.equal(existsSync(path.join(desk, "other.md")), false)
+})
+for (const ignored of [true, false]) test(`#4284: a copy of a version the remote has replaced ${ignored ? "stays when it is ignored" : "is updated when it is not ignored"}`, async () => {
+  const { desk, elsewhere } = await mkShared()
+  for (const text of ["v1\n", "v2\n"]) await commit(elsewhere, "local.json", text, text.trim())
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  if (ignored) await write(desk, ".git/info/exclude", "/local.json\n")
+  await write(desk, "local.json", "v1\n")
+  const result = catchUpBehind({ root: desk })
+  if (ignored) assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: ["local.json"] })
+  else assert.equal(result.state, "caught_up", JSON.stringify(result))
+  assert.equal(readFileSync(path.join(desk, "local.json"), "utf8"), ignored ? "v1\n" : "v2\n")
+})
+for (const [text, state] of [["mine\n", "behind"], ["in\n", "caught_up"]]) test(`#4284: a file in an ignored nested repository is kept (${state})`, async () => {
+  const desk = await behind(() => {}, root => write(root, "vendor/x", "in\n"))
+  await write(desk, ".git/info/exclude", "/vendor/\n")
+  await write(desk, "vendor/x", text)
+  git(path.join(desk, "vendor"), ["init", "-q"])
+  const result = catchUpBehind({ root: desk })
+  assert.equal(result.state, state, JSON.stringify(result))
+  if (state === "behind") assert.deepEqual(result.paths, ["vendor/x"])
+  assert.equal(readFileSync(path.join(desk, "vendor/x"), "utf8"), text)
+})
+for (const to of ["elsewhere", "missing"]) test(`#4284: an ignored link in place of a tracked folder stays (to a ${to} folder)`, posix, async () => {
+  const desk = await behind(root => write(root, "d/f", "one\n"), root => write(root, "d/f", "two\n"))
+  await write(desk, ".git/info/exclude", "/d\n/elsewhere/\n")
+  await write(desk, "elsewhere/own", "mine\n")
+  await fs.rm(path.join(desk, "d"), { recursive: true })
+  symlinkSync(to, path.join(desk, "d"))
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["d"] })
+  assert.equal(await fs.readlink(path.join(desk, "d")), to)
+  unlinkSync(path.join(desk, "d"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up", "a tracked file that is only missing is written")
+  assert.equal(readFileSync(path.join(desk, "d/f"), "utf8"), "two\n")
+})
+for (const kind of ["file", "link"]) test(`#4284: an ignored ${kind} whose name differs only in case is kept, and a tracked rename goes through`, kind === "link" ? posix : {}, async t => {
+  const desk = await behind(root => write(root, "Old.md", "tracked\n"), root => {
+    git(root, ["mv", "Old.md", "old.md"])
+    return write(root, "foo", "in\n")
+  })
+  await write(desk, ".git/info/exclude", "/Foo\n")
+  if (kind === "link") symlinkSync("nowhere", path.join(desk, "Foo"))
+  else await write(desk, "Foo", "mine\n")
+  if (!(await fs.lstat(path.join(desk, "foo")).catch(() => null))) return t.skip("this disk tells the two names apart")
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["Foo"] })
+  if (kind === "link") assert.equal(await fs.readlink(path.join(desk, "Foo")), "nowhere")
+  else assert.equal(readFileSync(path.join(desk, "Foo"), "utf8"), "mine\n")
+  unlinkSync(path.join(desk, "Foo"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+})
+test("#4284: an ignored script keeps its permission", posix, async () => {
+  const desk = await behind(() => {}, root => write(root, "run.sh", "#!/bin/sh\n"))
+  await write(desk, ".git/info/exclude", "/run.sh\n")
+  await write(desk, "run.sh", "#!/bin/sh\n")
+  chmodSync(path.join(desk, "run.sh"), 0o755)
+  assert.deepEqual(lostToCheckout({ root: desk, from: "HEAD", to: "origin/main" }), ["run.sh"])
+  catchUpBehind({ root: desk })
+  assert.equal((await fs.stat(path.join(desk, "run.sh"))).mode & 0o777, 0o755)
+})
+for (const ignored of [true, false]) test(`#4284: a file outside a sparse checkout holds nothing back (${ignored ? "ignored" : "untracked"})`, async () => {
+  const desk = await behind(root => write(root, "in/a", "one\n"), root => files(root, { "in/a": "two\n", "in/b": "incoming\n", "out/c": "incoming\n" }))
+  git(desk, ["sparse-checkout", "set", "in"])
+  if (ignored) await write(desk, ".git/info/exclude", "/out/\n/in/b\n")
+  await write(desk, "out/c", "mine\n")
+  await write(desk, "in/b", "mine\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["in/b"] })
+  assert.equal(readFileSync(path.join(desk, "in/b"), "utf8"), "mine\n")
+  unlinkSync(path.join(desk, "in/b"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(readFileSync(path.join(desk, "in/a"), "utf8"), "two\n")
+  assert.equal(readFileSync(path.join(desk, "out/c"), "utf8"), "mine\n")
+})
+test("#4284: an ignored file is compared with what Git would write, so its line endings count", async () => {
+  const desk = await behind(() => {}, root => files(root, { ".gitattributes": "*.txt text eol=crlf\n", "a.txt": "in\n", "b.txt": "in\n" }))
+  await write(desk, ".git/info/exclude", "/a.txt\n/b.txt\n")
+  await files(desk, { "a.txt": "in\r\n", "b.txt": "in\n" })
+  assert.deepEqual(lostToCheckout({ root: desk, from: "HEAD", to: "origin/main" }), ["b.txt"])
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(readFileSync(path.join(desk, "a.txt"), "utf8"), "in\r\n")
+  assert.equal(readFileSync(path.join(desk, "b.txt"), "utf8"), "in\n")
 })
 
 test("#4284: a repair stops at an ignored file and names it", async () => {

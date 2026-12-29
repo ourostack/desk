@@ -153,10 +153,10 @@ function catchUp(git, target, { root, spawnGit }) {
   if (head === target) return { state: "current" }
   const ancestor = git(["merge-base", "--is-ancestor", head, target])
   if (ancestor.status !== 0) return { state: "behind", reason: ancestor.status === 1 ? "diverged" : "ancestry_unread" }
-  return lostToCheckout({ root, from: head, to: target, spawnGit })?.length === 0 &&
-    git(["merge", "--ff-only", "--quiet", target], NETWORK_TIMEOUT_MS).status === 0
+  const inWay = lostToCheckout({ root, from: head, to: target, spawnGit, env: {} })
+  return inWay?.length === 0 && git(["merge", "--ff-only", "--quiet", target], NETWORK_TIMEOUT_MS).status === 0
     ? { state: "caught_up" }
-    : { state: "behind", reason: "local_changes" }
+    : { state: "behind", reason: "local_changes", ...(inWay?.length ? { paths: inWay } : {}) }
 }
 
 // Compare the captured blobs, even when Git would not recognize the rename. The full comparison stays in the recovery step.
@@ -208,7 +208,7 @@ function publishedAnswer(git, target, { root, relPaths, entries, message, spawnG
       : { ok: false, stderr: "The checkout branch could not be read" }
     if (local.ok) return {
       ok: true, stderr: "", published: true, commit: receipt,
-      checkout: { state: "saved_locally", reason: checkout.reason },
+      checkout: { state: "saved_locally", reason: checkout.reason, ...(checkout.paths ? { paths: checkout.paths } : {}) },
       checkout_note: "The save is published and also committed on this checkout's branch. Earlier local work was preserved; this branch has not been replaced with the remote's history.",
     }
     checkout.local_commit = { status: local.readback === "unknown" ? "unknown" : "failed", reason: local.stderr }
