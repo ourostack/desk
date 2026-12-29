@@ -38,6 +38,21 @@ const issues = [
     comments: [reply(41, "github-actions[bot]", "2026-11-12T09:00:00Z", "More fixes are released:\n\n- #5 in v4.8")],
     posts: 1,
   },
+  {
+    number: 9,
+    title: "See Diary's released print fixes working",
+    state: "OPEN",
+    user: "github-actions[bot]",
+    created_at: "2026-11-02T08:00:00Z",
+    labels: ["see-it-working", "waiting"],
+    assignees: [],
+    body: "The release below has this fix. See whether it works for the people who get it, on a Mac, the way people get Diary. If you can't try it, label this `waiting`, comment with what it needs, and add a line of its own that says `Look again by: YYYY-MM-DDTHH:MMZ`.\n\n## Fixes\n\n- Printed pages cut off the last line, in v4.6",
+    comments: [
+      reply(51, ME, "2026-11-10T09:00:00Z", "The Mac this drain runs on may not install or open Diary, and no hosted Mac run tries a release. The print fix in v4.6 still needs trying there and in v4.5: this is free for a worker with a Mac that may install Diary.\n\nLook again by: 2026-11-16T09:00Z\nEnds when somebody has tried it. This drain looks then.\n\n<!-- ouro-drain-status -->"),
+      reply(52, "github-actions[bot]", "2026-11-12T09:00:00Z", "Checked today's releases. No fixes were added to this list."),
+    ],
+    posts: 2,
+  },
 ];
 const issueAt = (number) => issues.find((issue) => issue.number === Number(number));
 const commentAt = (id) => issues.flatMap((issue) => issue.comments).find((comment) => comment.id === Number(id));
