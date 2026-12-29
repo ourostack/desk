@@ -275,6 +275,7 @@ async function noteLinksOut({ state, plan, srcDir, archiveDir }) {
       const { unresolved } = rewriteForMove({ text, filePath: rel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
       noteUnresolved(state, rel, unresolved.filter((miss) => name === "task.md" || (miss.destination !== null && meant(path.join(srcDir, path.dirname(name)), miss.destination))))
     } catch (error) {
+      /* istanbul ignore next -- a file that stops being readable between the listing and this read. */
       noteMiss(state, { file: rel, reason: error.message })
     }
   }
