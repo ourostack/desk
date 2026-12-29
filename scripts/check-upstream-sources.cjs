@@ -11,6 +11,10 @@ const ancestryStates = new Set(["identical", "ahead", "behind", "diverged"]);
 // SHA-256 of the Gauntlet LICENSE (Apache-2.0) reviewed for the evaluation leaves exception.
 const APPROVED_GAUNTLET_LICENSE_SHA256 = "bab74adbfbcdc79e08e43573584ef6e0bc067354e8306aa4128c245967ee549f";
 
+// Ouro Current opens the pull requests that move these pins, in two windows a day.
+const OURO_CURRENT_REPOSITORY = "ourostack/ouro-ui";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 function sha256(content) {
   return crypto.createHash("sha256").update(content).digest("hex");
 }
@@ -46,7 +50,8 @@ function createGitHubClient(run = spawnSync) {
     return get(`repos/${repository}`);
   }
 
-  function latestRelease(repository) {
+  // Newest first, as GitHub lists them.
+  function publishedReleases(repository) {
     const releases = get(`repos/${repository}/releases?per_page=100`);
     if (!Array.isArray(releases)) {
       throw new Error(`${repository} releases endpoint did not return an array`);
@@ -59,7 +64,11 @@ function createGitHubClient(run = spawnSync) {
         throw new Error(`${repository} releases endpoint returned malformed release metadata`);
       }
     }
-    const published = releases.find((release) => !release.draft && !release.prerelease) ?? null;
+    return releases.filter((release) => !release.draft && !release.prerelease);
+  }
+
+  function latestRelease(repository) {
+    const published = publishedReleases(repository)[0] ?? null;
     if (
       published &&
       (typeof published.tag_name !== "string" || typeof published.html_url !== "string")
@@ -103,7 +112,7 @@ function createGitHubClient(run = spawnSync) {
     return new Map(response.tree.filter((entry) => entry.type !== "tree").map((entry) => [entry.path, entry]));
   }
 
-  return { repository, latestRelease, commit, compare, file, topLevel, tree };
+  return { repository, publishedReleases, latestRelease, commit, compare, file, topLevel, tree };
 }
 
 // Apache-2.0 section 4(d) makes a NOTICE file's contents part of what a redistributor must carry, and a COPYING file can
@@ -151,7 +160,18 @@ function candidateAncestry(github, source, head) {
   return releaseLineAncestry(github, source, comparison);
 }
 
-function inspectSource(source, github) {
+// Whether every release newer than the locked one is under a day old, so Ouro Current still has time to move the pin.
+// The newest release's age alone would hide a stopped updater, because Ouro UI releases more than once a day.
+function updateIsScheduled(source, github, now) {
+  if (source.repository !== OURO_CURRENT_REPOSITORY) return false;
+  for (const release of github.publishedReleases(source.repository)) {
+    if (github.commit(source.repository, release.tag_name).sha === source.commit) return true;
+    if (!(now - Date.parse(release.published_at) < DAY_MS)) return false;
+  }
+  return false;
+}
+
+function inspectSource(source, github, now = Date.now()) {
   if (!/^[^/]+\/[^/]+$/u.test(source.repository)) {
     throw new Error(`invalid repository identity: ${source.repository}`);
   }
@@ -253,6 +273,9 @@ function inspectSource(source, github) {
   } else if (changedPaths.length === 0) {
     classification = "candidate-no-selected-payload-change";
     reason = "repository advanced without changing selected payload";
+  } else if (candidateRefType === "latest-release" && !changedPaths.includes("LICENSE") && updateIsScheduled(source, github, now)) {
+    classification = "update-scheduled";
+    reason = "forward candidate changes selected payload; Ouro Current moves this pin within a day of a release";
   } else {
     classification = "needs-human-approval";
     reason = "forward candidate changes selected payload";
@@ -290,13 +313,13 @@ function inspectSource(source, github) {
   };
 }
 
-function inspectSources(lock, github) {
+function inspectSources(lock, github, now = Date.now()) {
   if (lock.schemaVersion !== 1 || !Array.isArray(lock.sources) || lock.sources.length === 0) {
     throw new Error("upstream source lock must use schemaVersion 1 with a non-empty sources array");
   }
   return lock.sources.map((source) => {
     try {
-      return inspectSource(source, github);
+      return inspectSource(source, github, now);
     } catch (error) {
       return {
         id: source?.id ?? null,
@@ -610,14 +633,15 @@ function main(
   }
   const { lockPath } = options;
   const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
-  const sources = inspectSources(lock, github);
+  const checkedAt = now();
+  const sources = inspectSources(lock, github, Date.parse(checkedAt));
   const summary = sources.reduce((counts, source) => {
     counts[source.classification] = (counts[source.classification] ?? 0) + 1;
     return counts;
   }, {});
   const report = {
     schema_version: 1,
-    checked_at: now(),
+    checked_at: checkedAt,
     lock_path: path.relative(repoRoot, lockPath),
     summary,
     sources,

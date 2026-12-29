@@ -1024,6 +1024,34 @@ if (process.platform !== "win32") {
 
 
 {
+  // #4228: Ouro Current moves the Ouro UI pins, so a changed copy needs a person only once a release has waited a day.
+  const now = "2026-01-02T12:00:00Z";
+  const locked = (overrides) => ({ ...source(), repository: "ourostack/ouro-ui", ...overrides });
+  const check = (lockedSource, releases, options = {}) => {
+    const client = github({
+      actualContent: "changed", candidate: candidateCommit, fullName: lockedSource.repository,
+      release: { tag_name: releases[0][0], html_url: "https://example.test/release" }, ...options,
+    });
+    const shas = new Map(releases.map(([tag, , sha]) => [tag, sha]));
+    const { commit } = client;
+    client.commit = (repository, ref) => (shas.has(ref) ? { sha: shas.get(ref) } : commit(repository, ref));
+    client.publishedReleases = () => releases.map(([tag_name, published_at]) => ({ tag_name, published_at }));
+    return inspectSource(lockedSource, client, Date.parse(now)).classification;
+  };
+  const newest = ["v3", "2026-01-02T11:30:00Z", candidateCommit];
+  const between = (publishedAt) => ["v2", publishedAt, "4".repeat(40)];
+  const taken = ["v1", "2025-12-30T12:00:00Z", lockedCommit];
+  assert.equal(check(locked(), [newest, taken]), "update-scheduled");
+  assert.equal(check(locked(), [newest, between("2026-01-01T12:00:01Z"), taken]), "update-scheduled");
+  assert.equal(check(locked(), [newest, between("2026-01-01T12:00:00Z"), taken]), "needs-human-approval", "a newer release doesn't hide one that waited a day");
+  assert.equal(check(locked(), [newest, between(undefined), taken]), "needs-human-approval", "an unreadable date");
+  assert.equal(check(locked(), [newest]), "needs-human-approval", "the locked release isn't listed");
+  assert.equal(check(source(), [newest, taken]), "needs-human-approval", "nothing moves another repository's pin");
+  const license = { sourcePath: "LICENSE", generatedPath: "plugins/example/LICENSE", sha256: hash("terms") };
+  assert.equal(check(locked({ files: [...source().files, license] }), [newest, taken], { files: { LICENSE: "new terms" } }), "needs-human-approval", "new license terms");
+}
+
+{
   // The check only helps if something runs it: a daily workflow keeps one issue open while it exits 1 or 2.
   const workflow = fs.readFileSync(path.join(repoRoot, ".github/workflows/upstream-sources-check.yml"), "utf8");
   assert.match(workflow, /^on:\n  schedule:\n    - cron: "[^"]+"\n  workflow_dispatch:\n/mu);
