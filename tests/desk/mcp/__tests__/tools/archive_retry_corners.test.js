@@ -401,7 +401,7 @@ test(`#4143: a Desk entry's note of which chat wrote it is archived with it${sen
   assert.equal(note.length,1)
   if (sent) assert.equal(commitWaitingLogs(f.root),"committed")
   assertFinished(f,await follow(f))
-  hasOnce(f,onMain(f,log).stdout,"since")
+  assert.deepEqual(onMain(f,log).stdout.match(/^(?:old entry|since)$/gmu),["old entry","since"])
   assert.equal(onMain(f,`${destination}/${note[0]}`).status,0)
 })
 
