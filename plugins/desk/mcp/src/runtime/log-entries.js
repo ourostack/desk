@@ -314,20 +314,28 @@ export async function heldLogEntries(root, holds, signal) {
   return held
 }
 
-// Keep the ordinal of each copy the worker saw, not its text. A later identical append belongs to a different writer.
-export function logHoldReceipts(checkout, { path: file, records, occurrences, bases, disk }) {
-  // Read the file before listing receipts: writers record before appending.
-  const repeated = occurrences.some(part => part.copy > 1)
-  if (repeated) {
-    disk = stillInPlace(checkout, file) && logOnDisk(checkout.top, file)
+// The publication batch predates the index check. Even a single entry can have a new writer by then.
+export function logHoldReceipts(checkout, { path: file, bases }) {
+  const log = path.join(checkout.top, file)
+  const queue = path.join(checkout.dir, FOLDER)
+  for (let attempt = 0; ; attempt++) {
+    if (!stillInPlace(checkout, file)) return { ids: [] }
+    const version = logVersion(log)
+    const queueVersion = logVersion(queue)
+    const disk = logOnDisk(checkout.top, file)
     if (!disk) return { ids: [] }
+    const records = readLogRecords(checkout, { strict: true }).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
+    if (version === logVersion(log) && queueVersion === logVersion(queue)) {
+      const { occurrences } = compareLog(bases, disk, records.flatMap(record => record.texts))
+      return { ...observedCopies(records, disk, occurrences), version, queueVersion }
+    }
+    // Retry the observation once, never the publication. A moving target cannot confirm a writer.
+    if (attempt) return { ids: records.map(record => path.basename(record.file)) }
   }
-  const version = logVersion(path.join(checkout.top, file))
-  const queueVersion = logVersion(path.join(checkout.dir, FOLDER))
-  if (repeated) {
-    records = readLogRecords(checkout, { strict: true }).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
-    occurrences = compareLog(bases, disk, records.flatMap(record => record.texts)).occurrences
-  }
+}
+
+// Keep the ordinal of each copy the worker saw, not its text. A later identical append belongs to a different writer.
+function observedCopies(records, disk, occurrences) {
   const writers = records.flatMap(record => {
     let offset = record.offset
     return record.texts.map((text, index) => {
@@ -351,7 +359,7 @@ export function logHoldReceipts(checkout, { path: file, records, occurrences, ba
       else ids.add(id)
     }
   }
-  return { ids: [...ids], headerId, copies, version, queueVersion }
+  return { ids: [...ids], headerId, copies }
 }
 
 export function missingLogIds({ entries, changed }, compared) {
@@ -522,7 +530,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
       if (done || gone) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, disk, entry, inHead, base, bases, records: own, missing: compared.missing, occurrences: compared.occurrences, whole: compared.whole })
+    logs.push({ path: file, disk, entry, inHead, base, bases, records: own, missing: compared.missing, whole: compared.whole })
   }
   return logs
 }

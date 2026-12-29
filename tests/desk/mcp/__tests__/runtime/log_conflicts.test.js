@@ -415,6 +415,62 @@ test("waiting logs: an identical replacement cannot revive a withdrawn writer be
   assert.deepEqual(await notices(root), [])
 })
 
+test("waiting logs: a single entry replaced during the index check cannot confirm either writer", async () => {
+  const { other: root, main } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const file = path.join(root, LOG)
+  const original = await fs.readFile(file)
+  const [a] = queue(root).ids
+  git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  let b
+  const spawnGit = (cmd, args, opts) => {
+    if (!b && args.includes("ls-files") && args.includes("-s")) {
+      writeFileSync(file, original)
+      b = queue(root).ids[0]
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(commitPendingLogs({ root, spawnGit }), "stage_failed")
+  assert.ok(b)
+  for (const id of [a, b]) {
+    const pointer = await writerNotice(bound, root, id)
+    assert.equal(pointer?.status, "unknown")
+    assert.doesNotMatch(JSON.stringify(pointer), /Private entry|track\/outcome|route_around/u)
+  }
+  const [notice] = await notices(root)
+  assert.equal(notice.status, "waiting")
+  assert.match(notice.reason, /not a regular file.*cannot tell which writer/u)
+  assert.match(git(root, ...notice.route_around.steps[0].argv.slice(3)), /120000/u)
+  git(root, "restore", "--staged", "--", LOG)
+  assert.deepEqual(await notices(root), [])
+  assert.equal(commitPendingLogs({ root }), "committed")
+  assert.equal(commitPendingLogs({ root }), "empty")
+  git(root, "push", "-q", "origin", "main")
+  assert.equal(count(main(LOG), "Private entry"), 1)
+})
+
+test("waiting logs: repeated changes during attribution keep the blocker without guessing or retrying forever", async () => {
+  const { other: root } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const [id] = queue(root).ids
+  git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  const file = path.join(root, LOG)
+  const read = readFileSync
+  let reads = 0
+  await withFs({ readFileSync: (name, ...args) => {
+    const data = read(name, ...args)
+    if (name === file && ++reads > 1 && reads <= 4) appendFileSync(file, "A concurrent edit\n")
+    return data
+  } }, () => assert.equal(commitPendingLogs({ root }), "stage_failed"))
+  assert.equal(reads, 3, "one publication read and at most two ownership reads")
+  assert.equal((await writerNotice(bound, root, id))?.status, "unknown")
+  const [blocked] = await notices(root)
+  assert.equal(blocked.status, "waiting")
+  assert.match(blocked.reason, /not a regular file/u)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.equal((await writerNotice(bound, root, id)).status, "waiting")
+})
+
 test("waiting logs: the bound desk can inspect an unmerged log even when no writer can be identified", async () => {
   const { other: root } = await fixture()
   const bound = await mkTempDeskRoot()
@@ -444,7 +500,7 @@ test("waiting logs: the bound desk can inspect an unmerged log even when no writ
   for (const id of [a, b]) assert.equal(await writerNotice(bound, root, id), undefined)
 })
 
-test("waiting logs: a log that enters another checkout during index inspection is no longer ours", async () => {
+for (const change of ["enters another checkout", "is emptied"]) test(`waiting logs: a log that ${change} during index inspection has no remaining hold`, async () => {
   const { other: root } = await fixture()
   queue(root)
   queue(root)
@@ -455,7 +511,8 @@ test("waiting logs: a log that enters another checkout during index inspection i
     const result = spawnSync(cmd, args, opts)
     if (!moved && args.includes("ls-files") && args.includes("-s")) {
       moved = true
-      git(folder, "init", "-q", "-b", "main")
+      if (change === "is emptied") writeFileSync(path.join(root, LOG), "")
+      else git(folder, "init", "-q", "-b", "main")
     }
     return result
   }
