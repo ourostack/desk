@@ -176,7 +176,7 @@ const placeLevel = (line) => {
   if (isHeading(line)) return -1
   if (/^\s*(?:\*\*[^*]+\*\*|__[^_]+__)\s*$/u.test(line)) return 0
   const list = /^(\s*)(?:[-+*]|\d+[.)])\s+/u.exec(line)
-  return list ? list[1].length + 1 : null
+  return list ? [...list[1]].reduce((column, char) => char === "\t" ? column + 4 - column % 4 : column + 1, 0) + 1 : null
 }
 
 // Joins one place as `joinPlace` does, but only when `main` already has this side's change there: every line it added and none it took

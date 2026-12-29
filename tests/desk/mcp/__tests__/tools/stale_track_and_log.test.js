@@ -767,6 +767,10 @@ for (const [what, track, steps, seconds, says] of [
     [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - None yet."), "mine"],
     [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - Fixed.\n- Asks\n  - None yet."), "theirs"],
   ], undefined, /None yet\./u],
+  ["main adds a tab-indented item under a different parent", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\t- None yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - Asks\n\t- None yet."), "theirs"],
+  ], undefined, /None yet\./u],
   ["main has a restored line elsewhere", TABLE, [
     [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"],
     [(text) => `${text}\n## Asks\n\nFirst note.\n`, "theirs"], [PUT_BACK, "mine"],
