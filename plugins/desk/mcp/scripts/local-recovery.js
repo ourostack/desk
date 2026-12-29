@@ -403,7 +403,10 @@ export async function runRecovery({
     options ??= argumentsFor(argv)
     if (options["timeout-ms"] !== undefined) {
       const value = options["timeout-ms"]
-      if (typeof value !== "string" || !/^[1-9]\d*$/u.test(value) || Number(value) > 2147483647) throw failure("invalid_arguments")
+      if (typeof value !== "string" || !/^[1-9]\d*$/u.test(value) || Number(value) > 2147483647) {
+        report.readback = "--timeout-ms takes a whole number of milliseconds from 1 to 2147483647, such as 900000 for 15 minutes. Nothing was sent."
+        throw failure("invalid_arguments")
+      }
       timeoutMs = dispatchTimeoutMs = Number(value)
       totalTimeoutMs = timeoutMs * 2
       deadline = startedAt + timeoutMs

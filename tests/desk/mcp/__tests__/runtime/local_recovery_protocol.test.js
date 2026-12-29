@@ -110,7 +110,6 @@ for (const argv of [
   [], ["--root"], ["--root", root], [...base, "--operation", "task_create"],
   ["--root", root, "--operation", "task_signoff"], [...base, "--override", "yes"],
   [...base, "--person", "--root"], [...base, "--person", ""],
-  ...["0", "-1", "1.5", "1e3", "2147483648"].map((value) => [...base, "--timeout-ms", value]),
 ]) {
   test(`argument refusal has no dispatch: ${JSON.stringify(argv)}`, async () => {
     const result = await recovery({ argv, launch: async () => assert.fail("must not launch") })
@@ -118,6 +117,17 @@ for (const argv of [
     assert.equal(result.exitCode, 1)
   })
 }
+
+test("a time limit it can't use is refused by name, and the largest is accepted", async () => {
+  for (const value of ["0", "-1", "1.5", "1e3", "5m", "2147483648"]) {
+    const result = await recovery({ argv: [...base, "--timeout-ms", value], launch: async () => assert.fail("must not launch") })
+    assert.equal(result.report.code, "invalid_arguments", value)
+    assert.match(result.report.readback, /--timeout-ms takes a whole number of milliseconds/u, value)
+  }
+  const fixture = mockTransport(() => ({ status: "nothing_to_commit" }))
+  const largest = await recovery({ argv: [...base, "--timeout-ms", "2147483647"], launch: fixture.launch })
+  assert.equal(largest.exitCode, 0)
+})
 
 test("a retryable status error is read again before sending one mutation", async () => {
   let reads = 0
@@ -149,7 +159,7 @@ test("retryable status errors stop at the limit with a redacted reason and no wr
 test("the CLI timeout option lets a slow status finish despite a shorter default", async () => {
   const fixture = mockTransport(() => ({ status: "nothing_to_commit" }))
   const result = await recovery({
-    argv: [...base, "--timeout-ms", "500"], timeoutMs: 50,
+    argv: [...base, "--timeout-ms", "20000"], timeoutMs: 50,
     launch: async (options) => {
       const transport = await fixture.launch(options)
       const write = transport.output.write.bind(transport.output)
@@ -173,7 +183,7 @@ test("a timeout after a retryable status and dispatched write never resends it",
   const fixture = mockTransport(() => ({ status: "nothing_to_commit" }), () =>
     ++reads === 1 ? { ...status(), status_error: "Call desk_status again: try shortly" } : status())
   const result = await recovery({
-    argv: [...base, "--timeout-ms", "250"],
+    argv: [...base, "--timeout-ms", "2000"],
     launch: async (options) => {
       const transport = await fixture.launch(options)
       const write = transport.output.write.bind(transport.output)
