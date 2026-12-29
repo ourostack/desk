@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
@@ -26,7 +26,7 @@ test("hosted comparisons and chosen-case runs are marked Partial: and run from m
   // The Partial: prefix (that the main-health gate reads) stays at the front, and a run of chosen cases writes no receipt, so it is
   // marked too: a dispatch naming a case main doesn't have yet must not turn main red; the ref, subject, judge, effort and suites follow the workflow
   // name, so the runs list shows whose run it is and a run on the wrong model is noticed without opening it (ourostack/desk#4050).
-  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})")
+  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}${{ inputs.second_ref != '' && format(' and {0}', inputs.second_ref) || '' }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})")
   assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate' \|\| inputs\.cases != ''\) && 'Partial: ' \|\| '' \}\}/u)
   assert.ok(workflow["run-name"].includes("${{ inputs.ref }}") && workflow["run-name"].includes("${{ inputs.suites }}"))
   assert.equal(job.if, "github.ref == 'refs/heads/main'")
@@ -116,9 +116,9 @@ function runArguments(t, { main, candidate }, suites, plugins) {
 }
 
 // Run the shipped shell with a custom node stub and settings, for the receipt-gating behaviors (not the model runs).
-function stepResult(main, { stub, env = {} }) {
+function stepResult(main, { stub, env = {}, timeout = 10000 }) {
   const result = spawnSync("bash", ["-c", `${stub}\n${step.run}`], {
-    cwd: main, encoding: "utf8", timeout: 10000,
+    cwd: main, encoding: "utf8", timeout,
     env: {
       PATH: process.env.PATH, HOME: main, RUNNER_TEMP: main, COPILOT_GITHUB_TOKEN: "synthetic",
       REF: "example", SUITES: file, SUITES_FROM: "main", PLUGINS_FROM: "main",
@@ -338,7 +338,7 @@ function plantSources(dir, suites, plugins) {
   }
   mkdirSync(path.dirname(path.join(dir, skill)), { recursive: true })
   writeFileSync(path.join(dir, "plugins/p/plugin.json"), JSON.stringify({ name: "p" }))
-  writeFileSync(path.join(dir, skill), `${plugins} wording\n`)
+  writeFileSync(path.join(dir, skill), `---\nname: read\ndescription: Read a card.\n---\n${plugins} wording\n`)
 }
 
 for (const suites of choices) for (const plugins of choices) {
@@ -395,10 +395,15 @@ for (const suites of choices) for (const plugins of choices) {
       assert.equal(missing.stderr.trim(), `skill-evals: missing source: ${source}`)
       renameSync(missingFile, target)
     }
-    writeFileSync(path.join(trees[plugins], skill), "changed after review\n")
+    writeFileSync(path.join(trees[plugins], skill), `---\nname: read\ndescription: Read a card.\n---\nchanged after review\n`)
     const stale = preview()
     assert.equal(stale.status, 0, stale.stderr)
     assert.match(stale.stdout, /review changed sources before running/u)
+    // The run refuses a skill nobody could find by its description, so the preview has to as well.
+    writeFileSync(path.join(trees[plugins], skill), "no description\n")
+    const undescribed = preview()
+    assert.equal(undescribed.status, 1)
+    assert.match(undescribed.stderr, /a skill under test has no usable description/u)
   })
 }
 
@@ -426,16 +431,25 @@ test("each suite runs once, on the machine chosen for the run or the one it says
     writeFileSync(path.join(main, "evals/plain.json"), "{}")
     writeFileSync(path.join(main, "evals/mac.json"), '{"machine":"macos"}')
     writeFileSync(path.join(main, "wording-under-test/evals/plain.json"), '{"machine":"macos"}')
-    const machines = (MACHINE, SUITES, SUITES_FROM = "main") => {
+    const machines = (MACHINE, SUITES, SUITES_FROM = "main", more = {}) => {
       const output = path.join(main, "output")
       writeFileSync(output, "")
-      const result = spawnSync("bash", ["-e", "-c", chooser.run], { cwd: main, encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: output, MACHINE, SUITES, SUITES_FROM } })
-      return result.status === 0 ? JSON.parse(readFileSync(output, "utf8").replace("machines=", "")) : result.stderr
+      const result = spawnSync("bash", ["-e", "-c", chooser.run], { cwd: main, encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: output, MACHINE, SUITES, SUITES_FROM, ...more } })
+      return result.status === 0 ? JSON.parse(readFileSync(output, "utf8").replace("machines=", "")) : result.stderr + result.stdout
     }
     assert.deepEqual(machines("suite", "evals/plain.json mac --changed"), [{ os: "ubuntu-latest", suites: "evals/plain.json --changed" }, { os: "macos-latest", suites: "mac" }])
     assert.deepEqual(machines("suite", "evals/plain.json", "candidate"), [{ os: "macos-latest", suites: "evals/plain.json" }], "the suite under test decides, not main's copy")
     assert.deepEqual(machines("macos", "plain\nmac"), [{ os: "macos-latest", suites: "plain mac" }])
     assert.deepEqual(machines("linux", "plain mac"), [{ os: "ubuntu-latest", suites: "plain mac" }], "the runner itself then refuses the suite that needs a Mac")
+    // One job can't stop another, so a run that has to stop at the first missing verdict takes one machine only.
+    const stops = { ONE_ATTEMPT: "true" }
+    assert.deepEqual(machines("suite", "plain", "main", stops), [{ os: "ubuntu-latest", suites: "plain" }])
+    assert.match(machines("suite", "plain mac", "main", stops), /These suites need two machines/u)
+    const pair = { SECOND_REF: "other" }
+    mkdirSync(path.join(main, "second-wording-under-test/evals"), { recursive: true })
+    writeFileSync(path.join(main, "second-wording-under-test/evals/plain.json"), "{}")
+    assert.match(machines("suite", "plain", "candidate", pair), /ref and second_ref put these suites on different machines/u)
+    assert.deepEqual(machines("macos", "plain mac", "candidate", pair), [{ os: "macos-latest", suites: "plain mac" }])
     assert.match(machines("windows", "plain"), /choose macos, linux or suite, not windows/u)
     assert.equal(job.strategy.matrix.include, "${{ fromJSON(needs.preview.outputs.machines) }}")
     assert.equal(job["runs-on"], "${{ matrix.os }}")
@@ -484,3 +498,154 @@ test("the preview stops on a case its suite doesn't have, after checking every s
   assert.equal(present.status, 0, present.stderr)
   assert.match(present.stdout, /asked-to-stop: \d+ cases/u)
 })
+
+// Two versions in turns, one try each, and encrypted transcripts (ourostack/desk#4207).
+const sealStep = job.steps.find(({ name }) => name === "Encrypt the transcripts")
+const uploadStep = job.steps.find(({ name }) => name === "Upload the encrypted transcripts")
+
+function folder(t, name) {
+  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), name))
+  t.after(() => removeTreeSync(dir))
+  return dir
+}
+
+test("transcripts are encrypted and uploaded by steps without the login, whatever the run's result, and nothing else is uploaded", () => {
+  const { inputs } = workflow.on.workflow_dispatch
+  assert.deepEqual([inputs.second_ref.default, inputs.one_attempt.default, inputs.transcripts_key.default], ["", false, ""])
+  const stopStep = job.steps.find(({ name }) => name === "Stop an eval that outlived its step")
+  assert.ok(job.steps.indexOf(stopStep) < job.steps.indexOf(sealStep))
+  for (const each of [stopStep, sealStep, uploadStep]) {
+    assert.equal(each.if, "${{ always() && inputs.transcripts_key != '' }}")
+    assert.ok(job.steps.indexOf(each) > job.steps.indexOf(step))
+  }
+  assert.deepEqual(job.steps.filter((each) => JSON.stringify(each).includes("secrets.")), [step])
+  assert.deepEqual(job.steps.filter(({ uses }) => uses?.includes("upload-artifact")), [uploadStep])
+  assert.equal(uploadStep.with.path, "${{ runner.temp }}/sealed-transcripts/*.sealed")
+  assert.deepEqual(Object.keys(sealStep.env), ["TRANSCRIPTS_KEY"])
+  assert.equal(step.env.TRANSCRIPTS_KEY, undefined)
+})
+
+test("two versions take turns from their own checkouts, B first in even rounds, and a judged miss stops nothing", skipOffShell, t => {
+  const main = folder(t, "pair-turns-")
+  const stub = `node() { : > "$keep/.judged-failure"; command node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$@"; return 1; }`
+  const pair = stepResult(main, { stub, env: { SECOND_REF: "other", PLUGINS_FROM: "candidate", SUITES_FROM: "candidate", SUITES: "a b", ROUNDS: "2", VERIFY_RECEIPTS: "true" } })
+  assert.equal(pair.status, 0, `a judged miss is this run's result, not a fault:\n${pair.stdout}\n${pair.stderr}`)
+  assert.match(pair.stdout, /::warning title=Trial: cases failed::8 suite round/u)
+  assert.deepEqual([...pair.stdout.matchAll(/^::group::(.*)$/gmu)].map((match) => match[1]), [
+    "round 1 — a, version A", "round 1 — a, version B", "round 1 — b, version A", "round 1 — b, version B",
+    "round 2 — a, version B", "round 2 — a, version A", "round 2 — b, version B", "round 2 — b, version A",
+  ])
+  const calls = pair.stdout.split("\n").filter((line) => line.startsWith("[")).map((line) => JSON.parse(line).slice(2))
+  const [A, B] = ["wording-under-test", "second-wording-under-test"].map((tree) => path.join(main, tree))
+  assert.deepEqual(calls.map((call) => parseOptions(call, api)).map(({ inputRoot, pluginsRoot, oneAttempt, noReceipt }) => [inputRoot, pluginsRoot, oneAttempt, noReceipt]),
+    [A, B, A, B, B, A, B, A].map((tree) => [tree, tree, true, true]))
+  const keeps = calls.map((call) => path.basename(call[call.indexOf("--keep") + 1]).replace(/-[^-]+$/u, ""))
+  assert.deepEqual(keeps, ["keep-r1A", "keep-r1B", "keep-r1A", "keep-r1B", "keep-r2B", "keep-r2A", "keep-r2B", "keep-r2A"])
+})
+
+test("under one_attempt a re-run of the job starts nothing", skipOffShell, t => {
+  const stub = `node() { echo STARTED; }`
+  for (const env of [{ ONE_ATTEMPT: "true" }, { SECOND_REF: "other" }]) {
+    const again = stepResult(folder(t, "attempt-"), { stub, env: { ...env, GITHUB_RUN_ATTEMPT: "2" } })
+    assert.equal(again.status, 1)
+    assert.match(again.stdout, /::error title=Already ran/u)
+    assert.doesNotMatch(again.stdout, /STARTED|::group::/u)
+  }
+})
+
+test("the preview checks both versions, and refuses two that would run the same thing", skipOffShell, t => {
+  const main = folder(t, "pair-preview-")
+  const stub = `node() { command node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$@"; }`
+  const both = previewResult(main, { stub, SECOND_REF: "other", SUITES_FROM: "candidate" })
+  assert.equal(both.status, 0, both.stderr)
+  const trees = both.stdout.trim().split("\n").map((line) => parseOptions(JSON.parse(line).slice(2), api).inputRoot)
+  assert.deepEqual(trees, ["wording-under-test", "second-wording-under-test"].map((tree) => path.join(main, tree)))
+  // A second version the run would refuse has to stop here, before the first has used its one try.
+  const stale = `node() { case "$*" in (*/second-*) echo "comparison: 1 case; review changed sources before running";; (*) echo "comparison: 1 case";; esac; }`
+  for (const [ALLOW_STALE, status] of [["false", 1], ["true", 0]]) {
+    const changed = previewResult(main, { stub: stale, SECOND_REF: "other", SUITES_FROM: "candidate", ALLOW_STALE })
+    assert.equal(changed.status, status, changed.stdout)
+    assert.equal(/::error title=Changed sources::.* in second-wording-under-test /u.test(changed.stdout), status === 1)
+  }
+  assert.equal(previewResult(main, { stub: `node() { echo "review changed sources before running"; }` }).status, 0, "an ordinary run's preview still only says so")
+  // Main's suites are checked as a whole, so a stale one nobody named would stop the second version after the first ran.
+  for (const [ALLOW_STALE, status] of [["false", 1], ["true", 0]]) {
+    const whole = previewResult(main, { stub, SECOND_REF: "other", PLUGINS_FROM: "candidate", ALLOW_STALE })
+    assert.equal(whole.status, status, whole.stdout)
+    assert.equal(/::error title=Changed sources::With suites_from main/u.test(whole.stdout), status === 1)
+  }
+  const same = previewResult(main, { stub, SECOND_REF: "other" })
+  assert.equal(same.status, 1)
+  assert.match(same.stdout, /::error title=Nothing to compare/u)
+})
+
+// The shipped shell and the real runner, with only the model and the isolation around it replaced. What the stand-in does is in its prompt.
+const standIn = `
+const fs = require("node:fs")
+const args = process.argv.slice(2)
+if (args.includes("--version")) { console.log("Stand-in 1.0.0"); process.exit(0) }
+const prompt = args[args.indexOf("-p") + 1]
+const judging = args.includes("-s")
+fs.appendFileSync(process.env.STAND_IN_LOG, (judging ? "judge" : "subject") + "\\n")
+if (judging) console.log(JSON.stringify({ checks: ["must", "must_not"].map((id) => ({ id, passed: true, evidence: "It answered." })) }))
+else {
+  console.log(JSON.stringify({ type: "assistant.message", data: { content: "PRIVATE-WORDS" } }))
+  if (prompt.includes("NEVER-ENDS")) setTimeout(() => {}, 60000)
+}
+`
+
+for (const [lost, order, roles] of [["A", ["A"], ["subject"]], ["B", ["A", "B"], ["subject", "judge", "subject"]]]) {
+  test(`a run of version ${lost} without a verdict is kept, isn't tried again and stops both versions`, skipOffShell, t => {
+    const main = folder(t, "pair-stop-")
+    writeFileSync(path.join(main, "stand-in.cjs"), standIn)
+    for (const [version, tree] of [["A", "wording-under-test"], ["B", "second-wording-under-test"]]) {
+      mkdirSync(path.join(main, tree, "evals"), { recursive: true })
+      writeFileSync(path.join(main, tree, "note.md"), "Synthetic.\n")
+      writeFileSync(path.join(main, tree, file), JSON.stringify({
+        schemaVersion: 1, id: "comparison", description: "Compare.", sources: ["note.md"], reviewedSourceFingerprint: sourceFingerprint(["note.md"], path.join(main, tree)),
+        requirements: [{ id: "answer", description: "Answer." }],
+        cases: [{ id: "one", description: "Answer.", prompt: version === lost ? "NEVER-ENDS" : "Answer.", checks: ["must", "must_not"].map((polarity) => ({ id: polarity, polarity, covers: ["answer"], evidenceType: "response", description: "Check the answer." })) }],
+      }))
+    }
+    const log = path.join(main, "calls")
+    const stub = `node() {
+      shift
+      args=()
+      for a in "$@"; do if [ "$a" = --isolated ]; then args+=(--harness "$PWD/stand-in.cjs"); else args+=("$a"); fi; done
+      command node "${path.join(root, "scripts/skill-evals.cjs")}" "\${args[@]}"
+    }`
+    const result = stepResult(main, { stub, timeout: 120000, env: { STAND_IN_LOG: log, SECOND_REF: "other", SUITES_FROM: "candidate", PLUGINS_FROM: "candidate", ROUNDS: "4", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "60", KEEPS_TRANSCRIPTS: "true", VERIFY_RECEIPTS: "false" } })
+    const shown = `${result.stdout}\n${result.stderr}`
+    assert.equal(result.status, 1, shown)
+    assert.deepEqual([...result.stdout.matchAll(/^::group::round (.*)$/gmu)].map((match) => match[1]), order.map((version) => `1 — ${file}, version ${version}`), shown)
+    assert.match(result.stdout, new RegExp(`::error title=Stopped without a verdict::round 1 — .*, version ${lost} `, "u"))
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), roles, "no agent or judge started twice")
+
+    // Then the shipped encrypt step, and the private key on the other side.
+    const script = path.join(root, "scripts/eval-transcripts.cjs")
+    const node = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" })
+    const key = path.join(main, "key.pem")
+    const TRANSCRIPTS_KEY = node("key", key).stdout.trim()
+    mkdirSync(path.join(main, "scripts"))
+    symlinkSync(script, path.join(main, "scripts/eval-transcripts.cjs"))
+    const sealed = spawnSync("bash", ["-e", "-c", sealStep.run], { cwd: main, encoding: "utf8", env: { PATH: process.env.PATH, RUNNER_TEMP: main, TRANSCRIPTS_KEY } })
+    assert.equal(sealed.status, 0, sealed.stderr)
+    const names = readdirSync(path.join(main, "sealed-transcripts"))
+    assert.deepEqual(names.map((name) => name.slice(0, 8)), order.map((version) => `keep-r1${version}`))
+    for (const name of names) {
+      assert.match(result.stdout, new RegExp(`^Transcripts: ${name}$`, "mu"), "the log says which file is which run")
+      const opened = node("open", key, path.join(main, "opened"), path.join(main, "sealed-transcripts", name))
+      assert.equal(opened.status, 0, opened.stderr)
+      const here = path.basename(name, ".sealed")
+      const files = readdirSync(path.join(main, here), { recursive: true }).sort()
+      assert.deepEqual(readdirSync(path.join(main, "opened", here), { recursive: true }).sort(), files)
+      const raw = files.find((each) => each.endsWith("stdout.jsonl"))
+      assert.ok(raw, files.join("\n"))
+      const words = readFileSync(path.join(main, "opened", here, raw), "utf8")
+      assert.match(words, /PRIVATE-WORDS/u, "even a run cut off at its time limit keeps what it had said")
+      assert.equal(words, readFileSync(path.join(main, here, raw), "utf8"))
+      assert.equal(files.filter((each) => each.endsWith(".json") && !each.includes(path.sep)).length, here.startsWith(`keep-r1${lost}`) ? 0 : 1, "only a judged run has a result")
+    }
+    assert.doesNotMatch(shown + sealed.stdout + sealed.stderr, /PRIVATE-WORDS/u)
+  })
+}

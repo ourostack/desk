@@ -17,7 +17,7 @@ import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-
 import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
+import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
 import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -324,7 +324,7 @@ export function wakeMessage(repo, events, claimAs) {
   const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. ${CARRY_ACTION}` : ""
   const work = ordinary.some(event => !reviewReason(event.why))
   const action = [work && DRAIN_ACTION, ordinary.some(event => event.endedHolds) && HOLD_ACTION,
-    ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
+    ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
     ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
@@ -2155,9 +2155,12 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     delete state.unresumable
     if (state.targetGone?.unconfirmed && !state.recoverAt && !state.targetGone.candidate) delete state.targetGone
   }
-  if (!state || state.pending.length === 0) return { ok: true, changed: false, reason: "nothing is waiting" }
+  if (!state) return { ok: true, changed: false, reason: "nothing is waiting" }
+  // `over` says these events are gone, so this callback is finished with. A lost list, or events only held back for a read, prove nothing.
+  const over = !error && Array.isArray(state.pending) && !state.pending.some(event => event.waitForRead)
+  if (state.pending.length === 0) return { ok: true, changed: false, ...(over && { over }), reason: "nothing is waiting" }
   const events = deliverable(state)
-  if (wakeId(repo, events) !== wake) return { ok: true, changed: false, reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
+  if (wakeId(repo, events) !== wake) return { ok: true, changed: false, ...(over && { over }), reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
   if (events.some(event => event.carryOn) && (!paths.config || claimOwner(readDrainConfig(paths.config).find(item => item.repo === repo)) !== state.claimOwner)) return { ok: true, changed: false, reason: "the claim owner changed; run drains poll again" }
   if (claimed) {
     const watch = state.wakeWatch
