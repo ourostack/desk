@@ -174,6 +174,16 @@ test("an archived task is never renamed with an update to a name a live task has
   await fs.access(file)
 })
 
+test("a resource disposition leaves a non-UTF-8 archived task untouched", async () => {
+  const { file, update } = await archived()
+  const identity = "branch:org/repo#fix"
+  await update({ resource: { identity, intended: "Merge it" } })
+  await fs.appendFile(file, Buffer.from([0xe9]))
+  const before = await fs.readFile(file)
+  await assert.rejects(update({ resource: { identity, disposition: "removed-and-absent" } }), /task\.md.*UTF-8/u)
+  assert.deepEqual(await fs.readFile(file), before)
+})
+
 test("a call that only records what became of a listed resource changes nothing else, whichever revision it was guarded with", async () => {
   const { root, file, update } = await archived()
   const noted = []

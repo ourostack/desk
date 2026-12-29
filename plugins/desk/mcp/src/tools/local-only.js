@@ -118,7 +118,7 @@ export async function recordLocalOnlyOnCards({ cards, deskRoot, spawnGit = spawn
       if (git && hasUnstagedWork(deskRoot, [rel], spawnGit)) continue
       // Off the desk's branch, Desk writes nothing: the card stays unrecorded. Boot never publishes to the default branch, so a checkout on another branch is skipped here too.
       if (git && (commitBranchRefusal(deskRoot, spawnGit, stateBranch) !== null || (typeof stateBranch !== "string" && defaultBranchForPublication(deskRoot, spawnGit) !== null))) continue
-      const parsed = await readMarkdown(card.file)
+      const parsed = await readMarkdown(card.file, { forUpdate: true })
       await writeMarkdown(card.file, { ...parsed.data, repos: entries }, parsed.content)
       if (git && stagePaths(deskRoot, [rel], spawnGit, stateBranch).ok) commitPaths(deskRoot, [rel], `boot: record local-only clone on ${card.track}/${card.slug}`, spawnGit, stateBranch)
       recorded.push(`${card.track}/${card.slug}`)

@@ -338,3 +338,22 @@ test("a ready session whose background re-check is slow still reports ready", as
   }
   await session.admission.idle()
 })
+
+test("startup recovery replaces retry advice after a minute in the same step", (t) => {
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ["Date"], now })
+  const status = (phase, ms) => compactStatus({
+    status: "admitting", state: "admitting",
+    admission: { starting: true, phase, phase_since: new Date(now - ms).toISOString() },
+  })
+  assert.match(status("resolving_inputs", 59999).fix, /retry it then/u)
+  for (const phase of ["resolving_inputs", "importing_runtime", "verifying_authority", "future_step"]) {
+    const slow = status(phase, 60000)
+    assert.match(slow.summary, /60 s so far.*cause is not yet known/u)
+    assert.match(slow.fix, /cannot restart it.*Reconnect this session's Desk MCP server/u)
+    assert.match(slow.fix, /No refused operation was dispatched or saved/u)
+    assert.doesNotMatch(slow.summary + slow.fix, /again in about|retry it then/u)
+  }
+  assert.match(status("loading_runtime", 3000).summary, /loading Desk, 3 s so far/u)
+  assert.match(status("loading_runtime", -1000).summary, /0 s so far/u)
+})

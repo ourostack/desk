@@ -83,7 +83,9 @@ Optional: background a reader needs that the one-line `scope:` cannot hold.
 - **Planning docs preserved**: see `_planning/` (current) and `_planning/_history/` (superseded)
 ```
 
-`task_update` keeps the `State` column current: when a task's status changes it rewrites that task's row (found by the `Slug` column) in this table, and leaves every other column and any table that does not have the `Slug` and `State` headings alone. The other columns (repos, links, doing doc) are written when the row is made and are not updated by a tool, because track tools only append to the body; keep them short so they rarely go stale.
+When a task's status changes, `task_update` finds its row by `Slug` and changes only the `State` cell. It leaves tables without both headings alone. Keep the other columns short: a status change never refreshes them.
+
+If `track.md` isn't valid UTF-8, `task_update` saves the task and leaves the row alone. Follow `track_row_note` to correct the row. A direct edit to a non-UTF-8 card leaves it unchanged. Open it in its original encoding, save it as UTF-8 and retry the edit.
 
 consumer agents may add a "Work-tracker structure" body section (e.g. an enterprise Feature/Requirement/Task hierarchy) — that belongs in the consumer's extension skill, not here.
 
