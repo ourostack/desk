@@ -1160,7 +1160,7 @@ function settleClashAnswer({ path, clash, desk, track, slug, outcome, evidence, 
   const olds = deleted => clash.filter(file => file.deleted === deleted).map(file => file.old), looks = clash.map(file => file.look).filter(Boolean)
   const did = [["changed", olds(false)], ["deleted", olds(true)]].filter(([, files]) => files.length).map(([verb, files]) => `${verb} ${names(files)}`).join(" and ")
   const now = names(clash.map(file => file.now)), shown = looks.map(look => `\`${look.map(shellQuote).join(" ")}\``).join(", ")
-  const settle = `Make ${now} hold what should stay, and save it with desk_save if you change it.`
+  const settle = `Make ${now} hold what should stay, and save it with desk_save if you change it. To drop a file, archive it first and then delete it, because the archive never deletes one.`
   const next = `Somebody ${did} after the folder moved, and Desk can't join that with ${now} as it is here. ${shown ? `See the change with ${shown}. ` : ""}${settle} Then call task_archive with ${args}: it goes ahead with the archived version as you leave it.`
   const steps = [...looks.map(look => ({ step: "See what was changed there.", argv: look })), { step: settle }, { step: "Finish the archive.", tool: "task_archive", arguments: JSON.parse(args) }]
   const reason = `somebody ${did}, and that can't be joined with ${now}`

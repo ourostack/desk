@@ -7,6 +7,7 @@ import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { archiveFixture, archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { removeTree } from "../_remove_tree.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
@@ -505,7 +506,7 @@ test("#4143: what an undone archive had taken in is still in the next one",async
   appendFileSync(at(f,companion),"draft\n")
   assert.equal((await retry(f,CANCEL)).status,"archive_pending")
   assert.notEqual(git(f.root,"for-each-ref","refs/worktree/desk-archive-took"),"")
-  await fs.rm(at(f,destination),{recursive:true})
+  await removeTree(at(f,destination))
   git(f.root,"checkout","--",source)
   assertFinished(f,await follow(f))
   assert.match(onMain(f,log).stdout,/other machine/u)
@@ -635,7 +636,7 @@ test("#4143: an old folder that came back with somebody's file names it, and fin
   const both = await stopped(await openTask())
   mkdirSync(at(both,source))
   writeFileSync(at(both,`${source}/companion.txt`),"draft\n")
-  await assert.rejects(retry(both,CANCEL),/Put what should stay of "t\/mode-proof\/companion\.txt" into "t\/_archive\/mode-proof\/companion\.txt", which is already there, and delete "t\/mode-proof\/companion\.txt"/u)
+  await assert.rejects(retry(both,CANCEL),/Copy what should stay of "t\/mode-proof\/companion\.txt" into "t\/_archive\/mode-proof\/companion\.txt", which is already there, and delete "t\/mode-proof\/companion\.txt"/u)
 })
 
 test("#4143: a file taken out with git rm is named as deleted, and the reply says the same everywhere",async () => {
@@ -784,4 +785,56 @@ test("#4143: another version of a file in Git's index than on disk is named and 
   assert.match(result.publication.reason,/resolve the difference in "t\/_archive\/mode-proof\/companion\.txt"/u)
   assert.equal(git(f.root,"ls-files","-s"),index)
   assert.match(read(f,companion),/staged\nlater\n$/u)
+})
+
+for (const mode of MODES) test(`#4143: a file already taken in when a retry stopped can be edited before the next one (${mode})`,async () => {
+  for (const killed of [false,true]) {
+    const f = await withFiles({"list.md":"one\ntwo\n","plan.md":"p1\np2\n"}), elsewhere = await elsewhereOn(f,mode)
+    elsewhere(other => { edits("list.md",text => `${text}theirs\n`)(other); edits("plan.md",text => `${text}theirs\n`)(other) })
+    let stopped = false
+    const spawnGit = (command,args,options) => {
+      const answer = spawnSync(command,args,options)
+      if (!stopped && args.includes("--filters") && args.some(arg => arg.endsWith("plan.md"))) {
+        stopped = true
+        if (killed) throw new Error("stopped here")
+        put(f,"plan.md",text => `mine\n${text}`)
+      }
+      return answer
+    }
+    await retry(f,{...CANCEL,spawnGit}).catch(error => assert.match(error.message,/stopped here/u))
+    assert.equal(stopped,true)
+    put(f,"list.md",text => text.replace("two\n","two\nmine\n"))
+    assertFinished(f,await follow(f))
+    assert.equal(onMain(f,`${destination}/list.md`).stdout,"one\ntwo\nmine\ntheirs\n")
+    assert.equal(onMain(f,`${destination}/plan.md`).stdout,`${killed ? "" : "mine\n"}p1\np2\ntheirs\n`)
+  }
+})
+
+for (const mode of MODES) test(`#4143: a file there and a folder here of one name are both kept (${mode})`,async () => {
+  for (const [theirs,mine] of [["notes/a.md","notes"],["notes","notes/a.md"],["notes/a.md","notes/a.md/b.md"]]) {
+    const f = await openTask(), elsewhere = await elsewhereOn(f,mode)
+    const write = (root,name,text) => { mkdirSync(path.dirname(path.join(root,name)),{recursive:true}); writeFileSync(path.join(root,name),text) }
+    elsewhere(other => write(other,`${source}/${theirs}`,"theirs\n"))
+    write(f.root,`${destination}/${mine}`,"mine\n")
+    const stands = theirs === "notes/a.md" && mine !== "notes" ? "notes/a.md" : "notes"
+    const reply = await retry(f,CANCEL)
+    assert.equal(reply.status,"archive_pending")
+    assert.ok(reply.next.startsWith(`Move ${JSON.stringify(`${destination}/${stands}`)} to another name.`),reply.next)
+    renameSync(at(f,`${destination}/${stands}`),at(f,`${destination}/mine`))
+    assertFinished(f,await follow(f))
+    assert.equal(onMain(f,`${destination}/${theirs}`).stdout,"theirs\n")
+    assert.equal(onMain(f,`${destination}/mine${mine.slice(stands.length)}`).stdout,"mine\n")
+  }
+})
+
+test("#4143: an empty folder doesn't stand in the way of a file from there, and the clash reply says how to drop a file",async () => {
+  const f = await withFiles({"list.md":"one\n"}), elsewhere = await elsewhereOn(f,"feature")
+  elsewhere(other => { edits("list.md",() => "THEIRS\n")(other); writeFileSync(path.join(other,source,"notes"),"theirs\n") })
+  mkdirSync(at(f,`${destination}/notes`))
+  put(f,"list.md",() => "MINE\n")
+  await saveHere(f,"list.md")
+  const reply = await retry(f,CANCEL)
+  assert.match(reply.next,/To drop a file, archive it first and then delete it/u)
+  assertFinished(f,await follow(f))
+  assert.equal(onMain(f,`${destination}/notes`).stdout,"theirs\n")
 })
