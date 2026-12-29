@@ -3086,25 +3086,37 @@ function findBaseMerges(command, invocations, ctx) {
   return found;
 }
 
+/** The note when GitHub didn't say in time how the PR's merge queue merges: Desk's own lookup, to run if this merge conflicts. */
+function slowQueueLookupNote(lookup) {
+  return [
+    "If this merge conflicts, look up how your PR's merge queue merges before you settle anything. GitHub didn't answer Desk in time, and a queue that rebases drops merge commits and the conflict fixes in them:",
+    `gh ${lookup.map(shellWord).join(" ")}`,
+    'REBASE on your PR: follow desk:git-hygiene ("Fix a conflict in place when the queue rebases"). Whatever names it uses, rebase on the PR\'s baseRefName in the repository the PR goes into, not its headRepository, and push to the PR\'s own branch.',
+    "SQUASH, MERGE or a null mergeQueue on your PR: settle the conflict here and push normally.",
+    "Your PR isn't listed: if you have one open, ask again with its own owner, repo and branch. Settle the conflict here only if you have none.",
+    "An error or a null repository says nothing about the queue: ask again before you settle.",
+  ].join("\n");
+}
+
 /**
- * The note for merging a PR's base branch into it when the PR's merge queue rebases, or null. Asks GitHub once, and says
- * nothing when it can't tell, because merging the base is right everywhere else.
+ * The note for merging a PR's base branch into it when the PR's merge queue rebases, or null. Asks GitHub once. When GitHub
+ * is too slow, as it often is on a busy machine, it says how to look. It says nothing when it can't tell for any
+ * other reason, because merging the base is right everywhere else.
  */
 function baseMergeNote({ inv, branch, remote, bases }, ctx) {
   const repo = parseGitHubRemote(gitText(inv, ["remote", "get-url", remote], ctx));
   if (!repo) return null;
   const head = resolveHeadPushBranch(inv, branch, ctx);
-  const result = ctx.spawnGh(
-    [
-      "api", "graphql",
-      "--hostname", repo.host,
-      "-f", `query=${BASE_MERGE_QUERY}`,
-      "-f", `owner=${repo.owner}`,
-      "-f", `repo=${repo.repo}`,
-      "-f", `branch=${head}`,
-    ],
-    { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: buildGhEnv(repo, ctx) },
-  );
+  const lookup = [
+    "api", "graphql",
+    "--hostname", repo.host,
+    "-f", `query=${BASE_MERGE_QUERY}`,
+    "-f", `owner=${repo.owner}`,
+    "-f", `repo=${repo.repo}`,
+    "-f", `branch=${head}`,
+  ];
+  const result = ctx.spawnGh(lookup, { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: buildGhEnv(repo, ctx) });
+  if (result.error?.code === "ETIMEDOUT") return slowQueueLookupNote(lookup);
   let found;
   try {
     found = JSON.parse(String(result.stdout)).data.repository;
