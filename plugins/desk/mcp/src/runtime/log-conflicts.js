@@ -8,10 +8,13 @@ import { compareLog, heldLogEntries, LOG_CHECK_BYTES, missingLogIds } from "./lo
 import { commandArgument } from "./pr-publication.js"
 import { logsMayBePending, readCheckedObject, readLogGit, syncStatusPath } from "./sync-worker.js"
 
+const receiptId = id => typeof id === "string" && /^\d+-[a-f0-9]{16}\.json$/u.test(id)
+
 function validLog(record) {
   const file = record?.path
   if (typeof file !== "string" || /[\\\0\r\n*?[\]:]/u.test(file) || typeof record.gitPath !== "string") return false
-  if (!Array.isArray(record.ids) || !record.ids.length || !record.ids.every(id => typeof id === "string" && /^\d+-[a-f0-9]{16}\.json$/u.test(id))) return false
+  if (!Array.isArray(record.ids) || !record.ids.length || !record.ids.every(receiptId)) return false
+  if (record.headerId !== undefined && !receiptId(record.headerId)) return false
   if (record.target !== undefined && (typeof record.target !== "string" || !/^[\w./-]+$/u.test(record.target) || record.target.includes(".."))) return false
   const { desk, task } = attributeDeskPath(file)
   const parts = file.split("/").slice(desk ? 2 : 0)
@@ -87,8 +90,8 @@ async function current(root, record, excerpts, signal) {
     const bases = await Promise.all([...new Set(blobs)].map(sha => readLogGit(root, ["cat-file", "blob", sha], signal)))
     if (bases.includes(null)) return unavailable(record)
     if (bases.some(text => Buffer.byteLength(text) * record.entries.length > LOG_CHECK_BYTES)) return { ...unavailable(record), limited: true }
-    const { missing } = compareLog(bases.map(text => Buffer.from(text).toString("latin1")), record.disk, record.entries.map(entry => entry.text))
-    const ids = missingLogIds(record.entries, missing)
+    const compared = compareLog(bases.map(text => Buffer.from(text).toString("latin1")), record.disk, record.entries.map(entry => entry.text))
+    const ids = missingLogIds(record.entries, compared)
     if (!ids.length) return null
     record = { ...record, ids }
   }
@@ -141,7 +144,7 @@ async function active(root, env, include, excerpts, signal) {
   if (!records?.length) return []
   const valid = records.filter(validLog)
   const unknown = valid.length === records.length ? [] : [unavailable({})]
-  const scoped = valid.filter(include).map(({ path, gitPath, ids, target }) => ({ path, gitPath, ids, target }))
+  const scoped = valid.filter(include).map(({ path, gitPath, ids, target, headerId, copies }) => ({ path, gitPath, ids, target, headerId, copies }))
   if (!scoped.length) return unknown
   try {
     const held = await heldLogEntries(root, scoped, signal)

@@ -18,7 +18,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEn
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { takeInLog } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
-import { checkoutOf, compareLog, entriesAt, logGit, logText, missingLogIds, readLogRecords, readWaitingLogs, writeLogBlob } from "./log-entries.js"
+import { checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, readLogRecords, readWaitingLogs, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -168,9 +168,8 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
     const { top } = checkout
     const hold = (log, cause, target) => {
       if (!report || cause === "unread") return
-      const entries = log.records.flatMap(record => record.texts.map(text => ({ id: path.basename(record.file), at: record.at, text })))
-      const ids = missingLogIds(entries, log.missing)
-      if (ids.length) report.held.set(log.path, { gitPath: log.path, cause, target, ids })
+      const receipts = logHoldReceipts(log)
+      if (receipts.ids.length) report.held.set(log.path, { gitPath: log.path, cause, target, ...receipts })
     }
     for (let again = 0; ; again += 1) {
       const head = headOf(top, spawnGit)

@@ -103,6 +103,53 @@ test("waiting logs: the generated header alone cannot keep a removed entry waiti
   assert.deepEqual(await notices(root), [])
 })
 
+test("waiting logs: a withdrawn first writer leaves the header for the next writer, not a hold", async () => {
+  const { mine: root, main } = await fixture({ log: null })
+  const file = path.join(root, LOG)
+  const first = new Set(), second = new Set()
+  await withQueuedLogs(first, () => log(root, "Withdrawn"))
+  const original = await fs.readFile(file, "utf8")
+  await withQueuedLogs(second, () => log(root, "Still wanted"))
+  const remaining = logHeader("track", "outcome") + (await fs.readFile(file, "utf8")).slice(original.length)
+  await fs.writeFile(file, remaining + "Staged draft\n")
+  git(root, "add", LOG)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  const bound = await mkTempDeskRoot()
+  const pointer = ids => notices(bound, { siblingLogs: new Map([[root, { name: "other", ids }]]) })
+  assert.deepEqual(await pointer(first), [])
+  assert.equal((await pointer(second))[0].status, "waiting")
+  await fs.writeFile(file, remaining)
+  git(root, "add", LOG)
+  assert.deepEqual(await notices(root), [])
+  assert.deepEqual(await pointer(second), [])
+  assert.equal(commitPendingLogs({ root }), "committed")
+  assert.equal(main(LOG), remaining)
+  assert.equal(commitPendingLogs({ root }), "empty")
+})
+
+test("waiting logs: a later identical append cannot revive the last observed writer's hold", async () => {
+  const { other: root } = await fixture()
+  const [first] = queue(root).ids
+  const link = () => git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  link()
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  const bound = await mkTempDeskRoot()
+  const pointer = id => notices(bound, { siblingLogs: new Map([[root, { name: "other", ids: new Set([id]) }]]) })
+  assert.equal((await pointer(first))[0].status, "waiting")
+  git(root, "commit", "-qm", "Commit first copy", "--", LOG)
+  const [second] = queue(root).ids
+  link()
+  assert.deepEqual(await pointer(first), [])
+  assert.deepEqual(await pointer(second), [])
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.deepEqual(await pointer(first), [])
+  assert.equal((await pointer(second))[0].status, "waiting")
+  git(root, "restore", "--staged", "--", LOG)
+  assert.equal(commitPendingLogs({ root }), "committed")
+  assert.equal(count(git(root, "show", `HEAD:${LOG}`), "Private entry"), 2)
+  assert.deepEqual(await pointer(second), [])
+})
+
 test("waiting logs: identical same-minute entries only notify the writer whose copy still waits", async () => {
   const { other: root } = await fixture()
   const [first] = queue(root).ids
@@ -290,7 +337,7 @@ test("waiting logs: interrupted or damaged checks never disclose a sibling's pat
   } }, () => notices(bound, { siblingLogs }))
   assert.equal(failed.status, "unknown")
   assert.doesNotMatch(JSON.stringify(failed), /track|private/u)
-  for (const invalid of [{ ids: [] }, { target: "../private" }, { target: 1 }]) {
+  for (const invalid of [{ ids: [] }, { headerId: "../private" }, { target: "../private" }, { target: 1 }]) {
     updateSyncStatus(root, process.env, { log_conflicts: [{ ...held, ...invalid }] })
     const [damaged] = await notices(bound, { siblingLogs })
     assert.equal(damaged.status, "unknown")

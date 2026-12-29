@@ -173,7 +173,8 @@ export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
         for (const item of held) {
           const concurrent = next.get(item.path)
           next.set(item.path, concurrent ? {
-            ...item, target: item.target ?? concurrent.target,
+            ...item, target: item.target ?? concurrent.target, headerId: item.headerId ?? concurrent.headerId,
+            copies: { ...concurrent.copies, ...item.copies },
             ids: [...new Set([...(concurrent.ids ?? []), ...item.ids])],
           } : item)
         }

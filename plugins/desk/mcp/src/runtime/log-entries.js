@@ -266,7 +266,9 @@ export async function heldLogEntries(root, holds, signal) {
       if (path.relative(desk, file).split(path.sep).join("/") !== hold.path || !stillInPlace(checkout, hold.gitPath)) continue
       const candidates = []
       let budget = LOG_CHECK_BYTES
-      for (const id of hold.ids) {
+      const receipts = new Set(hold.ids)
+      if (hold.headerId) receipts.add(hold.headerId)
+      for (const id of receipts) {
         const receipt = path.join(checkout.dir, FOLDER, id)
         const bytes = await readForNotice(receipt, budget, signal)
         if (bytes === null) continue
@@ -274,7 +276,10 @@ export async function heldLogEntries(root, holds, signal) {
         budget -= bytes.length
         const record = parseRecord(receipt, bytes.toString("utf8"))
         if (record.path !== hold.gitPath && !samePlace(top, record.path, hold.gitPath)) continue
-        for (const text of record.texts) if (text) candidates.push({ id, at: record.at, text })
+        for (const [index, text] of record.texts.entries()) {
+          const copy = hold.copies?.[`${id}:${index}`]
+          if (text && (!hold.copies || copy)) candidates.push({ id, text, copy })
+        }
       }
       if (budget && !candidates.length) continue
       // Bound the matching work as well as the read: each recorded entry can cost one pass over the log.
@@ -298,19 +303,27 @@ export async function heldLogEntries(root, holds, signal) {
   return held
 }
 
-// compareLog counts copies from the end of the file. Match those copies to the newest receipts, once each.
-export function missingLogIds(entries, missing) {
-  const copies = new Map()
-  for (const key of missing.map(lf)) copies.set(key, (copies.get(key) ?? 0) + 1)
+// Keep the ordinal of each copy the worker saw, not its text. A later identical append belongs to a different writer.
+export function logHoldReceipts({ records, occurrences }) {
+  const missing = Map.groupBy(occurrences, part => part.key)
   const ids = new Set()
-  for (const { id, text } of entries.toSorted((a, b) => b.at - a.at)) {
-    const key = lf(text)
-    const left = copies.get(key)
-    if (!left || HEADER.test(key)) continue
-    ids.add(id)
-    copies.set(key, left - 1)
+  const copies = {}
+  let headerId
+  for (const record of records.toSorted((a, b) => b.at - a.at)) {
+    const id = path.basename(record.file)
+    for (const [index, text] of record.texts.entries()) {
+      const part = missing.get(lf(text))?.pop()
+      if (!part) continue
+      copies[`${id}:${index}`] = part.copy
+      if (HEADER.test(part.key)) headerId = id
+      else ids.add(id)
+    }
   }
-  return [...ids]
+  return { ids: [...ids], headerId, copies }
+}
+
+export function missingLogIds(entries, compared) {
+  return entries.filter(({ text, copy }) => !HEADER.test(lf(text)) && compared.stillMissing(text, copy)).map(entry => entry.id)
 }
 
 function placesOf(text, part) {
@@ -322,6 +335,7 @@ function placesOf(text, part) {
 /**
  * Compares the recorded `texts` with a log `base` (a committed or staged version, or several that each count) and the file on `disk`:
  * - `missing`: the texts the file holds and every `base` lacks, in the file's order. A text that is no longer in the file is not among them;
+ * - `occurrences`: the same entries with their copy numbers, for `stillMissing(text, copy)` to check after another write;
  * - `rest`: the file with those texts taken out, which is `base` itself unless somebody else changed the log;
  * - `settled(text)`: `base` holds the text, and the file has no further copy of it;
  * - `whole(text)`: every record of the text is among the missing ones.
@@ -337,8 +351,8 @@ export function compareLog(base, disk, texts) {
     const before = Math.max(...inBases.map((text) => placesOf(text, key).length))
     const now = placesOf(onDisk, key)
     const missing = now.slice(Math.max(before, now.length - same.length))
-    found.push(...missing.map((at) => ({ at, key, text: same[0].text })))
-    held.set(key, { settled: before > 0 && missing.length === 0, whole: missing.length === same.length })
+    found.push(...missing.map((at, i) => ({ at, key, text: same[0].text, copy: now.length - missing.length + i + 1 })))
+    held.set(key, { before, total: now.length, settled: before > 0 && missing.length === 0, whole: missing.length === same.length })
     // Blanked rather than cut, so every other place stays where it was.
     const blank = "\0".repeat(key.length)
     inBases = inBases.map((text) => text.replaceAll(key, () => blank))
@@ -347,7 +361,11 @@ export function compareLog(base, disk, texts) {
   found.sort((a, b) => a.at - b.at)
   let rest = lf(disk)
   for (const { at, key } of found.toReversed()) rest = rest.slice(0, at) + rest.slice(at + key.length)
-  return { missing: found.map(({ text }) => text), rest, settled: (text) => held.get(lf(text)).settled, whole: (text) => held.get(lf(text)).whole }
+  const stillMissing = (text, copy) => {
+    const { before, total } = held.get(lf(text))
+    return before < copy && copy <= total
+  }
+  return { missing: found.map(({ text }) => text), occurrences: found, stillMissing, rest, settled: (text) => held.get(lf(text)).settled, whole: (text) => held.get(lf(text)).whole }
 }
 
 // Which of `files` Git keeps out: an ignore rule covers them (never a file the index holds), or they are where Git takes no file, such as inside a
@@ -461,7 +479,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
       if (done || gone) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, disk, entry, inHead, base, records: own, missing: compared.missing, whole: compared.whole })
+    logs.push({ path: file, disk, entry, inHead, base, records: own, missing: compared.missing, occurrences: compared.occurrences, whole: compared.whole })
   }
   return logs
 }
