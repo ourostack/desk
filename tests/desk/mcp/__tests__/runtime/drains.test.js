@@ -2573,7 +2573,7 @@ test("a wake with new issues says how to claim them and what to do with finished
   const { message } = (await w.poll()).wakes[0]
   assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
-  assert.match(message, /If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting\./u)
+  assert.match(message, /If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting\./u)
 })
 
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
@@ -2993,6 +2993,38 @@ test("a publication hold survives a checker sentence in either order until expli
     assert.match(withdrawn.message, /hand the issue on/iu)
     assert.doesNotMatch(withdrawn.message, /do not publish|Local waits:/iu)
   }
+})
+
+test("asking whether a publication hold ended is not a withdrawal", async () => {
+  const time = `Look again by: ${publicationTime}`
+  const w = await acceptedWorld({
+    7: claim(71, `${time}\nPublication hold lifted? Finch will check whether licensing permits publication.`),
+    8: claim(81, `The operator paused publication. The publication hold has been lifted?\n${time}`),
+    9: claim(91, `${time}\nHas the publication hold been lifted?`),
+  })
+  const [due] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), [[7, true], [8, true], [9, true]])
+  assert.match(due.message, /do not publish/iu)
+  assert.doesNotMatch(due.message, /hand the issue on|gh ouro-pr|licensing/iu)
+})
+
+test("a declared withdrawal clears only that older reminder, not a live restriction or the need for authority", async () => {
+  const time = `Look again by: ${publicationTime}`
+  const lifted = "The operator paused publication. The publication hold has been lifted."
+  const w = await acceptedWorld({
+    7: claim(71, `${time}\n${lifted}`),
+    8: claim(81, `The operator paused publication. The operator no longer has publication on hold.\n${time}`),
+    9: claim(91, `Do not publish.\n${time}\n${lifted}`),
+    10: claim(101, `${publicationWait}\n${lifted}`),
+    11: claim(111, `${time}\n${lifted} The operator paused publication.`),
+  })
+  const due = await w.wake(NOW + MINUTE)
+  assert.deepEqual(due.events.filter(e => e.localOnly).map(e => e.number), [9, 10, 11])
+  const [ordinary, limited] = due.message.split("Local waits:")
+  assert.match(ordinary, /#7 .*#8 .*current instructions.*hand the issue on.*push only if authorized.*verify.*successor/iu)
+  assert.doesNotMatch(ordinary, /#(?:9|10|11)\b|push any work/iu)
+  assert.match(limited, /#9 .*#10 .*#11 .*do not publish/iu)
+  assert.doesNotMatch(limited, /hand the issue on|gh ouro-pr/iu)
 })
 
 test("withdrawing a publication hold leaves an unrelated credits reminder ordinary, with or without history", async () => {

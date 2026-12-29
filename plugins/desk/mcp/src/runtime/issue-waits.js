@@ -3,19 +3,25 @@ import { withoutFences } from "../desk/card-text.js"
 export const REVIEW = "look-again time passed"
 const NO_PUBLICATION = "Do not publish."
 const LOCAL_REVIEW = `Local review only. ${NO_PUBLICATION}`
-// Older notes can put the checker on either side of the hold. Only a status change supersedes it.
-const publicationWait = /^(?:publication (?:is |remains )?(?:paused|blocked|on hold)|(?:the operator|[\w-]+) (?:paused publication|has publication on hold))(?: until [^.!?]+)?\.?$/iu
-const publicationEnded = /^(?:(?:the operator|[\w-]+) (?:no longer has publication on hold|(?:lifted|ended|withdrew) the publication hold)|(?:the )?publication hold (?:has |was |is )?(?:ended|lifted|withdrawn)|publication is no longer (?:paused|blocked|on hold))\.?$/iu
-const publicationCheck = /^[\w-]+ (?:checks|will check) whether [^.!?]+ permits? publication\.?$/iu
+// Older reminders lack a marker. A declaration can retire only this reminder's
+// earlier wording, never a restriction line, a Hold key or another reminder.
+const publicationWait = /^(?:publication (?:is |remains )?(?:paused|blocked|on hold)|(?:the operator|[\w-]+) (?:paused publication|has publication on hold))(?: until [^.!?]+)?$/iu
+const publicationEnded = /^(?:(?:the operator|[\w-]+) (?:no longer has publication on hold|(?:(?:has )?(?:lifted|ended)|withdrew) the publication hold)|(?:the )?publication hold (?:has (?:been )?|was |is )?(?:ended|lifted|withdrawn)|publication is no longer (?:paused|blocked|on hold))$/iu
+const publicationCheck = /^[\w-]+ (?:checks|will check) whether [^.!?]+ permits? publication$/iu
 
-function publicationReminder(before, after) {
+function legacyPublicationWait(before, after) {
   let held
   for (const line of [before, after]) {
     if (!line || line.trimStart().startsWith(">")) continue
-    for (const sentence of line.trim().split(/[.!?]\s+/u)) {
-      if (publicationWait.test(sentence)) held = true
-      else if (publicationEnded.test(sentence)) held = false
-      else if (publicationCheck.test(sentence)) held ??= true
+    for (const sentence of line.trim().split(/(?<=[.!?])\s+/u)) {
+      if (sentence.endsWith("?")) {
+        if (/\bpublication\b/iu.test(sentence) && /\b(?:hold|paused|blocked|permits?)\b/iu.test(sentence)) held = true
+        continue
+      }
+      const statement = sentence.replace(/[.!]$/u, "")
+      if (publicationWait.test(statement)) held = true
+      else if (publicationEnded.test(statement)) held = false
+      else if (publicationCheck.test(statement)) held ??= true
     }
   }
   return held === true
@@ -26,7 +32,7 @@ export const HOLD_ACTION = "Check each named part against current instructions. 
 export const REVIEW_ONLY = "A passed time is a reminder to check."
 export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you."
 // Only for a drain, which holds its claims with `gh ouro-pr`. A shared pickup has its own markers.
-export const REVIEW_HAND_ON = "If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner."
+export const REVIEW_HAND_ON = "Check current instructions and act only if authorized. Neither a reminder nor a note that a hold ended gives permission to publish or release a claim. If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push only if authorized, verify a successor can retrieve the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner."
 
 export const validHoldName = name => typeof name === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(name)
 export function validHoldKey(key) {
@@ -78,7 +84,7 @@ export function issueWaits(issue, comments, login, previous) {
       if (hold && !validHoldKey(key)) waits.invalidHold = true
       else if (hold) holds.set(`${key} ${time}`, { key, time })
       if (reply && ((validHoldKey(key) && key.endsWith(":publish")) ||
-          publicationReminder(lines[index - 1], lines[index + (hold ? 2 : 1)]))) waits.publicationHeld = true
+          legacyPublicationWait(lines[index - 1], lines[index + (hold ? 2 : 1)]))) waits.publicationHeld = true
     }
   }
   read(issue.body)
