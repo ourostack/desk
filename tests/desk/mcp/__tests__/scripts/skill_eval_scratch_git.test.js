@@ -569,13 +569,15 @@ test("captureHookSuccess counts every visual-proof hook outcome so neither a goo
   assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: null }] }), "ok=0/failed=0/unknown=1")
 })
 
-test("intakeReminder names the skill loads that brought the reminder, and never reads a failed or unread hook as none", () => {
-  const row = (skill, more) => ({ hook: "postToolUse", skill, success: true, ...more })
+test("intakeReminder names the skill loads that brought the reminder, and never reads a failed or unreadable hook as plain none", () => {
+  const row = (skill, more) => ({ hook: "postToolUse", skill, success: true, context: false, ...more })
+  const reminded = { context: true, deskIntake: true }
   const read = (...hooks) => intakeReminder({ status: "observed", hooks: [{ hook: "sessionStart", success: false }, ...hooks] })
-  assert.equal(read(row("start-task", { deskIntake: true }), row("start-task"), row("using-superpowers-with-desk", { deskIntake: true })), "start-task+using-superpowers-with-desk")
-  assert.equal(read(row("start-task", { deskIntake: false })), "none")
-  assert.equal(read(row(null, { deskIntake: true })), "other")
-  assert.equal(read(row("start-task", { success: false })), "none/failed=1")
+  assert.equal(read(row("brainstorming", reminded), row("brainstorming"), row("start-task", reminded)), "brainstorming+start-task")
+  assert.equal(read(row("start-task", { context: true, deskIntake: false })), "none")
+  assert.equal(read(row(null, reminded)), "other")
+  assert.equal(read(row("brainstorming", { success: false, context: null })), "none/failed=1")
+  assert.equal(read(row("brainstorming", { context: null })), "none/unknown=1")
   assert.equal(intakeReminder({ status: "observed", failedSkills: [] }), "none")
   assert.equal(intakeReminder({ status: "unknown", reason: "incomplete" }), "unknown(incomplete)")
   assert.equal(intakeReminder(null), "unknown(missing)")

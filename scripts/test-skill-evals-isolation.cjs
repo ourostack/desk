@@ -471,10 +471,10 @@ function hookRecordsAreReadInsideTheWalls() {
     const directory = path.join(folder, "case-hooks");
     const desk = path.join(directory, "desk");
     const sessionId = "11111111-1111-4111-8111-111111111111";
-    const skill = path.join(readable, "plugins/desk/skills/start-task");
+    const skill = path.join(readable, "plugins/superpowers/skills/brainstorming");
     const session = path.join(directory, "config/home/.copilot/session-state", sessionId);
     for (const made of [desk, skill, session]) fs.mkdirSync(made, { recursive: true });
-    fs.writeFileSync(path.join(skill, "SKILL.md"), "# Start a task\n");
+    fs.writeFileSync(path.join(skill, "SKILL.md"), "# Brainstorm\n");
     runner.copyRunnerScripts(readable);
     const pair = (hookInvocationId, hookType, input, additionalContext) => [
       { type: "hook.start", data: { hookInvocationId, hookType, input: { sessionId, cwd: desk, ...input } } },
@@ -483,14 +483,14 @@ function hookRecordsAreReadInsideTheWalls() {
     const events = [
       { type: "session.start", data: { sessionId, context: { cwd: desk } } },
       ...pair("one", "sessionStart", {}, "# Using Desk"),
-      ...pair("two", "postToolUse", { toolName: "skill", toolArgs: { skill: "start-task" }, toolResult: { resultType: "success" } }, "Desk intake handoff (context only; synthetic)"),
+      ...pair("two", "postToolUse", { toolName: "skill", toolArgs: { skill: "brainstorming" }, toolResult: { resultType: "success" } }, "Desk intake handoff (context only; synthetic)"),
       { type: "session.shutdown", data: {} },
     ];
     fs.writeFileSync(path.join(session, "events.jsonl"), events.map((event) => `${JSON.stringify(event)}\n`).join(""));
     isolation.reachableBySubject(runner.harnessReadableDirs([process.execPath]));
     const context = { options: { keep }, source: {}, template: { directory: folder }, isolated: { pluginDirs: [] }, model: { port: isolation.freeLoopbackPort() } };
     const attempt = runner.retainAttempt(context, { id: "hooks" }, new Date(), { code: 0, stdout: "", stderr: "" }, { directory, desk, repo: null }, null);
-    assert.equal(runner.intakeReminder(runner.readRetainedHooks(context.options, attempt)), "start-task", "the runner reads which hooks ran");
+    assert.equal(runner.intakeReminder(runner.readRetainedHooks(context.options, attempt)), "brainstorming", "the runner reads which hooks ran");
   } finally {
     isolation.removeShared(folder);
     fs.rmSync(keep, { recursive: true, force: true });

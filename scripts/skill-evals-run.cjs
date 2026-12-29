@@ -925,14 +925,15 @@ function captureHookSuccess(hooks) {
   return rows.length === 0 && failed === 0 ? "none" : `ok=${ok}/failed=${failed}/unknown=${unknown}`;
 }
 
-// The skill loads on which Desk's intake reminder came back, such as `start-task`, or "none". A failed hook could have been the one that
-// brings it, so any failure is counted beside them. When nothing could be read, the reader's own fixed reason says why.
+// The skill loads on which Desk's intake reminder came back, or "none". Every hook on a skill load that failed, or returned something
+// unreadable, is counted beside them, since it could have been the one. When nothing could be read, the reader's fixed reason says why.
 function intakeReminder(hooks) {
   if (hooks?.status !== "observed") return `unknown(${hooks?.reason ?? "missing"})`;
   const rows = (hooks.hooks ?? []).filter((row) => row.hook === "postToolUse");
   const skills = [...new Set(rows.filter((row) => row.deskIntake).map((row) => row.skill ?? "other"))];
   const failed = rows.filter((row) => row.success !== true).length;
-  return `${skills.join("+") || "none"}${failed ? `/failed=${failed}` : ""}`;
+  const unknown = rows.filter((row) => row.success === true && row.context === null).length;
+  return `${skills.join("+") || "none"}${failed ? `/failed=${failed}` : ""}${unknown ? `/unknown=${unknown}` : ""}`;
 }
 
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.
@@ -2040,7 +2041,7 @@ function retainedHooks(context, workspace, authority) {
     const reader = fs.mkdtempSync(path.join(context.template.directory, "hook-reader-"));
     const readable = path.join(context.template.directory, "readable");
     const [program, ...args] = isolation.confined([process.execPath, path.join(readable, "skill-evals-run.cjs"), "hooks"], {
-      // The Linux walls hold only what they are given, so the reader needs Node's own folder too.
+      // The Linux walls hold only /usr and what they are given, and on a hosted machine Node is somewhere else.
       caseDirectory: reader, readable: [readable, workspace.directory, ...harnessReadableDirs([process.execPath])], port: context.model.port, env: {},
     });
     const input = JSON.stringify({ directory: workspace.directory, cwd: workspace.repo ?? workspace.desk, authority });
