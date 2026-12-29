@@ -62,6 +62,7 @@
         "copilot-lane-model.cjs",
         "copilot-durable-files.cjs",
         "claude-durable-files.cjs",
+        "claude-tool-list.cjs",
         "git-guard.cjs",
         // Started by path, never imported: boot-checks.cjs as a command (--repair, --compatible, --fast-forward, --ack, --revoke) by the hooks, the docs and the doctor.
         "boot-checks.cjs",

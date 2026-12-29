@@ -1,16 +1,16 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { readFileSync, writeFileSync } from "node:fs"
+import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
-import { createWorkJournal } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
+import { createWorkJournal, runWorkCommand } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { ackWake, parseDrainConfig, pollDrains } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { openPickupJournal, readPickupReceipt } from "../../../../../plugins/desk/mcp/src/runtime/issue-pickup.js"
-import { journalSignIn, openPinnedJournal } from "../../../../../plugins/desk/mcp/src/runtime/relay-journal.js"
+import { journalGitFailure, openPinnedJournal } from "../../../../../plugins/desk/mcp/src/runtime/relay-journal.js"
 
 const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const repo = "example/widgets"
@@ -1573,13 +1573,23 @@ test("loss or corruption of the independent head record holds even a healthy clo
   assert.equal((await a.poll(2)).pickups.length, 1)
 })
 
-test("a journal Git cannot sign in to says so, and one it cannot read for another reason stays invalid", async () => {
+test("a journal Git cannot sign in to or reach says so, and one it cannot read for another reason stays invalid", async () => {
   const w = await observers()
   const [host] = w.hosts
   await host.poll(0)
   let status = 401
-  const server = createServer((_, response) => {
-    response.writeHead(status, { "WWW-Authenticate": 'Basic realm="GitHub"' })
+  const packet = text => `${(text.length + 5).toString(16).padStart(4, "0")}${text}\n`
+  let refs
+  const server = createServer((request, response) => {
+    if (status === 200 && request.method === "GET") {
+      response.writeHead(200, { "Content-Type": "application/x-git-upload-pack-advertisement" })
+      return response.end(`${packet("# service=git-upload-pack")}0000${packet("version 2")}${packet("ls-refs")}${packet("fetch")}0000`)
+    }
+    if (status === 200 && refs !== undefined) {
+      response.writeHead(200, { "Content-Type": "application/x-git-upload-pack-result" })
+      return response.end(refs)
+    }
+    response.writeHead(status === 200 ? 500 : status, { "WWW-Authenticate": 'Basic realm="GitHub"' })
     response.end()
   })
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
@@ -1594,48 +1604,115 @@ test("a journal Git cannot sign in to says so, and one it cannot read for anothe
       assert.doesNotMatch(error.message, /127\.0\.0\.1|fatal/u)
       return true
     })
+    const down = error => {
+      assert.equal(error.code, "work_journal_unreachable")
+      assert.match(error.message, /Wait for the next poll, which tries again/u)
+      assert.doesNotMatch(error.message, /127\.0\.0\.1|fatal/u)
+      return true
+    }
     status = 500
+    await assert.rejects(open(), down)
+    // The first answer is fine and the server fails on the next one, which Git reports in other words.
+    status = 200
+    for (refs of [undefined, "", packet("ERR Internal Server Error")]) await assert.rejects(open(), down)
+    status = 404
     await assert.rejects(open(), { code: "drains_pickup_journal_invalid" })
   } finally {
     server.close()
   }
 })
 
-test("an open journal says so when Git may read it but not push to it", async () => {
+test("a Git that never answers is a journal out of reach, and a repository Git reaches but can't use is a damaged one", async () => {
+  const w = await observers()
+  const { binding } = w.hosts[0]
+  let silent
+  const run = (command, args, options) => args.includes(silent)
+    ? Promise.resolve({ status: null, stdout: "", stderr: "", error: Object.assign(new Error("Command failed: git"), { killed: true }) })
+    : runWorkCommand(command, args, options)
+  const pinned = () => openPinnedJournal(binding, card, process.env, false, () => Object.assign(new Error("invalid"), { code: "invalid" }), undefined, undefined, run)
+  const { journal, current } = await pinned()
+  for (silent of ["rev-parse", "ls-remote"]) await assert.rejects(pinned(), { code: "work_journal_unreachable" })
+  silent = "push"
+  await assert.rejects(journal.swap(current, { ...current, changed: true }), { code: "work_journal_unreachable" })
+  silent = undefined
+
+  const config = path.join(w.remote, "config")
+  const healthy = readFileSync(config, "utf8")
+  for (const broken of ["[broken\n", "[core]\n\trepositoryformatversion = 99\n"]) {
+    writeFileSync(config, healthy + broken)
+    await assert.rejects(pinned(), { code: "invalid" })
+  }
+  writeFileSync(config, healthy)
+  // Git's own words for a far side that failed, beside those for one that ran and couldn't use the repository.
+  for (const [words, code] of [
+    ["ssh: connect to host example.com port 22: Connection refused\nfatal: Could not read from remote repository.", "work_journal_unreachable"],
+    ["fatal: the remote end hung up unexpectedly", "work_journal_unreachable"],
+    ["fatal: expected 'acknowledgments'", "work_journal_unreachable"],
+    ["fatal: expected 'packfile'", "work_journal_unreachable"],
+    ["fatal: protocol error: bad pack header", "work_journal_unreachable"],
+    ["fatal: early EOF\nfatal: unpack-objects failed", "work_journal_unreachable"],
+    ["fatal: the remote end hung up unexpectedly\nfatal: early EOF\nfatal: index-pack failed", "work_journal_unreachable"],
+    ["fatal: early EOF\nfatal: the remote end hung up unexpectedly", "work_journal_unreachable"],
+    ["remote: fatal: bad object 1234\nfatal: expected 'packfile'", undefined],
+    ["remote: fatal: bad object 1234\nfatal: protocol error: bad pack header", undefined],
+    ["remote: aborting due to possible repository corruption on the remote side.\nfatal: early EOF\nfatal: unpack-objects failed", undefined],
+    ["remote: aborting due to possible repository corruption on the remote side.\nfatal: protocol error: bad pack header", undefined],
+    ["remote: fatal: loose object 1234 is corrupt\nfatal: early EOF\nfatal: unpack-objects failed", undefined],
+    ["remote: fatal error in commit_refs\nerror: failed to push some refs to 'https://example.com/shared.git'", "work_journal_unreachable"],
+    ["fatal: unexpected line in packed-refs: broken\nfatal: expected flush after ref listing", undefined],
+    ["remote: fatal: bad tree object\nfatal: the remote end hung up unexpectedly", undefined],
+  ]) assert.equal(journalGitFailure(Object.assign(new Error(`Retry: ${words}`), { code: "work_journal_git_failed" }))?.code, code, words)
+
+  renameSync(path.join(w.remote, "HEAD"), path.join(w.remote, "HEAD.gone"))
+  await assert.rejects(journal.swap(current, { ...current, changed: true }), { code: "work_journal_git_failed" })
+  await assert.rejects(pinned(), { code: "invalid" })
+})
+
+test("an open journal says why a push to it failed", async () => {
   const w = await observers()
   const { binding } = w.hosts[0]
   const { journal, current } = await openPinnedJournal(binding, card, process.env, false, () => new Error("invalid"))
-  writeFileSync(path.join(w.remote, "hooks", "pre-receive"), "#!/bin/sh\necho 'The requested URL returned error: 403' >&2\nexit 1\n", { mode: 0o755 })
-  await assert.rejects(journal.swap(current, { ...current, changed: true }), error => {
-    assert.equal(error.code, "work_journal_sign_in")
-    assert.doesNotMatch(error.message, /403|remote:/u)
-    return true
-  })
+  const pushSaying = async words => {
+    writeFileSync(path.join(w.remote, "hooks", "pre-receive"), `#!/bin/sh\necho '${words}' >&2\nexit 1\n`, { mode: 0o755 })
+    return journal.swap(current, { ...current, changed: true }).then(assert.fail, error => error)
+  }
+  for (const [words, code] of [["The requested URL returned error: 403", "work_journal_sign_in"], ["Internal Server Error", "work_journal_unreachable"]]) {
+    const error = await pushSaying(words)
+    assert.equal(error.code, code)
+    assert.doesNotMatch(error.message, /403|Internal|remote:/u)
+  }
+  assert.equal((await pushSaying("a rule refuses this")).code, "work_journal_push_unconfirmed")
 })
 
-test("a push and a pre-dispatch check each report a missing Git sign-in without offering work", async () => {
+test("a push and a pre-dispatch check each report a missing Git sign-in or an outage without offering work", async () => {
   const w = await localQueue()
   await w.poll(0)
   const refused = (code, text) => Object.assign(new Error(text), { code })
-  const signIn = result => {
+  const reports = (result, [code, words]) => {
     assert.deepEqual(result.pickups, [])
-    assert.deepEqual(result.errors.map(error => error.code), ["work_journal_sign_in"])
-    assert.match(result.errors[0].error, /Sign Git in to the journal's repository/u)
+    assert.deepEqual(result.errors.map(error => error.code), [code])
+    assert.match(result.errors[0].error, words)
     assert.doesNotMatch(JSON.stringify(result), /secret/u)
   }
+  const signIn = ["work_journal_sign_in", /Sign Git in to the journal's repository/u]
+  const outage = ["work_journal_unreachable", /Git got no usable answer from the journal's repository/u]
+  const access = status => `fatal: unable to access 'https://secret@github.com/example/shared.git/': The requested URL returned error: ${status}`
   w.set(1)
-  const pushing = async (...args) => {
+  const pushing = status => async (...args) => {
     const opened = await w.openPickup(...args)
-    return { ...opened, journal: { ...opened.journal, swap: async () => { throw refused("work_journal_push_unconfirmed", "remote: Permission denied\nfatal: unable to access 'https://secret@github.com/example/shared.git/': The requested URL returned error: 403") } } }
+    return { ...opened, journal: { ...opened.journal, swap: async () => { throw refused("work_journal_push_unconfirmed", access(status)) } } }
   }
-  signIn(await w.poll(1, { open: pushing }))
+  reports(await w.poll(1, { open: pushing(403) }), signIn)
+  reports(await w.poll(1, { open: pushing(500) }), outage)
   const damaged = await w.poll(2, { open: async () => { throw refused("work_journal_git_failed", "fatal: bad object secret") } })
   assert.deepEqual(damaged.errors.map(error => error.code), ["drains_pickup_journal_invalid"])
 
   const [pickup] = (await w.poll(3, receipts)).pickups
   assert.deepEqual(await w.ack(pickup.pickupId), saved)
-  const reading = async () => { throw journalSignIn(refused("work_journal_git_failed", "fatal: could not read Username for 'https://secret@github.com': terminal prompts disabled")) }
-  signIn(await w.poll(4, { ...check, open: reading }))
+  const reading = words => async () => { throw journalGitFailure(refused("work_journal_git_failed", words)) }
+  reports(await w.poll(4, { ...check, open: reading("fatal: could not read Username for 'https://secret@github.com': terminal prompts disabled") }), signIn)
+  reports(await w.poll(4, { ...check, open: reading(access(500)) }), outage)
+  assert.equal((await w.poll(5, check)).resumed?.pickupId, pickup.pickupId, "the saved pickup is still there once Git answers")
 })
 
 test("a delayed reader cannot skip the checkpoint a concurrent local poll recorded", async () => {
