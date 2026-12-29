@@ -1,0 +1,1 @@
+When a pre-push hook on your own machine refuses Desk's saves, Desk now says that it was the hook, how old the oldest waiting save is and how to recover, and stops replaying the same saves with every write. It tries again by itself once the hook, the remote or the waiting saves change. It never skips the hook or repeats what the hook printed.

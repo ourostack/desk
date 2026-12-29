@@ -113,6 +113,11 @@ export function publicationRecovery(root, platform = process.platform) {
   return `node ${commandArgument(script, platform)} --root ${commandArgument(root, platform)}`
 }
 
+/** How to get past a pre-push hook that refused Desk's push. What the hook printed is never repeated: it can hold anything. */
+export function hookRefusedFix(root) {
+  return `find what the hook refuses with git -C ${commandArgument(root)} push --dry-run, which runs the hook here and moves no branch, repair that without skipping the hook, then run ${publicationRecovery(root)}`
+}
+
 const QUOTA_REFUSAL = /rate limit|quota|calls left|secondary rate|HTTP 429/iu
 const AUTH_REFUSAL = /gh auth|auth login|not logged in|authenticat|bad credentials|HTTP 401/iu
 

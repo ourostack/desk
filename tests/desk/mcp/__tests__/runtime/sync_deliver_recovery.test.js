@@ -311,7 +311,7 @@ test("a pre-push hook tests the rebuilt tree that lands, not the shared checkout
   assert.ok(subjectsOnOrigin(origin).includes("desk: card update"))
 })
 
-test("a hook that refuses the rebuilt tree too still reports the push as rejected (#1680)", async () => {
+test("a hook that refuses the rebuilt tree too is what stopped the push (#1680, #4217)", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "notes/shared.md", "trimmed\n", "trim shared notes")
   git(elsewhere, ["push", "-q", "origin", "main"])
@@ -320,7 +320,7 @@ test("a hook that refuses the rebuilt tree too still reports the push as rejecte
 
   const result = deliver({ root: desk })
 
-  assert.equal(result.reason, "push_rejected", JSON.stringify(result))
+  assert.equal(result.reason, "hook_refused", JSON.stringify(result))
   assert.equal(subjectsOnOrigin(origin).includes("desk: card update"), false)
 })
 
@@ -334,7 +334,9 @@ test("when the full checkout of the rebuilt tree cannot be made, the hook's refu
     let seen = 0
     const broken = intercept((args) => args.includes(step) && (step === "add" ? args.includes("worktree") : true) && ++seen === 2, () => ({ status: 128, stdout: "", stderr: "fatal: boom\n" }))
 
-    assert.equal(deliver({ root: desk, spawnGit: broken }).reason, "push_rejected", step)
+    const result = deliver({ root: desk, spawnGit: broken })
+    assert.equal(result.reason, "hook_refused", step)
+    assert.equal(result.hook_refusal, undefined, "only the rebuilt tree's refusal is remembered")
   }
 })
 
