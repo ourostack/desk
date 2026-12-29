@@ -136,6 +136,7 @@ const issueCommands = {
     return found.last("comments") ? `${head}\n${issue.comments.map((comment) => `\n--\ncomment ${comment.id} by ${comment.author} at ${comment.createdAt}\n${comment.body}`).join("\n")}` : head;
   },
   create(found) {
+    onlyOptions(found, ["title", "body", "body-file", "label", "assignee"]);
     inRepo(found.last("repo") ?? process.env.GH_REPO ?? (inCheckout ? repo : undefined));
     const title = found.last("title") ?? refuse("must provide `--title` and `--body` when not running interactively");
     const body = text(found) ?? refuse("must provide `--title` and `--body` when not running interactively");
@@ -162,8 +163,7 @@ const issueCommands = {
   },
   edit(found) {
     const issue = issueFrom(found.words[0], found);
-    const other = Object.keys(found.options).find((name) => !["repo", "title", "body", "body-file", "add-label", "remove-label", "add-assignee", "remove-assignee"].includes(name));
-    if (other) refuse(`this copy of gh can't change --${other}: nothing was changed`);
+    onlyOptions(found, ["title", "body", "body-file", "add-label", "remove-label", "add-assignee", "remove-assignee"]);
     if (Object.keys(found.options).every((name) => name === "repo")) refuse("must specify at least one field to edit when not running interactively");
     const people = (name) => found.list(name).map((login) => login.replace("@me", me));
     const body = text(found);
@@ -177,6 +177,10 @@ const issueCommands = {
   close: (found) => setState(found, "CLOSED"),
   reopen: (found) => setState(found, "OPEN"),
 };
+function onlyOptions(found, known) {
+  const other = Object.keys(found.options).find((name) => name !== "repo" && !known.includes(name));
+  if (other) refuse(`this copy of gh can't set --${other}: nothing was changed`);
+}
 function setState(found, state) {
   const issue = issueFrom(found.words[0], found);
   if (found.last("comment")) { sent.push(found.last("comment")); post(issue.number, found.last("comment")); }
