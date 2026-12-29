@@ -192,17 +192,18 @@ function cloneOf(place) {
 }
 
 /**
- * The commits no remote has, over `cards` (`{ name, slug, body, says? }`, `says` being what else the card holds): `[{ card, worktree, branch, commits, push_command }]`,
- * with `read_first` (`{ cards, lines }`) in place of `push_command` when the cards that list the worktree mention pushing, `tracks` when it goes to a branch that may be a teammate's, and `unsettled` when Desk can't tell which repository takes it.
+ * The commits no remote has, over `cards` (`{ name, slug, body }`, `body` being the whole file, because its fields can hold work back too): `[{ card, worktree, branch, commits, push_command }]`,
+ * with `read_first` (`{ cards, lines, unread? }`, `unread` when Desk couldn't check which of the cards matter) in place of `push_command` when the cards that list the worktree mention pushing, `tracks` when it goes to a branch that may be a teammate's, and `unsettled` when Desk can't tell which repository takes it.
  * `others` gives more cards that have a say but aren't looked at themselves.
  * Never throws. What isn't known by `budgetMs`, or when `stop` aborts, is left out.
  */
 export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET_MS, stop, git: givenGit, others } = {}) {
+  const started = Date.now()
   const ended = new AbortController()
   const git = givenGit ?? gitRunner(env, ended.signal)
   const jobs = new Map()
   const texts = []
-  const take = ({ name, slug, body, says = "" }, looked) => {
+  const take = ({ name, slug, body }, looked) => {
     const { rows = [] } = readResources(body)
     const places = new Set()
     const names = []
@@ -222,23 +223,29 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
       places.add(place)
       if (looked && !/^(?:removed-and-absent|named transfer)\b/iu.test(row.terminal) && !jobs.has(place)) jobs.set(place, { card: name, slug, dir })
     }
-    texts.push({ name, body, says, places, names })
+    texts.push({ name, body, places, names })
   }
   for (const card of cards) take(card, true)
   if (jobs.size === 0) return []
   if (others !== undefined) {
     // Read only when something may be unpushed, because a desk can hold a thousand cards.
-    const local = await Promise.all([...jobs.values()].map(({ dir }) => git(dir, ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"], Math.min(LOCAL_MS, budgetMs))))
-    if (!local.some(Boolean)) return []
-    for (const card of await others()) take(card, false)
+    try {
+      const local = await Promise.all([...jobs.values()].map(({ dir }) => git(dir, ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"], Math.min(LOCAL_MS, budgetMs))))
+      if (!local.some(Boolean)) return []
+      for (const card of await others()) take(card, false)
+    } catch {
+      return []
+    }
   }
   // Every card that names the worktree has a say, in a row it handed over or a table Desk can't read too. A folder or branch named
   // after pushing says nothing about this push.
   const folders = [...jobs].flatMap(([place, { dir }]) => [place, dir])
-  const mentioning = texts.map(({ body, says, names, ...card }) => ({ ...card, body, lines: pushMentions(says) + pushMentions([...names, ...folders].reduce((text, own) => text.replaceAll(own, ""), body)) })).filter(({ lines }) => lines > 0)
   const home = env.HOME || homedir()
   const spellings = (dir) => dir.startsWith(`${home}${path.sep}`) ? [dir, `~${dir.slice(home.length)}`] : [dir]
   const namesFolder = (body, dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:[\w-]|\.\w)/u.test(rest))
+  const namesAny = (body) => folders.flatMap(spellings).some((dir) => namesFolder(body, dir))
+  // Only a card with a worktree of its own or one that names a folder here can hold anything back; searching the rest is slow.
+  const mentioning = texts.filter(({ places, body }) => places.size > 0 || namesAny(body)).map(({ body, names, ...card }) => ({ ...card, body, lines: pushMentions([...names, ...folders].reduce((text, own) => text.replaceAll(own, ""), body)) })).filter(({ lines }) => lines > 0)
   for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || [place, job.dir].flatMap(spellings).some((dir) => namesFolder(body, dir)))
 
   // Folders whose work a card may hold back, by clone. A row that was handed over still counts.
@@ -270,7 +277,7 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
   const ssh = (dir) => {
     if (!sshFor.has(dir)) {
       sshFor.set(dir, git(dir, ["config", "--get", "core.sshCommand"], LOCAL_MS)
-        .then((own) => `${env.GIT_SSH_COMMAND || own || (env.GIT_SSH ? shellQuote(env.GIT_SSH) : "ssh")} -o BatchMode=yes`))
+        .then((own) => `${env.GIT_SSH_COMMAND || own || (env.GIT_SSH ? shellQuote(env.GIT_SSH) : "ssh")} -o BatchMode=yes -o ConnectTimeout=10`))
     }
     return sshFor.get(dir)
   }
@@ -297,6 +304,7 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
 
   const found = new Map()
   const queue = [...jobs]
+  const shared = []
   let open = true
   const worker = async () => {
     for (let next = queue.shift(); open && next !== undefined; next = queue.shift()) {
@@ -305,22 +313,22 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
       if (seen === null) continue
       const holders = (heldIn.get(cloneOf(place)) ?? []).filter((other) => other.place !== place)
       // Until each is read, any of them may hold these commits.
-      found.set(place, { job, seen, under: holders })
-      const shares = await Promise.all(holders.map(async (other) => {
-        const commits = await had(other.place)
-        return commits === null || seen.shas.some((sha) => commits.has(sha))
-      }))
-      if (open) found.set(place, { job, seen, under: holders.filter((_, index) => shares[index]) })
+      found.set(place, { job, seen, under: holders, unread: holders.length > 0 })
+      // Not waited for here: a held folder that doesn't answer must not keep the other worktrees from being looked at.
+      shared.push(Promise.all(holders.map(({ place: other }) => had(other))).then((folders) => {
+        if (open) found.set(place, { job, seen, under: holders.filter((_, index) => folders[index] === null || seen.shas.some((sha) => folders[index].has(sha))), unread: folders.includes(null) })
+        // Left as it was set above, with every held folder's card to read.
+      }).catch(() => {}))
     }
   }
   let timer
   const limit = new Promise((resolve) => {
-    timer = setTimeout(resolve, budgetMs)
+    timer = setTimeout(resolve, budgetMs - (Date.now() - started))
     if (stop?.aborted) resolve()
     stop?.addEventListener("abort", resolve, { once: true })
   })
   try {
-    await Promise.race([Promise.all(Array.from({ length: AT_ONCE }, worker)), limit])
+    await Promise.race([Promise.all(Array.from({ length: AT_ONCE }, worker)).then(() => Promise.all(shared)), limit])
   } catch {
     // A reminder is never a reason to fail the call that carries it.
   } finally {
@@ -329,26 +337,28 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
     ended.abort()
   }
   return [...jobs.keys()].filter((place) => found.has(place)).map((place) => {
-    const { job, seen: { shas, push_command: command, ...rest }, under } = found.get(place)
+    const { job, seen: { shas, push_command: command, ...rest }, under, unread } = found.get(place)
     // A branch cut from work that another card may hold back would publish that work too.
     const first = [...new Set([...job.first, ...under.flatMap(({ cards }) => cards)])]
-    if (first.length > 0) return { card: job.card, ...rest, read_first: { cards: first.map(({ name }) => name), lines: first.reduce((sum, { lines }) => sum + lines, 0) } }
+    if (first.length > 0) return { card: job.card, ...rest, read_first: { cards: first.map(({ name }) => name), lines: first.reduce((sum, { lines }) => sum + lines, 0), ...(unread ? { unread } : {}) } }
     return { card: job.card, ...rest, ...(command === undefined ? {} : { push_command: command }) }
   })
 }
 
 const count = (commits) => `${commits} commit${commits === 1 ? "" : "s"}`
 
-const CARDS_NAMED = 3
+const CARDS_NAMED = 8
 
-function nextFor({ read_first: first, tracks, unsettled, push_command: command }) {
+function nextFor({ worktree, read_first: first, tracks, unsettled, push_command: command }) {
   if (command !== undefined) return `Push: \`${command}\``
   const where = unsettled ? "to the repository its pull request will come from, which Desk can't tell"
     : tracks === undefined ? "to a branch of its own" : `to ${tracks} if this task made that branch, otherwise to a new one`
   if (first === undefined) return `Push ${where}.`
-  const more = first.cards.length - CARDS_NAMED
-  const names = more > 0 ? `${first.cards.slice(0, CARDS_NAMED).join(", ")} and ${more} more ${more === 1 ? "card" : "cards"}` : first.cards.join(" and ")
-  return `Before you push, read what ${names} ${first.cards.length === 1 ? "says" : "say"} about it (${first.lines} ${first.lines === 1 ? "line mentions" : "lines mention"} pushing, publishing or where the work may be). Unless that says not to, push ${where}.`
+  const unread = first.unread ? " Desk couldn't check which of these commits another card may hold back." : ""
+  const mention = `${first.lines} ${first.lines === 1 ? "line mentions" : "lines mention"} pushing, publishing or where the work may be`
+  // Every card is named or can be found from the line: the one left out could be the one that says not to push.
+  if (first.cards.length > CARDS_NAMED) return `Don't push yet:${unread} ${first.cards.length} cards may say not to (${mention}). Read every open card that lists a folder shown by \`git -C ${shellQuote(worktree)} worktree list\`. Unless one says not to, push ${where}.`
+  return `Before you push, read what ${first.cards.join(" and ")} ${first.cards.length === 1 ? "says" : "say"} about it (${mention}).${unread} Unless that says not to, push ${where}.`
 }
 
 /** `task_update`'s part of the answer: nothing when every commit is on a remote. */
@@ -356,7 +366,7 @@ export function unpushedAnswer(found) {
   if (found.length === 0) return {}
   return {
     unpushed_commits: found.map((entry) => ({ worktree: entry.worktree, branch: entry.branch, commits: entry.commits, next: nextFor(entry) })),
-    unpushed_note: "These commits are on this machine only. Unless the card says to keep the work here, do each `next` now: a pull request that has to wait doesn't hold up the push.",
+    unpushed_note: "These commits are on this machine only. Unless the card or the person says to keep the work here, do each `next` now: a pull request that has to wait doesn't hold up the push.",
   }
 }
 

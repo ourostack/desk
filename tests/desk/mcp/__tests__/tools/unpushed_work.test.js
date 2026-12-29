@@ -3,7 +3,7 @@
 import { test, after } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFile, execFileSync } from "node:child_process"
-import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -239,7 +239,7 @@ test("commits under a newer tip on the remote are not counted", async () => {
   assert.equal((await look(dir))[0].commits, 1)
 })
 
-test("every card on the worktree has a say, and so has the reason for a pause", async () => {
+test("every card on the worktree has a say", async () => {
   const { dir } = clone()
   const card = (name, extra) => ({ name, slug: "fix", body: body([dir]), ...extra })
   const respelled = body([`${path.dirname(dir)}/./${path.basename(dir)}`], { note: "Do not push." })
@@ -248,8 +248,6 @@ test("every card on the worktree has a say, and so has the reason for a pause", 
   const [both] = await unpushedWork([card("t/one", { body: body([dir, dir], { note: "Pushed the first half." }) }), card("t/two", { body: respelled })], BUDGET)
   assert.deepEqual(both.read_first, { cards: ["t/one", "t/two"], lines: 2 })
   assert.match(unpushedLines([both]).join("\n"), /read what t\/one and t\/two say about it \(2 lines mention pushing/u)
-  const [paused] = await unpushedWork([card("t/one", { says: "pause this, and don't push until Thursday" })], BUDGET)
-  assert.deepEqual(paused.read_first, { cards: ["t/one"], lines: 1 })
 })
 
 test("a card that mentions pushing gets no command, and its agent is told to read it", async () => {
@@ -518,7 +516,27 @@ test("many held folders are read a few at a time, and a line names only a few of
   assert.ok(most > 0 && most <= 8, `${most} at once`)
   const [unread] = await unpushedWork(cards, { ...BUDGET, git: gitExcept((cwd) => cwd.includes("held-")) })
   assert.equal(unread.read_first.cards.length, 12)
-  assert.match(unpushedLines([unread]).join("\n"), /read what t\/h0, t\/h1, t\/h2 and 9 more cards say about it/u)
+  const line = unpushedLines([unread]).join("\n")
+  assert.match(line, /Don't push yet: Desk couldn't check .* 12 cards may say not to .* Read every open card that lists a folder shown by `git -C .* worktree list`/u)
+  assert.ok(line.length < 700, `${line.length} characters`)
+  const some = await unpushedWork([...cards.slice(0, 6), cards.at(-1)], { ...BUDGET, git: gitExcept((cwd) => cwd.includes("held-")) })
+  assert.match(unpushedLines(some).join("\n"), /read what t\/h0 and t\/h1 and t\/h2 and t\/h3 and t\/h4 and t\/h5 say about it .* Desk couldn't check/u)
+})
+
+test("a held folder that doesn't answer costs other worktrees their command, not their place in the list", async () => {
+  const { dir } = clone()
+  const others = Array.from({ length: 6 }, (_, index) => path.join(path.dirname(dir), `other-${index}`))
+  for (const [index, place] of others.entries()) {
+    git(dir, "worktree", "add", "-q", "-b", `other-${index}`, place, "main")
+    commit(place, `own ${index}`)
+  }
+  const real = gitExcept(() => false)
+  const stalled = (cwd, ...rest) => cwd === dir ? new Promise(() => {}) : real(cwd, ...rest)
+  const cards = [{ name: "t/a", slug: "a", body: body([dir], { note: "Do not push.", terminal: "named transfer: t/x" }) }, { name: "t/b", slug: "b", body: body(others) }]
+  const found = await unpushedWork(cards, { budgetMs: 8_000, git: stalled })
+  assert.deepEqual(found.map((entry) => [entry.read_first?.cards, entry.read_first?.unread]), others.map(() => [["t/a"], true]))
+  const throwing = (cwd, ...rest) => cwd === dir ? Promise.reject(new Error("no Git")) : real(cwd, ...rest)
+  assert.equal((await unpushedWork(cards, { ...BUDGET, git: throwing })).filter((entry) => entry.read_first?.unread).length, 6)
 })
 
 test("no command when the current branch can't be read", async () => {
@@ -688,4 +706,53 @@ test("task_update says it for an open card on every call, until the commits are 
   git(dir, "push", "-q", "origin", "HEAD")
   const pushed = await update()
   assert.deepEqual([pushed.unpushed_commits, pushed.unpushed_note], [undefined, undefined])
+})
+
+test("task_update reads the whole card and every other card session start would, wherever the updated one is", async () => {
+  const setUp = async () => {
+    const { dir } = clone()
+    const root = await mkTempDeskRoot()
+    await task_create({ deskRoot: root, input: { track: "t", slug: "fix", title: "fix", body: body([dir]), repos: [] } })
+    return { dir, root, next: async (input = {}) => (await task_update({ deskRoot: root, input: { track: "t", slug: "fix", note: "waiting", ...input } })).unpushed_commits?.[0].next }
+  }
+  const field = await setUp()
+  assert.match(await field.next({ frontmatter: { publication: "Do not push until Sam says so" } }), /^Before you push, read what t\/fix says/u)
+
+  const paused = await setUp()
+  assert.match(await paused.next({ status: "paused", pause_reason: { operator_words: "Pause this, and don't push until Thursday." } }), /^Before you push, read what t\/fix says/u)
+
+  const archived = await setUp()
+  await task_create({ deskRoot: archived.root, input: { track: "t", slug: "other", title: "other", body: body([archived.dir], { note: "Do not push." }), repos: [] } })
+  mkdirSync(path.join(archived.root, "t", "_archive"))
+  renameSync(path.join(archived.root, "t", "fix"), path.join(archived.root, "t", "_archive", "fix"))
+  assert.match(await archived.next(), /^Before you push, read what t\/other says/u)
+
+  const member = await setUp()
+  await task_create({ deskRoot: member.root, person: "sam", input: { track: "t", slug: "theirs", title: "theirs", body: body([member.dir], { note: "Do not push." }), repos: [] } })
+  assert.match(await member.next(), /^Before you push, read what t\/theirs says/u)
+
+  const cancelled = await setUp()
+  assert.equal(await cancelled.next({ status: "cancelled" }), undefined)
+})
+
+test("an update waits for a remote that doesn't answer once, not every time", { skip: process.platform === "win32" }, async () => {
+  const { dir } = clone()
+  const root = await mkTempDeskRoot()
+  git(dir, "remote", "set-url", "origin", "ssh://example.invalid/r.git")
+  const slow = path.join(path.dirname(dir), "slow-ssh")
+  writeFileSync(slow, "#!/bin/sh\nexec sleep 8\n", { mode: 0o755 })
+  await task_create({ deskRoot: root, input: { track: "t", slug: "fix", title: "fix", body: body([dir]), repos: [] } })
+  const env = { ...process.env, GIT_SSH_COMMAND: shellQuote(slow) }
+  const took = async () => {
+    const started = Date.now()
+    assert.equal((await task_update({ deskRoot: root, env, input: { track: "t", slug: "fix", note: "waiting" } })).unpushed_commits, undefined)
+    return Date.now() - started
+  }
+  assert.ok(await took() >= 5_000)
+  assert.ok(await took() < 5_000)
+})
+
+test("a Git that fails outright fails no update", async () => {
+  const { dir } = clone()
+  assert.deepEqual(await unpushedWork([{ name: "t/fix", slug: "fix", body: body([dir]) }], { ...BUDGET, git: async () => { throw new Error("no Git") }, others: async () => [] }), [])
 })
