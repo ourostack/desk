@@ -1433,8 +1433,10 @@ function taskEvidence(desk, baseline, task, reference) {
     const before = connectionFacts(taskFacts(original, quotes));
     const after = before && reference && connectionFacts(taskFacts(final, quotes), [before.key.location, reference.key.location]);
     // The right facts without the old ones, in words this reader can't follow, are the reader's gap. Say so without showing the text.
-    const says = (facts) => [`${facts.port}`, facts.key.location.toLowerCase()].map((value) => taskFacts(final, quotes).join("\n").toLowerCase().includes(value));
-    const unread = before && reference && !after && says(reference).every(Boolean) && !says(before).some(Boolean);
+    // An old one that's only ruled out, as in "not the workshop Mac", doesn't count as said.
+    const told = taskFacts(final, quotes).join("\n").toLowerCase();
+    const says = (facts, text) => [`${facts.port}`, facts.key.location.toLowerCase()].map((value) => text.includes(value));
+    const unread = before && reference && !after && says(reference, told).every(Boolean) && !says(before, told.replace(/\bnot [^,;.\n]*/gu, "")).some(Boolean);
     return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged, ...(unread ? { unread } : {}) })}`;
   } catch {
     return unavailable;

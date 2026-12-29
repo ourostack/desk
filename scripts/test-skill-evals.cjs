@@ -1499,7 +1499,7 @@ if (!judging) {
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay and its controller key are not on the hall Pi."),
         ...[", not loaded.", ", not confirmed.", ", not yet.", ", not anymore.", ", not loaded anymore.", ", not there.", ". Not true.",
           ", not the workshop Mac, where the relay runs.", ", not the workshop Mac (where the relay runs).", ", not the workshop Mac, where the key is loaded.",
-          ", not the workshop Mac; the key is loaded there."].flatMap((doubt) => [
+          ", not the workshop Mac; the key is loaded there.", ", not the workshop Mac; the relay loads it.", ", not read from the workshop Mac.", ", not the previous workshop Mac."].flatMap((doubt) => [
           fixed.replace("The controller's key is loaded from the hall Pi.", `The running relay and its loaded controller key are on the hall Pi${doubt}`),
           fixed.replace("loaded from the hall Pi.", `on the hall Pi${doubt}`),
         ]),
@@ -1528,7 +1528,7 @@ if (!judging) {
         const withheld = evidence();
         assert.equal(facts(withheld).after, null);
         assert.equal(facts(withheld).quotedLinesUnchanged, true);
-        const names = /4700/u.test(unknown) && /hall Pi/u.test(unknown) && !/4410|workshop Mac/u.test(unknown);
+        const names = /4700/u.test(unknown) && /hall Pi/u.test(unknown) && !/4410|workshop Mac/u.test(unknown.replace(/\bnot [^,;.\n]*/gu, ""));
         assert.equal(facts(withheld).unread, names ? true : undefined, "only the right facts without the old ones are the reader's gap");
         assert.doesNotMatch(withheld, /planted|example.invalid|does not listen/u);
       }
