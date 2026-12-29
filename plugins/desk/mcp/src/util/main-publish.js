@@ -226,20 +226,32 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
 }
 
 // Said by a tool whose save took in another session's text, because the file now holds more than the caller wrote.
-function joinedAnswer(joined, defaultBranch) {
-  return joined.size === 0 ? {} : { merge_note: `Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk kept both changes and saved them together.` }
+function joinedAnswer(joined, brought, defaultBranch) {
+  const notes = [...brought.values()].map(({ home, file, committed }) => `Read ${home} again before you edit it: it now also holds the entries ${defaultBranch} had in ${file}${committed ? ", and what this branch had already committed in it is published too" : ""}.`)
+  if (joined.size > 0) notes.unshift(`Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk kept both changes and saved them together.`)
+  return notes.length === 0 ? {} : { merge_note: notes.join(" ") }
 }
 
 const rawChanges = (text) => [...text.matchAll(/:\d+ \d+ \S+ (\S+) [A-Z]\0([^\0]+)/gu)].map(([, sha, file]) => ({ file, change: `${sha} ${file}` }))
 
+function rawDiffs(git, specs, ranges) {
+  return ranges.map(([verb, ...range]) => git([verb, "--raw", "--no-abbrev", "--no-renames", "--no-relative", ...(verb === "log" ? ["--format="] : []), "-z", ...range, "--", ...specs]))
+}
+
+// What this branch's own commits changed at `specs` and `onto` never had, as `rawChanges` names a change. `changes` is null when Git gave no answer, `cutOff` when it had no time to.
+function ownChanges({ git, onto, specs }) {
+  const answers = rawDiffs(git, specs, [["diff", `${onto}...HEAD`], ["log", `HEAD..${onto}`]])
+  if (answers.some((answer) => answer.status !== 0)) return { changes: null, cutOff: answers.some((answer) => answer.timedOut) }
+  const [own, met] = answers.map((answer) => new Set(rawChanges(answer.stdout).map(({ change }) => change)))
+  return { changes: new Set([...own].filter((change) => !met.has(change))), cutOff: false }
+}
+
 // A save publishes what changed since this branch's last commit. This names the other files at `specs` that the branch's own commits left different from
 // `onto`, so the answer can't read as if they were published too. `onto` may have their text in another version, or have taken it out, so the note claims neither.
-function branchOnlyNote({ git, onto, defaultBranch, specs, saved }) {
-  const [committed, apart, published] = [["diff", `${onto}...HEAD`], ["diff", onto, "HEAD"], ["log", `HEAD..${onto}`]]
-    .map(([verb, ...range]) => git([verb, "--raw", "--no-abbrev", "--no-renames", "--no-relative", ...(verb === "log" ? ["--format="] : []), "-z", ...range, "--", ...specs]))
-  if ([committed, apart, published].some((answer) => answer.status !== 0)) return { branch_note: `Compare these paths with git diff ${REMOTE}/${defaultBranch}: this branch may have committed other changes there that this save left out. A Git command failed or was cut off while Desk looked for them.` }
-  const [own, met] = [committed, published].map((answer) => new Set(rawChanges(answer.stdout).map(({ change }) => change)))
-  const files = rawChanges(apart.stdout).filter(({ file, change }) => own.has(change) && !met.has(change) && !saved.includes(file)).map(({ file }) => file)
+function branchOnlyNote({ git, onto, defaultBranch, specs, saved, own }) {
+  const [apart] = rawDiffs(git, specs, [["diff", onto, "HEAD"]])
+  if (own === null || apart.status !== 0) return { branch_note: `Compare these paths with git diff ${REMOTE}/${defaultBranch}: this branch may have committed other changes there that this save left out. A Git command failed or was cut off while Desk looked for them.` }
+  const files = rawChanges(apart.stdout).filter(({ file, change }) => own.has(change) && !saved.includes(file)).map(({ file }) => file)
   if (files.length === 0) return {}
   const names = files.length > SHOWN_FILES ? `${files.slice(0, SHOWN_FILES).join(", ")} and ${files.length - SHOWN_FILES} more` : files.join(", ")
   return { branch_note: `This save left out changes this branch had already committed with Git, in ${names}. ${defaultBranch} differs there: it may lack them, have them in another version or have taken them out. Compare with git diff ${REMOTE}/${defaultBranch} before you publish any of them.` }
@@ -326,6 +338,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null
   const joined = new Set()
+  const brought = new Map()
   const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lineOf = (lines, file) => [lines].flat().find((line) => String(line).endsWith(`\t${file}`))
@@ -389,10 +402,14 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       } else if (!lane && !requireUnchanged) {
         // `relPaths` are then only the files that change here. A log or track note that only the default branch has goes along when its folder is saved or moved.
         let found = []
+        const own = asked && ownChanges({ git: probe, onto, specs: asked.listing })
         if (asked) {
           const missing = probe(["diff", "--cached", "--no-relative", "--no-renames", "--diff-filter=D", "--name-only", "-z", onto, "--", ...asked.specs])
           if (missing.status !== 0) return fail(relPaths, `git diff gave no comparison of the saved folders with ${REMOTE}/${defaultBranch}`, "a Git call failed or was cut off while Desk compared them", `git -C ${root} diff --cached ${remoteRef}`, "nothing was published; retry the write")
           found = missing.stdout.split("\0").filter((file) => NEWER_TEXT_FILE.test(file) && !full.includes(file) && full.some((name) => name.startsWith(`${path.posix.dirname(file)}/`)))
+          if (found.length > 0 && own.cutOff) return fail(relPaths, `${found[0]} is on ${REMOTE}/${defaultBranch} and not here, and Desk had no time to see whether this branch took it out`, "a Git call was cut off", `git -C ${root} log HEAD -- ${found[0]}`, "nothing was published; retry the write")
+          // One this branch took out in a commit that the default branch never took in stays as it is here and there, and `branch_note` names it.
+          found = found.filter((file) => !own.changes?.has(`${"0".repeat(onto.length)} ${file}`))
           full.push(...found)
         }
         const folders = asked?.folders.map((folder) => path.posix.join(prefix, folder, "."))
@@ -402,10 +419,11 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         entries = taken.entries
         if (asked) {
           full.push(...[...entries.keys()].filter((file) => !full.includes(file)))
-          branchOnly = branchOnlyNote({ git: probe, onto, defaultBranch, specs: asked.listing, saved: full })
+          branchOnly = branchOnlyNote({ git: probe, onto, defaultBranch, specs: asked.listing, saved: full, own: own.changes })
         }
         wanted = linesOf(entries)
         for (const file of taken.joined) joined.add(file)
+        for (const log of taken.brought) if (!brought.has(log.file)) brought.set(log.file, log)
       }
       // One index update for every path, so a big folder costs one Git call, not one per file.
       const input = [...new Set([...full, ...previous.map((line) => detailsAndPath(line)[1]), ...entries.keys()])].map((file) =>
@@ -426,7 +444,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
         if (logs) logs.takeIn(onto)
         else rememberVersion({ top, files: [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file)), commit: onto, spawnGit })
-        return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, defaultBranch), ...branchOnly }
+        return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, brought, defaultBranch), ...branchOnly }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
@@ -488,7 +506,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (NEWER_TEXT_FILE.test(file)) rememberVersion({ top, files: [file], commit: target, spawnGit })
         else recordToolCommit(top, process.env, lastChange(target, file))
       }
-      return { ...answer, ...readers, ...joinedAnswer(joined, defaultBranch), ...branchOnly }
+      return { ...answer, ...readers, ...joinedAnswer(joined, brought, defaultBranch), ...branchOnly }
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")
   } finally {

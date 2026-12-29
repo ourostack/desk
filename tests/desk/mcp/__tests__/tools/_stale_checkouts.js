@@ -50,6 +50,7 @@ export async function fixture({ diverged = false, log = HEADER + entry(1, "Seed 
     git(other, "pull", "-q", "--ff-only", "origin", "main")
     const at = path.join(other, file)
     const text = await fs.readFile(at, "utf8").catch(() => "")
+    await fs.mkdir(path.dirname(at), { recursive: true })
     await fs.writeFile(at, change(text))
     git(other, "add", ".")
     git(other, "commit", "-qm", "Another session")
