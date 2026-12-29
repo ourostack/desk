@@ -34,4 +34,4 @@ jobs:
         working-directory: plugins/desk/mcp
         run: |
           T=../../../tests/desk/mcp/__tests__
-          node --import $T/_isolated_env.mjs --test $T/tools/deferred_log_then_archive.test.js $T/runtime/log_entries.test.js $T/runtime/waiting_saves.test.js $T/tools/archive_state.test.js $T/tools/archive_state_recorded_writes.test.js
+          node --import $T/_isolated_env.mjs --test $T/tools/deferred_log_then_archive.test.js $T/runtime/log_entries.test.js $T/runtime/waiting_saves.test.js $T/tools/archive_state.test.js $T/tools/archive_state_recorded_writes.test.js $T/tools/probe_race.test.js
