@@ -27,9 +27,9 @@ import { claudeMarketplace, isAgencySession } from "./desk-channel.js"
 import { assertNotRealStateUnderTest, looksLikeNodeTestRunner } from "./test-state-guard.js"
 import { updateFileSync } from "../util/update-file.js"
 
-export const REFRESH_TIMEOUT_MS = 8000
-// Claude refreshes the marketplace before installing Desk. Give both steps the same budget as the marketplace CI check.
-const CLAUDE_REFRESH_TIMEOUT_MS = 30_000
+// Nothing waits for the update, so the limit only has to end one that hangs, before the next attempt an hour later. Busy Macs took up to
+// 19 seconds when it worked, and sometimes ran past 30.
+const REFRESH_TIMEOUT_MS = 5 * 60_000
 export const REFRESH_TTL_MS = 60 * 60 * 1000
 export const REFRESH_STAMP_FILE = "desk-refresh.json"
 export const REFRESH_SWITCH = "DESK_BOOT_AUTO_REFRESH"
@@ -77,7 +77,8 @@ function finish(ok, reason, code) {
     fs.renameSync(temporary, cfg.stamp)
   } catch (e) {}
   try {
-    const line = ok ? "stale Desk refresh ran (" + cfg.host + ": " + cfg.shown + "); " + cfg.running + " -> " + cfg.latest : "stale Desk refresh failed (" + cfg.host + ": " + cfg.shown + "): " + reason + (code == null ? "" : " exit " + code)
+    const took = "; took " + ((Date.parse(now) - Date.parse(cfg.attemptedAt)) / 1000).toFixed(1) + "s"
+    const line = (ok ? "stale Desk refresh ran (" + cfg.host + ": " + cfg.shown + "); " + cfg.running + " -> " + cfg.latest : "stale Desk refresh failed (" + cfg.host + ": " + cfg.shown + "): " + reason + (code == null ? "" : " exit " + code) + "; Desk " + cfg.running + " tried for " + cfg.latest) + took
     fs.appendFileSync(cfg.log, now + " " + cfg.root + " " + line + "\\n", { mode: 0o600 })
   } catch (e) {}
   process.exit(0)
@@ -142,7 +143,7 @@ export function startedLine(finding, plan) {
  */
 export function startStaleRefresh({
   prepared, finding, env, root, now = Date.now, spawn = nodeSpawn,
-  timeoutMs = prepared.plan.host === "claude" ? CLAUDE_REFRESH_TIMEOUT_MS : REFRESH_TIMEOUT_MS,
+  timeoutMs = REFRESH_TIMEOUT_MS,
 }) {
   const { plan, dir } = prepared
   const stamp = path.join(dir, REFRESH_STAMP_FILE)

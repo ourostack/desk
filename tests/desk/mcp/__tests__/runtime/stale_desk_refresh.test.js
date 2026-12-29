@@ -175,17 +175,18 @@ test("starting stamps the attempt before it spawns, detached and unref'd; a seco
   assert.equal(calls[0].unref, true)
   const config = JSON.parse(calls[0].args[2])
   assert.equal(config.shown, "claude plugin update desk@ourostack")
+  assert.equal(config.timeoutMs, 300_000)
   assert.ok(config.timeoutMs < REFRESH_TTL_MS, "a hung update must stop before the next attempt")
   assert.equal(startStaleRefresh({ ...options, prepared: second, spawn: spawnFn, now: () => Date.now() + REFRESH_TTL_MS }).state, "started")
 })
 
-test("a direct Copilot install keeps its own command and deadline", async () => {
+test("a direct Copilot install keeps its own command, with the same five minutes as Claude Code", async () => {
   const { options } = await ctx({ agentHost: "copilot", finding: finding("copilot"), homeDir: "/h", pluginRoot: "/h/.copilot/installed-plugins/desk" })
   const calls = []
   const prepared = planStaleRefresh(options)
   assert.equal(startStaleRefresh({ ...options, prepared, spawn: fakeSpawn(calls) }).state, "started")
   const config = JSON.parse(calls[0].args[2])
-  assert.deepEqual([config.shown, config.timeoutMs], ["copilot plugin update desk", 8000])
+  assert.deepEqual([config.shown, config.timeoutMs], ["copilot plugin update desk", 300_000])
 })
 
 test("a spawn that throws, or a state directory that cannot be made, is a failed start, logged, never a throw", async () => {
@@ -416,7 +417,7 @@ test("boot exits without waiting for a hung refresh; the runner kills the whole 
   assert.deepEqual(left, [], "orphaned processes after the deadline")
   const stamp = JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8"))
   assert.deepEqual([stamp.ok, stamp.reason, stamp.host], [false, "timeout", "claude"])
-  assert.match(readFileSync(path.join(f.stateDir, "repairs.log"), "utf8"), /^\S+ \/desk stale Desk refresh failed \(claude: claude plugin update desk@ourostack\): timeout$/mu)
+  assert.match(readFileSync(path.join(f.stateDir, "repairs.log"), "utf8"), /^\S+ \/desk stale Desk refresh failed \(claude: claude plugin update desk@ourostack\): timeout; Desk 3\.2\.0-alpha\.153 tried for 3\.2\.0-alpha\.172; took \d+\.\ds$/mu)
 })
 
 test("a refresh that succeeds is recorded as such, and a missing command as not_installed", { skip: !posix }, async (t) => {
@@ -425,7 +426,7 @@ test("a refresh that succeeds is recorded as such, and a missing command as not_
   await runHarness(f, 4000)
   const record = await waitForRefreshLog(f.stateDir, true)
   assert.equal(readFileSync(f.log, "utf8"), "run\n")
-  assert.match(record, /stale Desk refresh ran \(claude: claude plugin update desk@ourostack\); 3\.2\.0-alpha\.153 -> 3\.2\.0-alpha\.172\n/u)
+  assert.match(record, /stale Desk refresh ran \(claude: claude plugin update desk@ourostack\); 3\.2\.0-alpha\.153 -> 3\.2\.0-alpha\.172; took \d+\.\ds\n/u)
   const missing = await shimmed("count")
   t.after(() => reapProcessesUnder(missing.stateDir))
   await fs.rm(path.join(missing.dir, "claude"))
@@ -453,7 +454,7 @@ fs.appendFileSync = function(file, ...args) {
   f.env = { ...f.env, NODE_OPTIONS: `${f.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(preload)}`.trim() }
   await fs.writeFile(path.join(f.dir, "claude"), "#!/bin/sh\nexit 3\n", { mode: 0o755 })
   await runHarness(f, 4000)
-  assert.match(await waitForRefreshLog(f.stateDir, false), /nonzero_exit exit 3\n/u)
+  assert.match(await waitForRefreshLog(f.stateDir, false), /nonzero_exit exit 3; Desk 3\.2\.0-alpha\.153 tried for 3\.2\.0-alpha\.172; took \d+\.\ds\n/u)
 })
 
 test("many agents booting together start one refresh", { skip: !posix }, async (t) => {
