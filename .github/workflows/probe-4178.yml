@@ -1,0 +1,37 @@
+name: Probe 4178
+on:
+  push:
+    branches: ["probe/4178-rename"]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        code: [main, fix, with-4145]
+    name: ${{ matrix.code }} | ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Choose the code
+        run: |
+          git config user.name Probe; git config user.email probe@example.invalid
+          if [ "${{ matrix.code }}" = main ]; then git checkout origin/main -- plugins/desk/mcp/src; fi
+          if [ "${{ matrix.code }}" = with-4145 ]; then git merge -q --no-edit origin/fix/archive-retry-after-stop; fi
+          git status --short | head
+      - run: npm ci --no-audit --no-fund --silent
+        working-directory: plugins/desk/mcp
+      - name: Test
+        working-directory: plugins/desk/mcp
+        run: |
+          T=../../../tests/desk/mcp/__tests__
+          node --import $T/_isolated_env.mjs --test $T/tools/deferred_log_then_archive.test.js $T/runtime/log_entries.test.js $T/runtime/waiting_saves.test.js $T/tools/archive_state.test.js $T/tools/archive_state_recorded_writes.test.js
