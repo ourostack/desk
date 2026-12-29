@@ -116,7 +116,7 @@ test("#4224: a file that goes away while Desk looks for mentions isn't named", a
   assert.equal(Object.hasOwn(result, "not_checked"), false)
 })
 
-// An archive that stopped just after moving the folder, on a desk without Git. `outside.md` stands beside the desk, and another inside it.
+// An archive on a desk without Git that stops just after moving the folder. `outside.md` stands beside the desk, and another inside it.
 test("#4224: without Git, running a stopped archive again names the links that led out of the desk", async () => {
   const around = await mkTempDeskRoot()
   const root = path.join(around, "desk")
@@ -124,16 +124,17 @@ test("#4224: without Git, running a stopped archive again names the links that l
   await mkTrack(root, "t", { rows: ["job"] })
   await task_create({ deskRoot: root, input: { track: "t", slug: "job", title: "Job" } })
   for (const file of [path.join(around, "outside.md"), path.join(root, "outside.md"), path.join(root, "note.md")]) await fs.writeFile(file, "x\n")
-  await fs.appendFile(path.join(root, "t/job/task.md"), "\n[Out](../../../outside.md) [In](../../note.md) [Gone](../../../gone.md)\n")
-  // `done.md` holds a link the archive had already rewritten.
+  await fs.appendFile(path.join(root, "t/job/task.md"), "\n[Out](../../../outside.md) [Gone](../../../gone.md)\n")
   await fs.writeFile(path.join(root, "t/job/log.md"), "[Out](../../../outside.md#top)\n")
-  await fs.writeFile(path.join(root, "t/job/done.md"), "[In](../../../note.md)\n")
-  await fs.mkdir(path.join(root, "t/_archive"), { recursive: true })
-  await fs.rename(path.join(root, "t/job"), path.join(root, "t/_archive/job"))
+  await fs.writeFile(path.join(root, "t/job/right.md"), "x\n")
+  const archive = (extra) => task_archive({ deskRoot: root, input: { track: "t", slug: "job", outcome: "cancelled" }, ...extra })
+  await assert.rejects(archive({ search: { noteChange() { throw new Error("stopped") } } }), /stopped/u)
+  // This one is right from the new folder, so it is not named.
+  await fs.writeFile(path.join(root, "t/_archive/job/right.md"), "[In](../../../note.md)\n")
 
-  const result = await task_archive({ deskRoot: root, input: { track: "t", slug: "job" } })
+  const result = await archive()
   assert.equal(result.status, "already_archived")
-  assert.deepEqual(result.links.not_rewritten.map(({ file, destination }) => `${file} ${destination}`).sort(), [
+  assert.deepEqual(result.links.not_rewritten.filter(({ destination }) => destination).map(({ file, destination }) => `${file} ${destination}`).sort(), [
     "t/_archive/job/log.md ../../../outside.md#top",
     "t/_archive/job/task.md ../../../gone.md",
     "t/_archive/job/task.md ../../../outside.md",
@@ -147,10 +148,12 @@ test("#4224: without Git, a stopped archive's retry doesn't name a right link to
   await fs.mkdir(root)
   await mkTrack(root, "t", { rows: ["job"] })
   await task_create({ deskRoot: root, input: { track: "t", slug: "job", title: "Job" } })
-  await fs.writeFile(path.join(root, "t/job/log.md"), "[Desk](../../../)\n")
-  await fs.mkdir(path.join(root, "t/_archive"), { recursive: true })
-  await fs.rename(path.join(root, "t/job"), path.join(root, "t/_archive/job"))
-  const result = await task_archive({ deskRoot: root, input: { track: "t", slug: "job" } })
+  await fs.writeFile(path.join(root, "t/job/log.md"), "[Desk](../../)\n")
+  const archive = (extra) => task_archive({ deskRoot: root, input: { track: "t", slug: "job", outcome: "cancelled" }, ...extra })
+  await assert.rejects(archive({ search: { noteChange() { throw new Error("stopped") } } }), /stopped/u)
+  // Already put right by hand.
+  await fs.writeFile(path.join(root, "t/_archive/job/log.md"), "[Desk](../../../)\n")
+  const result = await archive()
   assert.equal(result.status, "already_archived")
   assert.deepEqual((result.links?.not_rewritten ?? []).filter(({ destination }) => destination), [])
 })
