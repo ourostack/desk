@@ -554,13 +554,13 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     // A file Git tracks at the source stays tracked: after an interrupted move it reads as ignored at the destination.
     // Git is asked only when the folder holds an untracked file, so a clean folder spawns nothing before the rename (#2657).
     const folder = relocated ? destination : source
-    const loose = [...snapshot].some(([name, entry]) => entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !rewritten.has(name))
+    const loose = [...snapshot].some(([name, entry]) => entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !taken.has(name))
     for (const file of loose ? readGit(git.root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", folder], spawnGit).split("\0").filter(Boolean) : []) {
       const name = file.slice(folder.length + 1)
       if (!originals.has(`${source}/${name}`)) ignoredNames.add(name)
     }
     for (const [name, entry] of snapshot) {
-      if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !ignoredNames.has(name) && !rewritten.has(name))
+      if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !ignoredNames.has(name) && !taken.has(name))
         throw relocated ? unsaved(`${folder}/${name}`) : Object.assign(new Error(`task_archive: Commit or move ${JSON.stringify(`${folder}/${name}`)} out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved`), { code: "task_archive_an_untracked_companion_is_not" })
     }
     if (relocated) {
@@ -572,7 +572,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         const mode = gitMode(entry, held, git)
         if (!held) {
           // A file added since the stop counts once it is committed.
-          if (rewritten.has(key)) continue
+          if (taken.has(key)) continue
           throw unsaved(`${destination}/${key}`)
         }
         if (held.mode === mode && !rewritten.has(key) && held.sha !== hashRelocated(file, await admittedBytes(path.join(archiveDir, key), entry), mode))
