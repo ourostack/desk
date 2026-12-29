@@ -70,7 +70,7 @@ import { defaultBranchForPublication, deliveryIsPublication, finishesSavesLater,
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
+import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, showHookRefusal, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockedPathsOf, blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { alsoHeldBackWords, heldBackFiles, oldCopyWords, recentOldCopies } from "./checkout-words.js"
@@ -1274,7 +1274,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
       quarantine: effectiveQuarantine,
-      at: outcome.hook_refusal?.at,
+      at: outcome.failed_at,
       ...(unreadable ? {
         unpushed: null,
         checkpoint: { before: statusBefore ?? {}, patch: deliveryPatch },
@@ -1781,12 +1781,19 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "publish-saved": { type: "string", description: "Publish the exact linked worktree commit that stopped before push. Use the commit ID from the failed write." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },
+        "show-refusal": { type: "boolean", description: "Run this checkout's pre-push hook on the saves it refused and print what it says. Nothing is published." },
         branch: { type: "string", description: "Push only while the checkout is on this branch. Desk passes the branch of the save it is pushing." },
       },
       text: (result) => result.text,
       run: async (input) => {
         const root = input.root
         if (input["recover-crew"] !== undefined) return recoverCrew({ root, env, spawnGit, input })
+        if (input["show-refusal"]) {
+          const shown = showHookRefusal({ root, env, spawnGit, refusal: readSyncStatus({ root, env })?.hook_refusal })
+          if (shown === null) throw new Error(`Give this branch an upstream first, with git -C ${shellQuote(root)} push -u <remote> <branch>: it has none, so Desk pushes nothing from it.`)
+          const verdict = shown.hookRefused ? "the pre-push hook refused these saves" : shown.status === 0 ? "the pre-push hook accepts these saves now, so run this again without --show-refusal" : "Git stopped before or after the pre-push hook, so this is not the hook's refusal"
+          return { result: shown.hookRefused ? "refused" : shown.status === 0 ? "accepted" : "unknown", text: `sync-push.js: ${verdict}. Nothing was published.${shown.output === "" ? " It printed nothing." : `\n${redactCredentialLikeText(shown.output)}`}` }
+        }
         const publishSaved = input["publish-saved"] !== undefined
         if (publishSaved || input["recover-publication"] !== undefined) {
           const head = input["publish-saved"] ?? input["recover-publication"]
@@ -2086,7 +2093,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
     if (count) {
       const why = recorded.blocked ? ` The last push stopped${when} because ${blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blockingEntriesFor(recorded))}.` : ""
       return {
-        desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} Desk retries on the next write or session sync. To retry now, run ${publicationRecovery(root)}.`,
+        desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} ${recorded.blocked && recorded.reason === "hook_refused" ? `To recover, ${hookRefusedFix(root)}.` : `Desk retries on the next write or session sync. To retry now, run ${publicationRecovery(root)}.`}`,
         desk_unpushed: count,
         ...(recorded.blocked ? { desk_push_blocked: recorded.reason, ...failedAt } : {}),
         ...(recorded.reason === "publication_blocked" ? { desk_publication: recorded.publication } : {}),
@@ -2135,7 +2142,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
             ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because the last push stopped${when}: ${why}`
             : `Desk committed this, but it is not on the remote yet: the last push failed${when} because ${why}, so ${left} local Desk commit(s) are only on this machine`,
       look: "call desk_status and read its sync section",
-      keepWorking: `${hook ? "Desk tries again by itself when the hook, the remote or the waiting saves change" : "Desk retries with every write and at session start"}, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed${hook ? "" : ", and run no git for it"}`,
+      keepWorking: `${hook ? "Desk tries again by itself when the remote or the waiting saves change, but may not notice another repair" : "Desk retries with every write and at session start"}, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed${hook ? "" : ", and run no git for it"}`,
       ...(publication ? {} : { fix: hook ? hookRefusedFix(root) : `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
     })
     const alsoHeldBack = alsoHeldBackWords(recorded.checkout)

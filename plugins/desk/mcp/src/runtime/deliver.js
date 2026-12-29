@@ -1061,8 +1061,8 @@ const refusedByHook = (pushed) => classifyPullFailure({ stderr: pushed.stderr, t
 
 // Whether this checkout's own pre-push hook ended the push, from Git's event log: a hook can print anything, even words that read like
 // a network fault or a lost race. A hook's own Git commands write to the same log under longer session IDs. A hook ended by a signal
-// (above 128) refused nothing, and one that passed for another push URL may have let the saves through.
-function localHookRefused(file) {
+// refused nothing, and one that passed for another push URL may have let the saves through.
+function localHookRefused(file, stderr) {
   let session
   let refused = false
   const hooks = new Set()
@@ -1075,20 +1075,49 @@ function localHookRefused(file) {
     if (event.sid !== session) continue
     if (event.event === "child_start" && event.child_class === "hook" && event.hook_name === "pre-push") hooks.add(event.child_id)
     if (event.event === "child_exit" && hooks.has(event.child_id)) {
-      if (!(event.code > 0 && event.code < 128)) return false
+      if (!(event.code > 0) || endedBySignal(event.code, stderr)) return false
       refused = true
     }
   }
   return refused
 }
 
-// What a refusal depended on: the remote's tip, the waiting saves in order and the hook. While they are unchanged, replaying and pushing
-// again can only be refused again. `null` when Git can't say where the hooks are.
-function refusalKey(git, upstream, onto, base, commits) {
+// Git records a hook ended by signal N as 128 + N, which a hook can also choose. It names the signal in its own words, except for these
+// three, which it never mentions.
+const QUIET_SIGNALS = new Set([2, 3, 13])
+const endedBySignal = (code, stderr) => code > 128 && code < 160 &&
+  (QUIET_SIGNALS.has(code - 128) || lines(stderr).some((line) => /\bpre-push\b/u.test(line) && new RegExp(`\\b${code - 128}$`, "u").test(line)))
+
+// A push whose result also says whether this checkout's own pre-push hook ended it.
+function tracedPush(paths, run, args, timeout, env = {}) {
+  mkdirSync(path.dirname(paths.trace), { recursive: true })
+  rmSync(paths.trace, { force: true })
+  const result = run(args, timeout, { ...env, GIT_TRACE2_EVENT: paths.trace })
+  const hookRefused = result.status > 0 && !result.signal && !result.error && localHookRefused(paths.trace, result.stderr)
+  // It names the remote, which can hold a credential.
+  rmSync(paths.trace, { force: true })
+  return { ...result, hookRefused }
+}
+
+// What the hook could see of edits nobody has saved: which files differ, their sizes and when they were last written.
+function unsavedState(git, top) {
+  const read = git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], undefined, { GIT_OPTIONAL_LOCKS: "0" })
+  if (read.status !== 0) return null
+  return read.stdout.split("\0").filter(Boolean).map((row) => {
+    const file = lstatSync(path.join(top, row.slice(3)), { throwIfNoEntry: false })
+    return [row, file?.size, file?.mtimeMs]
+  })
+}
+
+// What a refusal depended on: the remote's tip, the waiting saves in order, the hook and, when the hook looked at the shared checkout,
+// the edits in it that nobody has saved. While they are unchanged, replaying and pushing again can only be refused again. `null` when
+// Git can't say what they are.
+function refusalKey({ git, top, upstream, onto, base, commits, checkout }) {
   const read = git(["rev-parse", "--path-format=absolute", "--git-path", "hooks"])
   const dir = read.stdout.replace(/\r?\n$/u, "")
-  if (read.status !== 0 || dir === "") return null
-  const hash = createHash("sha256").update(JSON.stringify([upstream.remote, upstream.merge, onto, base, commits]))
+  const unsaved = checkout ? unsavedState(git, top) : []
+  if (read.status !== 0 || dir === "" || unsaved === null) return null
+  const hash = createHash("sha256").update(JSON.stringify([upstream.remote, upstream.merge, onto, base, commits, unsaved]))
   try {
     for (const name of readdirSync(dir).filter((file) => file.startsWith("pre-push") && !file.endsWith(".sample")).sort()) {
       const file = path.join(dir, name)
@@ -1098,7 +1127,10 @@ function refusalKey(git, upstream, onto, base, commits) {
   return hash.digest("hex")
 }
 
-const hookRefusal = (refusal) => ({ state: "failed", reason: "hook_refused", error: null, delivered: [], skipped: [], ...(refusal ? { hook_refusal: refusal } : {}) })
+// The outcome of a refusal, told again as it was the first time while nothing it depended on has changed.
+const refusedAgain = (refusal) => ({
+  state: "failed", reason: "hook_refused", error: null, delivered: [], skipped: [], ...refusal.said, hook_refusal: refusal, failed_at: refusal.at,
+})
 
 const REF_RACES = new Set([
   "[rejected] (fetch first)", "[rejected] (non-fast-forward)",
@@ -1140,17 +1172,37 @@ function requiresLinearHistory(pushed, refspec) {
 }
 
 // Pushes the rebuilt commit from a full checkout of it, so a pre-push hook sees the tree that would land. Returns `fallback`, the
-// first push's result, when that checkout cannot be made. Always removes its temporary worktree before returning so it never leaks.
-function pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback }) {
+// first push's result, when that checkout cannot be made or, with `needsHook`, lacks the hook: one kept in an ignored folder is not in it,
+// and a push it never looked at has not been accepted. Always removes its temporary worktree before returning so it never leaks.
+function pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback, needsHook }) {
   try {
     const added = addWorktree(git, paths, candidateHead)
     if (added.status !== 0) return fallback
     const inTree = runner(spawnGit, paths.tree)
     if (inTree(["-c", `core.hooksPath=${paths.hooks}`, "read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS).status !== 0) return fallback
+    if (needsHook && !existsSync(path.join(inTree(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).stdout.replace(/\r?\n$/u, ""), "pre-push"))) return fallback
     return push(inTree)
   } finally {
     removeWorktree(git, paths)
   }
+}
+
+/**
+ * Runs the pre-push hook on the saves Desk last tried to push, in the kind of checkout that refused them, and returns what it printed.
+ * Nothing is published: it is a dry run, forced only so that a remote that has moved on doesn't stop Git from showing the hook the saves.
+ */
+export function showHookRefusal({ root, env = process.env, spawnGit = spawnSync, refusal = null }) {
+  const git = runner(spawnGit, root)
+  const upstream = upstreamOf(git)
+  if (upstream === null) return null
+  const paths = deliveryPaths({ root, env })
+  const kept = refusal?.candidate && git(["cat-file", "-e", `${refusal.candidate}^{commit}`]).status === 0
+  const candidateHead = kept ? refusal.candidate : git(["rev-parse", "HEAD"]).stdout.trim()
+  const push = (run) => tracedPush(paths, run, ["push", "--dry-run", "--force", upstream.remote, `${candidateHead}:${refusal?.to ?? upstream.merge}`],
+    NETWORK_TIMEOUT_MS, lfsSkipEnv(git, upstream.tracking, candidateHead))
+  const shown = kept && !refusal.checkout ? pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback: null, needsHook: true }) : null
+  const { hookRefused, status, stdout, stderr } = shown ?? push(git)
+  return { hookRefused, status, output: `${stdout}${stderr}`.trim() }
 }
 
 export function upstreamOf(git) {
@@ -1718,7 +1770,8 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   if (policy !== null) {
     try {
       const published = publishPullRequest({
-        git, spawnGit, root, upstream, head: candidateHead, onto, policy, clock: publicationClock,
+        git: (args, timeout, ...rest) => args[0] === "push" ? tracedPush(paths, git, args, timeout, ...rest) : git(args, timeout, ...rest),
+        spawnGit, root, upstream, head: candidateHead, onto, policy, clock: publicationClock,
         track: savesFor({ root, env, now: Date.now }),
       })
       return { ok: true, target: published.head, publication: published.receipt }
@@ -1726,7 +1779,7 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
       if (error.requalify === true) return { ok: false, requalify: true, error }
       if (error.pushRefused === true) {
         return {
-          ok: false, pushRefused: true, stderr: error.pushStderr,
+          ok: false, pushRefused: true, hookRefused: error.hookRefused, stderr: error.pushStderr, pushTo: error.pushTo,
           pushCandidate: error.pushCandidate, pushOnto: error.pushOnto, error,
         }
       }
@@ -1736,14 +1789,9 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   const refspec = `${candidateHead}:${upstream.merge}`
   const flags = merged || reserved ? ["--porcelain"] : []
   const pushEnv = { ...lfsSkipEnv(git, onto, candidateHead), ...(merged || reserved ? { LC_ALL: "C" } : {}) }
-  mkdirSync(path.dirname(paths.trace), { recursive: true })
   const push = run => {
-    rmSync(paths.trace, { force: true })
-    const result = run(["push", "--quiet", ...flags, upstream.remote, refspec], NETWORK_TIMEOUT_MS, { ...pushEnv, GIT_TRACE2_EVENT: paths.trace })
-    const hookRefused = result.status > 0 && !result.signal && !result.error && localHookRefused(paths.trace)
-    // It names the remote, which can hold a credential.
-    rmSync(paths.trace, { force: true })
-    return { ...result, hookRefused, ...((merged || reserved) && (result.signal || result.error) ? { status: null } : {}) }
+    const result = tracedPush(paths, run, ["push", "--quiet", ...flags, upstream.remote, refspec], NETWORK_TIMEOUT_MS, pushEnv)
+    return (merged || reserved) && (result.signal || result.error) ? { ...result, status: null } : result
   }
   let pushed = push(git)
   // The hook runs before anything is sent, so what it printed says nothing about the remote.
@@ -1752,11 +1800,11 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   // `conflict`, `diverg`, or `timed out` never suppress isolation or invoke an unnecessary working-tree push retry.
   let structuredRefusal = pushed.status !== null && hasStructuredAdmissionRefusal(pushed.stderr)
   // A repository's own pre-push hook tests the tree it runs in. After a replay that tree is the shared checkout, which has not
-  // received the commits already on the remote, so it can refuse a push the rebuilt tree would pass (#1680). Without a replay it can
-  // still hold edits nobody has saved, so only the rebuilt tree says whether these saves are refused (#4217).
+  // received the commits already on the remote, so it can refuse a push the rebuilt tree would pass (#1680). Without a
+  // replay the checkout already holds these saves, and the rebuilt tree would only lack files the hook may need to do its work (#4217).
   let rebuiltRefused = false
-  if (pushed.status !== 0 && !structuredRefusal && (pushed.hookRefused || (!fastForward && !refRace && refusedByHook(pushed)))) {
-    const retry = pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback: pushed })
+  if (pushed.status !== 0 && !fastForward && !structuredRefusal && !refRace && refusedByHook(pushed)) {
+    const retry = pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback: pushed, needsHook: pushed.hookRefused })
     // A refusal on the second connection says nothing about the first.
     if (reserved && retry.status !== 0) {
       const hookRefused = pushed.hookRefused && retry.hookRefused
@@ -1768,7 +1816,7 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
     structuredRefusal = pushed.status !== null && hasStructuredAdmissionRefusal(pushed.stderr)
   }
   if (pushed.status === 0) return { ok: true, target: candidateHead, publication: null }
-  const hookRefused = pushed.hookRefused && !structuredRefusal
+  const { hookRefused } = pushed
   const isHookRefusal = structuredRefusal || hookRefused || (pushed.status !== null && !refRace && refusedByHook(pushed))
   return { ok: false, pushRefused: isHookRefusal, hookRefused, rebuiltRefused, refRace, stderr: pushed.stderr, pushCandidate: candidateHead, pushOnto: onto, pushed }
 }
@@ -2163,7 +2211,7 @@ function separatesCardHistory(git, head, candidateHead, quarantinedPaths) {
 function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, head, candidateHead, quarantinedMap, fullChangedSet, expectedEntries, ontoTree, unread }) {
   const quarantinedPaths = [...quarantinedMap.keys()]
   if (separatesCardHistory(topGit, head, candidateHead, quarantinedPaths)) {
-    return { state: "error", extra: "Retry the card edit and its log together. Nothing was published" }
+    return { state: "inseparable", extra: "Retry the card edit and its log together. Nothing was published" }
   }
   const overrides = []
   if (expectedEntries === null || !OBJECT_ID.test(ontoTree)) return { state: "error", extra: "could not build isolated publication tree safely" }
@@ -2200,12 +2248,15 @@ function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, head, candidateHea
 export function deliver(request) {
   const unread = []
   const crew = {}
-  const outcome = deliverCommits({ ...request, unread, crew })
+  const memory = {}
+  let outcome = deliverCommits({ ...request, unread, crew, memory })
+  // A later step of this run can fail for another reason, such as the network. What the hook refused is still refused.
+  if (memory.refusal && outcome.state === "failed" && !outcome.hook_refusal) outcome = { ...outcome, hook_refusal: memory.refusal }
   if (crew.prefix) outcome.crew = crew
   return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadDate(unread) } } : outcome
 }
 
-function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map(), refused = null }) {
+function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map(), refused = null, memory }) {
   const git = runner(spawnGit, root, { patient: true })
   if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
@@ -2228,8 +2279,9 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   // Pull requests a rebuild replaced: closed once what replaced them is on main, with the evidence.
   const abandoned = []
   let linearOnly = false
-  // A later save can repair what the hook refuses in the first batch, so saves it already refused go together.
-  let batchSize = refused ? Infinity : DIRECT_REPLAY_BATCH
+  let batchSize = DIRECT_REPLAY_BATCH
+  // The batch size to go back to when the hook refused a batch, all the saves were tried together and the remote moved meanwhile.
+  let splitSize
   let rejectedBase
   let race
   let fewestPending = Infinity
@@ -2248,7 +2300,10 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       return postFetchReadFailure({ command: "git rev-parse", ...readFailureOf(ontoRead) })
     }
     // Shorten the next attempt only when the fetched branch really did move.
-    if (rejectedBase && rejectedBase !== onto) batchSize = Math.max(1, Math.floor(batchSize / 4))
+    if (rejectedBase && rejectedBase !== onto) {
+      batchSize = Math.max(1, Math.floor((splitSize ?? batchSize) / 4))
+      splitSize = undefined
+    }
     rejectedBase = undefined
     let activeQuarantine = validQuarantineCheckpoint(topGit, quarantine, head, onto) ? quarantine : null
     let promoted = null
@@ -2300,8 +2355,19 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     }
     // Crew narrows `commits` below, so the key is always taken from the list as it is here.
     const waitingSaves = commits
-    const refusal = () => refusalKey(git, upstream, onto, activeQuarantine?.base_head ?? null, waitingSaves)
-    if (refused && !promoted && refused.key === refusal()) return { ...hookRefusal(refused), ...promotedMeta(activeQuarantine, promoted) }
+    const keyFor = (checkout) => refusalKey({ git, top, upstream, onto, base: activeQuarantine?.base_head ?? null, commits: waitingSaves, checkout })
+    if (refused && !promoted && refused.key === keyFor(refused.checkout)) return { ...refusedAgain(refused), ...promotedMeta(activeQuarantine, promoted) }
+    // Remembers that the hook refused these saves, with what was said about it unless that is only that the hook did.
+    const remember = (outcome, push, { checkout = true } = {}) => {
+      const key = promoted ? null : keyFor(checkout)
+      if (key === null) return outcome
+      const { reason, error, error_detail, paths: files, blocking, publication } = outcome
+      refused = memory.refusal = {
+        key, at: new Date().toISOString(), checkout, candidate: push.pushCandidate, to: push.pushTo ?? upstream.merge,
+        ...(reason === "hook_refused" ? {} : { said: { reason, error, error_detail, paths: files, blocking, publication } }),
+      }
+      return { ...outcome, hook_refusal: refused, failed_at: refused.at }
+    }
     let policy
     try { policy = publicationPolicy(git, onto) } catch (error) {
       return { state: "failed", reason: "publication_blocked", error: `Fix .desk/publication.json through a PR, then run ${publicationRecovery(root)}: ${error.message}`, delivered: [], skipped: [], ...promotedMeta(activeQuarantine, promoted) }
@@ -2693,11 +2759,11 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
         if (quarantinedMap.size === 0) {
           cleanup()
-          return isolationFailed({
+          return remember(isolationFailed({
             reason: admissionReason, paths: [], blocking: [],
             error: unisolatableAdmissionError({ policy, initial, root }), policy, activeQuarantine,
             skipped: built.skipped, promoted,
-          })
+          }), initial)
         }
 
         const expectedEntries = treeEntriesMap(topGit, built.head, fullChanged)
@@ -2729,12 +2795,13 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           if (builtIso.state !== "ok") {
             cleanup()
             const blocking = buildBlockingEntries([...quarantinedMap.values()])
-            return isolationFailed({
+            const outcome = isolationFailed({
               reason: admissionReason, paths: quarantinedPaths, blocking,
               error: admissionDiagnostic({ root, blocking, ...(builtIso.extra ? { extra: builtIso.extra } : {}) }),
               errorDetail: admissionDiagnosticBody({ blocking, ...(builtIso.extra ? { extra: builtIso.extra } : {}) }),
               policy, activeQuarantine, skipped: built.skipped, promoted,
             })
+            return builtIso.state === "error" ? outcome : remember(outcome, initial)
           }
 
           const preservedRemoteConflicts = activeQuarantine !== null && remoteQuarantineConflicts.length > 0
@@ -2846,12 +2913,12 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
             const extra = newlyRefused.length > 0
               ? `isolation round limit (${MAX_ISOLATION_ROUNDS}) reached; nothing was published`
               : summarizePushFailure(revalidated.stderr)
-            return isolationFailed({
+            return remember(isolationFailed({
               reason: admissionReason, paths: allBlockedPaths, blocking: nextBlocking,
               error: admissionDiagnostic({ root, blocking: nextBlocking, extra }),
               errorDetail: admissionDiagnosticBody({ blocking: nextBlocking, extra }),
               policy, activeQuarantine, skipped: built.skipped, promoted,
-            })
+            }), revalidated)
           }
 
           // Post-push PR failure (pending checks, check failure, quota, auth, timeout, readback, cap full) on the isolated candidate.
@@ -2870,20 +2937,21 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     }
 
     cleanup()
-    if (policy !== null) {
-      return failedPublication({ root, error: initial.error, activeQuarantine, promoted })
-    }
     if (initial.hookRefused) {
       if (more) {
+        // A later save can repair what the hook refuses in this batch.
+        splitSize = batchSize
         batchSize = Infinity
         continue
       }
-      // Only the rebuilt tree's refusal is remembered: an edit nobody has saved can change what the hook says about the checkout as it stands.
-      const key = initial.rebuiltRefused && !promoted ? refusal() : null
-      refused = key === null ? null : { key, at: new Date().toISOString() }
+      const outcome = remember(failedState("hook_refused", null, promotedMeta(activeQuarantine, promoted)), initial, { checkout: !initial.rebuiltRefused })
       // Look once more: the remote or the waiting saves may have changed meanwhile, and the check above ends this when they have not.
-      if (refused && attempt < PUSH_ATTEMPTS) continue
-      return { ...hookRefusal(refused), ...promotedMeta(activeQuarantine, promoted) }
+      if (outcome.hook_refusal && attempt < PUSH_ATTEMPTS) continue
+      return outcome
+    }
+    if (policy !== null) {
+      const outcome = failedPublication({ root, error: initial.error, activeQuarantine, promoted })
+      return initial.pushRefused && hasStructuredAdmissionRefusal(initial.stderr) ? remember(outcome, initial) : outcome
     }
     // Re-fetch and recheck policy and admission on every retry, including a confirmed linear-only branch.
     const failed = failure(initial.pushed, "push_rejected")

@@ -4,9 +4,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
+import { commitFiles, mkCrewFixture, prPublicationServer, readGuardLog } from "./_admission_isolation_helpers.js"
 import { bare, commit, git, instantClock, logBacklog, mkDiverged, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
 import { deskPushReceipt, readSyncStatus, runPushWorker, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { deliver, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
@@ -44,7 +45,7 @@ async function upstreamMoves(elsewhere, name) {
   git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
 }
 
-test("twenty refused saves are replayed and pushed once, then left alone until the remote, the saves or the hook change", async () => {
+test("twenty refused saves are tried by one worker, then left alone until the remote, the saves or the hook change", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await upstreamMoves(elsewhere, "notes/remote.md")
   const entries = logBacklog(desk, 20)
@@ -84,20 +85,119 @@ test("twenty refused saves are replayed and pushed once, then left alone until t
   for (const subject of [...entries, "one more"]) assert.ok(subjectsOnOrigin(origin).includes(subject), subject)
 })
 
-test("saves that need no replay are refused once too, and an edit nobody saved does not decide it", async () => {
+test("saves that need no replay are refused once too, until an edit nobody saved changes", async () => {
   const { origin, desk } = await mkShared()
   await commit(desk, "tasks/mine.md", "mine\n", "mine")
-  const hook = await hookOn(desk, "exit 1")
+  const hook = await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
+  writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
   await work(desk)
+  assert.equal(status(desk).reason, "hook_refused")
   const runs = hook.runs()
   await work(desk)
   assert.equal(hook.runs(), runs)
 
-  writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
-  hook.write("grep -q half-written notes/shared.md && exit 1\nexit 0")
+  git(desk, ["checkout", "-q", "--", "notes/shared.md"])
   await work(desk)
   assert.ok(subjectsOnOrigin(origin).includes("mine"))
+})
+
+test("after a replay, an edit nobody saved does not decide it", async () => {
+  const { origin, desk } = await mkDiverged()
+  writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
+  await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
+  await work(desk)
+  assert.ok(subjectsOnOrigin(origin).includes("desk: local change"))
   assert.equal(readFileSync(path.join(desk, "notes", "shared.md"), "utf8"), "half-written\n")
+})
+
+test("a save the hook refused is not published from a copy where the hook, or what it needs, is missing", async () => {
+  // The helper is in no commit, so a clean copy of the saves does not have it.
+  const { origin, desk } = await mkShared()
+  await commit(desk, "tasks/mine.md", "mine\n", "mine")
+  mkdirSync(path.join(desk, ".tools"))
+  writeFileSync(path.join(desk, ".tools", "check"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+  await hookOn(desk, "[ -x .tools/check ] || exit 0\nexec .tools/check")
+  await work(desk)
+  assert.equal(status(desk).reason, "hook_refused")
+  assert.equal(subjectsOnOrigin(origin).includes("mine"), false)
+
+  for (const make of [mkShared, mkDiverged]) {
+    const own = await make()
+    await commit(own.desk, "tasks/theirs.md", "theirs\n", "theirs")
+    const hooks = path.join(own.desk, ".husky", "_")
+    mkdirSync(hooks, { recursive: true })
+    writeFileSync(path.join(hooks, ".gitignore"), "*\n")
+    writeFileSync(path.join(hooks, "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+    chmodSync(path.join(hooks, "pre-push"), 0o755)
+    git(own.desk, ["config", "core.hooksPath", ".husky/_"])
+    await work(own.desk)
+    assert.equal(status(own.desk).reason, "hook_refused", make.name)
+    assert.equal(subjectsOnOrigin(own.origin).includes("theirs"), false, make.name)
+  }
+})
+
+test("an earlier refusal does not stop a busy remote from being reached", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await upstreamMoves(elsewhere, "notes/remote.md")
+  const entries = logBacklog(desk, 20)
+  const hook = await hookOn(desk, "exit 1")
+  await work(desk)
+  hook.write("exit 0")
+  let moves = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push")) {
+      const [sha] = args.at(-1).split(":")
+      if (Number(git(desk, ["rev-list", "--count", "--no-merges", `${sha}`, "--not", "origin/main"])) > 4) {
+        moves += 1
+        git(elsewhere, ["pull", "-q", "--rebase", "origin", "main"])
+        writeFileSync(path.join(elsewhere, "notes", "busy.md"), `${moves}\n`)
+        git(elsewhere, ["add", "notes/busy.md"])
+        git(elsewhere, ["commit", "-q", "-m", `busy ${moves}`])
+        git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
+      }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal((await work(desk, { spawnGit })).result, "ok")
+  assert.ok(moves > 0)
+  for (const subject of entries) assert.ok(subjectsOnOrigin(origin).includes(subject), subject)
+})
+
+test("one save the hook refuses does not hold back the earlier ones, even after a refusal", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await upstreamMoves(elsewhere, "notes/remote.md")
+  logBacklog(desk, 20)
+  const hook = await hookOn(desk, "exit 1")
+  await work(desk)
+  hook.write("read -r _ sha _\ngit show \"$sha:tasks/log.md\" | grep -q 'entry 18' && exit 1\nexit 0")
+  await work(desk)
+  assert.equal(status(desk).reason, "hook_refused")
+  assert.ok(subjectsOnOrigin(origin).includes("entry 16"))
+  assert.equal(subjectsOnOrigin(origin).includes("entry 18"), false)
+})
+
+test("when all the saves were tried together and the remote moved, Desk goes back to smaller batches", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await upstreamMoves(elsewhere, "notes/remote.md")
+  logBacklog(desk, 20)
+  const hook = await hookOn(desk, "exit 1")
+  let pushes = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (!args.includes("push")) return spawnSync(cmd, args, opts)
+    pushes += 1
+    // The first batch is refused from both checkouts. The next push carries every save and loses to another machine's.
+    if (pushes === 3) {
+      hook.write("exit 0")
+      git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "busy"])
+      git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
+    }
+    const result = spawnSync(cmd, args, opts)
+    if (pushes === 4) assert.ok(Number(git(desk, ["rev-list", "--count", args.at(-1).split(":")[0], "--not", "HEAD~20"])) < 20, "a smaller batch")
+    return result
+  }
+  assert.equal((await work(desk, { spawnGit })).result, "ok")
+  assert.ok(pushes > 3)
+  assert.ok(subjectsOnOrigin(origin).includes("entry 20"))
 })
 
 test("a later save that repairs what the hook refuses in the first batch gets every save through", async () => {
@@ -127,19 +227,118 @@ test("a push that is lost to a race is not called the hook's refusal", async () 
   assert.ok(subjectsOnOrigin(origin).includes("desk: local change"))
 })
 
-test("a hook that is ended by a signal, or that Git gave no record of, has refused nothing", async () => {
-  for (const [label, body, keepRecord] of [["signal", "exec sh -c 'exit 143'", true], ["no record", "exit 1", false]]) {
+test("every exit a hook chooses is a refusal", async () => {
+  for (const code of [1, 127, 128, 143, 255]) {
     const { desk } = await mkDiverged()
-    await hookOn(desk, body)
-    const spawnGit = keepRecord ? spawnSync : (cmd, args, opts) => {
-      const env = { ...opts?.env }
-      delete env.GIT_TRACE2_EVENT
-      return spawnSync(cmd, args, { ...opts, env })
+    await hookOn(desk, `exit ${code}`)
+    assert.equal(deliver({ root: desk }).reason, "hook_refused", `exit ${code}`)
+  }
+})
+
+test("a hook that is ended by a signal, or that Git gave no record of, has refused nothing", async () => {
+  // Git records an ended hook as 128 plus the signal and, except for an interrupt, says so itself.
+  for (const [label, code, said] of [["terminated", 143, "error: .git/hooks/pre-push died of signal 15\n"], ["interrupted", 130, ""], ["no record", null, ""]]) {
+    const { desk } = await mkDiverged()
+    const spawnGit = (cmd, args, opts) => {
+      if (!args.includes("push")) return spawnSync(cmd, args, opts)
+      const row = (event) => JSON.stringify({ sid: "one", child_id: 0, ...event })
+      if (code !== null) writeFileSync(opts.env.GIT_TRACE2_EVENT, `${row({ event: "child_start", child_class: "hook", hook_name: "pre-push" })}\n${row({ event: "child_exit", code })}\n`)
+      return { status: 1, stdout: "", stderr: `${said}error: failed to push some refs\n` }
     }
     const result = deliver({ root: desk, spawnGit })
     assert.equal(result.reason, "push_rejected", label)
     assert.equal(result.hook_refusal, undefined, label)
   }
+})
+
+test("a desk that publishes by pull request pushes a refused branch once, and says it was the hook", async () => {
+  const fixture = await mkCrewFixture({ prPolicy: true })
+  const { desk } = fixture
+  await commitFiles(desk, { "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- more\n" }, "more")
+  const hook = await hookOn(desk, REFUSE)
+  const server = prPublicationServer(fixture)
+  const options = { spawnGit: server.spawnGit, publicationClock: server.clock }
+  assert.equal((await work(desk, options)).reason, "hook_refused")
+  assert.equal(server.pushes.length, 1)
+  await work(desk, options)
+  assert.equal(server.pushes.length, 1)
+  const said = JSON.stringify([deskPushReceipt({ root: desk, schedulePush: () => "pending", note: "Pushing." }), compactStatus(await desk_status({ deskRoot: desk })), status(desk)])
+  assert.match(said, /pre-push hook refused it/u)
+  assert.match(said, /--show-refusal/u)
+  assert.equal(said.includes(SECRET), false)
+
+  hook.write("exit 0")
+  assert.equal((await work(desk, { ...options, retryRefused: true })).result, "ok")
+})
+
+test("an admission refusal Desk cannot separate is told again, not tried again", async () => {
+  const good = "---\ntitle: Good\nstatus: doing\n---\n\n- more\n"
+  for (const [label, prPolicy, files, config, named] of [
+    ["every path refused", false, { "desks/alice/track-a/t1/page.html": "<html></html>\n" }, {}, "page.html"],
+    ["no path named", false, { "desks/bob/track-b/good-task/task.md": good }, { globalFailWhenNoHtml: true }, ""],
+    ["no path named, by pull request", true, { "desks/bob/track-b/good-task/task.md": good }, { globalFailWhenNoHtml: true }, ""],
+  ]) {
+    const fixture = await mkCrewFixture({ prPolicy })
+    const { desk } = fixture
+    fixture.setGuardConfig(config)
+    await commitFiles(desk, files, "refused")
+    const server = prPolicy ? prPublicationServer(fixture) : null
+    const options = server ? { spawnGit: server.spawnGit, publicationClock: server.clock } : {}
+    await work(desk, options)
+    const first = status(desk)
+    const looks = readGuardLog(fixture.logFile).length
+    assert.equal(first.blocked, true, label)
+    await work(desk, options)
+    assert.equal(readGuardLog(fixture.logFile).length, looks, label)
+    const { reason, paths, blocking, error, at } = status(desk)
+    assert.deepEqual({ reason, paths, blocking, error, at }, { reason: first.reason, paths: first.paths, blocking: first.blocking, error: first.error, at: first.at }, label)
+    assert.ok(JSON.stringify(paths).includes(named), label)
+  }
+})
+
+test("a refusal is remembered when the next step of the same run fails", async () => {
+  const { origin, desk } = await mkDiverged()
+  const hook = await hookOn(desk, "exit 1")
+  let refused = false
+  const spawnGit = (cmd, args, opts) => {
+    if (refused && args.includes("fetch")) return { status: 128, stdout: "", stderr: "fatal: unable to access 'x': Could not resolve host: x\n" }
+    if (args.includes("push")) refused = true
+    return spawnSync(cmd, args, opts)
+  }
+  await work(desk, { spawnGit })
+  assert.equal(status(desk).reason, "unreachable")
+  const runs = hook.runs()
+  await work(desk)
+  assert.equal(status(desk).reason, "hook_refused")
+  assert.equal(hook.runs(), runs)
+  assert.equal(subjectsOnOrigin(origin).includes("desk: local change"), false)
+})
+
+test("--show-refusal shows what the hook says about the refused saves and publishes nothing", async () => {
+  const show = async (desk) => {
+    const said = []
+    const io = { stdout: { write: (text) => said.push(text) }, stderr: { write: (text) => said.push(text) } }
+    await runSyncPushCli({ argv: ["--root", desk, "--show-refusal"], env: process.env, io })
+    return said.join("")
+  }
+  for (const make of [mkShared, mkDiverged]) {
+    const { origin, desk } = await make()
+    await commit(desk, "tasks/bad.md", "bad\n", "bad")
+    const hook = await hookOn(desk, "read -r _ sha _ || exit 0\ngit show \"$sha:tasks/bad.md\" | grep -q bad || exit 0\necho 'tasks/bad.md says bad' >&2\nexit 1")
+    await work(desk)
+    const before = bare(origin, ["for-each-ref"])
+    const refused = await show(desk)
+    assert.match(refused, /the pre-push hook refused these saves[^]*tasks\/bad\.md says bad/u, make.name)
+    assert.match(refused, /Nothing was published/u)
+    hook.write("exit 0")
+    assert.match(await show(desk), /accepts these saves now/u)
+    assert.equal(bare(origin, ["for-each-ref"]), before)
+  }
+  const { origin, desk } = await mkDiverged()
+  git(desk, ["remote", "set-url", "origin", `${origin}-gone`])
+  assert.match(await show(desk), /not the hook's refusal/u)
+  git(desk, ["branch", "--unset-upstream"])
+  assert.match(await show(desk), /upstream first/u)
 })
 
 test("the record Git makes of a push is removed", async () => {
@@ -191,7 +390,7 @@ test("a sync somebody runs by hand tries a refused push again, and a background 
   await runSyncPushCli({ argv: ["--root", desk, "--debounce-ms", "0"], env: process.env, runWorker, io })
   assert.equal(hook.runs(), runs)
   assert.match(said.join(""), /pre-push hook refused it/u)
-  assert.match(said.join(""), /push --dry-run/u)
+  assert.match(said.join(""), /--show-refusal/u)
 
   writeFileSync(path.join(desk, "allowed"), "")
   await runSyncPushCli({ argv: ["--root", desk], env: process.env, runWorker, io })
@@ -210,7 +409,7 @@ test("a refused save is named with its age and the way out, by the save and by d
   for (const text of [JSON.stringify(reply), JSON.stringify(spoken)]) {
     assert.match(text, /pre-push hook refused it/u)
     assert.match(text, /less than a minute|1 minute/u)
-    assert.match(text, /push --dry-run/u)
+    assert.match(text, /--show-refusal/u)
     assert.match(text, /without skipping the hook/u)
     assert.equal(text.includes(SECRET), false)
   }
