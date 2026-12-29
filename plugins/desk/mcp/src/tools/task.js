@@ -51,7 +51,7 @@ import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-
 import { readCommittedCard, committedReaders, defaultBranchLacking, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
-import { cardName, prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
+import { cardName, clearReturnedFolder, prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
@@ -1152,6 +1152,16 @@ function saveFirstAnswer({ path, reason, files, why, desk, track, slug, outcome,
   return { next, ...archivePendingAnswer(path, publicationOf({ reason }), { summary: next, steps, committed_locally_when: route.committed_locally_when }), next_action: next }
 }
 
+// An archive that waits because somebody changed the task's old folder after it moved. Only a person can say what of that should stay, so the reply says how
+// to see the change and takes the next call as the answer: the archive then goes ahead with the archived folder as it is.
+function settleChangeAnswer({ path, reason, behind: { kind, old, now, look }, desk, track, slug, outcome, evidence, route }) {
+  const args = taskCall(desk, track, slug, { outcome, evidence }), [name, archived] = [old, now].map(file => JSON.stringify(file))
+  const settle = kind === "deleted" ? `If it should go, delete ${archived} too, and unstage it if Git's index has it.` : `Make the part that should stay in ${archived} too.`
+  const next = `Somebody ${kind} ${name} after the folder moved, and ${archived} ${kind === "deleted" ? "still has it" : "doesn't have that change"}. Look at it with \`${look.join(" ")}\`. ${settle} Then call task_archive with ${args}: it goes ahead with ${archived} as you leave it, and the old one goes.`
+  const steps = [{ step: `See what was changed in ${old}.`, argv: look }, { step: settle }, { step: "Finish the archive.", tool: "task_archive", arguments: JSON.parse(args) }]
+  return { next, ...archivePendingAnswer(path, publicationOf({ reason }), { summary: next, steps, committed_locally_when: route.committed_locally_when }), next_action: next }
+}
+
 // From another branch, Desk saves a card on the default branch, which can only take this one once it holds the archived folder.
 const mergeFirst = (base) => `Merge this checkout's branch into ${base} and fetch first: the archived folder isn't on ${base} yet, so Desk can't save this card there.`
 
@@ -1932,6 +1942,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   const archivedFile = await target([track, "_archive", slug, "task.md"])
 
   // An entry task_update just wrote may still wait for the push worker (#3877). Committing it can bring newer files in, so it comes before every read.
+  // Any of Desk's own calls can have brought the old folder back, by taking in a change somebody made there.
+  if (await pathExists(srcDir) && await pathExists(archiveDir)) await clearReturnedFolder({ effectiveRoot, srcDir, archiveDir, spawnGit })
   if (await pathExists(srcDir)) commitWaitingLogsForArchive(deskRoot, srcDir, spawnGit)
   const srcExists = await pathExists(srcDir)
   const dstExists = await pathExists(archiveDir)
@@ -2124,9 +2136,14 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         path: relPath(deskRoot, archivedFile), reason: error.message, files: error.save, why: error.why, desk: statusContext.desk, track, slug, outcome, evidence,
         route: archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: publicationOf(error) }),
       }))
-      return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), {
-        status: "unknown", reason: error.message,
-      }, archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: { status: "unknown" } }))))
+      const publication = { status: "unknown", reason: error.message }, route = archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication })
+      if (error.behind !== undefined) return withArchiveFocus(statusContext, { track, slug }, settleChangeAnswer({
+        path: relPath(deskRoot, archivedFile), reason: error.message, behind: error.behind, desk: statusContext.desk, track, slug, outcome, evidence, route }))
+      // The reason starts with what to do, so every other field says the same.
+      const [, todo] = /^task_archive: (.+?), then run it again: /su.exec(error.message) ?? []
+      const args = taskCall(statusContext.desk, track, slug, { outcome, evidence })
+      return withArchiveFocus(statusContext, { track, slug }, todo === undefined ? withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), publication, route))
+        : archiveAgainAnswer({ path: relPath(deskRoot, archivedFile), publication, route, step: `${todo}. Then call task_archive with ${args}.`, args }))
     }
     // Planning links and opening the move can yield to another writer. atUse guards this snapshot from here on.
     // A linked card's snapshot holds the link, not the card's text.
@@ -2235,8 +2252,10 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     const deskCommit = publishedToDefault ? headSha(effectiveRoot, spawnGit, prepared.git.published.commit) : null
     const receipt = published ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: publishedToDefault }) : null
     await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: finalStatus })
-    const result = commit
-      ? withNext(archivePendingAnswer(relPath(deskRoot, filePath), publicationOf(commit),
+    const result = commit?.behind
+      ? settleChangeAnswer({ path: relPath(deskRoot, filePath), reason: commit.reason, behind: commit.behind, desk: statusContext.desk, track, slug,
+        outcome: archiveBump?.status === "cancelled" ? "cancelled" : outcome, evidence, route: commit.route_around })
+      : commit ? withNext(archivePendingAnswer(relPath(deskRoot, filePath), publicationOf(commit),
         commit.route_around, commit))
       : { status: "archived", path: relPath(deskRoot, filePath) }
     if (published) {

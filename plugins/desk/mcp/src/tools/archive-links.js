@@ -64,7 +64,7 @@ export function archivedTrackTexts({ text, slug, effectiveRoot, trackFile, srcDi
 }
 
 /** The text an archive leaves in the desk file `rel` that held `text`: Markdown links, or the task paths a JSON record cites. */
-function archivedText({ text, rel, effectiveRoot, srcDir, archiveDir }) {
+export function archivedText({ text, rel, effectiveRoot, srcDir, archiveDir }) {
   const sourcePrefix = deskPath(effectiveRoot, srcDir), destinationPrefix = deskPath(effectiveRoot, archiveDir)
   return rel.endsWith(".md") ? rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix }).text
     : rewriteCitations(text, sourcePrefix, destinationPrefix).text

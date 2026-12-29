@@ -362,8 +362,9 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       // The fetch can reveal a reader declared after the caller looked; an archive's answer names it.
       const readers = message.startsWith("task_archive: ") && !same(previous, wanted) ? { readers: protectedArchivePaths(git, onto, full, prefix).flatMap((item) => item.readers) } : {}
       const since = () => [...previous.filter((line) => !baseline.includes(line)), ...baseline.filter((line) => !previous.includes(line))]
-      if (requireUnchanged && !same(previous, wanted) && (baseline === null || !since().every((line) => carried(detailsAndPath(line)[1], onto))))
-        return fail(relPaths, "the changes remain staged", "the remote files differ from the original checkout or Git returned no readable base tree", `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying")
+      const changedThere = requireUnchanged && !same(previous, wanted) && baseline !== null ? since().map((line) => detailsAndPath(line)[1]).find((file) => !carried(file, onto)) : undefined
+      if (changedThere !== undefined || (requireUnchanged && baseline === null && !same(previous, wanted)))
+        return { ...fail(relPaths, "the changes remain staged", `the remote files differ from the original checkout${changedThere === undefined ? " or Git returned no readable base tree" : `: ${changedThere}`}`, `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying"), changedThere, onto }
       if (folders) {
         const changed = previous.find(line => /\/(?:merged-)?task\.md$/u.test(line) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })

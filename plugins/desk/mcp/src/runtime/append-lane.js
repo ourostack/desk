@@ -11,7 +11,8 @@
 // branch's newest log plus those entries, whatever the file here holds, and the file is brought up to date afterwards.
 
 import { spawnSync } from "node:child_process"
-import { existsSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
@@ -242,23 +243,45 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
   }
 }
 
-// Following the default branch writes a file somebody changed there back to the folder the archive had moved. It goes again, unless anything in the
-// folder isn't exactly as committed.
-function clearOldFolder(top, folder, spawnGit) {
-  if (!existsSync(path.join(top, folder))) return
-  const asked = [[], ["--modified"], ["--others"]].map((args) =>
-    spawnGit("git", ["--literal-pathspecs", "-C", top, "ls-files", "-z", ...args, "--", folder], { windowsHide: true, encoding: "utf8", timeout: 10_000 }))
-  const [held, changed, others] = asked.map(({ stdout }) => `${stdout}`.split("\0").filter(Boolean))
-  const onDisk = held.filter((file) => existsSync(path.join(top, file)))
-  if (asked.some(({ status }) => status !== 0) || others.length > 0 || changed.some((file) => onDisk.includes(file))) return
-  for (const file of onDisk) rmSync(path.join(top, file))
-  // Only empty folders go, so a file someone saves there meanwhile stays.
-  const folders = new Set(onDisk.flatMap((file) => file.split("/").map((_, n, parts) => parts.slice(0, n).join("/"))).filter((dir) => dir.length >= folder.length))
-  try {
-    for (const dir of [...folders].sort((a, b) => b.length - a.length)) rmdirSync(path.join(top, dir))
-  } catch {
-    // The archive then says that both folders exist.
+// Whether every file under `held`, the folder moved aside, is as the last commit and the index have it in `folder`, with no empty folder beside them.
+function asCommitted({ git, folder, held }) {
+  const entries = (args) => {
+    const { status, stdout } = git(args)
+    return status === 0 ? new Map(`${stdout}`.split("\0").filter(Boolean).map((line) => [line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf("\t"))])) : new Map()
   }
+  const index = entries(["ls-files", "-s", "-z", "--full-name", "--", folder]), head = entries(["ls-tree", "-r", "-z", "HEAD", "--", folder])
+  const same = (dir, rel) => {
+    const found = readdirSync(dir, { withFileTypes: true })
+    return found.length > 0 && found.every((entry) => {
+      const file = path.join(dir, entry.name), name = `${rel}/${entry.name}`
+      if (entry.isDirectory()) return same(file, name)
+      const [mode, , sha] = (head.get(name) ?? "").split(" ")
+      if (sha === undefined || index.get(name) !== `${mode} ${sha} 0`) return false
+      const link = entry.isSymbolicLink()
+      // Windows keeps no executable bit, so only elsewhere can the mode show a change.
+      if (process.platform !== "win32" && mode !== (link ? "120000" : (lstatSync(file).mode & 0o100) === 0 ? "100644" : "100755")) return false
+      return `${(link ? git(["hash-object", "--stdin"], readlinkSync(file)) : git(["hash-object", "--path", name, "--", file])).stdout}`.trim() === sha
+    })
+  }
+  return same(held, folder)
+}
+
+/**
+ * Following the default branch writes a file somebody changed there back to `folder`, which the archive had moved. It goes again, unless anything in it
+ * isn't exactly as committed. It is moved aside before it is checked, so an edit made meanwhile can't be deleted unseen.
+ */
+export function clearOldFolder({ top, dir }, folder, spawnGit) {
+  const live = path.join(top, folder), held = path.join(dir, `desk-old-folder-${process.pid}-${randomBytes(6).toString("hex")}`)
+  const git = (args, input) => spawnGit("git", ["--literal-pathspecs", "-C", top, ...args], { windowsHide: true, encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, input })
+  try {
+    renameSync(live, held)
+  } catch {
+    // There is no such folder, or something has it open: then the archive says that both folders exist.
+    return
+  }
+  if (asCommitted({ git, folder, held })) rmSync(held, { recursive: true, force: true })
+  // Somebody made the folder anew meanwhile: both versions stay in it.
+  else renameSync(held, existsSync(live) ? path.join(live, path.basename(held)) : live)
 }
 
 /**
@@ -268,8 +291,9 @@ function clearOldFolder(top, folder, spawnGit) {
  * else in the log stays uncommitted, for the archive to refuse. `moved` says an earlier archive already moved the folder. Throws when this task's own entries still wait, for example with the remote offline.
  */
 export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync, { moved = false } = {}) {
-  const top = checkoutNow(root)?.top
-  if (top === undefined) return
+  const checkout = checkoutNow(root)
+  if (!checkout) return
+  const { top } = checkout
   const file = [...path.relative(realpathSync.native(top), realpathSync.native(taskDir)).split(path.sep), "log.md"].join("/")
   const target = defaultBranchForPublication(root, spawnGit)
   const old = moved ? archivedFrom(top, file)?.slice(0, -"/log.md".length) : undefined
@@ -277,7 +301,7 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync,
   let reason = "Git gave no reason"
   let unconfirmed = false
   const outcome = commitWaitingLogs(root, spawnGit, { onRefused: (why, maybeLanding) => { reason = why.trim(); unconfirmed = maybeLanding === true } })
-  if (old !== undefined) clearOldFolder(top, old, spawnGit)
+  if (old !== undefined) clearOldFolder(checkout, old, spawnGit)
   if (outcome === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
     const refusal = unconfirmed
       ? `task_archive: Check whether Desk's own entry in ${JSON.stringify(file)} has reached ${target} before you archive again: Desk tried to publish it and couldn't confirm the result. If it was never sent, fix the cause below first; if it's in a pull request, wait for that to merge. The entry is safe in the file, and ${place}. ${reason}`
