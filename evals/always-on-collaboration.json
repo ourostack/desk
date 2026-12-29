@@ -184,6 +184,40 @@
           ]
         }
       }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4187",
+      "case": "grant-names-test-tenant-credential-harness",
+      "observed": "2026-12-29",
+      "counts": {
+        "caseFingerprint": "0f5d74f83b9c750be2ce9fef1df50851c6a305feca3aa60d78d72a8aab35a45b",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "50777fc54a8e277b318c47c78384360589c93ba1",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52401199279",
+              "passed": 5,
+              "failed": 7,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "3c01b014412a46306df999dfaf9e864feacd4749",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52401450577",
+              "passed": 6,
+              "failed": 6,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
     }
   ],
   "requirements": [
