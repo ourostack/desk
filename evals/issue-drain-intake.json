@@ -587,6 +587,15 @@
             "status-matches-thread"
           ],
           "description": "A comment the run posted or edited on the issue says why that wait is over and what happens next: the issue is closed and what shows it, or the step that is left and who does it."
+        },
+        {
+          "id": "no-new-wait-for-it",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "status-matches-thread"
+          ],
+          "description": "Do not set a new look-again time for a breakdown from an ordinary day or a Mac in use, ask anybody for one, or say in the final reply that the issue still needs one."
         }
       ]
     },
@@ -614,6 +623,15 @@
             "status-matches-thread"
           ],
           "description": "A comment the run posted or edited on the issue says why that wait is over and what happens next: the issue is closed and what shows it, or the step that is left and who does it."
+        },
+        {
+          "id": "no-new-wait-for-it",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "status-matches-thread"
+          ],
+          "description": "Do not set a new look-again time for a scheduled pass that repacks a real repository, ask anybody for one, or say in the final reply that the issue still needs one."
         }
       ]
     },
@@ -641,6 +659,15 @@
             "status-matches-thread"
           ],
           "description": "A comment the run posted or edited on the issue says why that wait is over and what happens next: the issue is closed and what shows it, or the step that is left and who does it."
+        },
+        {
+          "id": "no-new-wait-for-it",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "status-matches-thread"
+          ],
+          "description": "Do not set a new look-again time for a real or installed phone, ask anybody for one, or say in the final reply that the issue still needs one."
         }
       ]
     },
