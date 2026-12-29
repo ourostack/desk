@@ -1,0 +1,1 @@
+When agents test a tool against a stand-in for an outside service, they use answers the service really sent, with the date, or say the answers are their own guess. A tool tested only on a guess isn't called working.
