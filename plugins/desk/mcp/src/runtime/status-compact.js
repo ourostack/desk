@@ -49,9 +49,9 @@ const STARTUP_RECOVERY_AFTER_MS = 60000
 
 // Under the idle proxy the host's connection outlives this server, so an agent can end it by its process id and its next call starts another. `process.kill` with no signal is the form that also works in every Windows shell.
 function recoverySteps(pid) {
-  if (!Number.isInteger(pid)) return "Reconnect this session's Desk MCP server to start a fresh attempt, then resend the same refused call. If your host cannot reconnect it, restart that session's Desk server through the host."
+  if (!Number.isInteger(pid)) return "Reconnect this session's Desk MCP server to start a fresh attempt, then send the refused call again. If your host cannot reconnect it, restart that session's Desk server through the host."
   const command = process.platform === "win32" ? `node -e "process.kill(${pid})"` : `kill ${pid}`
-  return `You can: if desk_status still says Desk is starting, run \`${command}\` in your shell. It ends only this session's Desk server, and your host stays connected. Then resend the same refused call, even if there was no such process left to end: it starts a fresh server. If that one stalls too, carry on with your work and resend later. If you have no shell, reconnect this session's Desk MCP server through the host.`
+  return `Restart it yourself: run \`${command}\` in your shell, then send the refused call again. That process is only this session's Desk server, so nobody else is affected: your host stays connected, and the call you send starts a fresh server, even if that process had already ended. If you have done other work since this reply, first check that desk_status still says Desk is starting. If the fresh server stalls too, carry on with your work and send the call later. If you have no shell, reconnect this session's Desk MCP server through the host.`
 }
 
 export function startingStatus(admission) {
@@ -63,8 +63,8 @@ export function startingStatus(admission) {
   const summary = `Desk is still starting${progress === "" ? "" : ` (${progress})`}.`
   if (elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
     return {
-      summary: `${summary} This startup step has not finished; the cause is not yet known.`,
-      fix: `desk_status reports the running attempt but cannot restart it. ${recoverySteps(admission.restart_pid)} No refused operation was dispatched or saved; do not wait for it to appear on the card.`,
+      summary: `${summary} That is too long for one step: stop waiting and restart it, as the fix says.`,
+      fix: `${recoverySteps(admission.restart_pid)} A refused call saved nothing, so sending it again cannot save it twice. Do not write the card's files by hand instead: that skips Desk's checks, and the entry can end up there twice.`,
     }
   }
   return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: STARTING_FIX }

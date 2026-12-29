@@ -349,9 +349,9 @@ test("startup recovery replaces retry advice after a minute in the same step", (
   assert.match(status("resolving_inputs", 59999).fix, /retry it then/u)
   for (const phase of ["resolving_inputs", "importing_runtime", "verifying_authority", "future_step"]) {
     const slow = status(phase, 60000)
-    assert.match(slow.summary, /60 s so far.*cause is not yet known/u)
-    assert.match(slow.fix, /cannot restart it.*Reconnect this session's Desk MCP server/u)
-    assert.match(slow.fix, /No refused operation was dispatched or saved/u)
+    assert.match(slow.summary, /60 s so far.*stop waiting and restart it/u)
+    assert.match(slow.fix, /^Reconnect this session's Desk MCP server/u)
+    assert.match(slow.fix, /A refused call saved nothing.*Do not write the card's files by hand/u)
     assert.doesNotMatch(slow.summary + slow.fix, /again in about|retry it then/u)
   }
   for (const [platform, command] of [["darwin", "`kill 4199`"], ["win32", '`node -e "process.kill(4199)"`']]) {
@@ -362,7 +362,7 @@ test("startup recovery replaces retry advice after a minute in the same step", (
         status: "admitting", state: "admitting",
         admission: { starting: true, phase: "loading_runtime", phase_since: new Date(now - 60000).toISOString(), restart_pid: 4199 },
       })
-      assert.ok(fix.includes(command), fix)
+      assert.ok(fix.startsWith(`Restart it yourself: run ${command} in your shell, then send the refused call again.`), fix)
     } finally {
       Object.defineProperty(process, "platform", real)
     }

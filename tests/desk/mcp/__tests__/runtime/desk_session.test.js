@@ -1557,7 +1557,7 @@ test("a forty-minute startup refusal names the step, and reconnecting writes the
   assert.equal(refusal.code, "admitting")
   assert.equal(refusal.phase, "loading_runtime")
   assert.match(refusal.summary, /loading Desk, 240\d s so far/u)
-  assert.match(refusal.fix, /Reconnect this session's Desk MCP server.*resend the same refused call/u)
+  assert.match(refusal.fix, /Reconnect this session's Desk MCP server.*send the refused call again/u)
   assert.match(refusal.fix, /not dispatched or saved/u)
   assert.deepEqual(calls, [])
   const doctor = payload(await session.callTool({ name: "desk_doctor" }))
@@ -1567,7 +1567,7 @@ test("a forty-minute startup refusal names the step, and reconnecting writes the
     const status = payload(await session.callTool({ name: "desk_status", input: { detail } }))
     assert.equal(status.state, "admitting")
     assert.match(status.summary, /loading Desk, 240\d s so far/u)
-    assert.match(status.fix, /cannot restart it/u)
+    assert.match(status.fix, /A refused call saved nothing/u)
     assert.doesNotMatch(status.summary + status.fix, /again in about|retry it then/u)
   }
 
