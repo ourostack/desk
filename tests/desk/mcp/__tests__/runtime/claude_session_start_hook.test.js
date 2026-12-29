@@ -4,7 +4,8 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -130,10 +131,18 @@ function currentList(env, text) {
   return file
 }
 
-// The hooks Claude would run before a Read, and what they answer.
+// The registered hook that answers a Read, and the paths Claude would run it for. Claude writes C:\\ as //c/.
+const registered = JSON.parse(readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8")).hooks.PreToolUse
+const listHooks = registered.filter(({ hooks }) => hooks.some(({ command }) => command.includes("claude-tool-list")))
+function runsFor(file) {
+  const [, folder, name] = /^Read\(\/\/\*\*\/([\w-]+)\/\*(\.\w+)\)$/u.exec(listHooks[0].hooks[0].if)
+  const parts = file.replace(/^([A-Z]):/u, (_, drive) => `/${drive.toLowerCase()}`).split(/[\\/]/u)
+  return parts.at(-2) === folder && parts.at(-1).endsWith(name)
+}
+
 function readAnswer(env, file_path, tool_name = "Read") {
-  const list = path.join(plugin, "hooks", "claude-tool-list.cjs")
-  const result = spawnSync(process.execPath, [list], { env, cwd: ROOT, encoding: "utf8", timeout: 10_000, input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name, tool_input: { file_path } }) })
+  const [, script] = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"$/u.exec(listHooks[0].hooks[0].command)
+  const result = spawnSync(process.execPath, [path.join(plugin, script)], { env, cwd: ROOT, encoding: "utf8", timeout: 10_000, input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name, tool_input: { file_path } }) })
   assert.equal(result.status, 0, result.stderr)
   return result.stdout && JSON.parse(result.stdout).hookSpecificOutput.permissionDecision
 }
@@ -149,6 +158,7 @@ test("a resumed session is given the lines of each changed tool, and Read opens 
     const entry = readFileSync(file, "utf8").split("\n").slice(from - 1, to).join("\n").replace(/,$/u, "")
     const { name, description, inputSchema } = FRONT_DOOR_TOOLS.find(tool => tool.name === "task_update")
     assert.deepEqual(JSON.parse(`{${entry}}`), JSON.parse(JSON.stringify({ [name]: { description, inputSchema } })))
+    assert.equal(runsFor(file), true, "Claude runs the hook for the path in the message")
     assert.equal(readAnswer(run.env, file), "allow")
     assert.equal(readAnswer(run.env, file, "Edit"), "")
   }
@@ -156,12 +166,50 @@ test("a resumed session is given the lines of each changed tool, and Read opens 
   const dir = path.dirname(file)
   assert.equal(readAnswer(run.env, file.replace(/\.json$/u, "")), "")
   assert.equal(readAnswer(run.env, path.join(dir, "..", "private.json")), "")
+  assert.equal(readAnswer(run.env, `${dir}/../claude-tools/${path.basename(file)}`), "", "a path that climbs, which a link could lead elsewhere")
+  assert.equal(readAnswer(run.env, path.basename(file)), "", "a name without its folder")
   assert.equal(readAnswer(run.env, undefined), "")
   const copy = path.join(run.dir, "claude-tools", path.basename(file))
   cpSync(file, copy)
   assert.equal(readAnswer(run.env, copy), "", "the same list somewhere else")
   writeFileSync(file, "{}")
   assert.equal(readAnswer(run.env, file), "", "a list Desk didn't write")
+})
+
+test("the hook is registered for Claude's Read of a tool list, and for no other file", () => {
+  assert.deepEqual(listHooks.map(({ matcher, hooks }) => [matcher, hooks.length]), [["Read", 1]])
+  const name = `${"a".repeat(64)}.json`
+  assert.equal(runsFor(`/home/robin/.local/state/ouroboros-skills/desk/claude-tools/${name}`), true)
+  assert.equal(runsFor(`C:\\Users\\robin\\.local\\state\\ouroboros-skills\\desk\\claude-tools\\${name}`), true)
+  assert.equal(runsFor("/home/robin/project/package.json"), false)
+})
+
+test("a list reached through a link to Desk's state folder opens by either path", () => {
+  const run = scratch()
+  const real = path.join(run.dir, "real-state")
+  mkdirSync(real)
+  symlinkSync(real, path.join(run.dir, "linked-state"), "junction")
+  run.env.XDG_STATE_HOME = path.join(run.dir, "linked-state")
+  const file = currentList(run.env, sessionStart(run.env, "resume"))
+  assert.equal(readAnswer(run.env, file), "allow")
+  assert.equal(readAnswer(run.env, realpathSync.native(file)), "allow")
+})
+
+test("a path outside Desk's folder is refused without asking the disk about it", async (t) => {
+  const { opensToolList } = createRequire(import.meta.url)(path.join(plugin, "hooks", "lib", "claude-tool-updates.cjs"))
+  const asked = []
+  for (const name of ["lstatSync", "statSync", "readFileSync", "existsSync"]) {
+    const real = fs[name]
+    t.mock.method(fs, name, (file, ...rest) => { asked.push(String(file)); return real(file, ...rest) })
+  }
+  const native = fs.realpathSync.native
+  t.mock.method(fs.realpathSync, "native", (file, ...rest) => { asked.push(String(file)); return native(file, ...rest) })
+  const name = `${"a".repeat(64)}.json`
+  for (const file_path of [`//workshop-server/share/claude-tools/${name}`, `\\\\workshop-server\\share\\claude-tools\\${name}`, `/net/workshop-server/claude-tools/${name}`]) {
+    assert.equal(await opensToolList({ tool_name: "Read", tool_input: { file_path } }), false)
+  }
+  assert.ok(asked.length > 0, "the calls are being watched")
+  assert.deepEqual(asked.filter(file => file.includes("workshop-server")), [])
 })
 
 // Agency starts a session from its own copy and hands the hook to the newest release on disk, while Claude keeps showing the copy's tools.

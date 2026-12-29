@@ -219,17 +219,18 @@ async function toolUpdates(pluginRoot, { source, session_id: id }) {
 }
 
 // Whether a Read call opens one of the lists above, which Desk wrote and points the agent to.
+// Compares the path as text and asks the disk only about Desk's own folder: looking up any other path here could
+// contact a machine on the network before the person is asked.
 async function opensToolList({ tool_name: tool, tool_input: input }) {
-  if (tool !== "Read" || typeof input?.file_path !== "string") return false;
+  const file = input?.file_path;
+  if (tool !== "Read" || typeof file !== "string" || !path.isAbsolute(file) || file.split(/[\\/]/u).includes("..")) return false;
   const { resolveDeskStateDir } = await import("../../mcp/src/runtime/last-start.js");
-  try {
-    const dir = fs.realpathSync.native(path.join(resolveDeskStateDir(), "claude-tools"));
-    if (fs.realpathSync.native(path.dirname(input.file_path)) !== dir) return false;
-    const name = path.basename(input.file_path);
-    return name.endsWith(".json") && listText(dir, name.slice(0, -".json".length)) !== "";
-  } catch {
-    return false;
-  }
+  const dir = path.join(resolveDeskStateDir(), "claude-tools");
+  const inside = folder => /^([a-f0-9]{64})\.json$/u.exec(path.relative(folder, file))?.[1];
+  let key = inside(dir);
+  // Claude may give the folder's real path when Desk's own is a link.
+  try { key ??= inside(fs.realpathSync.native(dir)); } catch { /* Desk has written no list yet. */ }
+  return key !== undefined && listText(dir, key) !== "";
 }
 
 module.exports = { sessionInput, toolUpdates, opensToolList };

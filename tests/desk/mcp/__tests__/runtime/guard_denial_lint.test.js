@@ -318,6 +318,8 @@ test("every file under plugins/desk that emits a denial is accounted for in this
   const expected = {
     "hooks/lib/git-guard.cjs": 4,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
+    // It only ever allows, and its reason tells the person why Claude didn't ask.
+    "hooks/claude-tool-list.cjs": 1,
     // Each unresolved(...) call reports one of the two unconfirmed relay outcomes above.
     "mcp/src/runtime/relays.js": 15,
     // Its `unresolved` is a sync outcome, not a denial.
