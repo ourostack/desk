@@ -2042,12 +2042,11 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     throw Object.assign(new Error("task_archive: Call task_archive again: the card changed during completion preflight; nothing was moved"), { code: "task_archive_the_card_changed_during_completion" })
   // Writing a card back as text would change every byte that isn't UTF-8.
   const cardReadable = sourceCardBytes === null || utf8Text(sourceCardBytes) !== null
+  // A card that hasn't moved was already refused above.
   if (archiveBump && !cardReadable) {
     const live = relPath(deskRoot, srcDir), archived = relPath(deskRoot, archiveDir)
     // A folder that has already moved must match its last commit, so a card saved again there would be refused.
-    if (relocated)
-      throw Object.assign(new Error(`task_archive: Move ${archived} back to ${live}, unstage both folders if Git has the move staged, save task.md there as UTF-8, then run task_archive again: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed`), { code: "task_archive_the_moved_card_is_not_utf_8" })
-    throw Object.assign(new Error("task_archive: Save task.md as UTF-8, then run it again: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed"), { code: "task_archive_the_card_is_not_utf_8" })
+    throw Object.assign(new Error(`task_archive: Move ${archived} back to ${live}, unstage both folders if Git has the move staged, save task.md there as UTF-8, then run task_archive again: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed`), { code: "task_archive_the_moved_card_is_not_utf_8" })
   }
   if (!relocated) await assertArchiveSourceIsRelocationSafe({ srcDir, srcFile, archiveDir })
   const trackFile = await target([track, "track.md"])
