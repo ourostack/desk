@@ -103,7 +103,7 @@ export function inBackground({ devNull = "/dev/null", run = spawnSync } = {}) {
   try {
     const { rdev } = statSync(devNull)
     if (![0, 1, 2].every((fd) => { const stats = fstatSync(fd); return stats.isCharacterDevice() && stats.rdev === rdev })) return false
-    return Number(run("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8", timeout: 5000 }).stdout) === process.pid
+    return Number(run("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8", timeout: 5000, windowsHide: true }).stdout) === process.pid
   } catch { return false }
 }
 
@@ -127,7 +127,7 @@ export function leaveToTurn({ argv, env, script, background = inBackground, plat
   if (handedOff !== undefined && handedOff !== target.refs) return false
   try {
     const [command, args] = pushInTurn({ root, env, branch: target.branch, debounceMs: Number(debounce), script })
-    const child = spawnImpl(command, args, { detached: true, stdio: "ignore", env: rest })
+    const child = spawnImpl(command, args, { detached: true, stdio: "ignore", windowsHide: true, env: rest })
     child.on("error", () => {})
     child.unref()
     return Number.isInteger(child.pid) && child.pid > 0
