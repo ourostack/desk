@@ -518,8 +518,8 @@ function main() {
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     // A goal in today's brief alone cannot catch the next failure.
-    "Late or broken? **Fix the line**, e.g. per-release checks.",
-    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
+    "Late or broken? **Fix the line.**",
+    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Add that to what every release passes before anyone opens the case, then let it find and fix it: that's the proof.",
     "Stop harm by hand first; say so. Requested review, hunt or drain: skip all that and just do it, no go needed. One detail off? Only fix it.",
     "That turn, unasked, start a lane to fix it for everyone",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
