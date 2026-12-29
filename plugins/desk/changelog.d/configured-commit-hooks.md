@@ -1,1 +1,0 @@
-Desk saves now run commit hooks configured in Git, including hooks set for the user, instead of skipping them when no hook file exists. A pre-commit check can therefore refuse a save before the branch changes, just as it can refuse a Git commit.
