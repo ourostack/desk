@@ -56,11 +56,19 @@ When a checked-out branch modifies a command-bearing file, such as a hook, pipel
 
 When someone wants a fix committed locally, with no push or pull request, finish with the commit in the checkout they gave you, on the branch it was on when you started, so that running it shows the fix, and leave that branch checked out. If you use a side worktree, start it from the commit their checkout is on, so that only your fix moves across, then move it with `git merge --ff-only --no-overwrite-ignore` once that checkout is clean, still on that branch, in no unfinished Git operation and nobody else is writing in it, then confirm the fix there. (Without `--no-overwrite-ignore`, Git silently replaces ignored files such as `.env`.) If you can't, leave their checkout as it is and keep your commit, and open your reply by saying that their checkout doesn't have the fix yet, where the fix is and what is in the way. If they named another place for the fix, such as a branch to review, leave it there.
 
-When the job is to change files in a folder you were given and nothing is to be committed, it is finished when the files in that folder have changed. Change them there, or, if you used a side worktree, bring your changes over before you report: in your copy, run `git add -A` and write `git diff --cached --binary <the commit you started from>` to a patch, which includes new files; in the folder, run `git apply --check` on it, then `git apply`. A folder you were given for the work is yours to change, so another agent using it too is no reason to leave the result in a side copy or to wait for word from them. Read `git status` there first. Their unsaved changes stay as they are, and in files you don't touch they don't stop you. If your change touches the same lines as theirs, keep theirs, finish everything else, and message that agent now about those lines. Then build it in that folder and check the result there. If any of it is still only in your copy, open your reply by saying what isn't in their folder yet, where it is and what is in the way.
-
 Where the recorded repository or task policy requires human approval, wait for it; once recorded, resume the existing gates, merge and clean up through the approved repository/host path without a second go. An intentional alpha-only endpoint still forbids plugin main merge: preserve its named alpha refs and worktree until their recorded transfer or cleanup trigger. Neither technical access nor a provider's finishing options extends publication authority.
 
 Keep delivery and exact resource dispositions in the mapped progress record under `## Delivery` and `## Resources`, using the single [task-lifecycle table definition](../task-lifecycle/SKILL.md#delivery-and-resource-accounting). Pending cleanup is `cleanup_pending` there while canonical status stays `validating`; a merge receipt alone cannot close the task. The tiny adapter selects an entry, not delivery, recovery, scheduling or accounting.
+
+### Work in a folder with nothing to commit
+
+When the job is to change files in a folder you were given and nothing is to be committed, work in that folder, with no side worktree. The job is finished when the files there have changed. The folder is yours to change for this job, so another agent using it too is no reason to leave the result in a side copy or to wait for word from them. Run `git status` there first, and read each file again just before you change it.
+
+- **Keep unsaved changes that aren't yours.** They stop you only on the lines you both need. If those lines are the person's own, make the change they asked for and keep the rest of their edit. If they're another agent's, leave them, finish everything else and message that agent now. If you can't tell whose they are, leave them, finish everything else and ask the person in your reply.
+- **If a rebase, merge or other Git operation is unfinished there,** leave the folder alone until it ends, because aborting it can wipe your work. Work in a side copy meanwhile and message whoever is running it now.
+- **If you've worked in a side copy,** bring every change over before you report, including new, deleted and Git-ignored files, and leave your scratch files behind. Copy a file across only if the folder still has the version you started from. Otherwise make your edits in the folder's version.
+- **Build it in that folder and check the result there.** If the build would replace a file that has unsaved changes that aren't yours, first save a copy of that file outside the folder and say where it is. If the result includes another agent's unfinished work, say so.
+- **If anything you were asked for isn't in the folder,** open your reply by saying what is missing, why, and where it is if you've made it.
 
 ### Exact-owned cleanup
 
@@ -81,7 +89,7 @@ This section covers code repositories. A desk uses `main`; a branch only to coor
 The discipline:
 
 1. **The canonical clone stays on `main`.** Never leave it checked out on a feature branch between units of work. At session start, if a clone is sitting on a feature branch from prior work, return it to `main` once that work is resolved (merged — or explicitly preserved, see verify-before-delete below).
-2. **Do each unit of work in a git worktree off `main`**, not by checking out a branch in the canonical clone:
+2. **Do each unit of work in a git worktree off `main`**, not by checking out a branch in the canonical clone. Work in a folder you were given with nothing to commit [stays in that folder](#work-in-a-folder-with-nothing-to-commit). For the rest:
    ```bash
    git -C <clone> fetch origin
    git -C <clone> worktree add -b <branch> <approved-task-worktree> origin/main

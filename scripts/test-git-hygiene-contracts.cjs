@@ -74,17 +74,28 @@ function main() {
     assert.ok(localDelivery.includes(phrase), `local-only delivery must mention "${phrase}"`);
   }
 
-  const uncommittedDelivery = skill.split("\n").find((line) => line.startsWith("When the job is to change files in a folder you were given and nothing is to be committed"));
-  assert.ok(uncommittedDelivery, "git-hygiene must say where work that isn't committed ends up");
+  const uncommittedDelivery = subsection(skill, "Work in a folder with nothing to commit");
   for (const phrase of [
-    "it is finished when the files in that folder have changed",
-    "another agent using it too is no reason to leave the result in a side copy",
-    "Their unsaved changes stay as they are",
-    "message that agent now",
-    "open your reply by saying what isn't in their folder yet",
+    "work in that folder, with no side worktree",
+    "finished when the files there have changed",
+    "no reason to leave the result in a side copy or to wait for word",
+    "Run `git status` there first",
+    "read each file again just before you change it",
+    "Keep unsaved changes that aren't yours",
+    "If those lines are the person's own, make the change they asked for",
+    "If they're another agent's, leave them, finish everything else and message that agent now",
+    "If you can't tell whose they are, leave them",
+    "leave the folder alone until it ends",
+    "including new, deleted and Git-ignored files",
+    "Copy a file across only if the folder still has the version you started from",
+    "Build it in that folder and check the result there",
+    "first save a copy of that file outside the folder",
+    "open your reply by saying what is missing",
   ]) {
     assert.ok(uncommittedDelivery.includes(phrase), `delivery without a commit must mention "${phrase}"`);
   }
+  const preflight = fs.readFileSync(path.join(repoRoot, "plugins", "desk", "skills", "preflight-actions", "SKILL.md"), "utf8");
+  assert.match(preflight, /Lines another agent is changing are theirs[^.]*; the rest of a file or folder you share isn't held/u, "preflight-actions must agree with git-hygiene about a shared folder");
 
   const attribution = subsection(skill, "AI-attribution strip");
   for (const phrase of [

@@ -55,6 +55,7 @@ const workAttribution = pluginSkill.split("## Attribute work to the person\n", 2
 assert.match(workAttribution, /person the ordinary actor/u);
 assert.match(workAttribution, /Ownership does not claim manual execution/u);
 assert.match(workAttribution, /agent speaks in its own role/u);
+assert.match(workAttribution, /reached you through someone else, name who gave it and who passed it on/u);
 assert.match(workAttribution, /actual acting identity/u);
 assert.match(workAttribution, /say when that identity is unverified/u);
 assert.match(workAttribution, /line-by-line reading/u);
