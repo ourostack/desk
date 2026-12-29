@@ -1041,11 +1041,13 @@ function parityChecks(shared, hosts) {
   }
   // Every hook event a plugin registers for Claude Code should have its Copilot counterpart registered too.
   const counterpart = { SessionStart: "sessionStart", SessionEnd: "sessionEnd", Stop: "agentStop", UserPromptSubmit: "userPromptSubmitted", PreToolUse: "preToolUse", PostToolUse: "postToolUse", SubagentStart: "subagentStart", SubagentStop: "subagentStop" }
+  // Copilot runs `userPromptSubmitted` for a child agent's first prompt, and Desk's hook there gives the child its line (startup_boot.test.js checks both hosts' text).
+  const carriedBy = { desk: { SubagentStart: "userPromptSubmitted" } }
   for (const plugin of ["desk", "superpowers", "plain-language"]) {
     const dir = path.join(shared.pluginsSource, plugin, "hooks")
     const claudeEvents = fs.existsSync(path.join(dir, "hooks.json")) ? Object.keys(readJson(path.join(dir, "hooks.json")).hooks) : []
     const copilotEvents = fs.existsSync(path.join(dir, "copilot-hooks.json")) ? Object.keys(readJson(path.join(dir, "copilot-hooks.json")).hooks) : []
-    const missing = claudeEvents.filter((event) => !copilotEvents.includes(counterpart[event] ?? event))
+    const missing = claudeEvents.filter((event) => !copilotEvents.includes(carriedBy[plugin]?.[event] ?? counterpart[event] ?? event))
     add(`hooks.${plugin}.copilot_has_every_claude_event`, missing.length === 0, missing.length ? `${plugin} registers ${missing.join(", ")} for Claude Code but no Copilot counterpart (${missing.map((e) => counterpart[e] ?? e).join(", ")})` : `Claude: ${claudeEvents.join(", ")}; Copilot: ${copilotEvents.join(", ")}`)
   }
 

@@ -707,7 +707,7 @@
     {
       "id": "hook:desk claude SubagentStart claude-child-start.cjs",
       "group": "desk-session-hooks",
-      "when": "Claude Code starts a child agent: tells it that other agents share the computer, and how to stop, delete and check out only what is its own",
+      "when": "Claude Code starts a child agent: tells it that other agents share the computer, and how to stop only its own processes",
       "effect": "write",
       "errors": [
         {

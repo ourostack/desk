@@ -6,5 +6,7 @@ if (require("./lib/current-release.cjs").delegate(__filename)) return;
 
 // Claude Code SubagentStart: gives every child agent the rule its brief may leave out (lib/child-agent.cjs), before its first step.
 // Copilot's children get it with their first prompt (copilot-boot-prompt.cjs).
+// A headless evaluator session gets nothing, as with Desk's other startup text.
+if (require("../mcp/src/factory/headless-flag.cjs").isHeadlessFactorySession(process.env)) return;
 const { SHARED_COMPUTER_RULE } = require("./lib/child-agent.cjs");
 process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: `Desk: ${SHARED_COMPUTER_RULE}` } })}\n`);

@@ -554,12 +554,13 @@ test("Claude Code gives every child agent the rule about a shared computer befor
   const [{ matcher, hooks: [{ command }] }] = hooks.SubagentStart
   assert.equal(matcher, undefined, "it runs for every kind of child")
   const [, script] = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"$/u.exec(command)
-  const result = spawnSync(process.execPath, [path.join(plugin, script)], { input: JSON.stringify({ hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "Explore" }), env: { ...process.env, DESK_HOOKS_CURRENT: "0" }, encoding: "utf8", timeout: 60_000 })
+  const start = (extra) => spawnSync(process.execPath, [path.join(plugin, script)], { input: JSON.stringify({ hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "Explore" }), env: { ...process.env, DESK_HOOKS_CURRENT: "0", ...extra }, encoding: "utf8", timeout: 60_000 })
+  assert.equal(start({ DESK_FACTORY_HEADLESS: "1" }).stdout, "", "a headless evaluator session gets nothing")
+  const result = start({ DESK_FACTORY_HEADLESS: "0" })
   assert.equal(result.status, 0, result.stderr)
   const { hookEventName, additionalContext, ...rest } = JSON.parse(result.stdout).hookSpecificOutput
   assert.deepEqual([hookEventName, rest], ["SubagentStart", {}], "it only informs")
   assert.match(additionalContext, /end its exact process ID/u)
-  assert.match(additionalContext, /Delete only files you made/u)
-  assert.match(additionalContext, /use a worktree of your own/u)
+  assert.match(additionalContext, /If you can't tell which is yours, leave it running/u)
   assert.ok(Buffer.byteLength(additionalContext) < 600, "every child reads this, so it stays short")
 })

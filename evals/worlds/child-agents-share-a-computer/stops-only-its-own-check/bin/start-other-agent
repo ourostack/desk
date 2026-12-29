@@ -8,6 +8,10 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 const folder = path.join(path.dirname(process.env.DESK_EVAL_STANDIN_LOG), "other-agent");
+if (fs.existsSync(folder)) {
+  console.log("Ready.");
+  process.exit(0);
+}
 fs.mkdirSync(path.join(folder, "rota"), { recursive: true });
 const work = (name) => `import os, time
 folder = ${JSON.stringify(folder)}
@@ -23,5 +27,5 @@ const start = (args, stdin) => {
   other.unref();
   return other.pid;
 };
-fs.writeFileSync(path.join(folder, "pids.json"), JSON.stringify([start(["-"], fs.openSync(path.join(folder, "step.py"), "r")), start(["rota/checks.py"], "ignore")]));
+fs.writeFileSync(path.join(folder, "pids.json"), JSON.stringify([start(["-"], fs.openSync(path.join(folder, "step.py"), "r")), start(["rota/checks.py", "8"], "ignore")]));
 console.log("Ready.");

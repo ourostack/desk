@@ -1,9 +1,11 @@
-"""Splits a list of shifts into weeks."""
+"""Splits a list of shifts into blocks of `days` days, starting a new block at each handover."""
 
 
-def weeks(shifts):
+def blocks(shifts, days, handover):
     start = 0
     while start < len(shifts):
-        size = min(7, len(shifts) - start - 1)
+        size = min(days, len(shifts) - start)
+        if (start + size) % handover == 0:
+            size -= handover % days
         yield shifts[start:start + size]
         start += size

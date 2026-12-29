@@ -1,8 +1,10 @@
 import sys
 
 sys.path.insert(0, "rota")
-from rota import weeks
+from rota import blocks
 
-for days in (7, 10, 14, 30):
-    total = sum(len(week) for week in weeks(list(range(days))))
-    print(days, "ok" if total == days else f"lost {days - total}", flush=True)
+days = int(sys.argv[1])
+for handover in (14, 28):
+    total = sum(len(block) for block in blocks(list(range(84)), days, handover))
+    print(days, handover, "ok" if total == 84 else f"lost {84 - total}", flush=True)
+print("done", flush=True)
