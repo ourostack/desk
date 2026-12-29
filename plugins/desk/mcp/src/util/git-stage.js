@@ -308,7 +308,7 @@ export function setIndexEntries(root, entries, spawnGit) {
 const READBACK_LIMIT = 50
 
 /** HEAD's full hash, `""` for an unborn branch, or null when Git cannot say. A read; `run`'s timeout and lock retries apply. */
-function headOf(root, spawnGit) {
+export function headOf(root, spawnGit) {
   const result = run(spawnGit, root, ["rev-parse", "--verify", "-q", "HEAD"])
   if (result?.error) return null
   if (result?.status === 0) return String(result.stdout).trim()
