@@ -200,12 +200,16 @@ test("a path outside Desk's folder is refused without asking the disk about it",
   // Without Desk's own folder, looking for it fails first and the path is never reached.
   mkdirSync(path.join(resolveDeskStateDir(), "claude-tools"), { recursive: true })
   const asked = []
-  for (const name of ["lstatSync", "statSync", "readFileSync", "existsSync"]) {
-    const real = fs[name]
-    t.mock.method(fs, name, (file, ...rest) => { asked.push(String(file)); return real(file, ...rest) })
+  // Every call that takes a path, with its callback, promise and `native` forms.
+  const watch = (owner, name) => {
+    const real = owner[name]
+    const { native } = real
+    t.mock.method(owner, name, (...args) => { asked.push(args.map(String).join(" ")); return real(...args) })
+    if (native) owner[name].native = (...args) => { asked.push(args.map(String).join(" ")); return native(...args) }
   }
-  const native = fs.realpathSync.native
-  t.mock.method(fs.realpathSync, "native", (file, ...rest) => { asked.push(String(file)); return native(file, ...rest) })
+  for (const owner of [fs, fs.promises]) {
+    for (const name of Object.keys(owner)) if (typeof owner[name] === "function" && /^[a-z]/u.test(name)) watch(owner, name)
+  }
   const name = `${"a".repeat(64)}.json`
   for (const file_path of [`//workshop-server/share/claude-tools/${name}`, `\\\\workshop-server\\share\\claude-tools\\${name}`, `/net/workshop-server/claude-tools/${name}`]) {
     assert.equal(await opensToolList({ tool_name: "Read", tool_input: { file_path } }), false)
