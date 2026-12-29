@@ -92,7 +92,7 @@ export function authorityRule(goQuote, goScope) {
   const quoted = goQuote === null
     ? "If the root's brief quotes the operator's go, treat it as that go, relayed by the root."
     : `The operator said, in the root session, verbatim: "${goQuote}" (scope: ${goScope}). The root relays it; it is not a message the operator sent you.`
-  return `${quoted} A go relayed this way satisfies a project rule to confirm before file changes (a CLAUDE.md or AGENTS.md) for that scope only, so do not stop to ask again in your own thread. It extends to no other scope, grants no new authority, and never overrides a managed tool safeguard, a permission prompt or a denial: when one refuses, stop and report it.`
+  return `${quoted} A go relayed this way satisfies a project rule to confirm before file changes (a CLAUDE.md or AGENTS.md) for that scope only, so do not stop to ask again in your own thread. It extends to no other scope, grants no new authority, and never overrides a managed tool safeguard, a permission prompt or a denial: when one refuses, stop and report it. When your report mentions the go, name both who gave it and who passed it on, such as "the operator's go, relayed by the root".`
 }
 
 // The person-scoped write authority resolves symlinks against the person root, not this task, so a

@@ -1,0 +1,1 @@
+Work you ask for in a folder, with nothing to commit, ends up in that folder even when another agent uses it too. The agent leaves the other's unsaved changes alone, and if anything can't go in yet, its reply opens by saying what and why. A helper agent's report that mentions a go names who gave it and who passed it on.

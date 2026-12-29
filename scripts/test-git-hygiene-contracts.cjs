@@ -74,6 +74,18 @@ function main() {
     assert.ok(localDelivery.includes(phrase), `local-only delivery must mention "${phrase}"`);
   }
 
+  const uncommittedDelivery = skill.split("\n").find((line) => line.startsWith("When the job is to change files in a folder you were given and nothing is to be committed"));
+  assert.ok(uncommittedDelivery, "git-hygiene must say where work that isn't committed ends up");
+  for (const phrase of [
+    "it is finished when the files in that folder have changed",
+    "another agent using it too is no reason to leave the result in a side copy",
+    "Their unsaved changes stay as they are",
+    "message that agent now",
+    "open your reply by saying what isn't in their folder yet",
+  ]) {
+    assert.ok(uncommittedDelivery.includes(phrase), `delivery without a commit must mention "${phrase}"`);
+  }
+
   const attribution = subsection(skill, "AI-attribution strip");
   for (const phrase of [
     "Operator authorship overrides repository conventions",

@@ -649,6 +649,7 @@ test("a write brief quotes the operator's go with its scope, as relayed, and kee
   assert.match(rule, /satisfies a project rule to confirm before file changes/u)
   assert.match(rule, /not a message the operator sent you/u)
   assert.match(rule, /never overrides a managed tool safeguard/u)
+  assert.match(rule, /When your report mentions the go, name both who gave it and who passed it on/u)
   await assert.rejects(resolve(context({ goQuote: "go" })), /together/u)
   await assert.rejects(resolve(context({ goQuote: " ", goScope: "x" })), /short non-empty string/u)
 })
