@@ -17,12 +17,14 @@ const under = (target, prefix) => target === prefix || target.startsWith(`${pref
 const NOT_UTF8 = "the file is not UTF-8 text, so its links were not checked"
 const unsureNote = (why) => `${why}, so Desk can't tell whether its links are already up to date; check them by hand`
 const UNREADABLE = "the file couldn't be read, so its links were not checked"
+const EITHER = "this link leads to a file from the task's old folder and to another from the new one, so Desk can't tell which it should open; check it by hand"
 
-async function markdownFiles(dir, out = []) {
+// A folder inside `dir` that can't be listed goes to `unlisted(folder, error)`, so the files beside it are still found.
+async function markdownFiles(dir, unlisted, out = []) {
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
     const file = path.join(dir, entry.name)
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) await markdownFiles(file, out)
+      if (!SKIP_DIRS.has(entry.name)) await markdownFiles(file, unlisted, out).catch((error) => unlisted(file, error))
     } else if (entry.isFile() && entry.name.endsWith(".md")) out.push(file)
   }
   return out
@@ -96,7 +98,11 @@ export async function recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDi
   const changed = changedLinks(git, slug, [deskPath(effectiveRoot, path.join(path.dirname(srcDir), "track.md"))])
   if (changed.error !== undefined) unchecked(changed.error)
   for (const file of new Set([...wrote, ...changed.files])) {
-    const adopted = await adopt(file, text => archivedText({ text, rel: file, effectiveRoot, srcDir, archiveDir }))
+    const adopted = await adopt(file, text => archivedText({ text, rel: file, effectiveRoot, srcDir, archiveDir })).catch((error) => {
+      // Only a file that can't be read is left out. Anything else, such as Git failing, stops the retry as before.
+      if (!["EACCES", "EPERM"].includes(error.code)) throw error
+      return { reason: "it couldn't be read" }
+    })
     if (adopted === true) state.rewritten.push(file)
     else if (adopted !== null) {
       left.push(file)
@@ -204,17 +210,19 @@ export function mergeLinkStates(recovered, planned) {
  */
 export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated }) {
   const state = { rewritten: [], not_rewritten: [] }
+  const missed = (rel, reason) => { if (!state.not_rewritten.some((miss) => miss.file === rel)) noteMiss(state, { file: rel, reason }) }
+  const unlisted = (dir, error) => missed(deskPath(effectiveRoot, dir), `this folder couldn't be listed (${error.code}), so the links in it were not checked`)
   try {
     const sourcePrefix = deskPath(effectiveRoot, srcDir)
     const destinationPrefix = deskPath(effectiveRoot, archiveDir)
     const plan = {
       sourcePrefix, destinationPrefix, state,
-      outbound: (await markdownFiles(relocated ? archiveDir : srcDir)).map((file) => posixPath(path.relative(relocated ? archiveDir : srcDir, file))),
+      outbound: (await markdownFiles(relocated ? archiveDir : srcDir, unlisted)).map((file) => posixPath(path.relative(relocated ? archiveDir : srcDir, file))),
       inbound: [],
     }
     const trackRel = `${track}/track.md`
     let trackText = null
-    for (const file of await markdownFiles(effectiveRoot)) {
+    for (const file of await markdownFiles(effectiveRoot, unlisted)) {
       const rel = deskPath(effectiveRoot, file)
       if (under(rel, relocated ? destinationPrefix : sourcePrefix) || (relocated && rel === trackRel)) continue
       try {
@@ -236,7 +244,7 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
         noteMiss(state, { file: rel, reason: error.message })
       }
     }
-    for (const cited of await planCitationRewrites({ root: effectiveRoot, pairs: [[sourcePrefix, destinationPrefix]], unread: (rel, error) => noteMiss(state, { file: rel, reason: error.message }) }))
+    for (const cited of await planCitationRewrites({ root: effectiveRoot, pairs: [[sourcePrefix, destinationPrefix]], unread: missed }))
       plan.inbound.push({ ...cited, unresolved: [] })
     const nextTrackPlan = trackText === null ? trackPlan
       : await composeTrackLinks({ plan, trackPlan, trackFile, trackRel, trackText, effectiveRoot, spawnGit })
@@ -302,8 +310,10 @@ const around = (text, { target, start, end }, radius) =>
  */
 const COMPARED = 4_000_000
 function leftOver({ before, after, now, rel }) {
-  const texts = [before, after, now].map((text) => text.replaceAll("\r\n", "\n")), [was, wanted, is] = texts.map((text) => spotsOf(text, rel))
+  const texts = [before, after, now].map((text) => text.replaceAll("\r\n", "\n")), [was, wanted] = texts.slice(0, 2).map((text) => spotsOf(text, rel))
   const places = was.map((place, index) => ({ place, moved: wanted[index] })).filter(({ place, moved }) => moved.target !== place.target)
+  // Every word of a JSON record could be a path, so only those that can stand for one of these links are looked at.
+  const targets = new Set(places.flatMap(({ place, moved }) => [place.target, moved.target])), is = spotsOf(texts[2], rel).filter((spot) => targets.has(spot.target))
   const taken = new Set(), kept = []
   const pair = (place, spot, old) => {
     taken.add(place).add(spot)
@@ -367,7 +377,9 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   const { sourcePrefix, destinationPrefix } = plan
   const fileOf = (rel) => path.join(effectiveRoot, rel)
   const rewrite = (text, rel, mentions) => rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix, mentions })
-  const led = (text, rel) => movedLinks({ text, filePath: rel, sourcePrefix, destinationPrefix, exists: (target) => existsSync(fileOf(target)) || archive.holds?.(fileOf(target)) })
+  // No file has a null character in its name, and Git can't be asked for one.
+  const exists = (target) => !target.includes("\0") && (existsSync(fileOf(target)) || archive.holds?.(fileOf(target)) === true)
+  const led = (text, rel) => movedLinks({ text, filePath: rel, sourcePrefix, destinationPrefix, exists })
   // The text the archive started from. A file of the moved folder was at its old place then.
   const beforeOf = (rel) => archive.before(fileOf(under(rel, destinationPrefix) ? sourcePrefix + rel.slice(destinationPrefix.length) : rel))
   // Whether `now` still has a link of `before` as it was. Once a commit has put them all right, one that looks the same was written since.
@@ -385,11 +397,16 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   }
   // `old` is named until it is put right, and `once` only until it has been said.
   const old = new Map(), once = [...planned.not_rewritten]
+  let trackUnread = null
   const trackRel = `${track}/track.md`, trackText = await fs.readFile(trackFile, "utf8").catch((error) => {
-    if (error.code !== "ENOENT") once.push({ file: trackRel, reason: error.message })
+    if (error.code !== "ENOENT") once.push(trackUnread = { file: trackRel, reason: error.message })
     return ""
   }), trackLinks = rewrite(trackText, trackRel)
-  if (finished && !archive.git && !archive.open && trackLinks.rewritten === 0) return state
+  if (finished && !archive.git && !archive.open && trackLinks.rewritten === 0) {
+    // The card is the only sign of an archive that stopped, so one that can't be read is worth saying.
+    if (trackUnread) noteMiss(state, trackUnread)
+    return state
+  }
   const outside = [...plan.inbound, { rel: trackRel, before: trackText, ...trackLinks }]
   // Said first, so a reason found below replaces it.
   if (archive.stopped) for (const file of archive.waiting) old.set(deskPath(effectiveRoot, file), UNCOMMITTED)
@@ -413,10 +430,14 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
     if (!archive.stopped) {
       if (text === null) once.push(unread)
       else if (led(text, rel).old) old.set(rel, INNER_OLD)
-      // A link that leads somewhere from the new folder has been put right.
+      // A link that leads somewhere from the new folder, and nowhere else in the desk from the old one, has been put right.
       else {
-        const targets = linkTargets(text, rel)
-        for (const miss of rewrite(text, rel).unresolved) if (miss.destination === null || !existsSync(fileOf(targets.get(miss.destination)))) once.push({ file: rel, ...miss })
+        const here = linkTargets(text, rel), there = linkTargets(text, `${sourcePrefix}/${name}`)
+        for (const miss of rewrite(text, rel).unresolved) {
+          const [now, then] = [here, there].map((targets) => targets.get(miss.destination))
+          if (miss.destination === null || !exists(now) || (now !== then && !under(then, "..") && exists(then))) once.push({ file: rel, ...miss })
+        }
+        for (const destination of new Set(led(text, rel).either)) once.push({ file: rel, destination, reason: EITHER })
       }
       continue
     }

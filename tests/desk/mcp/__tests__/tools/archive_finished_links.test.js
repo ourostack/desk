@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { removeTree } from "../_remove_tree.js"
 import { recordCapture } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
+import { recoverLinkedFiles } from "../../../../../plugins/desk/mcp/src/tools/archive-links.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`
@@ -837,12 +838,9 @@ test("#4091: a retry says which record, track card or folder it couldn't check, 
     if (withGit) commitAll(f)
     await fs.chmod(path.join(f.root,file),0o000)
     const result = await retry(f)
-    if (file === "private") assert.match(JSON.stringify(result.links),/links were not checked/u,about)
-    else {
-      assert.match(reasons(result)[file] ?? "",/EACCES/u,about)
-      assert.ok(named(result).includes("plan.md"),about)
-      await retry(f)
-    }
+    assert.match(reasons(result)[file] ?? "",file === "private" ? /couldn't be listed \(EACCES\)/u : /EACCES/u,about)
+    assert.ok(named(result).includes("plan.md"),about)
+    await retry(f)
     await fs.chmod(path.join(f.root,file),mode)
     const again = named(await retry(f))
     for (const old of ["plan.md","_shared/record.json","t/track.md"]) assert.ok(again.includes(old),`${about}: ${old}`)
@@ -886,4 +884,101 @@ test("#4091: an updated file that nobody can read for now doesn't stop a retry",
   await fs.chmod(path.join(f.root,"plan.md"),0o644)
   assert.equal(during.status,"already_archived")
   assert.match(reasons(await retry(f))["plan.md"] ?? "",/commit this file/u)
+})
+
+test("#4091: a file or folder a retry can't read is named, and the links in the others are updated",unreadable,async () => {
+  for (const [file,mode,said] of [["plan.md",0o644,/couldn't be read|EACCES/u],["_shared/record.json",0o644,/couldn't be read|EACCES/u],["private",0o755,/couldn't be listed/u],["_shared/private",0o755,/couldn't be listed/u]]) {
+    const f = await linkedTask("done")
+    if (file.endsWith("private")) await fs.mkdir(path.join(f.root,file))
+    await stopAt(f)
+    await fs.chmod(path.join(f.root,file),0o000)
+    const result = await retry(f)
+    await fs.chmod(path.join(f.root,file),mode)
+    assert.equal(result.status,"archived",file)
+    assert.match(reasons(result)[file] ?? "",said,file)
+    assert.equal(named(result).filter(name => name === file).length,1,file)
+    assert.equal(committed(f,"other.md"),"[Notes](t/_archive/mode-proof/notes.md)\n",file)
+  }
+})
+
+test("#4091: a JSON record that isn't UTF-8 is named and left as it is",async () => {
+  for (const withGit of [true,false]) {
+    const bytes = Buffer.from('{"source":"t/mode-proof/task.md","note":"caf\u00e9"}\n',"latin1"), other = Buffer.from('{"note":"caf\u00e9"}\n',"latin1")
+    const f = await withFiles({"_shared/latin.json":bytes,"_shared/other.json":other})
+    if (!withGit) await removeTree(path.join(f.root,".git"))
+    await stops["stopped after the move"](f)
+    // Few enough are left that one reply names them all.
+    if (!withGit) for (const file of ["plan.md","other.md","_shared/record.json"]) await fs.unlink(path.join(f.root,file))
+    const result = await retry(f)
+    assert.match(reasons(result)["_shared/latin.json"] ?? "",/not UTF-8/u)
+    assert.ok(!named(result).includes("_shared/other.json"))
+    assert.deepEqual(readFileSync(path.join(f.root,"_shared/latin.json")),bytes)
+  }
+})
+
+test("#4091: a link with a null character in it doesn't stop the answer",async () => {
+  const f = await withFiles({[`${source}/n.md`]:"[N](../a%00b.md)\n"})
+  await stops["stopped after the move"](f)
+  commitAll(f)
+  const result = await retry(f)
+  assert.equal(result.status,"already_archived")
+  assert.ok(named(result).includes("plan.md"))
+})
+
+test("#4091: without Git, a link that now leads to another file is named",async () => {
+  for (const link of ["../../my_f.md","../../my\\_f.md"]) {
+    const f = await withFiles({"my_f.md":"right\n","t/my_f.md":"other\n",[`${source}/n.md`]:`[N](${link})\n`})
+    await removeTree(path.join(f.root,".git"))
+    await stops["stopped after the move"](f)
+    for (const file of ["plan.md","other.md","_shared/record.json"]) await fs.unlink(path.join(f.root,file))
+    assert.ok(named(await retry(f)).includes(`${destination}/n.md`),link)
+  }
+})
+
+test("#4091: without Git or a record, a track card nobody can read is named, because only it tells of a stopped archive",unreadable,async () => {
+  const f = await linkedTask("done"), track = path.join(f.root,"t/track.md")
+  await removeTree(path.join(f.root,".git"))
+  await fs.rename(f.source,path.join(f.root,destination))
+  await fs.chmod(track,0o000)
+  assert.deepEqual(named(await retry(f)),["t/track.md"])
+  await fs.chmod(track,0o644)
+  assert.ok(named(await retry(f)).includes("plan.md"))
+})
+
+test("#4091: a large JSON record is checked in seconds",async () => {
+  const record = (folder,note) => JSON.stringify(Array.from({length:15_000},(_,index) => ({id:`item-${index}`,source:index < 1000 ? `${folder}/${index}.md` : "none",note})),null,1)
+  const f = await withFiles({"_shared/large.json":record("t/mode-proof","checked and kept by the weekly run")})
+  await stopAt(f)
+  commitMove(f)
+  writeFileSync(path.join(f.root,"_shared/large.json"),record("t/_archive/mode-proof","kept again").replace("t/_archive/mode-proof/0.md","t/mode-proof/0.md"))
+  commitAll(f)
+  const began = performance.now()
+  assert.ok(named(await retry(f)).includes("_shared/large.json"))
+  assert.ok(performance.now() - began < 20_000,`${Math.round(performance.now() - began)} ms`)
+})
+
+test("#4091: a desk that can't be listed is said to be unchecked by a stopped archive, and not brought up by a finished one",unreadable,async () => {
+  for (const finished of [false,true]) {
+    const f = await linkedTask("done")
+    await removeTree(path.join(f.root,".git"))
+    await stops["stopped after the move"](f)
+    if (finished) {
+      for (const [file,text] of Object.entries({...LINKS,"t/track.md":trackText("_archive/mode-proof"),"_shared/record.json":`${JSON.stringify({source:card})}\n`})) writeFileSync(path.join(f.root,file),text)
+      for (const inner of [card,inside]) writeFileSync(path.join(f.root,inner),read(f,inner).replace("](../../plan.md)","](../../../plan.md)"))
+      await quiet(f)
+    }
+    await fs.chmod(f.root,0o300)
+    const {links} = await retry(f)
+    await fs.chmod(f.root,0o755)
+    if (finished) assert.equal(links,undefined)
+    else assert.match(JSON.stringify(links),/links were not checked/u)
+  }
+})
+
+test("#4091: a failure that isn't about reading one file still stops the retry",async () => {
+  const root = path.resolve("desk"), at = file => path.join(root,file)
+  const git = {physicalRoot:root,head:"HEAD",scope:[],spawnGit:() => ({status:0,stdout:"",stderr:""})}
+  const recover = code => recoverLinkedFiles(git,{effectiveRoot:root,srcDir:at(source),archiveDir:at(destination),staged:false,wrote:["plan.md"]},async () => { throw Object.assign(new Error("no answer"),{code}) })
+  await assert.rejects(recover("git_failed"),/no answer/u)
+  assert.match((await recover("EPERM")).not_rewritten[0].reason,/couldn't be read/u)
 })

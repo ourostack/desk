@@ -714,7 +714,7 @@ async function findMentions({ root, oldRelPath, exclude }) {
 async function repointCitations({ root, pairs, spawnGit }) {
   const files = [], left = []
   const git = isGitRepository(root, spawnGit)
-  const unread = (rel, error) => left.push({ file: rel, reason: error.message })
+  const unread = (file, reason) => left.push({ file, reason })
   for (const cited of await planCitationRewrites({ root, pairs, unread })) {
     if (git && hasUnstagedWork(root, [cited.rel], spawnGit)) {
       left.push({ file: cited.rel, reason: "it has unstaged or untracked changes, so another session may be editing it" })
