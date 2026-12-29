@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
-import { commit, git, instantClock, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
+import { commit, git, instantClock, mkDiverged, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
 import { readSyncStatus, runPushWorker, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 export const SECRET = "printed-by-the-hook"
@@ -103,4 +103,24 @@ export const settingsFor = (desk, text) => {
   const file = path.join(path.dirname(realpathSync(desk)), `${path.basename(desk)}-settings`)
   writeFileSync(file, text)
   git(desk, ["config", `includeIf.gitdir:${realpathSync(desk).replaceAll("\\", "/")}/.path`, file.replaceAll("\\", "/")])
+}
+
+// A hook refuses a half-finished edit, and `stop` says which of Desk's Git commands fail. The save must stay until they work again.
+export async function staysUntilRebuilt(cases) {
+  for (const [label, stop, reason] of cases) {
+    const { origin, desk } = await mkDiverged()
+    const stops = stop(desk)
+    writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
+    await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
+    const spawnGit = (cmd, args, opts) => {
+      const stopped = stops(args, desk)
+      if (typeof stopped === "object") return stopped
+      return stopped ? { status: 128, stdout: "", stderr: "fatal: unable to access 'x': Could not resolve host: x\n" } : spawnSync(cmd, args, opts)
+    }
+    await work(desk, { spawnGit })
+    assert.equal(status(desk).reason, reason, label)
+    assert.equal(subjectsOnOrigin(origin).includes("desk: local change"), false, label)
+    await work(desk, { retryRefused: true })
+    assert.ok(subjectsOnOrigin(origin).includes("desk: local change"), label)
+  }
 }

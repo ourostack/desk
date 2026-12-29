@@ -33,6 +33,10 @@ test("odd items in the checkout don't hold good saves", async () => {
     }],
     ["a `.git` file that says nothing", (desk) => { put(desk, "odd/.git", "nothing\n", 0o644); put(desk, "odd/in.txt", "in\n", 0o644) }, "[ -f odd/in.txt ] && [ ! -e odd/.git ] || exit 1"],
     ["a checkout whose Git folder is the desk's", (desk) => { put(desk, "other/.git", "gitdir: ../.git/worktrees/other\n", 0o644); put(desk, "other/in.txt", "in\n", 0o644) }, "[ -f other/in.txt ] && [ ! -e other/.git ] || exit 1"],
+    ["a checkout whose Git folder is a link", (desk, elsewhere) => {
+      put(desk, "linked/in.txt", "in\n", 0o644)
+      symlinkSync(path.join(elsewhere, ".git"), path.join(desk, "linked", ".git"), "junction")
+    }, "[ -f linked/in.txt ] && [ ! -e linked/.git ] || exit 1"],
     ...(windows ? [] : [["a pipe in a folder", (desk) => { mkdirSync(path.join(desk, "pipes")); spawnSync("mkfifo", [path.join(desk, "pipes", "one")]) }, "[ -p pipes/one ] || exit 1"]]),
   ]) await lands({ label, prepare, body })
 })

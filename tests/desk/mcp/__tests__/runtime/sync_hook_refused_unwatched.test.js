@@ -5,7 +5,7 @@ import { strict as assert } from "node:assert"
 import { readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { hookOn, work, upstreamMoves, bad, good, REFUSE_BAD } from "./_hook_refused.js"
+import { hookOn, work, upstreamMoves, bad, good, REFUSE_BAD, staysUntilRebuilt } from "./_hook_refused.js"
 
 test("an edit to a file Git was told not to look at does not hold back saves that are fine without it", async () => {
   for (const flag of ["--skip-worktree", "--assume-unchanged"]) for (const behind of [true, false]) for (const save of [good, bad]) {
@@ -21,4 +21,14 @@ test("an edit to a file Git was told not to look at does not hold back saves tha
     assert.equal(readFileSync(path.join(desk, "notes", "shared.md"), "utf8"), "half-written\n", which)
     assert.match(git(desk, ["ls-files", "-v", "notes/shared.md"]), flag === "--skip-worktree" ? /^S/u : /^h/u, which)
   }
+})
+
+test("a save stays here when Desk can't put back a file a sparse checkout left out, or loses the remote before it has asked twice", async () => {
+  await staysUntilRebuilt([
+    ["a tool left out of a sparse checkout and put back", (desk) => {
+      git(desk, ["update-index", "--skip-worktree", "notes/shared.md"])
+      return (args) => args.includes("--no-skip-worktree")
+    }, "hook_refused"],
+    ["remote gone before the second question", () => { let pushes = 0; return (args) => args.includes("push") && ++pushes > 2 }, "unreachable"],
+  ])
 })
