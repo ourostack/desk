@@ -1,1 +1,1 @@
-- When someone says they're leaving, Desk looks at what it can check itself before listing what they need to do. It no longer asks them to check something, then says they needn't.
+When someone says they're leaving, the agent still answers at once with what only they can do. It no longer puts a check on that list that it hasn't tried itself, such as whether a printer bed is clear when a camera can show it: it says it's checking, looks next and tells them what it found.
