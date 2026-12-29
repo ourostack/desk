@@ -2552,7 +2552,7 @@ test("a wake with new issues says how to claim them and what to do with finished
   const { message } = (await w.poll()).wakes[0]
   assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
-  assert.match(message, /If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting\./u)
+  assert.match(message, /If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting for anything but a person's hold\./u)
 })
 
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
@@ -2598,7 +2598,8 @@ test("a wake with only quiet claims has the drain check each one, and release wh
     "If nobody is, start one for the step that is left, and run the same command without `--renew` as it starts. If that says someone else has the issue, leave it to them.",
     "If you will not start one now, hand it on: push the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
     "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
-    "Keep a claim that is really blocked or waiting.",
+    "If a person put the work on hold or asked to wait, note that and its `Look again by:` time on the issue, then release the claim.",
+    "Keep a claim that is really blocked or waiting for anything else.",
   ]) assert.ok(message.includes(said), said)
 
   w.released = 8
