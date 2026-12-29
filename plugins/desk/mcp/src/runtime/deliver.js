@@ -37,7 +37,7 @@ import { GIT_SIGN_IN_TEXT, GIT_UNREACHABLE_TEXT } from "../util/git-sign-in.js"
 import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
-import { clearDeadLock, copyIndex, deskLock, lockIndex, readMove, recordUnfinished, unfinishedFile, writeMove } from "../util/index-lock.js"
+import { clearDeadLock, copyIndex, deskLock, lockIndex, moveText, readMove, recordUnfinished, unfinishedFile, writeMove } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
@@ -3441,6 +3441,24 @@ function forgetMove({ file, text }, restore) {
   } catch { /* Leave the evidence for the next sync. */ }
 }
 
+// What a successful move leaves on record: repairs that landed before it and whose index is not finished yet.
+// One that never landed must go. Files that match it later are somebody's own, not what Desk wrote.
+function stillUnfinished(move, branch) {
+  if (move?.branch && move.branch !== branch) return move
+  const repairs = (move?.repairs ?? []).filter(({ landed }) => landed)
+  return repairs.length ? { text: moveText({ branch, targets: [], repairs }) } : null
+}
+
+function rewriteMove(move, repairs) {
+  const targets = move.targets.filter(target => !repairs.some(({ to, landed }) => landed && to === target))
+  const text = targets.length || repairs.length ? moveText({ ...move, targets, repairs }) : null
+  Object.assign(move, { targets, repairs })
+  if (text === move.text) return
+  if (text) writeMove(move.file, text)
+  else removeWithRetry(move.file, { force: true })
+  move.text = text
+}
+
 function unfinishedMove(git, index, upstream, head, fetched) {
   let move
   try { move = readMove(index) } catch { return UNVERIFIED_MOVE }
@@ -3461,12 +3479,16 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     return !read.error && !read.signal && read.status === 1
   }
   const targets = []
+  const landed = new Set()
   let rewritten = false
   for (const target of move.targets) {
     if (pruned(target)) continue
     const local = reached(target, head)
     if (local !== 0 && local !== 1) return UNVERIFIED_MOVE
-    if (local === 0) continue
+    if (local === 0) {
+      landed.add(target)
+      continue
+    }
     const remote = target === fetched ? 0 : reached(target, fetched)
     if (remote === 0) {
       targets.push(target)
@@ -3483,9 +3505,69 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     targets.push(target)
     rewritten = true
   }
+  let finished = "finished"
+  if (move.repairs.length) {
+    const repairs = move.repairs.map(repair => ({ ...repair, landed: repair.landed || landed.has(repair.to) }))
+      .filter(repair => !repair.landed || landed.has(repair.to) || reached(repair.to, head) === 0)
+    try { rewriteMove(move, repairs) } catch { /* The next sync writes it. */ }
+    for (const repair of repairs.filter(repair => repair.landed)) {
+      finished = finishLandedMove(git, index, move, repair)
+      if (finished === "later") return UNVERIFIED_MOVE
+      if (finished === "failed") break
+    }
+  }
   if (targets.length) return { ...move, targets, rewritten }
+  // Going on without it stops nothing that would have worked before, and the next sync tries again.
+  if (finished === "failed") return null
   forgetMove(move)
   return null
+}
+
+// The Git of a repair that died can move the branch after another session cleared the repair's lock and prepared index (#3731).
+// The files and the branch are then right and the index is not, which looks like somebody's staging and holds back every later
+// update. Stage what the repair would have: each path it brought in whose file is there, or that is staged just as it was before.
+// The repair wrote and deleted every file first, so one that is missing now was removed or renamed since, and one that is back
+// was put back. That staging is somebody's own.
+// "later" while another writer has the index or Git is too slow to answer, and "failed" when trying again soon may not help.
+function finishLandedMove(git, index, move, repair) {
+  const { from, to } = repair
+  const taken = lockIndex(index, `moving this checkout to ${to}`, `Branch: ${move.branch}\n`)
+  if (taken !== "locked") return taken === "held" ? "later" : "failed"
+  const failed = () => git.slow ? "later" : "failed"
+  const prepared = `${index}.desk-${process.pid}`
+  const run = (args, timeout, env, input) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input)
+  try {
+    copyIndex(index, prepared)
+    const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
+    const head = git(["rev-parse", "HEAD"]).stdout.trim()
+    const incoming = incomingEntries(git, from, head)
+    const brought = incomingEntries(git, from, to)
+    const staged = revision => {
+      const read = run(["diff-index", "--cached", "--name-only", "--no-relative", "--no-renames", "-z", revision, "--"])
+      return read.status === 0 && !read.error && !read.signal ? read.stdout.split("\0").slice(0, -1) : null
+    }
+    const behind = staged(head)
+    const changed = staged(from)
+    if (!incoming || !brought || !behind || !changed) return failed()
+    const files = behind.filter(file => incoming.has(file) && brought.has(file))
+    const finished = finishedPaths(git, top, files, incoming)
+    if (!finished) return failed()
+    const untouched = new Set(files.filter(file => !changed.includes(file) && incoming.get(file).mode !== "0" && onDisk(path.join(top, file))))
+    const matches = files.filter(file => finished.has(file) || untouched.has(file)).map(file => ({ file, ...incoming.get(file) }))
+    // What was staged is kept under refs/desk/abandoned-index/ first.
+    if (matches.length) {
+      if (!stageMatchingFiles(run, head, matches)) return failed()
+      renameWithRetry(prepared, index)
+    }
+    // Once is enough: anything staged from here on is somebody's own.
+    rewriteMove(move, move.repairs.filter(other => other !== repair))
+    return "finished"
+  } catch {
+    return "failed"
+  } finally {
+    try { removeScratchIndex(prepared) }
+    finally { removeWithRetry(`${index}.lock`, { force: true }) }
+  }
 }
 
 // The tree to put back when the branch refused to move: what the branch holds now,
@@ -3654,7 +3736,7 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     if (base === head && unfinished.targets.length === 1 && !unfinished.rewritten) {
       const finished = catchUp({ git, index, upstream, head, target: prior })
       if (finished.state !== "caught_up") return finished
-      forgetMove(unfinished)
+      forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
       return catchUp({ git, index, upstream, head: prior, target })
     }
     // Never rewind a save, or mistake a file changed only by that save for
@@ -3664,7 +3746,7 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     earlier.push({ target: prior, entries })
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
-  if (unfinished && followed.state !== "behind") forgetMove(unfinished)
+  if (unfinished && followed.state !== "behind") forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
   return followed
 }
 
@@ -3712,7 +3794,8 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     // Even a clean retry can write a newer version than the one on record.
     // Until the branch moves, either version may be left on disk.
     let installing
-    if (ordinary && (earlier.length || !existsSync(unfinishedFile(index)))) {
+    // So can a move beside the note of one whose index is not finished yet.
+    if (ordinary && (earlier.length || !existsSync(unfinishedFile(index)) || readMove(index)?.repairs.length)) {
       try {
         installing = recordUnfinished(index, { target, branch: upstream.branch })
       } catch (error) {
@@ -3721,7 +3804,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     }
     const settled = result => {
       // A refusal or successful rollback undoes only this attempt.
-      if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? null : installing.previous)
+      if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? stillUnfinished(installing.previous, upstream.branch) : installing.previous)
       return result
     }
     // A repair still holds the lock naming its target. If it cannot put the

@@ -12,6 +12,8 @@ import * as path from "node:path"
 import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { textMadeFrom } from "../util/newer-text.js"
+import { archiveWrites } from "../util/capture-record.js"
+import { resolveDeskStateDir } from "./last-start.js"
 
 const FOLDER = "desk-log-entries"
 const GIT_TIMEOUT_MS = 10_000
@@ -570,9 +572,23 @@ function otherTextIn(checkout, place, spawnGit, staged) {
   const own = (...places) => records.filter((record) => places.includes(spell(record.path))).flatMap((record) => record.texts)
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
   if (!addsOtherText(versions, text, own(file))) return false
+  if (archivedLogs(checkout.top, file, versions[0] !== null, spawnGit).some(({ was, wrote }) => !addsOtherText([wrote], text, own(file, was)))) return false
   // A log an earlier step moved without committing is compared with the one it was.
   const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
   return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), text, own(file, was)))
+}
+
+// The log at `file` as an archive that stopped before its commit recorded writing it, with its links updated (#4178): the archived task's log, which HEAD has only at its
+// old place, or another task's, which HEAD has where it is. An archive changes only a committed log, so that text holds nobody's draft. It counts only while HEAD's log is still the one the archive read: otherwise a line committed since would be lost.
+function archivedLogs(top, file, inHead, spawnGit) {
+  const git = logGit(top, spawnGit)
+  // With no answer from Git this throws, which the caller reads as "can't tell".
+  const root = Buffer.from(git(["rev-parse", "--show-toplevel"]), "latin1").toString("utf8").trim()
+  return archiveWrites({ stateDir: resolveDeskStateDir(), root, file }).filter(({ was }) => (was === file) === inHead).flatMap(({ was, before, sha }) => {
+    const [then, now] = (git(["rev-parse", `${before}:${was}`, `HEAD:${was}`]) ?? "").split("\n")
+    const wrote = then && then === now ? logText(git, file, { sha }) : null
+    return wrote === null ? [] : [{ was, wrote }]
+  })
 }
 
 // Where the staged file at `file` may have been in HEAD. The whole index is compared, because Git sees a move only with both places. A wrong match hides nothing: the text would still differ from it.
