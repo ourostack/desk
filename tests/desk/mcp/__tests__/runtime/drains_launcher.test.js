@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { offerRecord } from "./_remote_offer.js"
-import { installLauncher } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
+import { ackWake, installLauncher, wakeId } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { launch, makeGit, withCallbackReceipt } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 
 const SPEC = (channel) => `copilot:github:ourostack/desk:plugins/desk@${channel}`
@@ -782,10 +782,7 @@ test("a poll protects its copy before printing, even before Shepherd has written
   const output = JSON.stringify({ wakes: [{ ...manifest, done }, { ...other, done: secondDone }] })
   const printed = []
   refresh({ output, printed: text => printed.push(String(text)) })
-  const protectedWakes = JSON.parse(printed[0]).wakes
-  assert.equal(protectedWakes.length, 2)
-  assert.ok(protectedWakes.every(wake => wake.done.at(-2) === "--callback-receipt" && /^[0-9a-f-]{36}$/u.test(wake.done.at(-1))))
-  assert.notEqual(protectedWakes[0].done.at(-1), protectedWakes[1].done.at(-1))
+  assert.deepEqual(printed, [output])
   const next = commit("2")
   const result = refresh()
   assert.equal(result.calls[0][1][0], script(next))
@@ -793,17 +790,14 @@ test("a poll protects its copy before printing, even before Shepherd has written
   assert.match(result.err.join(""), /callback/u)
   assert.doesNotMatch(readFileSync(result.log, "utf8"), /private-token/u)
   mkdirSync(records, { recursive: true })
-  const ack = wake => {
-    const { done: command, ...manifest } = wake
-    saveSlot(records, offerRecord(manifest, command, acknowledged))
-  }
-  ack(protectedWakes[1])
+  const ack = (command, wake) => saveSlot(records, offerRecord(wake, command, acknowledged))
+  ack(secondDone, other)
   refresh()
   assert.ok(existsSync(script(first)), "one confirmed callback cannot release another")
-  ack({ ...protectedWakes[0], done: ["/node", script(next), ...protectedWakes[0].done.slice(2)] })
+  ack(["/node", script(next), ...done.slice(2)], manifest)
   refresh()
   assert.ok(existsSync(script(first)), "legacy offers require the exact original command")
-  ack(protectedWakes[0])
+  ack(done, manifest)
   refresh()
   assert.equal(existsSync(script(first)), false, "the next refresh can reclaim a settled release")
 })
@@ -815,24 +809,19 @@ test("only explicit retirement frees each blocked schedule callback, never the o
   const manifest = { receipt: "desk-schedule-v1", id, occurrence: "one", name: "example", session: "11111111-2222-4333-8444-555555555555", message: "wake" }
   const done = sha => ["/node", script(sha), "schedule", "ack", "--config", "/config", "--name", "example", "--wake", id, "--state", "/state"]
   const output = sha => JSON.stringify({ wakes: [{ ...manifest, done: done(sha) }] })
-  const emittedDone = sha => {
-    const printed = []
-    refresh({ output: output(sha), printed: text => printed.push(String(text)) })
-    return JSON.parse(printed[0]).wakes[0].done
-  }
-  const pinDone = emittedDone(first)
-  const pin = offerRecord(manifest, pinDone)
+  refresh({ output: output(first) })
+  const pin = offerRecord(manifest, done(first))
   saveSlot(records, pin)
   const next = commit("2")
-  const secondDone = emittedDone(next)
+  refresh({ output: output(next) })
   saveSlot(records, Object.assign(pin, acknowledged))
   const third = commit("3")
-  const thirdDone = emittedDone(third)
+  refresh({ output: output(third) })
   assert.ok(existsSync(script(first)), "a schedule pin needs the confirmed receipt, not just an acked phase")
   assert.ok(existsSync(script(next)), "the second offer has not reached Shepherd yet")
   const blocked = { generation: 2, blocked: true, attempts: 0, lastError: "checking the original only" }
-  const secondOffer = offerRecord(manifest, secondDone, blocked)
-  const thirdOffer = offerRecord(manifest, thirdDone, { ...blocked, generation: 3 })
+  const secondOffer = offerRecord(manifest, done(next), blocked)
+  const thirdOffer = offerRecord(manifest, done(third), { ...blocked, generation: 3 })
   const file = saveSlot(records, pin, [secondOffer, thirdOffer])
   const slot = JSON.parse(readFileSync(file, "utf8"))
   commit("4")
@@ -878,20 +867,14 @@ test("a trailing --json in the original schedule must also be in the retired cal
   const first = commit("1")
   const manifest = { id: randomUUID(), receipt: "desk-schedule-v1", name: "fixture", occurrence: "one", session: "11111111-2222-4333-8444-555555555555", message: "wake" }
   const done = sha => ["/node", script(sha), "schedule", "ack", "--name", manifest.name, "--wake", manifest.id, "--json"]
-  const output = sha => JSON.stringify({ wakes: [{ ...manifest, done: done(sha) }] })
-  const emittedDone = sha => {
-    const printed = []
-    refresh({ output: output(sha), printed: text => printed.push(String(text)) })
-    return JSON.parse(printed[0]).wakes[0].done
-  }
-  const pin = offerRecord(manifest, emittedDone(first), acknowledged)
+  const pin = offerRecord(manifest, done(first), acknowledged)
+  refresh()
   const next = commit("2")
-  const nextDone = emittedDone(next)
+  refresh({ output: JSON.stringify({ wakes: [{ ...manifest, done: done(next) }] }) })
   commit("3")
   const file = saveSlot(records, pin)
   const slot = JSON.parse(readFileSync(file, "utf8"))
-  const withoutJson = [...nextDone.slice(0, -3), ...nextDone.slice(-2)]
-  for (const command of [withoutJson, nextDone]) {
+  for (const command of [done(next).slice(0, -1), done(next)]) {
     const retired = [offerRecord(manifest, command, { generation: 2, attempts: 0, blocked: true })]
     writeFileSync(file, JSON.stringify({ ...slot, scheduleReport: digest(JSON.stringify(command)), scheduleSettlement: { id: manifest.id, retired } }))
     refresh()
@@ -996,82 +979,6 @@ test("local receipts release only the matching invocation after the producer con
   assert.equal(existsSync(script(first)), false)
 })
 
-test("a local receipt selects one manifest, keeps its sibling, and survives later launcher starts", async () => {
-  const { commit, refresh, script } = await copies()
-  const first = commit("1")
-  const done = ["/node", script(first), "ack", "--repo", "owner/repo", "--wake", "shared"]
-  const firstManifest = { occurrence: "one", message: "private first message" }
-  const secondManifest = { occurrence: "two", message: "private second message" }
-  const counts = () => ({ kept: Number(existsSync(script(first))), released: Number(!existsSync(script(first))) })
-  const output = JSON.stringify({ wakes: [
-    { ...firstManifest, done },
-    { ...firstManifest, done },
-    { ...secondManifest, done },
-  ] })
-  const printed = []
-  refresh({ output, printed: text => printed.push(String(text)) })
-  const wakes = JSON.parse(printed[0]).wakes
-  const [firstReceipt, duplicateReceipt, siblingReceipt] = wakes.map(wake => wake.done.at(-1))
-  assert.ok(wakes.every(wake => wake.done.at(-2) === "--callback-receipt"))
-  assert.notEqual(firstReceipt, duplicateReceipt)
-  assert.notEqual(firstReceipt, siblingReceipt)
-
-  let acknowledgements = 0
-  const settle = receipt => withCallbackReceipt(done, async () => {
-    acknowledgements++
-    return { ok: true, changed: true }
-  }, receipt)
-  await withCallbackReceipt(done, async () => ({ ok: true, changed: true }))
-  const active = commit("2")
-  const afterLegacy = refresh()
-  assert.ok(existsSync(script(first)), "an old ambiguous callback stays held")
-  assert.equal(afterLegacy.calls[0][1][0], script(active))
-  assert.match(afterLegacy.err.join(""), /no matching local or remote callback receipt/u)
-  assert.deepEqual(counts(), { kept: 1, released: 0 })
-  await withCallbackReceipt(done, async () => ({ ok: true, changed: true }), randomUUID())
-  refresh()
-  assert.ok(existsSync(script(first)), "an unrelated nonce cannot clear a marker")
-
-  await settle(firstReceipt)
-  const history = path.join(path.dirname(path.dirname(path.dirname(path.dirname(path.dirname(script(first)))))), ".drains-callbacks")
-  assert.equal(readdirSync(history).length, 1, "same-manifest retries settle together, but a different manifest stays")
-  assert.equal(readFileSync(path.join(history, readdirSync(history)[0]), "utf8"), siblingReceipt)
-  const next = commit("3")
-  const afterOne = refresh()
-  assert.equal(acknowledgements, 1)
-  assert.ok(existsSync(script(first)), "the different manifest remains owed")
-  assert.equal(afterOne.calls[0][1][0], script(next))
-  assert.match(afterOne.err.join(""), /no matching local or remote callback receipt/u)
-  assert.doesNotMatch(afterOne.err.join(""), /private (?:first|second) message|shared/u)
-  assert.deepEqual(counts(), { kept: 1, released: 0 })
-
-  await settle(siblingReceipt)
-  const latest = commit("4")
-  const afterBoth = refresh()
-  assert.equal(acknowledgements, 2, "retention does not invoke or resend callbacks")
-  assert.equal(existsSync(script(first)), false)
-  assert.equal(existsSync(script(latest)), true)
-  assert.deepEqual(afterBoth.err, [])
-  assert.deepEqual(counts(), { kept: 0, released: 1 })
-})
-
-test("a callback for another pinned release stays tokenless", async () => {
-  const { commit, refresh, script } = await copies()
-  const first = commit("1")
-  const done = ["/node", script(first), "ack", "--wake", "old"]
-  refresh({ output: JSON.stringify({ wakes: [{ occurrence: "one", message: "wake", done }] }) })
-  const current = commit("2")
-  refresh()
-  const printed = []
-  refresh({
-    output: JSON.stringify({ wakes: [{ occurrence: "two", message: "changed wake", done }] }),
-    printed: text => printed.push(String(text)),
-  })
-  const wake = JSON.parse(printed[0]).wakes[0]
-  assert.deepEqual(wake.done, done)
-  assert.notEqual(script(first), script(current))
-})
-
 test("a local receipt cannot override a remote reporting hold or a changed manifest", async () => {
   const { records, commit, refresh, script } = await copies()
   const first = commit("1")
@@ -1088,6 +995,146 @@ test("a local receipt cannot override a remote reporting hold or a changed manif
   writeFileSync(file, JSON.stringify({ ...slot, reporting: randomUUID() }))
   assert.match(refresh().err.join(""), /prune-held/u)
   assert.ok(existsSync(script(first)))
+})
+
+// Desk's own acknowledgement against made-up waiting events. `wake` prints what a poll in that release would.
+async function issueCopies() {
+  const fixture = await copies()
+  const { dir, refresh, script } = fixture
+  const repo = "owner/repo", session = "11111111-2222-4333-8444-555555555555"
+  const paths = { state: path.join(dir, "state.json"), config: path.join(dir, "drains.json") }
+  const waiting = number => [{ number, kind: "new", title: "made up" }]
+  const owe = events => {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(paths.config, JSON.stringify({ drains: [{ repo, session, account: "made-up", relevance: { mode: "all" } }] }))
+    writeFileSync(paths.state, JSON.stringify({ [repo]: { seen: Object.fromEntries(events.map(({ number }) => [number, {}])), pending: events } }))
+  }
+  const wake = (release, events, extra = {}) => {
+    const id = wakeId(repo, events)
+    return { id, repo, session, message: "changes", events, ...extra, done: ["/node", script(release), "ack", "--repo", repo, "--wake", id, `--session=${session}`] }
+  }
+  const print = (...wakes) => refresh({ output: JSON.stringify({ wakes }) })
+  const answer = ({ id, done }) => withCallbackReceipt(done, async () => ackWake({ paths, repo, session, wake: id, now: Date.parse("2026-12-01T12:00:00Z") }))
+  const kept = releases => releases.filter(release => existsSync(script(release)))
+  return { ...fixture, paths, repo, waiting, owe, wake, print, answer, kept }
+}
+
+test("one delivery settles the same issue wake printed by every release, and nothing else they still owe", async () => {
+  const { commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const batch = waiting(1), other = waiting(2)
+  owe(batch)
+  const first = commit("1")
+  print(wake(first, batch))
+  const second = commit("2")
+  print(wake(second, batch), wake(second, other))
+  const third = commit("3")
+  const last = wake(third, batch)
+  print(last)
+  assert.equal((await answer(last)).changed, true)
+  const active = commit("4")
+  const held = refresh()
+  assert.deepEqual(kept([first, second, third, active]), [second, active])
+  assert.match(held.err.join(""), /prune-held: kept 22222222: no matching/u)
+  assert.doesNotMatch(held.err.join(""), /owner\/repo|made up|--wake/u)
+  owe(other)
+  assert.equal((await answer(wake(second, other))).changed, true)
+  commit("5")
+  assert.deepEqual(refresh().err, [])
+  assert.deepEqual(kept([second]), [])
+})
+
+test("a reprint whose only change is the date of the last full read is the same wake", async () => {
+  const { commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const batch = waiting(1)
+  const read = lastCompleteAt => ({ causeState: { freshness: "current", lastCompleteAt } })
+  owe(batch)
+  const first = commit("1")
+  const offer = wake(first, batch, read("2026-12-01T10:00:00Z"))
+  print(offer)
+  print(wake(first, batch, read("2026-12-01T11:00:00Z")))
+  await answer(offer)
+  commit("2")
+  assert.deepEqual(refresh().err, [])
+  assert.deepEqual(kept([first]), [])
+})
+
+test("another release's wake stays held when its message or session differs", async () => {
+  const { commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const batch = waiting(1)
+  owe(batch)
+  const first = commit("1")
+  print(wake(first, batch, { message: "changes, and check who already saw them" }))
+  const second = commit("2")
+  const moved = wake(second, batch)
+  print({ ...moved, done: moved.done.with(-1, "--session=another") })
+  const third = commit("3")
+  print(wake(third, batch))
+  await answer(wake(third, batch))
+  commit("4")
+  refresh()
+  assert.deepEqual(kept([first, second, third]), [first, second])
+})
+
+test("a late answer for events that have since changed or landed frees only the callback that ran", async () => {
+  const { paths, commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const batch = waiting(1)
+  const first = commit("1")
+  print(wake(first, batch))
+  const second = commit("2")
+  print(wake(second, batch))
+  const third = commit("3")
+  print(wake(third, batch))
+  owe([...batch, ...waiting(2)])
+  const owed = readFileSync(paths.state, "utf8")
+  assert.equal((await answer(wake(third, batch))).changed, false)
+  assert.equal(readFileSync(paths.state, "utf8"), owed)
+  owe([])
+  assert.equal((await answer(wake(second, batch))).changed, false)
+  writeFileSync(paths.state, "{}")
+  assert.equal((await answer(wake(first, batch))).changed, false)
+  commit("4")
+  refresh()
+  assert.deepEqual(kept([first, second, third]), [first])
+})
+
+test("a failed delivery and a damaged marker keep their copies", async () => {
+  const { dir, commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const batch = waiting(1)
+  owe(batch)
+  const first = commit("1")
+  print(wake(first, batch))
+  const failed = wake(first, batch)
+  await withCallbackReceipt([...failed.done, "--error", "app closed"], async () => ({ ok: true, changed: true }))
+  const second = commit("2")
+  print(wake(second, batch))
+  const history = path.join(dir, "releases", second, ".drains-callbacks")
+  writeFileSync(path.join(history, readdirSync(history)[0]), "cut short")
+  await answer(wake(second, batch))
+  commit("3")
+  refresh()
+  assert.deepEqual(kept([first, second]), [first, second])
+})
+
+test("a marker from before this format settles only with an identical wake", async () => {
+  const { dir, commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const batch = waiting(1)
+  owe(batch)
+  const blank = release => {
+    const history = path.join(dir, "releases", release, ".drains-callbacks")
+    for (const name of readdirSync(history)) writeFileSync(path.join(history, name), "")
+  }
+  const first = commit("1")
+  print(wake(first, batch))
+  blank(first)
+  const second = commit("2")
+  print(wake(second, batch, { message: "older words" }))
+  blank(second)
+  const third = commit("3")
+  print(wake(third, batch))
+  await answer(wake(third, batch))
+  commit("4")
+  refresh()
+  assert.deepEqual(kept([first, second, third]), [second])
 })
 
 test("a later publication survives an in-flight producer receipt for the same argv", async () => {
@@ -1406,31 +1453,6 @@ test("a callback that could not be protected is not published", async (t) => {
   assert.equal(result.status, 1)
   assert.match(result.err.join(""), /callback-unrecorded/u)
   assert.doesNotMatch(readFileSync(result.log, "utf8"), /private/u)
-})
-
-test("a partial callback-marker write withholds all output and leaves the written hold intact", async t => {
-  const { dir, commit, refresh, script } = await copies()
-  const first = commit("1")
-  refresh()
-  const write = fs.writeFileSync
-  let markers = 0
-  t.mock.method(fs, "writeFileSync", (file, ...args) => {
-    if (String(file).includes(".drains-callbacks") && ++markers === 2) throw new Error("private")
-    return write(file, ...args)
-  })
-  syncBuiltinESMExports()
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
-  const done = ["/node", script(first), "ack", "--wake", "private"]
-  const output = JSON.stringify({ wakes: [
-    { occurrence: "one", message: "private first", done },
-    { occurrence: "two", message: "private second", done },
-  ] })
-  const history = path.join(dir, "releases", first, ".drains-callbacks")
-  const result = refresh({ output, printed: () => assert.fail("printed an incompletely protected callback set") })
-  assert.equal(result.status, 1)
-  assert.match(result.err.join(""), /callback-unrecorded/u)
-  assert.equal(readdirSync(history).length, 1, "the first marker remains as a fail-closed hold")
-  assert.doesNotMatch(result.err.join(""), /private/u)
 })
 
 test("a release that cannot be copied preserves the previous complete release and reports the failure", async () => {

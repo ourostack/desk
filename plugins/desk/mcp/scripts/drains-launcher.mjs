@@ -27,7 +27,6 @@ const PICKUP_RECEIPT = "desk-pickup-v1"
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const HOLD = /^([a-f0-9]{64}\.[a-f0-9]{64})\.(wake|schedule)\.[0-9a-f-]{36}$/u
-const CALLBACK_RECEIPT = "--callback-receipt"
 const RUNNER = /^([1-9][0-9]*)-[0-9a-f-]{36}(\.pruning)?$/u
 const POLL_LIMIT = 10 * 1024 * 1024
 
@@ -207,19 +206,13 @@ export function callbackCopy(dir, script) {
 const digest = text => createHash("sha256").update(text).digest("hex")
 const commandKey = done => digest(JSON.stringify(done))
 // Two releases can print the same schedule token before either offer reaches Shepherd. Never conflate their callbacks.
-const callbackKey = (manifest, done) => `${commandKey(withoutCallbackReceipt(done))}.${digest(JSON.stringify(manifest))}`
-
-export function withoutCallbackReceipt(done) {
-  if (!Array.isArray(done)) return done
-  const index = done.lastIndexOf(CALLBACK_RECEIPT)
-  return index === done.length - 2 && UUID4.test(done[index + 1]) ? done.toSpliced(index, 2) : done
-}
+const callbackKey = (manifest, done) => `${commandKey(done)}.${digest(JSON.stringify(manifest))}`
+// Each full read of the issues dates `causeState` afresh, so a reprint of the same wake can differ only there.
+const offerKey = ({ causeState, ...offer }) => digest(JSON.stringify(offer))
 
 // The runner can exit before Shepherd records its offer. Save only an opaque key, never the arguments or message.
-function protectOutput(dir, result, script) {
-  let protectedOutput = false
-  for (const wake of result?.wakes ?? []) {
-    const { done, ...manifest } = wake
+function protectOutput(dir, result) {
+  for (const { done, ...manifest } of result?.wakes ?? []) {
     if (!done) continue
     const copy = callbackCopy(dir, done[1])
     if (!copy || !existsSync(copy.script)) throw new Error("unknown callback")
@@ -228,61 +221,60 @@ function protectOutput(dir, result, script) {
     if (!stat) continue // An untracked historical copy is never pruned.
     if (!stat.isDirectory()) throw new Error("unknown history")
     const kind = manifest.receipt === SCHEDULE_RECEIPT ? "schedule" : "wake"
-    const key = callbackKey(manifest, done)
-    if (done[1] === script) {
-      const receipt = randomUUID()
-      writeFileSync(path.join(history, `${key}.${kind}.${randomUUID()}`), receipt, { flag: "wx" })
-      wake.done = [...done, CALLBACK_RECEIPT, receipt]
-      protectedOutput = true
-    } else {
-      writeFileSync(path.join(history, `${key}.${kind}.${randomUUID()}`), "", { flag: "wx" })
-    }
+    writeFileSync(path.join(history, `${callbackKey(manifest, done)}.${kind}.${randomUUID()}`), offerKey(manifest), { flag: "wx" })
   }
-  return protectedOutput
 }
 
-// Local delivery has no Shepherd journal. Snapshot this invocation before the producer writes its receipt, so a
+/** The offer a marker stands for. A copy made before markers held one has only the manifest's own key, in the name. */
+function markedOffer(file) {
+  const hold = HOLD.exec(path.basename(file))
+  const offer = readFileSync(file, "utf8") || hold?.[1].split(".")[1]
+  return hold && /^[0-9a-f]{64}$/u.test(offer) ? { kind: hold[2], offer } : null
+}
+
+/** This command's markers in one copy, or null when they can't be read or stand for more than one offer. */
+function commandMarkers(copy, done) {
+  const history = path.join(copy.root, CALLBACKS)
+  try {
+    const files = readdirSync(history).filter(name => name.startsWith(`${commandKey(done)}.`)).map(name => path.join(history, name))
+    const marks = files.map(markedOffer)
+    return files.length && marks.every(mark => mark && mark.kind === marks[0].kind && mark.offer === marks[0].offer) ? { files, ...marks[0] } : null
+  } catch { return null }
+}
+
+/** The same issue wake as other releases printed it. Its id names the exact events, so only the script's path may differ. */
+function otherReleases(dir, own, done, offer) {
+  let names
+  try { names = readdirSync(path.join(dir, "releases")) } catch { return [] }
+  return names.filter(name => COMMIT.test(name) && name !== own.release).flatMap(name => {
+    const copy = snapshot(dir, name)
+    const markers = commandMarkers(copy, done.with(1, copy.script))
+    return markers?.kind === "wake" && markers.offer === offer ? markers.files : []
+  })
+}
+
+// Local delivery has no Shepherd journal. Snapshot the markers before the producer writes its receipt, so a
 // concurrent reprint cannot lose its hold. A failed or ambiguous acknowledgement never clears one.
-export async function withCallbackReceipt(done, run, receipt) {
+export async function withCallbackReceipt(done, run) {
   const [, script, kind, verb] = done
   if ((kind !== "ack" && verb !== "ack") || done.includes("--error")) return run()
   const root = path.resolve(path.dirname(script), "../../../..")
   const dir = path.dirname(path.dirname(root))
-  if (!callbackCopy(dir, script)) return run()
-  const history = path.join(root, CALLBACKS)
-  const key = `${commandKey(withoutCallbackReceipt(done))}.`
-  let matches
-  try { matches = readdirSync(history).filter(name => name.startsWith(key)) } catch { return run() }
+  const copy = callbackCopy(dir, script)
+  const own = copy && commandMarkers(copy, done)
+  if (!own) return run()
+  const others = kind === "ack" ? otherReleases(dir, copy, done, own.offer) : []
   const result = await run()
-  if (!matches.length || result.ok !== true || !(result.changed === true || result.acknowledged > 0)) return result
-  let selected
-  if (receipt !== undefined) {
-    if (!UUID4.test(receipt)) return result
-    selected = matches.filter(name => {
-      const hold = HOLD.exec(name)
-      if (!hold) return false
-      try { return readFileSync(path.join(history, name), "utf8") === receipt } catch { return false }
-    })
-    const holds = selected.map(name => HOLD.exec(name))
-    if (!holds.length || holds.some(hold => hold[1] !== holds[0][1] || hold[2] !== holds[0][2])) return result
-    selected = matches.filter(name => {
-      const hold = HOLD.exec(name)
-      return hold?.[1] === holds[0][1] && hold[2] === holds[0][2]
-    })
-  } else {
-    const hold = HOLD.exec(matches[0])
-    if (!hold || !matches.every(name => HOLD.exec(name)?.[1] === hold[1])) return result
-    selected = matches
+  if (result.ok !== true) return result
+  const delivered = result.changed === true || result.acknowledged > 0
+  // `over` answers only the callback that ran. Another release's may still be on its way.
+  if (!delivered && !(kind === "ack" && result.over === true)) return result
+  if (own.kind === "schedule") {
+    const index = done.indexOf("--wake")
+    if (index < 0 || index !== done.lastIndexOf("--wake") || !UUID4.test(result.id) || result.id !== done[index + 1]) return result
   }
-  const hold = HOLD.exec(selected[0])
-  if (!hold) return result
-  if (hold[2] === "schedule") {
-    const command = withoutCallbackReceipt(done)
-    const index = command.indexOf("--wake")
-    if (index < 0 || index !== command.lastIndexOf("--wake") || !UUID4.test(result.id) || result.id !== command[index + 1]) return result
-  }
-  for (const name of selected) {
-    try { rmSync(path.join(history, name), { force: true }) } catch { /* Unconfirmed cleanup holds the copy. */ }
+  for (const file of delivered ? [...own.files, ...others] : own.files) {
+    try { rmSync(file, { force: true }) } catch { /* Unconfirmed cleanup holds the copy. */ }
   }
   return result
 }
@@ -326,8 +318,7 @@ const legacyHolds = new Set([blockedLegacyCopy, "the original schedule predates 
 
 // The released legacy producer supplied only these fields and flags. Compare paths as data, never as commands.
 export function legacyCallback(dir, pin) {
-  const { manifest, name, session, message, occurrence } = pin
-  const done = withoutCallbackReceipt(pin.done)
+  const { manifest, done, name, session, message, occurrence } = pin
   if (!only(manifest, ["id", "name", "session", "message", "seenAt", "nextAt", "occurrence", "replaces", "alertOnly"]) ||
       !/^[0-9a-f]{16}$/u.test(manifest.id) || !name || name !== manifest.name || !UUID.test(session) || session !== manifest.session ||
       typeof manifest.replaces !== "string" || !manifest.replaces.trim() || (manifest.alertOnly !== undefined && manifest.alertOnly !== true) ||
@@ -362,16 +353,13 @@ function readLegacyRetirement(dir, slot, abandoned) {
   legacyCallback(dir, pin)
   const ids = new Set([offerId]), scripts = new Set([pin.done[1]])
   for (const [index, copy] of retired.entries()) {
-    const copyCommand = withoutCallbackReceipt(copy.done ?? [])
-    const pinCommand = withoutCallbackReceipt(pin.done)
     if (!only(copy, [...fields, "blocked"]) || !validOffer(copy, slot, slot.occurrence) || !UUID4.test(copy.offerId) || ids.has(copy.offerId) ||
         copy.generation !== index + 2 || copy.blocked !== true || copy.phase !== "pending" || copy.attempts !== 0 ||
         !exactTime(copy.firstAt) || copy.firstAt < pin.firstAt || (copy.dispatched !== undefined && copy.dispatched !== false) ||
         copy.lastError !== blockedLegacyCopy ||
         copy.name !== pin.name || copy.session !== pin.session || copy.host !== pin.host || copy.delivery !== pin.delivery ||
-        JSON.stringify(copy.manifest) !== JSON.stringify(pin.manifest) ||
-        copyCommand.length !== pinCommand.length || scripts.has(copy.done[1]) || !callbackCopy(dir, copy.done[1]) ||
-        copyCommand.some((arg, i) => i !== 1 && arg !== pinCommand[i])) throw new Error("invalid legacy copy")
+        JSON.stringify(copy.manifest) !== JSON.stringify(pin.manifest) || copy.done?.length !== pin.done.length ||
+        scripts.has(copy.done[1]) || !callbackCopy(dir, copy.done[1]) || copy.done.some((arg, i) => i !== 1 && arg !== pin.done[i])) throw new Error("invalid legacy copy")
     ids.add(copy.offerId)
     scripts.add(copy.done[1])
   }
@@ -385,8 +373,7 @@ function readRetirements(dir, slot, settled) {
       !Number.isSafeInteger(pin.attempts) || pin.attempts <= 0 || !pin.host || pin.session !== pin.manifest.session || pin.name !== pin.manifest.name ||
       slot.conflict !== undefined || slot.declined || slot.retired || slot.releasedSession || slot.highest !== undefined ||
       pin.manifest.receipt !== SCHEDULE_RECEIPT || pin.manifest.id !== id || !pin.done) throw new Error("unconfirmed schedule")
-  const pinCommand = withoutCallbackReceipt(pin.done)
-  const [node, script, kind, verb, ...args] = pinCommand
+  const [node, script, kind, verb, ...args] = pin.done
   if (args.at(-1) === "--json") args.pop()
   if (args[0] === "--config" && args[1] && !args[1].startsWith("-")) args.splice(0, 2)
   if (args[4] === "--state" && args.length === 6 && !args[5].startsWith("-")) args.splice(4)
@@ -399,13 +386,12 @@ function readRetirements(dir, slot, settled) {
   settled.add(callbackKey(pin.manifest, pin.done))
   const seen = new Set([pin.offerId, ...slot.held.map(offer => offer.offerId)])
   for (const copy of retired) {
-    const copyCommand = withoutCallbackReceipt(copy.done ?? [])
     if (!validOffer(copy, slot, slot.occurrence) || !UUID4.test(copy.offerId) || seen.has(copy.offerId) || copy.blocked !== true || copy.phase !== "pending" ||
         copy.name !== pin.name || copy.attempts !== 0 || dispatchEvidence(copy.lastError) || (copy.dispatched !== undefined && copy.dispatched !== false) ||
         ["lastTriedAt", "landedAt", "ackedAt", "journal", "rejected", "claimed", "sendOwner", "reporting"].some(key => Object.hasOwn(copy, key)) ||
         copy.session !== pin.session || copy.host !== pin.host || copy.delivery !== pin.delivery || JSON.stringify(copy.manifest) !== JSON.stringify(pin.manifest) ||
-        copyCommand.length !== pinCommand.length || copyCommand[1] === script || !callbackCopy(dir, copy.done[1]) ||
-        copyCommand.some((arg, index) => index !== 1 && arg !== pinCommand[index])) throw new Error("invalid retirement")
+        copy.done?.length !== pin.done.length || copy.done[1] === script || !callbackCopy(dir, copy.done[1]) ||
+        copy.done.some((arg, index) => index !== 1 && arg !== pin.done[index])) throw new Error("invalid retirement")
     seen.add(copy.offerId)
     settled.add(callbackKey(copy.manifest, copy.done))
   }
@@ -662,12 +648,11 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
         return withheld()
       }
     }
-    let protectedOutput = false
-    try { if (release) protectedOutput = protectOutput(dir, parsed, script) } catch {
+    try { if (release) protectOutput(dir, parsed) } catch {
       complain("callback-unrecorded", "could not protect this release for wake callbacks; check the drains release folder and retry the poll")
       return withheld()
     }
-    if (output) stdout.write(protectedOutput ? `${JSON.stringify(parsed)}${output.endsWith("\n") ? "\n" : ""}` : result.stdout)
+    if (output) stdout.write(result.stdout)
   }
   return result.status ?? 1
 }

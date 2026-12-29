@@ -174,7 +174,7 @@ const HOOK_PRESETS = ["standard", "svix", "resend", "clerk", "stripe", "github",
 const ACCOUNT = { type: "string", placeholder: "<login>", description: "The GitHub login whose token signs in; defaults to the one account hooks.json names, else the GitHub CLI's active account." }
 const SERVER = { type: "string", placeholder: "<https origin>", description: "The hooks receiver, when hooks.json has no \"server\" yet." }
 
-function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes, callbackReceipt }) {
+function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
   const ackCommand = [process.execPath, path.resolve(script)]
   const scheduleArgs = input => {
@@ -182,7 +182,7 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
     return { paths, ackCommand, passConfig: Boolean(input.config), ackFlags: ackFlags(input, paths), dir: drainsHome({ env }) }
   }
   const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def,
-    run: (...args) => withCallbackReceipt([...ackCommand, ...argv], () => run(...args), callbackReceipt) })
+    run: (...args) => withCallbackReceipt([...ackCommand, ...argv], () => run(...args)) })
   const runKeeper = async (input, run) => {
     const home = drainsHome({ env })
     const paths = pathsOf(keeperPaths({ env }), input)
@@ -403,12 +403,5 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
 export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken, lanes = hostLanes({ ...ghCliEnv(env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }) }) {
   const connectWithEnv = connect ?? ((account, options) => connectGithub(account, { env, ...options }))
   const signedInWithEnv = signedIn ?? (() => ghSignedIn(env))
-  const flag = "--callback-receipt"
-  const index = argv.lastIndexOf(flag)
-  let commandArgv = argv, callbackReceipt
-  if (index === argv.length - 2 && index === argv.indexOf(flag) && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(argv[index + 1])) {
-    callbackReceipt = argv[index + 1]
-    commandArgv = argv.toSpliced(index, 2)
-  }
-  return runCli(drainsCli({ argv: commandArgv, script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes, callbackReceipt }), commandArgv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
+  return runCli(drainsCli({ argv, script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
 }

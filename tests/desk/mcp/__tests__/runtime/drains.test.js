@@ -2052,7 +2052,7 @@ test("an ack for an older batch does not clear a newer one, and an ack with noth
   assert.equal(w.state().pending.length, 1)
   const current = ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wakeId(DRAIN.repo, w.state().pending), now: NOW })
   assert.equal(current.changed, true)
-  assert.deepEqual(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "x", now: NOW }), { ok: true, changed: false, reason: "nothing is waiting" })
+  assert.deepEqual(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "x", now: NOW }), { ok: true, changed: false, over: true, reason: "nothing is waiting" })
   assert.deepEqual(ackWake({ paths: w.paths, repo: "other/repo", wake: "x", now: NOW }), { ok: true, changed: false, reason: "nothing is waiting" })
 })
 

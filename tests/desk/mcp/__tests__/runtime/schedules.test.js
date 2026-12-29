@@ -11,7 +11,7 @@ import { test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { offerRecord } from "./_remote_offer.js"
-import { launch, withoutCallbackReceipt } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
+import { launch } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, schedulePaths, scheduleWarning } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
@@ -1051,7 +1051,7 @@ test("only the launcher withholding a complete poll permits reprinting a transie
   assert.match(truncated.errors.join(""), /poll-output/u)
   const retry = run()
   assert.equal(retry.status, 0)
-  assert.deepEqual(JSON.parse(retry.printed[0]).wakes.map(wake => ({ ...wake, done: withoutCallbackReceipt(wake.done) })), polls[0])
+  assert.deepEqual(JSON.parse(retry.printed[0]).wakes, polls[0])
   assert.deepEqual(polls[1], polls[0])
   assert.deepEqual(JSON.parse(run().printed[0]).wakes, [], "a missing runner receipt is not permission to replay")
   assert.deepEqual(fs.readdirSync(dir).filter(file => file.startsWith(".schedule-withheld-")), [])
