@@ -53,6 +53,7 @@ import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, pinCrewReplay, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, retireCrewReplays, savesFor } from "./unmerged-saves.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
+import { readOnlyEnv, unchanged } from "../util/read-only-git.js"
 
 const GIT_TIMEOUT_MS = 10_000
 const NETWORK_TIMEOUT_MS = 60_000
@@ -94,7 +95,8 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
   const ask = (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
     const fast = !raw && spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
     if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: fast.stderr, signal: null, error: null, retried: false }
-    const env = remoteIdentityEnv({ root: cwd, args, env: { ...gitEnv(), ...extraEnv, ...(originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, spawn: spawnGit })
+    const reads = args.includes("status") || args.includes("diff")
+    const env = remoteIdentityEnv({ root: cwd, args, env: { ...(reads ? readOnlyEnv(gitEnv()) : gitEnv()), ...extraEnv, ...(originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, spawn: spawnGit })
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: raw ? "buffer" : "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
     let limit = timeout
     let result = once(limit)
@@ -1267,7 +1269,7 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   // Linking a prepared file changes its timestamp. Compare content without
   // requiring a second index write after the worktree has changed.
   const clean = id => matches(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", id, "--"]) &&
-    matches(["--no-optional-locks", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"])
+    unchanged(args => git(args, undefined, local))
   const checkout = crewCheckout(git, local, ref, Boolean(recovery))
   if (!checkout) return { state: "diverged", reason: "publication_unverified", detail: "Crew sync requires a complete .git/index in this checkout; check for a separate Git directory, sparse checkout or split index" }
   const operation = operationAnswer(spawnGit, root)
@@ -1444,6 +1446,9 @@ function crewCheckout(git, local, ref, recovering) {
       // starting no Git until this is gone, means no running Git of Desk's can own that file.
       removeWithRetry(`${lock}.lock`, { force: true })
       copyIndex(index, lock)
+      // A read-only status leaves stale stat entries alone, and read-tree refuses to move such a file.
+      // Refresh our locked copy before the proposal is copied from it, so neither holds one.
+      if (!ok(run(["update-index", "--refresh"], undefined, lock))) return false
       scratch = mkdtempSync(path.join(dir, "desk-crew-"))
       proposal = path.join(scratch, "index")
       copyIndex(lock, proposal, constants.COPYFILE_EXCL)
@@ -1451,13 +1456,10 @@ function crewCheckout(git, local, ref, recovering) {
       // stayed put and no writer replaced or edited a file we created.
       const undo = rollback?.from === to
       if (undo && rollback.files.some(([name, before]) => stamp(name) !== before)) return false
-      // Recovery's read-only status leaves stale stat entries alone. Refresh
-      // only our locked copy, as on reversal after linking private copies.
-      if ((rollback || recovering) && !ok(run(["update-index", "--refresh"], undefined, lock))) return false
       if (rollback && !undo) {
         // A competing commit can include new files of its own.
         if (!ok(run([...diff, "--quiet", "--diff-filter=AD", to, "--"])) ||
-            !ok(run(["--no-optional-locks", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"])) ||
+            !unchanged(args => run(args)) ||
             !ok(run(["read-tree", "-m", "-u", from, to]))) return false
       } else {
         if (!ok(run([...diff, "--quiet", from, "--"]))) return false

@@ -69,7 +69,7 @@ function stageAndCommitTrackCard(filePath, message, spawnGit, deskRoot) {
   const dir = path.dirname(filePath)
   const basename = path.basename(filePath)
   const staged = stagePaths(dir, [basename], spawnGit)
-  if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: [basename], message, readback: "absent", deskRoot }) }
+  if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: [basename], message, readback: "absent", deskRoot, reason: staged.stderr }) }
   const committed = commitPaths(dir, [basename], message, spawnGit)
   return committed.ok ? { merge_note: committed.merge_note } : commitFailure({ root: dir, paths: [basename], message, committed, deskRoot })
 }

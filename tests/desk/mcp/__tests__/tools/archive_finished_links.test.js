@@ -9,6 +9,7 @@ import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_he
 import { removeTree } from "../_remove_tree.js"
 import { recordCapture } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import { recoverLinkedFiles } from "../../../../../plugins/desk/mcp/src/tools/archive-links.js"
+import { stoppedArchive } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`
@@ -592,6 +593,27 @@ test("#4091: without Git, links the archive already said it couldn't update aren
   await removeTree(path.join(f.root,".git"))
   assert.deepEqual(named(await retry(f)),[inside])
   await quiet(f)
+})
+
+test("#4101: a retry's look for drafts doesn't take the index lock, and names only files of this desk whose text changed",async () => {
+  const f = await linkedTask("done"), index = path.join(f.root,".git","index")
+  await stops["left only the moved folder"](f)
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","another session's save")
+  recordCapture({root:await fs.realpath(f.root),paths:[source,destination],message:"task_archive: mode-proof",capture:{before:"",branch:"none",expected:[],wrote:[]}})
+  const drafts = async folder => {
+    const { drafts: look } = await stoppedArchive({effectiveRoot:path.join(f.root,folder),srcDir:f.source,archiveDir:f.destination,spawnGit:spawnSync})
+    const before = readFileSync(index), names = look()
+    assert.deepEqual(readFileSync(index),before)
+    return names.map(file => path.relative(f.root,file).split(path.sep).join("/"))
+  }
+  const later = new Date(Date.now() + 86_400_000)
+  await fs.utimes(path.join(f.root,"other.md"),later,later)
+  assert.deepEqual(await drafts("."),[],"a new time alone is no draft")
+  appendFileSync(path.join(f.root,"plan.md"),"A draft\n")
+  appendFileSync(path.join(f.root,"t/track.md"),"A draft\n")
+  git(f.root,"add","t/track.md")
+  assert.deepEqual([await drafts("."),await drafts("t")],[["plan.md","t/track.md"],["t/track.md"]])
 })
 
 test("#4091: an old link under someone's draft is named once they drop the draft",async () => {
