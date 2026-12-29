@@ -1,6 +1,6 @@
 // Plans the Markdown link rewrites a task_archive move needs, before the folder moves, and applies them afterwards. A file that cannot be
 // checked or rewritten is reported in the `links` report; it never stops the archive.
-import { promises as fs } from "node:fs"
+import { existsSync, promises as fs } from "node:fs"
 import * as path from "node:path"
 import { rewriteForMove } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
@@ -247,7 +247,34 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
   }
 }
 
-/** The files that still link to the task's old folder once its move is committed, as a link report. Only reads. */
+// Whether the file a link meant, read from the folder `dir` it was written in, is there.
+function meant(dir, destination) {
+  const written = destination.split(/[?#]/u)[0]
+  try { return existsSync(path.resolve(dir, decodeURIComponent(written))) } catch { return existsSync(path.resolve(dir, written)) }
+}
+
+/**
+ * The links in the moved folder that led out of the desk. A card a stopped archive never finished still has its own links, because links and status are
+ * written together. Another file may already have had its links rewritten, so one of its links is named only when the file it meant is there.
+ */
+async function noteLinksOut({ state, plan, srcDir, archiveDir }) {
+  for (const name of plan.outbound) {
+    const rel = `${plan.destinationPrefix}/${name}`
+    try {
+      const text = utf8Text(await fs.readFile(path.join(archiveDir, name)))
+      if (text === null) continue
+      const { unresolved } = rewriteForMove({ text, filePath: rel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
+      noteUnresolved(state, rel, unresolved.filter((miss) => name === "task.md" || (miss.destination !== null && meant(path.join(srcDir, path.dirname(name)), miss.destination))))
+    } catch (error) {
+      noteMiss(state, { file: rel, reason: error.message })
+    }
+  }
+}
+
+/**
+ * The files that still link to the task's old folder once its move is committed, and the links out of the desk that the archive stopped before naming,
+ * as a link report. Only reads.
+ */
 export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit }) {
   const { plan, state } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true })
   /* istanbul ignore next -- see planFailed. */
@@ -256,6 +283,7 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   const trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
   if (rewriteForMove({ text: trackText, filePath: `${track}/track.md`, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix }).rewritten > 0) stale.add(`${track}/track.md`)
   for (const file of stale) noteMiss(state, { file, reason: "it still links to the task's old folder, because the archive stopped before it updated this file" })
+  await noteLinksOut({ state, plan, srcDir, archiveDir })
   return state
 }
 
