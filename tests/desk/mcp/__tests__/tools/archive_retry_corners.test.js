@@ -2,14 +2,14 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { git, retry } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { prepareArchiveState } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
-import { CANCEL, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
+import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
 
 const posix = {skip:process.platform === "win32" && "this needs symbolic links or file modes"}
 const failed = {status:128,stdout:"",stderr:"fatal: controlled failure"}
@@ -387,6 +387,22 @@ test(`#4143: a file deleted both here and in the old folder stays deleted (${mod
   assert.notEqual(onMain(f,companion).status,0)
   assert.equal(existsSync(at(f,companion)),false)
   assert.match(onMain(f,log).stdout,/old entry/u)
+})
+
+for (const mode of MODES) for (const sent of [false,true])
+test(`#4143: a Desk entry's note of which chat wrote it is archived with it${sent ? ", also once Desk's worker has sent both" : ""} (${mode})`,async t => {
+  const prior = process.env.COPILOT_AGENT_SESSION_ID
+  process.env.COPILOT_AGENT_SESSION_ID = "11111111-1111-4111-8111-111111111111"
+  t.after(() => { if (prior === undefined) delete process.env.COPILOT_AGENT_SESSION_ID; else process.env.COPILOT_AGENT_SESSION_ID = prior })
+  const f = await openTask({log:true})
+  await elsewhereOn(f,mode)
+  await update(f,{log:"since"})
+  const note = readdirSync(at(f,destination)).filter(name => name.startsWith(".desk-place-log-"))
+  assert.equal(note.length,1)
+  if (sent) assert.equal(commitWaitingLogs(f.root),"committed")
+  assertFinished(f,await follow(f))
+  hasOnce(f,onMain(f,log).stdout,"since")
+  assert.equal(onMain(f,`${destination}/${note[0]}`).status,0)
 })
 
 // A branch whose log has somebody's entry and a Desk one, both published. The next archive asks about any of their lines that are gone from it.
