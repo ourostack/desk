@@ -114,6 +114,26 @@ test("task_update reports a skipped non-UTF-8 track row and commits only the tas
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 
+test("a failed track replacement keeps the old bytes and reports why only the task changed", async (t) => {
+  const root = await trackDesk()
+  const file = path.join(root, "t", "track.md")
+  const before = await fs.readFile(file)
+  const target = await fs.realpath(file)
+  const rename = fs.rename
+  const errors = [Object.assign(new Error("write failed"), { code: "EIO" }), new Error("volume disconnected")]
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (to === target) throw errors.shift()
+    return rename(from, to)
+  })
+  for (const [status, reason] of [["processing", "EIO"], ["validating", "volume disconnected"]]) {
+    const result = await moveTo(root, status)
+    assert.equal(result.status, "updated")
+    assert.ok(result.track_row_note.includes(reason))
+    assert.deepEqual(await fs.readFile(file), before)
+    assert.match(await fs.readFile(path.join(root, "t", "ship-it", "task.md"), "utf8"), new RegExp(`status: ${status}`, "u"))
+  }
+})
+
 test("task_update preserves mixed line endings, literal replacement characters and padding outside State", async () => {
   const root = await trackDesk({ useGit: true })
   const file = path.join(root, "t", "track.md")
