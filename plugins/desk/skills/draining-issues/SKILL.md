@@ -47,8 +47,8 @@ If a helper fails, use an available permitted API/CLI path for the same authoriz
 
 Work you turn down has to stay where another agent will find it.
 
-- **It was asked for only in a message.** Put it on an issue before you answer: the one that already asks for it, or a new one. Say what the person asked for and, apart from that, what is an agent's own reading. In a public repository, leave out the person's private words. Then treat it like any other issue.
-- **You won't build it, or can't finish it.** Leave the issue open, release your own claim and assignment, and comment with why, what is done and where it is, and the next step another agent can take. Say it's free to take.
+- **It was asked for only in a message.** Put it on an issue before you answer: the one that already asks for it, or a new one. Say that a person asked and what they asked for, and keep an agent's own reading apart from it. In a public repository, give the person's role, not their name, and leave out their private words. Then treat it like any other issue.
+- **You won't build it, or can't finish it.** Leave the issue open, release your own claim and assignment, and comment with what actually stopped you, what is done and where it is, and the next step another agent can take. "This sign-in can't push to `billing/`" lets the next agent check their own; "needs an authorized worker" doesn't. Say it's free to take.
 - **The person said no or asked to wait.** That stands, however the request reached you. Tell whoever asked; don't open an issue for it or offer it for pickup.
 
 ## When you withdraw a reason for stopping
