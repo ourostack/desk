@@ -445,7 +445,8 @@ async function movedFrom(git, { source, effectiveRoot, srcDir, archiveDir }) {
   return nearest
 }
 /**
- * Whether the archived folder is the task that the last commit still has at its old place: "same", "different", or "unknown" when nothing tells.
+ * Whether the archived folder is the task that the last commit still has at its old place: "same", "different", "unknown" when nothing
+ * tells, or "undated" when nothing does because a card is gone, can't be read or has no date.
  * Desk stamps a card's `created` to the second and an archive never changes it, so two cards that differ are two tasks, even beside a trace of an archive
  * that never finished: somebody can have finished that one by hand, and used the name again. An older card can have only the day, which two tasks can
  * share. Then Desk's trace of the archive counts.
@@ -459,12 +460,14 @@ async function archivedTask(git, srcDir, archiveDir) {
       return null
     }
   }
-  const [held] = git.head ? headEntries(git, path.join(srcDir, "task.md")) : [], file = path.join(archiveDir, "task.md")
-  const [was, now] = [held && created(`${blobBytes(git, held.sha)}`), (await present(file))?.isFile() ? created(await fs.readFile(file, "utf8")) : null]
-  const [old, archived] = [was, now].map(value => Date.parse(value ?? ""))
-  const known = !Number.isNaN(old) && !Number.isNaN(archived), source = gitPath(git, srcDir)
+  const [held] = git.head ? headEntries(git, path.join(srcDir, "task.md")) : [], file = path.join(archiveDir, "task.md"), source = gitPath(git, srcDir)
+  const texts = [held && `${blobBytes(git, held.sha)}`, (await present(file))?.isFile() ? await fs.readFile(file, "utf8") : undefined]
+  const [was, now] = texts.map(text => text === undefined ? null : created(text)), [old, archived] = [was, now].map(value => Date.parse(value ?? ""))
+  const known = !Number.isNaN(old) && !Number.isNaN(archived)
   if (known && old !== archived) return "different"
+  if (held && texts[0] === texts[1]) return "same"
   if (stoppedRecords(git, source, gitPath(git, archiveDir)).length > 0 || tookCommits(git, source).length > 0 || commitAt(git, tookRef(source, "base"))) return "same"
+  if (was === null || now === null) return "undated"
   return known && [was, now].every(value => /T\d\d:\d\d:\d\d/u.test(value) && !/T00:00:00(?:\.0+)?Z?$/u.test(value)) ? "same" : "unknown"
 }
 /**
@@ -811,7 +814,7 @@ export async function clearReturnedFolder({ effectiveRoot, deskRoot = effectiveR
   const task = await archivedTask(git, srcDir, archiveDir)
   if (task === "different")
     throw Object.assign(new Error(`task_archive: Move ${here} to another name, save both paths with desk_save, then archive it under that name: ${there} already holds a different task; nothing was changed`), { code: "task_archive_archive_holds_a_different_task" })
-  if (task === "unknown") {
+  if (task !== "same") {
     keepRef(git, source, "asked", git.head)
     throw Object.assign(new Error(`task_archive: Check whether ${here} and ${there} hold the same task: their cards can't show it. If they do, an earlier archive stopped halfway: save ${here} with desk_save, delete that folder from the disk, then run it again, and what was saved there is taken in. If they don't, move ${here} to another name, save both paths with desk_save, then archive it under that name; nothing was changed`), { code: "task_archive_archive_may_hold_a_different_task" })
   }
