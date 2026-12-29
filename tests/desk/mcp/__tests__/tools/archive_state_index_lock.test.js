@@ -415,7 +415,7 @@ test("#3865: a retry leaves and reports a track another writer deleted after the
   assert.equal(git(f.root,"diff","--cached","--name-only"),"")
 })
 
-test("#3865: a retry of a staged move reports the plain links a clean track still holds",async () => {
+test("#4091: a retry of a staged move updates the plain links a clean track still holds",async () => {
   const f = await taskWithLog(), track = path.join(f.root,"t/track.md")
   await fs.writeFile(track,trackHead + trackLinks["a plain list"])
   git(f.root,"add","--","t/track.md")
@@ -424,8 +424,10 @@ test("#3865: a retry of a staged move reports the plain links a clean track stil
   git(f.root,"mv",source,destination)
   const recovered = await retry(f)
   assert.equal(recovered.status,"archived",recovered.publication?.reason)
-  assert.deepEqual(recovered.links.rewritten,[])
-  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["t/track.md"])
+  assert.deepEqual(recovered.links.rewritten,["t/track.md"])
+  assert.deepEqual(recovered.links.not_rewritten,[])
+  assert.match(git(f.root,"show","HEAD:t/track.md"),/\]\(_archive\/mode-proof\/task\.md\)/u)
+  assert.doesNotMatch(git(f.root,"show","HEAD:t/track.md"),/\(mode-proof\//u)
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
 

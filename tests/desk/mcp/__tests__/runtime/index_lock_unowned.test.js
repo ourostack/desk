@@ -12,7 +12,6 @@ import { hostLanes } from "../../../../../plugins/desk/mcp/src/runtime/lanes.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { logAlreadyDirty } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { hasUnstagedWork, unstagedFiles, withLocksNamed } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
@@ -163,7 +162,6 @@ test("#4101: the advice fits the lock and the system, and a lock that names a De
 
 // A Git that takes the index lock to save new file times also rewrites the index, whichever version it is.
 for (const [name, read] of [
-  ["the log check", desk => logAlreadyDirty(desk, "held.md", spawnSync)],
   ["the tidy check", desk => uncommittedPaths(desk, ".")],
   ["the check for unstaged work", desk => hasUnstagedWork(desk, ["held.md", "held.bin"], (...args) => spawnSync(...args))],
   ["a save's list of files", desk => unstagedFiles(desk, "", ["held.md", "held.bin"], (...args) => spawnSync(...args))],

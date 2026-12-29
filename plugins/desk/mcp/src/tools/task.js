@@ -51,7 +51,7 @@ import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-
 import { readCommittedCard, committedReaders, defaultBranchLacking, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
-import { cardName, prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
+import { cardName, prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
@@ -1144,11 +1144,30 @@ function archiveAgainAnswer({ path, publication, route, step, args }) {
 // From another branch, Desk saves a card on the default branch, which can only take this one once it holds the archived folder.
 const mergeFirst = (base) => `Merge this checkout's branch into ${base} and fetch first: the archived folder isn't on ${base} yet, so Desk can't save this card there.`
 
+// The links a stopped archive left undone, named as `links`, or nothing.
+async function staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, spawnGit, ...task }) {
+  // The archive itself is done, so a Git failure here must not turn its answer into an error.
+  const archive = await stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnGit }).catch(() => ({ git: true, stopped: false }))
+  const state = await staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, spawnGit, archive, ...task })
+  const links = linksReport(state, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
+  if (!links) return {}
+  const more = links.not_rewritten_count - links.not_rewritten.length
+  return {
+    next: [
+      `The task moved from ${relPath(deskRoot, srcDir)} to ${relPath(deskRoot, archiveDir)}: put right each file \`links.not_rewritten\` names${archive.git ? ", then commit what Git tracks" : ""}.`,
+      ...(archive.git || !task.finished ? [] : ["Check the links inside the archived folder too, because Desk can't tell about all of them without Git."]),
+      ...(state.once ? ["Desk names a file it can't check or update itself only this once."] : []),
+      ...(more > 0 ? [`Then run task_archive again to see the other ${more}.`] : []),
+    ].join(" "),
+    links,
+  }
+}
+
 // The move is committed, so this card is edited like any other archived card. The reply gives that call instead of leaving out that the
 // archive's own `outcome` or `evidence` was not recorded.
 async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, archivedFile, track, slug, desk, trackFile, spawnGit, cardStatus, outcome, evidence }) {
   const call = outcome === "cancelled" ? { status: "cancelled" } : { status: "done", evidence: evidence ?? EVIDENCE_BLANK }
-  const links = linksReport(await staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit }), (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
+  const { links, next: linksNext } = await staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit })
   const base = defaultBranchLacking(archivedFile, spawnGit)
   const args = taskCall(desk, track, slug, call)
   // task_update writes the card back as text, which would change every byte that isn't UTF-8.
@@ -1160,7 +1179,7 @@ async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiv
     next: [
       `${next}${dropped}.`,
       `The folder is archived, but the card still says ${saidStatus(cardStatus)}; this call did not change it.`,
-      ...(links ? ["Then update the links in the files `links.not_rewritten` names."] : []),
+      ...(links ? [linksNext] : []),
       "Check the links inside the archived folder too.",
     ].join(" "),
     card_status: cardStatus ?? null,
@@ -1965,7 +1984,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
       search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
-      const open = finished ? {} : await unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, archivedFile, track, slug, desk: statusContext.desk, trackFile: await target([track, "track.md"]), spawnGit, cardStatus: retainedStatus, outcome, evidence })
+      const moved = { deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile: await target([track, "track.md"]), spawnGit }
+      const open = finished ? await staleLinksAnswer({ ...moved, finished })
+        : await unfinishedArchiveAnswer({ ...moved, archivedFile, desk: statusContext.desk, cardStatus: retainedStatus, outcome, evidence })
       return withArchiveFocus(statusContext, { track, slug }, {
         ...open,
         status: "already_archived",
@@ -2053,9 +2074,10 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   const trackFile = await target([track, "track.md"])
   let trackPlan = await archiveTrackPlan(trackFile, slug, archiveBump?.status ?? retainedStatus)
   // Links into and out of the task are planned before anything moves; a failed plan is reported in `links`, never blocks the archive.
-  const linkWork = relocated && !unfinished ? null : await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated })
-  const linkPlan = linkWork ? linkWork.plan : null
-  if (linkWork) trackPlan = linkWork.trackPlan
+  // A retry plans them again, finished card or not, because its first run may have stopped before it reached them.
+  const linkWork = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated })
+  const linkPlan = linkWork.plan
+  trackPlan = linkWork.trackPlan
   let prepared, moveSession, sessionClosed = false
   const closeSession = async () => {
     if (!moveSession || sessionClosed) return
@@ -2115,6 +2137,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
     // A linked card's text is in the file it names. One outside the folder is still read and written through the link.
     const card = (await pathExists(path.join(archiveDir, "task.md")) ? await cardName(archiveDir) : null) ?? "task.md"
+    /* istanbul ignore else -- see planFailed in archive-links.js. */
     if (linkPlan) await relinkArchiveLinks({ plan: linkPlan, prepared, archiveDir, card, noteChange: (file) => search?.noteChange(relPath(deskRoot, file)) })
 
     const filePath = await target([track, "_archive", slug, "task.md"])
@@ -2165,7 +2188,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
           expected = head + finished.body
         }
       }
-      if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/${card}`, readable: cardReadable })
+      /* istanbul ignore else -- see planFailed in archive-links.js. */
+      if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/${card}`, readable: cardReadable, prepared, card })
       if (expected !== raw) {
         const takeBack = await prepared.cardWriting(expected)
         try {
@@ -2210,7 +2234,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     }
     Object.assign(result, replacedStepAnswer(replacedNextStep))
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
-    const linkState = linkWork && prepared.stagedLinks ? mergeLinkStates(prepared.stagedLinks, linkWork.state) : linkWork ? linkWork.state : prepared.stagedLinks
+    const linkState = prepared.stagedLinks ? mergeLinkStates(prepared.stagedLinks, linkWork.state) : linkWork.state
     const links = linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
     if (links) result.links = links
     Object.assign(result, archivedReadersAnswer([...readers, ...prepared.git?.published?.readers ?? []], { track, slug, from: relPath(deskRoot, srcDir), pending: commit !== undefined }))
@@ -2222,6 +2246,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     const answer = published ? { status: result.status, desk_note: result.desk_note, ...result } : result
     return withArchiveFocus(statusContext, { track, slug }, answer)
   } catch (error) {
+    prepared?.notMoved()
     try { await closeSession() } catch { attachCleanup(error) }
     if (!prepared || !Object.isExtensible(error)) throw error
     throw await qualifyArchiveFailure(error, {
