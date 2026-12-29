@@ -535,6 +535,7 @@
   "test_isolation_git_config.test.js": 2,
   "tool_schema_parity.test.js": 0.6,
   "tool_schemas.test.js": 0.2,
+  "tools/archive_finished_links.test.js": 184.4,
   "tools/archive_handoff_qualification.test.js": 22.6,
   "tools/archive_handoff_receipts.test.js": 3.7,
   "tools/archive_lifecycle.test.js": 3.3,
