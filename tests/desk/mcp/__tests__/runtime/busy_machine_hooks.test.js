@@ -8,6 +8,9 @@ import path from "node:path"
 import { setTimeout as pause } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { removeTree } from "../_remove_tree.js"
+import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
+
+const { SHARED_COMPUTER_RULE } = sharedComputer
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../../plugins/desk")
 const { setNote, takeNote } = createRequire(import.meta.url)(path.join(PLUGIN, "hooks/lib/turn-end-note.cjs"))
@@ -93,6 +96,7 @@ for (const host of ["copilot", "claude"]) {
     const result = run(host, event, { cwd: home })
     assert.ok(result.ms < 13500, `answered after ${result.ms} ms`)
     assert.match(contextOf(result), /skills\/using-desk\/SKILL\.md before anything else.*Call desk_status/u)
+    assert.ok(contextOf(result).includes(SHARED_COMPUTER_RULE), "word for word the rule in lib/shared-computer.cjs")
     await until(() => existsSync(path.join(home, "late")), "Node finished knowing its answer isn't read")
     await until(() => readdirSync(runs).length === 0, "the run's files are gone")
   })
