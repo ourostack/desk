@@ -125,3 +125,77 @@ jobs:
 
       - name: Upgrade Desk, compare installed files and load every marketplace plugin
         run: node .github/scripts/test-claude-marketplace.mjs
+
+  desk-native-windows:
+    name: desk on native Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - *await-late-copy
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
+
+      - name: Set up the shipped Windows Node ABI
+        id: node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: plugins/desk/mcp/package-lock.json
+
+      # With the coverage suite sharded, `npm ci` on Windows (about two to three and a half minutes) became the
+      # longest step of the whole workflow. The installed tree is restored whole when the Node version and the
+      # committed lock are unchanged, and installed from the lock otherwise.
+      - name: Restore installed test dependencies
+        id: node-modules
+        uses: actions/cache@v4
+        with:
+          path: plugins/desk/mcp/node_modules
+          key: desk-mcp-node-modules-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('plugins/desk/mcp/package-lock.json') }}
+
+      - name: Install test dependencies
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        working-directory: plugins/desk/mcp
+        run: npm ci
+
+      - name: Exercise real NTFS protection, the factory outbox and the source mirror
+        working-directory: plugins/desk/mcp
+        run: |
+          node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-name-pattern "^native[: ]" ../../../tests/desk/mcp/__tests__/factory/windows_acl.test.js ../../../tests/desk/mcp/__tests__/factory/outbox_windows.test.js ../../../tests/desk/mcp/__tests__/runtime/native_source_mirror.test.js
+
+      # Both host MCP configs start Desk through mcp/bootstrap.cjs with whatever node the host has, so native Windows must complete a real MCP handshake through it.
+      - name: Complete an MCP handshake through the Desk bootstrap on Windows
+        working-directory: plugins/desk/mcp
+        run: |
+          node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-name-pattern "^native[: ]" ../../../tests/desk/mcp/__tests__/launch/bootstrap.test.js
+
+      # A host may start the bootstrap with an older Node than the one Desk ships a pack for; Node 20 has no Windows pack, so the bootstrap must find the Node 24 set up above and run index.js in it.
+      - name: Set up an older Node that the bootstrap must re-exec from
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Complete an MCP handshake through the bootstrap's re-exec path on Windows
+        working-directory: plugins/desk/mcp
+        run: |
+          node --version
+          node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-name-pattern "^native[: ]" ../../../tests/desk/mcp/__tests__/launch/bootstrap.test.js
+
+  # The one check main requires from this workflow (.github/rulesets/main-requires-ci.json). It needs every other job
+  # here, so a new job that is not listed fails the guard test instead of slipping past the gate, and it runs even
+  # when a job failed or was skipped. A skipped job counts as passing for a required check, so this one decides from
+  # Quick checks' scope and the event which jobs had to run: each of those must have succeeded, and any other job must
+  # have succeeded or been skipped. Quick checks itself must always succeed. A lost copy of the code is no
+  # failure: a job that needed it fails by itself. The gate starts no checkout and holds no token.
