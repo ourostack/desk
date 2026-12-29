@@ -510,7 +510,7 @@ function resolveCommittedBaseline(root, spawnGit) {
   }
   const prefixResult = git(["rev-parse", "--show-prefix"])
   if (prefixResult.status !== 0) return { state: "unreadable", reason: "git rev-parse --show-prefix failed" }
-  const prefix = prefixResult.stdout.trim()
+  const prefix = prefixResult.stdout.replace(/\r?\n$/u, "")
 
   const commitOf = (ref) => {
     const res = git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])

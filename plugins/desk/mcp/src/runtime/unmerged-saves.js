@@ -1223,7 +1223,7 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   const plan = prReplayCommits(git, save.head, main)
   if (!plan.ok) { mark(prChangedPaths(git, save.head, main) ?? [], plan.reason); return "waiting" }
   const paths = deliveryPaths({ root, env })
-  const prefix = git(["rev-parse", "--show-prefix"]).stdout.trim()
+  const prefix = git(["rev-parse", "--show-prefix"]).stdout.replace(/\r?\n$/u, "")
   const unread = []
   const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread, originalObjects: true })
   removeWorktree(git, paths)
