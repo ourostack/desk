@@ -172,7 +172,12 @@ function lineCounts(text) {
 }
 
 const isHeading = (line) => /^#{1,6} /u.test(line)
-const isPlace = (line) => isHeading(line) || /^\s*(?:\*\*[^*]+\*\*|__[^_]+__)\s*$/u.test(line) || /^\s*(?:[-+*]|\d+[.)])\s+/u.test(line)
+const placeLevel = (line) => {
+  if (isHeading(line)) return -1
+  if (/^\s*(?:\*\*[^*]+\*\*|__[^_]+__)\s*$/u.test(line)) return 0
+  const list = /^(\s*)(?:[-+*]|\d+[.)])\s+/u.exec(line)
+  return list ? list[1].length + 1 : null
+}
 
 // Joins one place as `joinPlace` does, but only when `main` already has this side's change there: every line it added and none it took
 // out, in its order, and none under a heading, label or list item only `main` has. Where that change only takes lines out, a line of
@@ -184,10 +189,11 @@ function heldPlace(base, main, mine) {
   if (!needed.every((line) => there.includes(line)) || removed.some((line) => there.includes(line))) return null
   if (added.length === 0 && removed.length > 0 && !there.every((line) => old.includes(line))) return null
   const wanted = here.filter((line) => there.includes(line))
-  let [at, passed] = [0, false]
+  let [at, passed] = [0, null]
   for (const line of there) {
-    if (line === wanted[at] && (!passed || isHeading(line))) [at, passed] = [at + 1, false]
-    else passed ||= isPlace(line)
+    const level = placeLevel(line)
+    if (line === wanted[at] && (passed === null || (level !== null && level <= passed))) [at, passed] = [at + 1, null]
+    else if (level !== null) passed = Math.min(passed ?? Infinity, level)
   }
   return at === wanted.length ? main : null
 }

@@ -810,6 +810,8 @@ test("a put-back before or after main's same-second put-back can have identical 
 for (const [what, ours, theirs] of [
   ["a bold label", "Intro.\n\n**Risks**\n\nNone yet.", "Intro.\n\n**Risks**\n\nNone yet.\n\n**Asks**\n\nHelp."],
   ["a nested list", "Intro.\n\n- Risks\n  - None yet.", "Intro.\n\n- Risks\n  - None yet.\n- Asks\n  - Help."],
+  ["a bold label after another", "Intro.\n\n**Risks**\n\nNone yet.", "Intro.\n\n**Other**\n\nHelp.\n\n**Risks**\n\nNone yet."],
+  ["a nested list after another", "Intro.\n\n- Risks\n  - None yet.", "Intro.\n\n- Other\n  - Help.\n- Risks\n  - None yet."],
 ]) test(`a branch can save after main took in ${what} and added another`, async () => {
   const { mine, theirs: editMain, main } = await fixture({ track: inOrder("Intro.") })
   await commitOwn(mine, TRACK, (text) => text.replace("Intro.", ours))
