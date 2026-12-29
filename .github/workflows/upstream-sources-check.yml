@@ -4,6 +4,8 @@ name: Upstream sources check
 # The check is a report, not a pull request gate: exit 2 means an upstream change needs a person (a payload change, or
 # a license notice the lock does not vendor), and exit 1 means a source is blocked. Either keeps one open issue current,
 # so nobody has to run the check by hand to learn that a vendored copy has fallen behind. The next clean run closes it.
+# Ouro Current moves the Ouro UI pins itself, so those need a person only when a release has waited a day or a license
+# file changed.
 
 on:
   schedule:
