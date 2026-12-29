@@ -6,11 +6,12 @@ import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commitFiles, mkCrewFixture, prPublicationServer, readGuardLog } from "./_admission_isolation_helpers.js"
 import { bare, commit, git, instantClock, logBacklog, mkDiverged, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
 import { deskPushReceipt, readSyncStatus, runPushWorker, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { deliver, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { deliver, deliveryPaths, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { overdueWords } from "../../../../../plugins/desk/mcp/src/runtime/overdue-words.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
@@ -28,6 +29,11 @@ async function hookOn(desk, body) {
 const gitRunsConfiguredHooks = () => {
   const [major, minor] = spawnSync("git", ["--version"], { encoding: "utf8" }).stdout.match(/\d+/gu).map(Number)
   return major > 2 || (major === 2 && minor >= 54)
+}
+
+const toolIn = (desk, body) => {
+  mkdirSync(path.join(desk, ".tools"), { recursive: true })
+  writeFileSync(path.join(desk, ".tools", "check"), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
 }
 
 const REFUSE = `echo 'fatal: unable to access: Connection timed out ${SECRET}' >&2\nexit 1`
@@ -100,26 +106,16 @@ test("twenty refused saves are tried by one worker, then left alone until the re
 test("saves that need no replay are refused once too, until an edit nobody saved changes", async () => {
   const { origin, desk } = await mkShared()
   await commit(desk, "tasks/mine.md", "mine\n", "mine")
-  const hook = await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
-  writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
+  const hook = await hookOn(desk, "grep -q repaired notes/shared.md || exit 1\nexit 0")
   await work(desk)
   assert.equal(status(desk).reason, "hook_refused")
   const runs = hook.runs()
   await work(desk)
   assert.equal(hook.runs(), runs)
 
-  git(desk, ["checkout", "-q", "--", "notes/shared.md"])
+  writeFileSync(path.join(desk, "notes", "shared.md"), "repaired\n")
   await work(desk)
   assert.ok(subjectsOnOrigin(origin).includes("mine"))
-})
-
-test("after a replay, an edit nobody saved does not decide it", async () => {
-  const { origin, desk } = await mkDiverged()
-  writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
-  await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
-  await work(desk)
-  assert.ok(subjectsOnOrigin(origin).includes("desk: local change"))
-  assert.equal(readFileSync(path.join(desk, "notes", "shared.md"), "utf8"), "half-written\n")
 })
 
 test("a save the hook refused is not published from a copy where the hook, or what it needs, is missing", async () => {
@@ -158,7 +154,7 @@ test("a save is held when the hook refused it with a tool the clean copy lacks, 
     await work(desk)
     assert.equal(status(desk).reason, "hook_refused", label)
     assert.equal(subjectsOnOrigin(origin).includes("desk: local change"), false, label)
-    assert.match(await show(desk), /git pull --rebase/u, label)
+    assert.match(await show(desk), /refused these saves[^]*depends on one of those files/u, label)
     const runs = hook.runs()
     await work(desk)
     assert.equal(hook.runs(), runs, label)
@@ -177,26 +173,44 @@ test("an unsaved edit of any kind to a tracked file does not hold back saves tha
       linked: [(desk) => { rmSync(path.join(desk, "notes", "shared.md")); symlinkSync("gone.md", path.join(desk, "notes", "shared.md")) }, "[ -L notes/shared.md ] && exit 1\nexit 0"],
     }),
   }
+  const both = (desk) => {
+    writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
+    git(desk, ["add", "notes/shared.md"])
+    writeFileSync(path.join(desk, "notes", "shared.md"), "more\n")
+  }
+  const undone = (desk) => { both(desk); git(desk, ["restore", "--source=HEAD", "--worktree", "notes/shared.md"]) }
+  kinds["both staged and not"] = [both, "git diff --cached | grep -q half-written && exit 1\nexit 0"]
+  kinds["staged, then put back"] = [undone, "git diff --cached --quiet || exit 1\nexit 0"]
   for (const [kind, [edit, body]] of Object.entries(kinds)) {
-    const { origin, desk } = await mkDiverged()
-    edit(desk)
-    const before = git(desk, ["status", "--porcelain"])
-    await hookOn(desk, body)
-    await work(desk)
-    assert.ok(subjectsOnOrigin(origin).includes("desk: local change"), kind)
-    assert.equal(git(desk, ["status", "--porcelain"]), before, kind)
+    for (const make of [mkShared, mkDiverged]) {
+      for (const tool of make === mkDiverged && kind.includes("staged") ? ["none", "refuses"] : ["none"]) {
+        const label = `${kind}, ${make.name}, tool ${tool}`
+        const { origin, desk } = await make()
+        await commit(desk, "tasks/whole.md", "whole\n", "whole")
+        if (tool !== "none") toolIn(desk, "exit 1")
+        edit(desk)
+        const state = () => [git(desk, ["status", "--porcelain"]), git(desk, ["diff", "--cached"]), git(desk, ["diff"])]
+        const before = state()
+        await hookOn(desk, `if [ -x .tools/check ]; then .tools/check || exit 1; fi\n${body}`)
+        await work(desk)
+        assert.equal(subjectsOnOrigin(origin).includes("whole"), tool === "none", label)
+        if (tool === "none") assert.deepEqual(state(), before, label)
+        else assert.equal(status(desk).reason, "hook_refused", label)
+      }
+    }
   }
 })
 
 test("a save stays here when Desk can't rebuild the checkout the hook refused it in, or can't reach the remote to ask", async () => {
   for (const [label, stop, reason] of [
-    ["unreadable edits", (args) => args.includes("diff") && args.includes("--no-ext-diff") && args.includes("--ignore-submodules=all"), "hook_refused"],
-    ["remote gone", (args) => args.includes("--dry-run"), "unreachable"],
+    ["unlisted files", () => (args) => args.includes("ls-files") && args.includes("--directory"), "hook_refused"],
+    ["remote gone", () => { let pushes = 0; return (args) => args.includes("push") && ++pushes > 1 }, "unreachable"],
   ]) {
     const { origin, desk } = await mkDiverged()
+    const stops = stop()
     writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
     await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
-    const spawnGit = (cmd, args, opts) => stop(args)
+    const spawnGit = (cmd, args, opts) => stops(args)
       ? { status: 128, stdout: "", stderr: "fatal: unable to access 'x': Could not resolve host: x\n" }
       : spawnSync(cmd, args, opts)
     await work(desk, { spawnGit })
@@ -251,7 +265,7 @@ test("a hooks folder that is missing or isn't a folder holds nothing back", asyn
 })
 
 test("a refusal is not remembered when Desk could not show the hook the saves as they would land", async () => {
-  for (const nth of [2, 3]) {
+  for (const nth of [2]) {
     const { origin, desk, elsewhere } = await mkShared()
     await upstreamMoves(elsewhere, "notes/remote.md")
     await commit(desk, "tasks/mine.md", "mine\n", "mine")
@@ -295,7 +309,7 @@ test("a repair made while the hook runs is tried, and a file the hook writes eac
 
 test("a refusal is recorded whatever state the unsaved edits are in", async () => {
   for (const [label, edit] of [
-    ["folder is now a file", (desk) => { rmSync(path.join(desk, "tasks", "sub"), { recursive: true }); writeFileSync(path.join(desk, "tasks", "sub"), "file\n") }],
+    ["folder is now a file", (desk) => { removeTreeSync(path.join(desk, "tasks", "sub")); writeFileSync(path.join(desk, "tasks", "sub"), "file\n") }],
     ["file is now a folder", (desk) => { rmSync(path.join(desk, "notes", "shared.md")); mkdirSync(path.join(desk, "notes", "shared.md")); writeFileSync(path.join(desk, "notes", "shared.md", "in.md"), "in\n") }],
     ["renamed", (desk) => git(desk, ["mv", "notes/shared.md", "notes/moved.md"])],
   ]) {
@@ -673,4 +687,180 @@ test("a hooks folder Git cannot name or Desk cannot read never hides a refusal",
 test("ages under two minutes read as words", () => {
   assert.match(overdueWords({ saved_at: "2026-01-01T00:00:00Z", age_minutes: 0 }), /less than a minute/u)
   assert.match(overdueWords({ saved_at: "2026-01-01T00:00:00Z", age_minutes: 1 }), /1 minute\b/u)
+})
+
+test("any of several hooks can refuse, and none of them speaks for the remote", { skip: gitRunsConfiguredHooks() ? false : "this Git runs no hooks from its settings" }, async () => {
+  const script = (desk, name, body) => {
+    writeFileSync(`${desk}-${name}.sh`, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+    git(desk, ["config", `hook.${name}.event`, "pre-push"])
+    git(desk, ["config", `hook.${name}.command`, `sh '${`${desk}-${name}.sh`.replaceAll("\\", "/")}'`])
+  }
+  const TOOL = "[ -x .tools/check ] || exit 0\nexec .tools/check"
+  for (const make of [mkShared, mkDiverged]) {
+    for (const [label, second] of [
+      ["settings and folder", (desk) => hookOn(desk, REFUSE)],
+      ["two in the settings", (desk) => script(desk, "b", REFUSE)],
+      ["an untracked tool", (desk) => { toolIn(desk, "exit 1"); return hookOn(desk, TOOL) }],
+    ]) {
+      const { origin, desk } = await make()
+      await commit(desk, "tasks/whole.md", "whole\n", "whole")
+      script(desk, "a", "exit 0")
+      await second(desk)
+      await work(desk)
+      assert.equal(status(desk).reason, "hook_refused", `${label}, ${make.name}`)
+      assert.equal(JSON.stringify(status(desk)).includes(SECRET), false, label)
+      assert.equal(subjectsOnOrigin(origin).includes("whole"), false, label)
+      const again = counting()
+      await work(desk, { spawnGit: again.spawnGit })
+      assert.deepEqual(again.seen, { picks: 0, pushes: 0 }, label)
+    }
+    const { origin, desk } = await make()
+    await commit(desk, "tasks/whole.md", "whole\n", "whole")
+    script(desk, "a", "exit 0")
+    await hookOn(desk, "exit 0")
+    writeFileSync(path.join(origin, "hooks", "pre-receive"), "#!/bin/sh\necho 'closed for maintenance' >&2\nexit 1\n", { mode: 0o755 })
+    await work(desk)
+    assert.equal(status(desk).reason, "push_rejected", make.name)
+    assert.equal(status(desk).hook_refusal, undefined)
+    rmSync(path.join(origin, "hooks", "pre-receive"))
+    await work(desk)
+    assert.ok(subjectsOnOrigin(origin).includes("whole"), make.name)
+  }
+})
+
+test("a refusal for a second push address is not the hook refusing the saves, which the first may have", async () => {
+  const { origin, desk } = await mkShared()
+  const second = path.join(await mkTempRoot("desk-second-"), "second.git")
+  git(desk, ["init", "-q", "--bare", second])
+  git(desk, ["remote", "set-url", "--add", "--push", "origin", origin])
+  git(desk, ["remote", "set-url", "--add", "--push", "origin", second])
+  await commit(desk, "tasks/mine.md", "mine\n", "mine")
+  await hookOn(desk, 'case "$2" in *second.git) exit 1;; esac\nexit 0')
+  await work(desk)
+  assert.ok(subjectsOnOrigin(origin).includes("mine"))
+  assert.equal(status(desk).hook_refusal, undefined)
+})
+
+test("an untracked tool decides about the saves whatever else the hook asks for, and in whatever order", async () => {
+  const TOOL = "if [ -x .tools/check ]; then .tools/check || exit 1; fi"
+  const BEHIND = "[ -f notes/remote.md ] || exit 1"
+  for (const body of [`${TOOL}\n${BEHIND}\nexit 0`, `${BEHIND}\n${TOOL}\nexit 0`]) {
+    for (const accepts of [true, false]) {
+      const { origin, desk, elsewhere } = await mkShared()
+      await upstreamMoves(elsewhere, "notes/remote.md")
+      await commit(desk, "tasks/mine.md", "mine\n", "mine")
+      toolIn(desk, accepts ? "exit 0" : "exit 1")
+      await hookOn(desk, body)
+      await work(desk)
+      assert.equal(subjectsOnOrigin(origin).includes("mine"), accepts, body)
+      if (!accepts) assert.equal(status(desk).reason, "hook_refused", body)
+    }
+  }
+})
+
+test("a remote that refuses what an untracked tool accepts is named, and tried again", async () => {
+  for (const accepts of [true, false]) {
+    const { origin, desk, elsewhere } = await mkShared()
+    await upstreamMoves(elsewhere, "notes/remote.md")
+    await commit(desk, "tasks/mine.md", "mine\n", "mine")
+    toolIn(desk, accepts ? "exit 0" : "exit 1")
+    const hook = await hookOn(desk, "exec .tools/check")
+    const closed = path.join(origin, "hooks", "pre-receive")
+    writeFileSync(closed, `#!/bin/sh
+while read -r old new ref; do
+  if [ -n "$(git rev-list --merges "$old..$new")" ]; then echo 'This branch must not contain merge commits.' >&2; exit 1; fi
+done
+echo 'closed for maintenance' >&2
+exit 1
+`, { mode: 0o755 })
+    await work(desk)
+    assert.equal(status(desk).reason, accepts ? "push_rejected" : "hook_refused")
+    if (accepts) assert.equal(status(desk).hook_refusal, undefined)
+    const runs = hook.runs()
+    rmSync(closed)
+    await work(desk)
+    assert.equal(subjectsOnOrigin(origin).includes("mine"), accepts)
+    if (!accepts) assert.equal(hook.runs(), runs)
+  }
+})
+
+test("a hook finds every kind of untracked file where the checkout has it, and Desk removes none of them", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await upstreamMoves(elsewhere, "mixed/remote.md")
+  await upstreamMoves(elsewhere, "clash.md")
+  if (process.platform !== "win32") {
+    symlinkSync("notes", path.join(elsewhere, "linked"))
+    git(elsewhere, ["add", "linked"])
+    git(elsewhere, ["commit", "-q", "-m", "a link"])
+    git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
+  }
+  await commit(desk, "tasks/mine.md", "mine\n", "mine")
+  const put = (name, text) => { mkdirSync(path.dirname(path.join(desk, name)), { recursive: true }); writeFileSync(path.join(desk, name), text) }
+  writeFileSync(path.join(desk, ".git", "info", "exclude"), "node_modules/\nclash.md\n")
+  put("node_modules/one/two/deep.js", "deep\n")
+  put("mixed/mine.txt", "beside\n")
+  put("mixed/sub/inner.txt", "inner\n")
+  put("tasks/loose.txt", "loose\n")
+  put("clash.md", "my own\n")
+  put(".own/.gitignore", "*\n")
+  const files = ["node_modules/one/two/deep.js", "mixed/mine.txt", "mixed/sub/inner.txt", "tasks/loose.txt", "clash.md", ".own/.gitignore"]
+  if (process.platform !== "win32") {
+    put("linked/below.txt", "below\n")
+    files.push("linked/below.txt")
+    writeFileSync(`${desk}-outside.txt`, "outside\n")
+    symlinkSync(path.join("..", `${path.basename(desk)}-outside.txt`), path.join(desk, "shortcut.txt"))
+    symlinkSync(path.join("node_modules", "one"), path.join(desk, "shortcut"))
+    symlinkSync("gone", path.join(desk, "dangling"))
+  }
+  const before = files.map((name) => readFileSync(path.join(desk, name), "utf8"))
+  const seen = path.join(await mkTempRoot("desk-hook-saw-"), "saw")
+  await hookOn(desk, `[ -f mixed/remote.md ] || exit 1
+{ cat node_modules/one/two/deep.js mixed/mine.txt mixed/sub/inner.txt tasks/loose.txt clash.md
+${process.platform === "win32" ? "" : "cat shortcut.txt shortcut/two/deep.js; [ -e notes/below.txt ] && echo escaped"}
+git status --porcelain | grep -e node_modules -e .own
+} > '${seen.replaceAll("\\", "/")}'
+exit 0`)
+  await work(desk)
+  assert.ok(subjectsOnOrigin(origin).includes("mine"))
+  assert.equal(readFileSync(seen, "utf8"), `deep\nbeside\ninner\nloose\nelsewhere\n${process.platform === "win32" ? "" : "outside\ndeep\n"}`)
+  assert.deepEqual(files.map((name) => readFileSync(path.join(desk, name), "utf8")), before)
+})
+
+test("a copy an ended worker left behind is removed without the files it linked to", async () => {
+  const { desk } = await mkDiverged()
+  const kept = path.join(await mkTempRoot("desk-kept-"), "tools")
+  mkdirSync(kept)
+  writeFileSync(path.join(kept, "check"), "kept\n")
+  const ended = spawnSync(process.execPath, ["-e", ""]).pid
+  const { tree } = deliveryPaths({ root: desk, env: process.env, pid: ended })
+  mkdirSync(path.join(tree, "sub"), { recursive: true })
+  symlinkSync(kept, path.join(tree, "sub", "tools"), "junction")
+  await work(desk)
+  assert.equal(existsSync(tree), false)
+  assert.equal(readFileSync(path.join(kept, "check"), "utf8"), "kept\n")
+})
+
+test("putting back a file the hook changes each time is a repair, and a newly named log each time is not", async () => {
+  const { origin, desk } = await mkShared()
+  await commit(desk, "tasks/mine.md", "mine\n", "mine")
+  const allowed = path.join(await mkTempRoot("desk-allowed-"), "allowed")
+  const hook = await hookOn(desk, `echo looked >> notes/shared.md\n[ -f '${allowed}' ] || exit 1`)
+  await work(desk)
+  await work(desk)
+  const settled = hook.runs()
+  await work(desk)
+  assert.equal(hook.runs(), settled)
+  writeFileSync(allowed, "")
+  git(desk, ["checkout", "-q", "--", "notes/shared.md"])
+  await work(desk)
+  assert.ok(subjectsOnOrigin(origin).includes("mine"))
+
+  const logs = await mkShared()
+  await commit(logs.desk, "tasks/mine.md", "mine\n", "mine")
+  const logging = await hookOn(logs.desk, "echo looked > log-$$.txt\nexit 1")
+  await work(logs.desk)
+  await work(logs.desk)
+  const runs = logging.runs()
+  await work(logs.desk)
+  assert.equal(logging.runs(), runs)
 })

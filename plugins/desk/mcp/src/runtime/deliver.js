@@ -754,7 +754,17 @@ export function deliveryPaths({ root, env, pid = process.pid }) {
   return { tree: path.join(dir, `${key}.deliver`), scratch: path.join(dir, `${key}.merge`), hooks: path.join(dir, "no-hooks"), trace: path.join(dir, `${key}.trace`) }
 }
 
+// A copy can hold links to the checkout's own files. They go first, so that nothing removing the copy can follow one, as Windows tools may.
+function dropLinks(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const at = path.join(dir, entry.name)
+    if (entry.isSymbolicLink()) unlinkSync(at)
+    else if (entry.isDirectory()) dropLinks(at)
+  }
+}
+
 export function removeWorktree(git, paths) {
+  if (existsSync(paths.tree)) dropLinks(paths.tree)
   git(["worktree", "remove", "--force", paths.tree])
   for (const dir of [paths.tree, paths.scratch]) rmSync(dir, { recursive: true, force: true })
   git(["worktree", "prune"])
@@ -780,7 +790,9 @@ function removeEndedWorktrees({ root, env }) {
   try {
     for (const name of readdirSync(dir)) {
       const pid = name.startsWith(prefix) ? /^(\d+)\.(?:deliver|merge|trace)$/u.exec(name.slice(prefix.length))?.[1] : undefined
-      if (pid !== undefined && !processIsAlive(Number(pid))) rmSync(path.join(dir, name), { recursive: true, force: true })
+      if (pid === undefined || processIsAlive(Number(pid))) continue
+      if (name.endsWith(".deliver")) dropLinks(path.join(dir, name))
+      rmSync(path.join(dir, name), { recursive: true, force: true })
     }
   } catch { /* No folder yet, or a file still held: the next delivery looks again. */ }
 }
@@ -1059,14 +1071,15 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
 // A refusal that is neither the network, the credentials, a timeout nor the remote having moved on is a hook or a remote rule.
 const refusedByHook = (pushed) => classifyPullFailure({ stderr: pushed.stderr, timedOut: pushed.status === null }) === "other" && !/\[rejected\]/u.test(pushed.stderr) && !/^!\t/mu.test(pushed.stdout)
 
-// What Git's event log says this checkout's own pre-push hook did to the push: "refused", "unsure" when it can't be told from a hook that
+// What Git's event log says this checkout's own pre-push hooks did to the push: "refused", "unsure" when it can't be told from a hook that
 // something ended, "stopped" when a signal ended it, or null. A hook can print anything, even words that read like a network fault or a
-// lost race, and its own Git commands write to the same log under longer session IDs. One that passed for another push URL may have let the
-// saves through.
+// lost race, and its own Git commands write to the same log under longer session IDs. Git can run several for one address, and any of them
+// can refuse. It runs them again for each further push address, whose name comes last; by then an earlier address may have the saves.
 function hookVerdict(file, stderr) {
   let session
-  let verdict = null
-  const hooks = new Set()
+  let first
+  const hooks = new Map()
+  const answers = new Set()
   let rows
   try { rows = readFileSync(file, "utf8").split("\n") } catch { return null }
   for (const row of rows) {
@@ -1074,14 +1087,17 @@ function hookVerdict(file, stderr) {
     try { event = JSON.parse(row) } catch { continue }
     session ??= event.sid
     if (event.sid !== session) continue
-    if (event.event === "child_start" && event.child_class === "hook" && event.hook_name === "pre-push") hooks.add(event.child_id)
-    if (event.event === "child_exit" && hooks.has(event.child_id)) {
-      if (!(event.code > 0)) return null
-      verdict = exitVerdict(event.code, stderr)
-      if (verdict === "stopped") return verdict
+    if (event.event === "child_start" && event.child_class === "hook" && event.hook_name === "pre-push") {
+      const address = event.argv?.at(-1)
+      first ??= { address }
+      hooks.set(event.child_id, address)
+    }
+    if (event.event === "child_exit" && hooks.has(event.child_id) && event.code > 0) {
+      if (hooks.get(event.child_id) !== first.address) return null
+      answers.add(exitVerdict(event.code, stderr))
     }
   }
-  return verdict
+  return ["refused", "stopped", "unsure"].find((answer) => answers.has(answer)) ?? null
 }
 
 // Git records a hook ended by signal N as 128 + N, which a hook can also choose. It names the signal in its own words, except for these
@@ -1146,22 +1162,27 @@ function hookSnapshot(git, top) {
   return unsaved === null ? null : { hook: hash.digest("hex"), unsaved }
 }
 
+// A hook that names its log for the time or its process writes a new name each run.
+const withoutNumbers = (file) => file.replace(/\d+/gu, "#")
+
 // What a refusal depended on: the remote's tip, the waiting saves in order, the hook and the edits nobody has saved. While they are
-// unchanged, replaying and pushing again can only be refused again. Files the hook writes itself (`ignore`) are left out, and when it
-// named the paths it objects to, so is any other file Git doesn't track.
+// unchanged, replaying and pushing again can only be refused again. Of a file the hook writes itself (`ignore`) only its being there
+// counts, so that putting it back is still a change. When the hook named the paths it objects to, no other file Git doesn't track counts.
 function refusalKey({ upstream, onto, base, commits, snapshot, paths = [], ignore = [] }) {
-  const unsaved = snapshot.unsaved.filter(([row]) => {
+  const unsaved = new Set()
+  for (const [row, ...state] of snapshot.unsaved) {
     const file = row.slice(3)
-    return !ignore.includes(file) && (paths.length === 0 || !row.startsWith("??") || paths.includes(file))
-  })
-  return createHash("sha256").update(JSON.stringify([upstream.remote, upstream.merge, onto, base, commits, snapshot.hook, unsaved])).digest("hex")
+    if (paths.length > 0 && row.startsWith("??") && !paths.includes(file)) continue
+    unsaved.add(JSON.stringify(ignore.includes(withoutNumbers(file)) ? [withoutNumbers(row)] : [row, ...state]))
+  }
+  return createHash("sha256").update(JSON.stringify([upstream.remote, upstream.merge, onto, base, commits, snapshot.hook, [...unsaved]])).digest("hex")
 }
 
 // The files whose unsaved state differs between two snapshots.
 function changedFiles(before, after) {
   const rows = [before, after].map((snapshot) => new Set(snapshot.unsaved.map((row) => JSON.stringify(row))))
   const changed = [...rows[0]].filter((row) => !rows[1].has(row)).concat([...rows[1]].filter((row) => !rows[0].has(row)))
-  return [...new Set(changed.map((row) => JSON.parse(row)[0].slice(3)))]
+  return [...new Set(changed.map((row) => withoutNumbers(JSON.parse(row)[0].slice(3))))]
 }
 
 // The outcome of a refusal, told again as it was the first time while nothing it depended on has changed.
@@ -1225,45 +1246,57 @@ function pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback
   }
 }
 
-// Copies the edits to tracked files that nobody has saved from the checkout at `top` into `tree`, a clean checkout of the same commit.
-// Returns false when that can't be done exactly.
-function copyUnsavedEdits(git, top, tree) {
-  const read = git(["diff", "HEAD", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=all", "-z"], undefined, { GIT_OPTIONAL_LOCKS: "0" })
+/**
+ * Gives `tree`, a private copy, the files in the checkout at `top` that Git doesn't track, ignored ones included, so that a hook finds the
+ * tools it runs there. What the copy already has stays. Returns false when that can't be done, because a hook that misses a tool may skip
+ * its check and let through what it refused (#4247).
+ */
+function shareUntracked(git, top, tree) {
+  const read = git(["-C", top, "ls-files", "--others", "--directory", "-z"], undefined, { GIT_OPTIONAL_LOCKS: "0" })
   if (read.status !== 0) return false
-  const files = read.stdout.split("\0").filter(Boolean)
   try {
-    // All of them go first, so that nothing is written through a link one of them used to be.
-    for (const file of files) rmSync(path.join(tree, file), { recursive: true, force: true })
-    for (const file of files) {
-      const [from, to] = [path.join(top, file), path.join(tree, file)]
-      const found = entryAt(from)
-      if (!found?.isFile() && !found?.isSymbolicLink()) continue
-      mkdirSync(path.dirname(to), { recursive: true })
-      if (found.isFile()) copyFileSync(from, to)
-      else symlinkSync(readlinkSync(from), to)
+    for (const name of read.stdout.split("\0").filter(Boolean)) {
+      const parts = name.split("/").filter(Boolean)
+      // Writing below a link the saves hold would leave the copy.
+      const parents = parts.slice(0, -1).map((_, at) => path.join(tree, ...parts.slice(0, at + 1)))
+      if (parents.every((dir) => entryAt(dir) === undefined || entryAt(dir).isDirectory())) {
+        mkdirSync(path.join(tree, ...parts.slice(0, -1)), { recursive: true })
+        share(path.join(top, ...parts), path.join(tree, ...parts), true)
+      }
     }
     return true
   } catch { return false }
 }
 
-/**
- * Asks the hook again, without publishing, in a private copy of the checkout that refused `candidateHead`: the same commit with the same
- * edits to tracked files, but nothing Git doesn't track. A hook that refuses there too works without those files, so what it says about a
- * clean copy counts. One that accepts there was decided by a file no clean copy has, such as a tool it skips itself without (#4247).
- * Returns null when the copy can't be made.
- */
-function refusedWithoutUntracked({ git, spawnGit, paths, candidateHead, upstream, env }) {
+// A folder is made and what is in it linked, because Git doesn't take a link for the folder an ignore rule names. A file gets a second name
+// rather than a link, because Git reads no ignore rules through one.
+function share(from, to, open = false) {
+  const found = statSync(from, { throwIfNoEntry: false })
+  const there = entryAt(to)
+  if (found?.isDirectory()) {
+    if (there === undefined && !(open && lstatSync(from).isDirectory())) symlinkSync(from, to, "junction")
+    else if (there === undefined || there.isDirectory()) {
+      mkdirSync(to, { recursive: true })
+      for (const name of readdirSync(from)) share(path.join(from, name), path.join(to, name))
+    }
+  } else if (found?.isFile() && there === undefined) {
+    const file = realpathSync(from)
+    try { linkSync(file, to) } catch { copyFileSync(file, to) }
+  }
+}
+
+// Runs `push` in a copy that holds the saves as they would land and, unless `alone`, the files the checkout has that Git doesn't track.
+// Neither a checkout that is behind nor a tracked file somebody is still editing has a say there. Null when the copy can't be made.
+function pushAsLanded({ git, spawnGit, paths, candidateHead, push, alone = false }) {
   const top = git(["rev-parse", "--show-toplevel"]).stdout.replace(/\r?\n$/u, "")
-  const head = git(["rev-parse", "HEAD"]).stdout.trim()
   return pushFromCandidate({
-    git, spawnGit, paths, candidateHead: head, fallback: null,
-    prepare: () => copyUnsavedEdits(git, top, paths.tree),
-    push: (run) => tracedPush(paths, run, ["push", "--dry-run", "--force", upstream.remote, `${candidateHead}:${upstream.merge}`], NETWORK_TIMEOUT_MS, env),
+    git, spawnGit, paths, candidateHead, push, fallback: null, prepare: () => alone || shareUntracked(git, top, paths.tree),
   })
 }
 
 /**
- * Runs the pre-push hook on the saves Desk last tried to push, in the kind of checkout that refused them, and returns what it printed.
+ * Runs the pre-push hook on the saves Desk last tried to push, in the kind of checkout that refused them, and returns what it printed. When
+ * it refuses them, `needsUntracked` says whether it accepts them without the files Git doesn't track.
  * Nothing is published: it is a dry run, forced only so that a remote that has moved on doesn't stop Git from showing the hook the saves.
  */
 export function showHookRefusal({ root, env = process.env, spawnGit = spawnSync, refusal = null }) {
@@ -1275,9 +1308,10 @@ export function showHookRefusal({ root, env = process.env, spawnGit = spawnSync,
   const candidateHead = kept ? refusal.candidate : git(["rev-parse", "HEAD"]).stdout.trim()
   const push = (run) => tracedPush(paths, run, ["push", "--dry-run", "--force", upstream.remote, `${candidateHead}:${refusal?.to ?? upstream.merge}`],
     NETWORK_TIMEOUT_MS, lfsSkipEnv(git, upstream.tracking, candidateHead))
-  const shown = kept && !refusal.checkout ? pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback: null }) : null
+  const landed = (alone) => pushAsLanded({ git, spawnGit, paths, candidateHead, push, alone })
+  const shown = kept && !refusal.checkout ? landed(false) : null
   const { hookRefused, status, stdout, stderr } = shown ?? push(git)
-  return { hookRefused, status, needsUntracked: hookRefused && refusal?.needs_untracked === true, output: `${stdout}${stderr}`.trim() }
+  return { hookRefused, status, needsUntracked: shown?.hookRefused === true && landed(true)?.status === 0, output: `${stdout}${stderr}`.trim() }
 }
 
 export function upstreamOf(git) {
@@ -1874,24 +1908,17 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   // Strict local admission refusals must be recognized BEFORE generic prose classification so path words such as
   // `conflict`, `diverg`, or `timed out` never suppress isolation or invoke an unnecessary working-tree push retry.
   let structuredRefusal = pushed.status !== null && hasStructuredAdmissionRefusal(pushed.stderr)
-  // A repository's own pre-push hook tests the tree it runs in. After a replay that tree is the shared checkout, which has not
-  // received the commits already on the remote, so it can refuse a push the rebuilt tree would pass (#1680). Without a
-  // replay the checkout already holds these saves, and the rebuilt tree would only lack files the hook may need to do its work (#4217).
+  // A repository's own pre-push hook tests the tree it runs in, and the shared checkout can lack commits already on the remote (#1680) or
+  // hold edits nobody has saved. So a refusal there is only a reason to ask about the saves as they would land; that answer counts.
   let judged = {}
-  if (pushed.status !== 0 && !fastForward && !structuredRefusal && !refRace && !pushed.hookStopped && refusedByHook(pushed)) {
-    const checked = pushed.hookRefused ? refusedWithoutUntracked({ git, spawnGit, paths, candidateHead, upstream, env: pushEnv }) : pushed
-    let retry = pushed
-    if (checked === null) judged = { unjudged: true }
-    else if (checked.status === 0) judged = { needsUntracked: true }
-    else if (pushed.hookRefused && !checked.hookRefused) retry = checked // The remote's answer, or a hook that something stopped.
-    else {
-      retry = pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback: null }) ?? pushed
-      judged = retry === pushed ? { unjudged: true } : { rebuiltRefused: retry.hookRefused }
-    }
-    // A refusal on the second connection says nothing about the first.
+  if (pushed.status !== 0 && (pushed.hookRefused || !fastForward) && !structuredRefusal && !refRace && !pushed.hookStopped && refusedByHook(pushed)) {
+    const landed = pushAsLanded({ git, spawnGit, paths, candidateHead, push })
+    judged = landed === null ? { unjudged: true } : { rebuilt: true }
+    const retry = landed ?? pushed
+    // A refusal on the second connection says nothing about the first, unless the hook ended that one before anything was sent.
     if (reserved && retry.status !== 0) {
-      const hookRefused = pushed.hookRefused && retry.hookRefused
-      return { ok: false, pushed, hookRefused, byHook: hookRefused, hookUnsure: retry.hookUnsure, ...judged }
+      const answer = pushed.hookRefused ? { pushed: retry, hookRefused: retry.hookRefused, pushCandidate: candidateHead } : { pushed, hookRefused: false }
+      return { ok: false, ...answer, byHook: answer.hookRefused, hookUnsure: retry.hookUnsure, ...judged }
     }
     pushed = retry
     refRace = !pushed.hookRefused && lostRefRace(pushed, candidateHead, upstream)
@@ -2446,17 +2473,18 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     const keyFor = (parts) => refusalKey({ upstream, onto, base: activeQuarantine?.base_head ?? null, commits: waitingSaves, snapshot, ...parts })
     if (refused && snapshot && !promoted && refused.key === keyFor(refused.parts)) return { ...refusedAgain(refused), ...promotedMeta(activeQuarantine, promoted) }
     // Remembers that this machine's hook refused these saves, with what was said about it unless that is only that the hook did. A refusal
-    // whose saves the hook never saw as they would land isn't remembered. One that may have been an interruption is, but only counts once it
-    // has happened twice; the same goes for the files that change while the hook runs, which it or a person may be writing.
+    // whose saves the hook never saw as they would land is kept to be shown, but never stops another try. One that may have been an
+    // interruption only does once it has happened twice; the same goes for the files that change while the hook runs, which it or a person
+    // may be writing.
     const remember = (outcome, push) => {
-      if (promoted || !snapshot || !push.byHook || push.unjudged) return outcome
+      if (promoted || !snapshot || !push.byHook) return outcome
       const { reason, error, error_detail, paths: files, blocking, publication } = outcome
       const after = hookSnapshot(git, top)
       const wrote = after ? changedFiles(snapshot, after) : []
       const parts = { paths: files ?? [], ignore: wrote.filter((file) => refused?.wrote?.includes(file)) }
       refused = memory.refusal = {
-        key: push.hookUnsure && !refused?.unsure ? null : keyFor(parts), parts, wrote, unsure: push.hookUnsure === true,
-        at: new Date().toISOString(), checkout: !push.rebuiltRefused, needs_untracked: push.needsUntracked === true,
+        key: push.unjudged || (push.hookUnsure && !refused?.unsure) ? null : keyFor(parts), parts, wrote, unsure: push.hookUnsure === true,
+        at: new Date().toISOString(), checkout: !push.rebuilt,
         candidate: push.pushCandidate, to: push.pushTo ?? upstream.merge,
         ...(reason === "hook_refused" ? {} : { said: { reason, error, error_detail, paths: files, blocking, publication } }),
       }
