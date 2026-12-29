@@ -145,7 +145,7 @@ test("retryable status errors stop at the limit with a redacted reason and no wr
   const secret = "PRIVATE_STATUS_VALUE"
   const fixture = mockTransport(undefined, () => ({ ...status(), status_error: `Call desk_status again: ${secret}` }))
   const result = await recovery({
-    argv: [...base, "--timeout-ms", "240"], timeoutMs: 20,
+    argv: [...base, "--timeout-ms", "2000"], timeoutMs: 20,
     input: stream(JSON.stringify({ note: secret })), launch: fixture.launch,
   })
   assert.equal(result.report.code, "timeout")
