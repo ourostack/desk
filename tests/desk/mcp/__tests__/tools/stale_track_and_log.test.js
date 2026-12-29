@@ -922,16 +922,74 @@ for (const lines of [1, 60]) test(`a branch's own log text is shown when its tas
   assert.doesNotMatch(main(LOG), /Own entry/u)
 })
 
+const manyLines = Array.from({ length: 60 }, (_, i) => `Line ${i} of what this session wrote down.`).join("\n")
+for (const by of ["the tool", "hand"]) test(`a branch's own track note is shown when the track is renamed by ${by} after much was added`, async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, TRACK, (text) => `${text}\nOwn note\n`)
+  const before = main(TRACK)
+  appendFileSync(path.join(mine, TRACK), `\n${manyLines}\n`)
+  git(mine, "add", TRACK)
+  let answer
+  if (by === "hand") {
+    git(mine, "mv", "track", "garden")
+    answer = await saveFolder(mine, ["track", "garden"])
+  } else answer = await renameTrackWith(track_update, { deskRoot: mine, input: { slug: "track", rename_to: "garden" }, schedulePush: push })
+  assert.match(JSON.stringify(answer), /This branch added .*Own note/u)
+  assert.equal(main(TRACK), before)
+  assert.throws(() => main("garden/track.md"))
+})
+
+for (const [what, change, card] of [
+  ["its older entries are cut", (text) => text.replace(/## 2026-01-01[\s\S]*?(?=## 2026-01-02)/u, "") + entry(5, manyLines), ""],
+  ["much is added to it and to the card", (text) => text + entry(5, manyLines), `\n${manyLines}\n`],
+]) test(`a branch's own log text is shown when its task moves by hand and ${what}`, async () => {
+  const { mine, main } = await fixture({ log: HEADER + entry(1, "One\n\nTwo\n\nThree\n\nFour") })
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
+  git(mine, "mv", "track/outcome", "track/result")
+  const there = path.join(mine, "track/result/log.md")
+  await fs.writeFile(there, change(await fs.readFile(there, "utf8")))
+  appendFileSync(path.join(mine, "track/result/task.md"), card)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /This branch added .*Own entry/u)
+  assert.doesNotMatch(main(LOG), /Own entry/u)
+})
+
+test("a save publishes nothing when Git can't read whether a removed log's own text is in its new place", async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
+  const own = git(mine, "rev-parse", `HEAD:${LOG}`).trim()
+  git(mine, "mv", "track/outcome", "track/result")
+  appendFileSync(path.join(mine, "track/result/log.md"), entry(4, manyLines))
+  const spawnGit = (command, args, options) => args.includes("cat-file") && args.includes(own) ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
+  const answer = await saveFolder(mine, ["track"], { spawnGit })
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /Git could not read track\/outcome\/log\.md/u)
+  assert.doesNotMatch(main(LOG), /Own entry/u)
+})
+
+test("the note on a joined log names the branch's own text when this session also added to that log", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  await commitOwnLog(mine)
+  taskMoves(mine)
+  appendFileSync(path.join(mine, "track/result/log.md"), entry(4, "Session entry"))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.merge_note, /what this branch had already committed in it is published too/u)
+  assert.match(main("track/result/log.md"), /Their entry[\s\S]*Own entry[\s\S]*Session entry/u)
+})
+
 test("a log started afresh where its task moved replaces the one this branch had edited", async () => {
   const { mine, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
   await fs.mkdir(path.join(mine, "track/result"))
   taskMoves(mine)
   git(mine, "rm", "-q", LOG)
-  await fs.writeFile(path.join(mine, "track/result/log.md"), HEADER + entry(4, "Restarted"))
+  await fs.writeFile(path.join(mine, "track/result/log.md"), HEADER + entry(4, "Seed entry\n\nRestarted"))
   const answer = await saveFolder(mine, ["track"])
   assert.equal(answer.status, "committed", JSON.stringify(answer))
-  assert.equal(main("track/result/log.md"), HEADER + entry(4, "Restarted"))
+  assert.equal(main("track/result/log.md"), HEADER + entry(4, "Seed entry\n\nRestarted"))
 })
 
 test("a log whose removal is staged where the tool moves its task is not taken for one that is still there", async () => {

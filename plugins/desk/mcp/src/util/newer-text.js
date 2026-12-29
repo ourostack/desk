@@ -171,11 +171,10 @@ function lineCounts(text) {
   return counts
 }
 
-// Whether `text` still has most of what `was` said. Headings and blank lines say nothing: every log has them.
-function keepsMost(was, text) {
-  const said = [...lineCounts(was).keys()].filter((line) => !isHeading(line))
-  const now = lineCounts(text)
-  return said.filter((line) => now.has(line)).length * 2 > said.length
+// The lines `head` has and `main` doesn't that are still in `text`. A heading says nothing: every log has the same ones.
+function ownStillIn(text, head, main) {
+  const [published, here] = [main, text].map(lineCounts)
+  return [...lineCounts(head).keys()].filter((line) => !isHeading(line) && !published.has(line) && here.has(line))
 }
 
 const isHeading = (line) => /^#{1,6} /u.test(line)
@@ -484,7 +483,7 @@ function stagedText({ git, live, file, sha }) {
  * joined for another reason, `lost` when the file here may have been put back to HEAD's version, and `own` when `mine` is text
  * this branch committed that the default branch doesn't have, and `main` text it took out that is still there); or `{ failed }` with the reason. Neither of those publishes anything.
  * `folders` are more places a file may be put, and `found` the files in `full` that only `onto` has. `brought` is each log here that now also holds one
- * from the place its task moved from: `{ home, file, committed }`, with `committed` when this branch had committed the log here itself.
+ * from the place its task moved from: `{ home, file, committed }`, with `committed` when text this branch had committed here itself is in it.
  */
 export function takeNewerText({ top, gitDir, entries, full, folders = [], found, onto, spawnGit }) {
   if (full.every((file) => entries.has(file) && !NEWER_TEXT_FILE.test(file))) return { entries, joined: [], brought: [] }
@@ -506,26 +505,26 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   // What each file here will have been made from once it is written: its own path, and the old one when it moved.
   const taken = new Map()
   const brought = []
-  // Where a file belongs when its task's card has moved.
-  const homeOf = (file) => {
-    const card = moved.get(`${path.posix.dirname(file)}/task.md`)
-    return card && path.posix.join(path.posix.dirname(card), path.posix.basename(file))
-  }
-  // The files this save takes out of their place here. A log that went along with its task has moved, though Git sees no move once much was added to it.
-  const left = [...theirs.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && held.has(file) && !entries.has(file) && !moved.has(file) && !found.includes(file))
-  for (const file of left) {
-    const home = homeOf(file)
-    if (entries.has(home) && keepsMost(...[held.get(file), entries.get(home)].map(({ sha }) => git(["cat-file", "blob", sha]).out))) moved.set(file, home)
-  }
-  const gone = left.filter((file) => !moved.has(file))
-  // Those as the default branch had them when this branch last took it in.
+  // The files this save takes out of their place here, and those as the default branch had them when this branch last took it in.
+  const gone = [...theirs.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && held.has(file) && !entries.has(file) && !moved.has(file) && !found.includes(file))
   const shared = gone.length === 0 ? null : filesAt(spawnGit, top, git(["merge-base", "HEAD", onto]).out.trim(), gone)
   try {
     for (const [file, main] of theirs) {
       if (!NEWER_TEXT_FILE.test(file) || main.sha === entries.get(file)?.sha) continue
       // Removing what this branch had of it removes nobody's newer text, whatever the branch then committed to it.
-      if (gone.includes(file) && shared?.get(file)?.sha === main.sha) continue
       const head = held.get(file)
+      if (gone.includes(file) && shared?.get(file)?.sha === main.sha) {
+        // Git sees no move once much was added or cut, so any of the branch's own text that this save has in a new place is looked for there.
+        const places = head.sha === main.sha ? [] : [...entries.keys()].filter((name) => path.posix.basename(name) === path.posix.basename(file) && !theirs.has(name))
+        for (const target of places) {
+          const texts = [entries.get(target), head, main].map(({ sha }) => git(["cat-file", "blob", sha]))
+          const unread = texts.find((text) => text.status !== 0)
+          if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
+          const own = ownStillIn(...texts.map((text) => text.out))
+          if (own.length > 0) return { clash: { file, target, known: true, own: true, main: "", mine: own.join("\n") } }
+        }
+        continue
+      }
       let target = entries.has(file) ? file : moved.get(file)
       let mine = entries.get(target)
       let bring = null
@@ -539,11 +538,13 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
         const folder = `${path.posix.dirname(file)}/`
         const cardLeft = full.includes(`${folder}task.md`) && !entries.has(`${folder}task.md`)
         const stays = [...entries.keys()].some((name) => name.startsWith(folder)) || (found.includes(file) && !cardLeft)
-        const home = stays ? file : homeOf(file)
+        const card = moved.get(`${folder}task.md`)
+        const home = stays ? file : card && path.posix.join(path.posix.dirname(card), path.posix.basename(file))
         if (home && asked(home)) {
           // `entries` has every file staged under `full`, so one that is there and not in `entries` was taken out.
           const covered = full.some((name) => name === "." || home === name || home.startsWith(`${name}/`))
-          const committed = next.has(home) || covered ? undefined : filesAt(spawnGit, top, "HEAD", [home])?.get(home)
+          const had = filesAt(spawnGit, top, "HEAD", [home])?.get(home)
+          const committed = next.has(home) || covered ? undefined : had
           if (committed) here.set(home, committed)
           if (!committed && !next.has(home)) {
             next.set(home, main)
@@ -552,7 +553,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
           // A log was started at the new place too, so the two are joined.
           target = home
           mine = next.get(home) ?? committed
-          bring = { home, file, committed: Boolean(committed) }
+          bring = { home, file, had }
         }
       }
       const clash = { file, target: target ?? file, known: Boolean(head), main: "", mine: "" }
@@ -573,7 +574,9 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       if (sha === "") return { failed: `Git could not store ${target}: ${stored.said}` }
       next.set(target, { mode: mine.mode, sha })
       taken.set(target, [file, target])
-      if (bring && (sha !== mine.sha || bring.committed)) brought.push(bring)
+      // What this branch had committed at the new place is published here for the first time.
+      const committed = Boolean(bring?.had) && ownStillIn(texts[2].out, git(["cat-file", "blob", bring.had.sha]).out, "").length > 0
+      if (bring && (sha !== mine.sha || committed)) brought.push({ home: bring.home, file, committed })
       else if (sha !== mine.sha) joined.push(target)
     }
   } finally {
