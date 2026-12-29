@@ -453,14 +453,18 @@ function recordsWithPlace(records, disk, placed) {
     (placed(record) || records.filter((other) => copy(other) === copy(record)).length === 1))
 }
 
-/** The place files that belong in a commit of the whole log at `rel`, relative to `root` as `rel` is. Null when one is not as Desk wrote it, or outside Git. */
-export function logPlaces(root, rel) {
+/** The place files that belong in a commit of the whole log at `rel`, relative to `root` as `rel` is. Null when Git ignores one, or may, when one is not as Desk wrote it, or outside Git. */
+export function logPlaces(root, rel, spawnGit) {
   const checkout = checkoutOf(root)
   if (checkout === null) return null
   const log = placeInCheckout(checkout, root, rel)
   const file = path.join(root, rel)
   const own = recordsWithPlace(readLogRecords(checkout).filter((record) => record.path === log), readFileSync(file, "latin1"),
     (record) => existsSync(path.join(path.dirname(file), record.place.name)))
+  const inCheckout = own.map((record) => path.posix.join(path.posix.dirname(log), record.place.name))
+  // Asked before anything is staged: `git add` of the log with an ignored file fails, and still stages the log.
+  const ignored = inCheckout.length === 0 ? new Set() : ignoredLogs(checkout.top, inCheckout, spawnGit)
+  if (ignored === null || inCheckout.some((place) => ignored.has(place))) return null
   return own.every((record) => ensurePlace(file, record.place)) ? own.map((record) => path.posix.join(path.posix.dirname(rel), record.place.name)) : null
 }
 

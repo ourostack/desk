@@ -498,6 +498,21 @@ for (const env of [ordinaryEnv, deferredEnv]) test(`a move${env === deferredEnv 
   assert.equal(readFileSync(path.join(root, "track/existing", place), "utf8"), "somebody's text\n")
 })
 
+for (const env of [ordinaryEnv, deferredEnv]) test(`a move${env === deferredEnv ? " with publication deferred" : ""} commits nothing while Git ignores the file that says which chat wrote Desk's entry`, async () => {
+  const { root } = await fixture()
+  await fs.appendFile(path.join(root, ".git/info/exclude"), ".desk-place-log-*\n")
+  assert.equal((await update(root, { log: "Desk note." }, { ...env, COPILOT_AGENT_SESSION_ID: CHAT })).commit, "queued")
+  const head = git(root, ["rev-parse", "HEAD"])
+  await assert.rejects(rename(root, env), { code: "move_commit_or_finish_that_work" })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  // Once the rule is gone, both go along.
+  await fs.writeFile(path.join(root, ".git/info/exclude"), "")
+  await rename(root, env)
+  const [place] = (await fs.readdir(path.join(root, "track/renamed"))).filter((name) => name.startsWith(".desk-place-log-"))
+  assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /Desk note\./u)
+  assert.ok(git(root, ["show", `HEAD:track/renamed/${place}`]))
+})
+
 test("a deferred entry on a detached checkout stays queued, committing nothing", async () => {
   const { root } = await fixture()
   git(root, ["checkout", "-q", "--detach", "HEAD"])

@@ -56,7 +56,7 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   // This commits the whole file, so one that also holds somebody's draft, or may, stays as it is and the move refuses it.
   // The draft can be in the file or only in Git's index, where committing the file would replace it.
   if (![otherTextState, stagedOnlyState].every((state) => state(root, rel, spawnGit) === false)) return
-  const places = logPlaces(root, rel)
+  const places = logPlaces(root, rel, spawnGit)
   if (places === null) return
   inPublicationMode(env, () => stagePaths(root, [rel, ...places], spawnGit).ok && commitPaths(root, [rel, ...places], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit))
 }

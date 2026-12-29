@@ -761,5 +761,17 @@ test("main's newer text in a log is nobody's draft, and nobody can tell when Git
 test("a log outside Git has no place files to commit", async () => {
   const root = await mkTempRoot("desk-log-outside-git-")
   writeFileSync(path.join(root, "log.md"), "# Log\n")
-  assert.equal(logPlaces(root, "log.md"), null)
+  assert.equal(logPlaces(root, "log.md", spawnSync), null)
+})
+
+test("a log's place files are listed only when Git says it doesn't ignore them", async (t) => {
+  const { root } = await desk(t, { tracked: false })
+  const rel = LOG
+  const name = `.desk-place-log-${"a".repeat(64)}-33333333-3333-4333-8333-333333333333.json`
+  assert.ok(recordLogEntry(root, rel, ["entry\n"], { place: { name, text: "{}\n" }, occurrence: 1 }))
+  await fs.writeFile(path.join(root, rel), "entry\n")
+  assert.deepEqual(logPlaces(root, rel, spawnSync), [path.posix.join(path.posix.dirname(LOG), name)])
+  assert.equal(logPlaces(root, rel, () => ({ error: new Error("cut off"), status: null })), null)
+  await fs.appendFile(path.join(root, ".git/info/exclude"), ".desk-place-log-*\n")
+  assert.equal(logPlaces(root, rel, spawnSync), null)
 })
