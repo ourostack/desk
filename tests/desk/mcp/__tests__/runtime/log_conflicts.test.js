@@ -1046,7 +1046,7 @@ for (const branch of ["mine", "other"]) {
     const commits = git(root, "log", "--all", "--format=%H", "--", shown).trim().split("\n").filter(Boolean)
     assert.equal(commits.length, 1, "the place went out")
     assert.match(git(root, "show", `${commits[0]}:${LOG}`), /First/u, "in the entry's own commit")
-    assert.match(readFileSync(file, "utf8"), /^# Our log/u, "their heading is left as they wrote it")
+    assert.match(readFileSync(file, "utf8"), /^\n?# Our log\n[^#]*## 2026-[^#]*First\n$/u, "their heading stays, above the entry")
   })
 }
 
