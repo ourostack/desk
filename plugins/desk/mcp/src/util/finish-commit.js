@@ -36,8 +36,9 @@ import { spawnSync } from "node:child_process"
 import { realpathSync } from "node:fs"
 import path from "node:path"
 
-import { indexEntries, QUALIFY_AGAIN, readBackCommit } from "./git-stage.js"
+import { indexEntries, QUALIFY_AGAIN, readBackCommit, withoutChatIds } from "./git-stage.js"
 import { grownLogs } from "./log-growth.js"
+import { isLogPlace } from "../desk/record-place.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 import { commitCaptured, detailsAndPath, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
@@ -46,6 +47,7 @@ import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { defineExitCodes, BASE_EXIT_CODES } from "../lib/ouro-ui/registry/ouro/ax/exit-codes.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
+import { changedNames } from "./read-only-git.js"
 
 /**
  * Where a captured change stands, and with `commit: true` the one commit that finishes it. `root` is the folder the paths are
@@ -70,7 +72,7 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   // Keep the original capture for every read-back, including the shared index check. Only the private index gets a new parent.
   for (let again = 0; ; again++) {
     const { head } = checked
-    const answer = commitCaptured({ ...capture, head, env: recorded ? { ...env, [TOOL_COMMIT_ENV]: "1" } : env, toolCommit: recorded })
+    const answer = commitCaptured({ ...capture, head, env: { ...withoutChatIds(env), ...(recorded ? { [TOOL_COMMIT_ENV]: "1" } : {}) }, toolCommit: recorded })
     if (recorded && answer.state === "finished") recordToolCommit(root, env, answer.commit)
     if (answer.state !== "held" || !answer.moved || again === QUALIFY_AGAIN) return answer
     checked = qualify(capture, head)
@@ -168,7 +170,9 @@ function qualify(capture, parent) {
     const was = before === "" ? [] : treeLines(spawnGit, root, before, paths)
     if (was === null) return { state: "unknown", reason: "Git could not read the earlier HEAD's entries at these paths" }
     // The logs in `landing` must be HEAD's as they were read. One that was new then has a line only in HEAD.
-    const others = (lines) => lines.filter((line) => !landing.has(detailsAndPath(line)[1]))
+    // The worker commits an entry's place file with it, exactly as captured, so that one is no other commit's change.
+    const placed = new Set(now.filter((line) => wanted.includes(line)).map((line) => detailsAndPath(line)[1]).filter(isLogPlace))
+    const others = (lines) => lines.filter((line) => !landing.has(detailsAndPath(line)[1]) && !placed.has(detailsAndPath(line)[1]))
     const logsAsRead = [...landing.values()].every((log) => now.includes(log.head))
     if (!logsAsRead || !same(others(was), others(now))) return held("another commit changed these paths after this change was captured")
   }
@@ -189,9 +193,9 @@ function qualify(capture, parent) {
     const back = gone.length === 0 ? { ok: true, stdout: "" } : git(spawnGit, root, ["--literal-pathspecs", "ls-files", "-z", "--others", "--", ...gone])
     if (!back.ok) return { state: "unknown", reason: `Git could not say which deleted files are back: ${back.stderr}` }
     if (back.stdout.split("\0").some((file) => gone.includes(file))) return held("a file whose deletion was captured is on disk again")
-    const disk = git(spawnGit, root, ["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--", ...paths])
-    if (!disk.ok && disk.status !== 1) return { state: "unknown", reason: `Git could not compare the files on disk: ${disk.stderr}` }
-    if (!disk.ok) return held("the files on disk are not what was captured any more")
+    const disk = changedNames(["diff", "--name-only", "-z", "--", ...paths], (args, env) => git(spawnGit, root, ["--literal-pathspecs", ...args], { env }))
+    if (!disk.ok) return { state: "unknown", reason: `Git could not compare the files on disk: ${disk.stderr}` }
+    if (disk.stdout !== "") return held("the files on disk are not what was captured any more")
     const ignored = git(spawnGit, root, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--ignored", "--exclude-standard", "--", ...paths])
     if (!ignored.ok) return { state: "unknown", reason: `Git could not say which files are ignored: ${ignored.stderr}` }
     const known = new Set(now.map((line) => detailsAndPath(line)[1]))

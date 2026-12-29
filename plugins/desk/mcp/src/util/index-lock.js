@@ -68,6 +68,9 @@ export function copyIndex(from, to, flags) {
 // Each `From: <commit> <target>` is where the branch still was when a dead repair's lock was cleared, and where that repair was going.
 // It becomes `Landed:` once the branch is seen to have got there. Its files are then settled, so its target says nothing about
 // what is on disk any more, and only its index may still need finishing.
+// `Written: <ms>` is a time by which Desk had stopped writing files here. A file changed since then is somebody's own, even where it
+// holds just what Desk wrote. An update takes it off before it writes, and `Kept: <inode>:<change time> <path>` remembers whose
+// file that was.
 export const unfinishedFile = index => `${index}.desk-unfinished`
 
 export function readMove(index) {
@@ -82,19 +85,27 @@ export function readMove(index) {
     const [kind, from, to] = line.split(" ")
     return { from, to, landed: kind === "Landed:" }
   })
+  const time = later.find(line => line.startsWith("Written: "))
+  const written = time && Number(time.slice("Written: ".length))
+  const kept = new Map(later.filter(line => line.startsWith("Kept: ")).map(line => {
+    const [, id] = line.split(" ", 2)
+    return [JSON.parse(line.slice(`Kept: ${id} `.length)), id]
+  }))
   const settled = new Set(repairs.filter(({ landed }) => landed).flatMap(({ from, to }) => [from, to]))
-  return { file, text, branch, repairs, targets: [first, ...later].filter(id => OBJECT_ID.test(id) && !settled.has(id)) }
+  return { file, text, branch, repairs, written, kept, targets: [first, ...later].filter(id => OBJECT_ID.test(id) && !settled.has(id)) }
 }
 
 /**
  * The text of a note. Its first line is always a commit. With no target left that is where a landed repair started: an older
  * version of Desk judges files on disk by that line, and the checkout holds this commit already.
  */
-export function moveText({ branch, targets, repairs }) {
+export function moveText({ branch, targets, repairs, written, kept = new Map() }) {
   const ids = [...targets]
   const [first, ...later] = ids.length ? ids : [repairs[0].from]
   const lines = repairs.map(({ from, to, landed }) => `${landed ? "Landed" : "From"}: ${from} ${to}`)
-  return [first, branch, ...later, ...new Set(lines), ""].join("\n")
+  // They only matter while a target can still tell which files Desk wrote.
+  const files = ids.length ? [...(written ? [`Written: ${written}`] : []), ...[...kept].map(([file, id]) => `Kept: ${id} ${JSON.stringify(file)}`)] : []
+  return [first, branch, ...later, ...new Set(lines), ...files, ""].join("\n")
 }
 
 export function writeMove(file, text) {
@@ -108,7 +119,11 @@ export function writeMove(file, text) {
   }
 }
 
-export function recordUnfinished(index, { target, branch, from }) {
+/** A time no file already written can be later than: file times are finer than this clock. */
+export const writtenBy = () => Date.now() + 1
+
+/** Puts `target` on the note. `written` is when Desk had stopped writing files; without it, it may write from now on. */
+export function recordUnfinished(index, { target, branch, from, written }) {
   const file = unfinishedFile(index)
   // A legacy note has only the first target, without a branch.
   const previous = readMove(index)
@@ -116,7 +131,7 @@ export function recordUnfinished(index, { target, branch, from }) {
   const targets = new Set(same.targets)
   const repairs = [...same.repairs, ...(from ? [{ from, to: target }] : [])]
   targets.add(target)
-  const text = branch ? moveText({ branch, targets, repairs }) : `${target}\n`
+  const text = branch ? moveText({ branch, targets, repairs, written, kept: same.kept }) : `${target}\n`
   writeMove(file, text)
   return { file, text, previous }
 }
@@ -139,6 +154,36 @@ function writingUntil(held) {
 export function deadLockClearsAt(index) {
   const held = deskLock(index)
   return held && !holderIsAlive(held) ? writingUntil(held) : null
+}
+
+function age(ms) {
+  const minutes = Math.floor(ms / 60_000)
+  const [count, unit] = minutes < 1 ? [Math.max(0, Math.floor(ms / 1000)), "second"] : minutes < 120 ? [minutes, "minute"] : minutes < 2880 ? [Math.floor(minutes / 60), "hour"] : [Math.floor(minutes / 1440), "day"]
+  return `${count} ${unit}${count === 1 ? "" : "s"}`
+}
+
+const LEFT_ALONE = "It names no process, so Desk left it alone."
+
+/** Whether a failure's text carries `unownedLockAdvice`. */
+export const namesUnownedLock = (text) => String(text).includes(LEFT_ALONE)
+
+/**
+ * What to tell the caller about an `index.lock` that names no Desk, or null for one that does, or none. Git writes no owner in its lock. That no process
+ * here holds it can't show it is left over either: another computer or container on the same disk can, and so can anyone who made the file to hold the
+ * checkout. So Desk never clears it (#4101). The check lists every running Git by its folder, because `git commit` closes the lock while its hook or
+ * editor runs, and nothing then has the file open.
+ */
+export function unownedLockAdvice(index, platform = process.platform) {
+  const lock = `${index}.lock`
+  let found
+  try { found = lstatSync(lock, { throwIfNoEntry: false }) } catch { return null }
+  if (found === undefined || deskLock(index) !== null) return null
+  const what = found.size === 0 ? "an empty file" : `a file of ${found.size} bytes`
+  const waiting = found.size === 0 ? "" : " It isn't empty, so it may belong to a commit that is waiting for a hook or an editor."
+  const look = platform === "win32"
+    ? "run powershell -NoProfile -Command \"Get-Process git -ErrorAction SilentlyContinue\", which lists the running Gits. If it lists none"
+    : "run lsof -a -c git -d cwd, which lists your running Gits and the folder each works in. If it ran and none is in this checkout"
+  return `The index is locked by '${lock}', ${what} last changed ${age(Date.now() - found.mtimeMs)} ago, at ${found.mtime.toISOString()}. ${LEFT_ALONE}${waiting} A Git that is still working removes it by itself, so look again in a minute. If it is still there, ${look}, and no other app, user, container or computer is using this checkout, a stopped Git left it: move that file out of the .git folder.`
 }
 
 // Only the one process that claims a dead lock may take it away, so a lock taken right after it is never mistaken for it.
@@ -174,7 +219,9 @@ export function clearDeadLock(git, index) {
     if (deskLock(index)?.text !== held.text) return
     // An archive never moved the checkout, and the index in place is whole on either side of its rename.
     if (held.kind !== "archiving") {
-      if (reached === 1) recordUnfinished(index, { ...held, from })
+      // The time is off the note while files are written, except by an older version of Desk that was repairing.
+      const written = held.kind === "moving" ? readMove(index)?.written : undefined
+      if (reached === 1) recordUnfinished(index, { ...held, from, written })
       else if (existsSync(held.prepared)) renameWithRetry(held.prepared, index)
     }
     renameWithRetry(lock, taken)

@@ -106,6 +106,7 @@ import { unpushedWork } from "../desk/unpushed-work.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { renameWithRetry } from "../util/rename-retry.js"
+import { readOnlyEnv } from "../util/read-only-git.js"
 
 const parseFrontmatter = loadFrontmatterParser()
 // Without gray-matter (a plugin run straight from its install folder) the
@@ -224,9 +225,37 @@ export function probeHost({
 
 // ── Prerequisite probe ──────────────────────────────────────────────────
 
+const ENDINGS = ["exit", "SIGTERM", "SIGINT", "SIGHUP"]
+
+/** Returns `(child) => void`, which stops that child when `host`, the process it is given, ends or is told to end. It listens only while a child runs. */
+export function stopsWith(host) {
+  const children = new Set()
+  const stop = (ending) => {
+    for (const child of children) child.kill("SIGKILL")
+    children.clear()
+    for (const name of ENDINGS) host.off(name, stop)
+    // A signal someone else still listens for is theirs to act on. Otherwise it is sent again, so it still ends the process.
+    if (typeof ending === "string" && host.listenerCount(ending) === 0) host.kill(host.pid, ending)
+  }
+  return (child) => {
+    // First in line, and gone before the others hear it: a listener that ends the process only when nobody else listens would otherwise wait for this one while this one waits for it.
+    if (children.size === 0) for (const ending of ENDINGS) host.prependListener(ending, stop)
+    children.add(child)
+    const ended = () => {
+      children.delete(child)
+      if (children.size === 0) for (const ending of ENDINGS) host.off(ending, stop)
+    }
+    child.once("close", ended)
+    child.once("error", ended)
+  }
+}
+
+const stopWithProcess = stopsWith(process)
+
 /** A generic subprocess runner shaped like `factory/flush.js`'s `ghRunner`, for commands other than `gh`. */
 export function commandRunner(cmd, { spawn = nodeSpawn, env = process.env, maxOutput = 1024 * 1024 } = {}) {
-  return (args, { timeoutMs = 5000 } = {}) => new Promise((resolve) => {
+  // With `background`, a command still running doesn't keep this process open, and stops when it ends.
+  return (args, { timeoutMs = 5000, background = false } = {}) => new Promise((resolve) => {
     const stdout = []
     const stderr = []
     let size = 0
@@ -251,6 +280,10 @@ export function commandRunner(cmd, { spawn = nodeSpawn, env = process.env, maxOu
     child.stderr.on("data", collect(stderr))
     child.on("error", (error) => finish({ code: null, stdout: "", stderr: "", spawnError: error.code ?? "spawn_failed" }))
     child.on("close", (code) => finish({ code, stdout: text(stdout), stderr: text(stderr) }))
+    if (background) {
+      stopWithProcess(child)
+      for (const held of [child, child.stdout, child.stderr, timer]) held.unref()
+    }
   })
 }
 
@@ -961,7 +994,7 @@ export async function repoStates({ cards, root, spawnGit = spawnSync, homeDir = 
   const states = []
   for (const [index, { repo, label, dir }] of repos.entries()) {
     const fetched = fetches[index]
-    const status = spawnGit("git", ["-C", dir, "status", "--porcelain", "-b"], { windowsHide: true, encoding: "utf8", timeout: 5000 })
+    const status = spawnGit("git", ["-C", dir, "status", "--porcelain", "-b"], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 5000 })
     if (!status || status.status !== 0 || typeof status.stdout !== "string") {
       states.push({ ...label, local_path: repo.local_path, path: dir, ...(cloneUrl(repo.url) === null ? {} : { url: cloneUrl(repo.url) }), present: false })
       continue
@@ -1926,7 +1959,7 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
       const prepared = finding === null ? { state: "unavailable" } : planStaleRefresh(options)
       if (finding !== null) {
         const started = prepared.state === "ready"
-        result = { ...result, stale_desk: { ...finding, auto_refresh: started ? "started" : prepared.state, line: started ? startedLine(finding, prepared.plan) : finding.line } }
+        result = { ...result, stale_desk: { ...finding, auto_refresh: started ? "started" : prepared.state, line: started ? startedLine(finding, prepared.plan) : prepared.line ?? finding.line } }
       }
       const { text_instructions: _textOnly, text_intro: _introOnly, ...structured } = result
       full = result

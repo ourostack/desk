@@ -47,6 +47,9 @@ const STEP_WORDS = {
 // A minute in one startup step warrants a recovery option, not a claim that the work failed.
 const STARTUP_RECOVERY_AFTER_MS = 60000
 
+// How long one step may take before the idle proxy replaces this server: twice as long after each replacement, so a slow machine gets to finish, and never over 8 minutes, so a session open for days still recovers.
+export const replaceAfterMs = (stalls) => STARTUP_RECOVERY_AFTER_MS * 2 ** Math.min(stalls, 3)
+
 export function startingStatus(admission) {
   const words = Object.hasOwn(STEP_WORDS, admission.phase ?? "") ? STEP_WORDS[admission.phase] : null
   const since = Date.parse(admission.phase_since ?? "")
@@ -54,10 +57,18 @@ export function startingStatus(admission) {
   const elapsed = elapsedMs === null ? "" : `, ${Math.round(elapsedMs / 1000)} s so far`
   const progress = words === null ? elapsed.slice(2) : `${words}${elapsed}`
   const summary = `Desk is still starting${progress === "" ? "" : ` (${progress})`}.`
-  if (elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
+  const kept = "A refused call saved nothing, so sending it again cannot save it twice. Do not write the card's files by hand instead: that skips Desk's checks, and the entry can end up there twice."
+  // Under the idle proxy the session has settled whether this server is being replaced. Without it the server runs until the host ends it.
+  if (admission.restarting === true) {
     return {
-      summary: `${summary} This startup step has not finished; the cause is not yet known.`,
-      fix: "desk_status reports the running attempt but cannot restart it. Reconnect this session's Desk MCP server to start a fresh attempt, then resend the same refused call. If your host cannot reconnect it, restart that session's Desk server through the host. No refused operation was dispatched or saved; do not wait for it to appear on the card.",
+      summary: `${summary} That is too long for one step, so Desk is restarting itself now.`,
+      fix: `Send any refused call again now: it goes to a fresh Desk server. Your host stays connected and there is nothing for you to restart. If the fresh server is slow too, carry on with your work and send the call later. ${kept}`,
+    }
+  }
+  if (admission.restarting === undefined && elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
+    return {
+      summary: `${summary} That is too long for one step: stop waiting and restart it, as the fix says.`,
+      fix: `Reconnect this session's Desk MCP server to start a fresh attempt, then send the refused call again. If your host cannot reconnect it, restart that session's Desk server through the host. ${kept}`,
     }
   }
   return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: STARTING_FIX }
@@ -101,11 +112,10 @@ function syncLine(sync) {
     const failed = sync.failed_at ? `; the last push failed${failedWhen(sync.failed_at)}` : ""
     return `${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) not on the remote` : ""}${failed}${blockingClause}`
   }
-  if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync`
-  if (sync.behind > 0) {
-    const files = sync.checkout_warning ? "" : heldBackFiles(sync.checkout)
-    return `${sync.behind} commit(s) behind origin${files && `; uncommitted changes to ${files} kept this checkout from updating`}`
-  }
+  const files = sync.checkout_warning ? "" : heldBackFiles(sync.checkout)
+  const heldBack = files && `; uncommitted changes to ${files} kept this checkout from updating`
+  if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync${heldBack}`
+  if (sync.behind > 0) return `${sync.behind} commit(s) behind origin${heldBack}`
   if (sync.ahead > 0) return `${sync.ahead} commit(s) ahead of origin, not pushed yet`
   return "in sync"
 }
@@ -128,13 +138,23 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
+    if (sync.reason === "hook_refused") notes.push(`This checkout's own pre-push hook refused it. To recover, ${sync.fix}.`)
+    if (sync.reason === "replay_failed") {
+      const attempt = sync.retry_state === "trying" ? "A recorded retry is still running."
+        : sync.retry_state === "stopped" ? "The last recorded attempt stopped; other attempts may not be recorded."
+          : "Whether another attempt is running is unknown."
+      notes.push(`${sync.error ? `${sync.error.replace(/[.]+$/u, "")}. ` : ""}${attempt} Desk retries on the next write or session sync; call desk_status to check again.`)
+    }
     const alsoHeldBack = alsoHeldBackWords(sync.checkout)
     if (alsoHeldBack && !sync.checkout_warning) notes.push(alsoHeldBack)
   }
   if (sync?.old_copies) notes.push(oldCopyWords(sync.old_copies))
   // An answer that isn't computed by this call: without this, a card just changed still reads the old way and nothing near the list says why.
   if (typeof payload.status_detail_from === "string") notes.push(`The cards waiting for a hold were read at ${payload.status_detail_from}, so a change made since then, your own task_update included, may not show here. Call desk_status again shortly.`)
-  if (Array.isArray(payload.waiting_saves)) notes.push(waitingSavesNote(payload.waiting_saves))
+  // A log whose own notice says what holds it back can't be freed by a save.
+  const explained = new Set((payload.desk_log_conflicts ?? []).filter(({ status }) => status === "waiting").map(({ path }) => path))
+  const saves = (payload.waiting_saves ?? []).filter(({ path }) => !explained.has(path))
+  if (saves.length > 0) notes.push(waitingSavesNote(saves))
   if (sync?.oldest_unpublished) notes.push(overdueWords(sync.oldest_unpublished))
   if (sync?.publication?.slo_exceeded === true && typeof sync.publication.duration_ms === "number") {
     const seconds = Math.round(sync.publication.duration_ms / 1000)
@@ -211,7 +231,7 @@ export function compactStatus(payload) {
   const syncSummary = index ? `${index.detail}.` : stale ? "This checkout is out of date." : "Desk works, but the last sync failed."
   const git = `git -C ${shellQuote(payload.root?.path ?? "<desk>")}`
   const slowGit = payload.sync?.checkout?.reason === "git_timed_out"
-  const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
+  const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale || payload.sync?.last_pull?.cause === "local_changes" ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
   const sync = syncLine(payload.sync)
   const compact = {
     state,

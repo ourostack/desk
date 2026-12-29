@@ -48,6 +48,7 @@ import { deskProblemFingerprint, normalizeErrorSignature } from "./desk-problem-
 import { FINGERPRINT_PREFIX, deskProblemCard } from "./desk-problem-template.js"
 import { beginFiling, compareVersions, endFiling, recordKnownHit, recordLostHit } from "./desk-problem-known.js"
 import { endLaunch } from "./filer-launch.js"
+import { pushesHeld } from "../runtime/push-hold.js"
 import { chooseAccount, ghRunner } from "./flush.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
 import { readConsent, readStatus, updateStatus } from "./outbox.js"
@@ -294,6 +295,8 @@ export async function runFileDeskProblemCli({ argv = process.argv.slice(2), env 
         "fix-attempt": { ...text, description: "What was tried to repair it." },
       },
       run: async (input) => {
+        // A session told to send nothing files nothing. The launch stamp stays pending, which the verify step reads as a drop.
+        if (pushesHeld(env)) return
         const reason = input.reason ?? ""
         try {
           await fileDeskProblem(env, { mechanism: input.mechanism, rawText: reason, fixAttempt: input["fix-attempt"] ?? "not recorded", host: input.host ?? "unknown" })

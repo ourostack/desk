@@ -17,6 +17,7 @@ import { lstatSync, readFileSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
+import { moveCleanupCards } from "../desk/cleanup-index.js"
 import {
   nowIso,
   parseMarkdownText,
@@ -45,7 +46,7 @@ import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
-import { otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
+import { logPlaces, otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
@@ -111,6 +112,9 @@ export async function moveTaskWith(update, args) {
   const { expected_hash: expectedHash, expected_mtime: expectedMtime, ...rest } = otherFields(input, TASK_MOVE_FIELDS)
   const guarded = expectedHash !== undefined || expectedMtime !== undefined
   if (Object.keys(rest).length === 0 && !guarded) return moveTask(args)
+  if (given(rest, ["archived_track", "archived_task"])) {
+    throw Object.assign(new Error("task_update: Leave out both archive flags when moving a task. The resource update follows the moved card. To change another card, send its resource update separately. Nothing was changed."), { code: "task_update_move_archive_flags" })
+  }
   const move = { ...args, input: Object.fromEntries(Object.entries(input).filter(([key]) => TASK_MOVE_FIELDS.includes(key))) }
   const { track, slug } = taskMoveSource(deskRoot, person, input)
   const { to_track: toTrack = track, to_slug: toSlug = slug, into_task: intoTask } = input
@@ -131,6 +135,8 @@ export async function moveTaskWith(update, args) {
   if (Object.keys(rest).length === 0) return moveTask(move)
   const frontmatter = objectInput(rest.frontmatter, { tool: "task_update", field: "frontmatter" })
   const status = rest.status ?? frontmatter?.status
+  // A namesake can already occupy another archive location at either end of the move.
+  const resourceTarget = given(rest, ["resource", "resources"]) ? { archived_track: false, archived_task: planned.staysArchived } : {}
   // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
   if (intoTask !== undefined) {
     if (planned.staysArchived && status !== undefined && LIFECYCLE_STATES.includes(status) && !TERMINAL_STATES.includes(status)) {
@@ -138,7 +144,7 @@ export async function moveTaskWith(update, args) {
     }
     const spawnGit = args.spawnGit ?? spawnSync
     const root = personPrefix(deskRoot, person)
-    const edit = { ...args, input: { ...rest, track, slug } }
+    const edit = { ...args, input: { ...rest, ...resourceTarget, track, slug } }
     const base = defaultBranchForPublication(root, spawnGit)
     move.cardBase = worktreePublication()?.head
     if (base !== null && !move.cardBase) {
@@ -173,7 +179,7 @@ export async function moveTaskWith(update, args) {
   }
   const moved = await moveTask(move)
   if (moved.commit) return { ...moved, next: `${moved.next} The accompanying update has not run.` }
-  const updated = await secondHalf(() => update({ ...args, input: { ...rest, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
+  const updated = await secondHalf(() => update({ ...args, input: { ...rest, ...resourceTarget, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
   return { ...moved, update: updated }
 }
 
@@ -341,7 +347,9 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   }
   const log = otherStagedLog(root, paths, spawnGit)
   if (log === null) return
-  const why = log.other
+  const why = log.place
+    ? [`the file beside ${shown(log.rel)} that says which chat wrote it can't be committed with it, because Git ignores it, or may, or because it changed`, "let Git track `.desk-place-log-*` files there, or pass allow_dirty: true to move the log without it"]
+    : log.other
     ? [`${shown(log.rel)} has staged text that Desk did not write`, "save it with desk_save `paths` if it is yours, or pass allow_dirty: true to commit it with the move"]
     : [`a check failed or was cut off, so Desk can't tell whose text is staged in ${log.rel === null ? "the logs there" : shown(log.rel)}`, "run the move again, or pass allow_dirty: true to commit what is staged there with the move"]
   throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
@@ -354,7 +362,7 @@ function unstagedLogs(root, paths, spawnGit) {
   return listed.status === 0 ? [...new Set(listed.stdout.split("\0"))].filter((rel) => path.posix.basename(rel) === "log.md") : null
 }
 
-// The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,
+// The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell, or whose place file can't be committed with it (`place`). Null when there is none. A log whose removal is staged,
 // as an earlier move leaves at its old place, holds no text to commit.
 function otherStagedLog(root, paths, spawnGit) {
   const staged = spawnGit("git", ["-C", root, "--literal-pathspecs", "diff", "--cached", "--no-renames", "--diff-filter=d", "--name-only", "--relative", "-z", "--", ...paths.map((p) => relPath(root, p))],
@@ -365,6 +373,7 @@ function otherStagedLog(root, paths, spawnGit) {
     // What would be committed is what is staged, and Git can be told to ignore the file.
     const other = otherTextState(root, rel, spawnGit, { staged: true })
     if (other !== false) return { rel, other }
+    if (logPlaces(root, rel, spawnGit) === null) return { rel, place: true }
   }
   return null
 }
@@ -930,6 +939,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   else if (gitMerge && !allowDirty) {
     await withCreatedDirs(path.dirname(destDir), () => gitMove(effectiveRoot, relPath(effectiveRoot, srcDir), relPath(effectiveRoot, destDir), spawnGit))
   } else await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
+  const cleanup = intoTask === undefined ? moveCleanupCards(deskRoot, relPath(deskRoot, srcDir), relPath(deskRoot, destDir), env) : {}
   let mergedCard
   if (intoTask !== undefined) {
     if (gitMerge) mergedCard = renameMergedCard({ root: effectiveRoot, deskRoot, srcDir, destDir, destFile, spawnGit })
@@ -1042,6 +1052,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const result = {
     status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated",
     ...receipt,
+    ...cleanup,
     from: shownRelPath(deskRoot, srcDir),
     to: shownRelPath(deskRoot, destDir),
     updated_files: updatedFiles.map(shownPath),
@@ -1086,7 +1097,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
  *
  * Returns: { from, to, updated_files, mentions, name_note?, commit? }
  */
-export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault, updateCard = false }) {
+export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, updateCard = false }) {
   const values = input ?? {}
   if (!Object.hasOwn(values, "to")) {
     throw Object.assign(new Error("track_update: Pass `rename_to`, with `slug` or `handle`: `rename_to` is required, with `slug` or `handle`"), { code: "track_update_rename_to_is_required_with_track" })
@@ -1125,6 +1136,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
   assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
+  const cleanup = moveCleanupCards(deskRoot, relPath(deskRoot, srcDir), relPath(deskRoot, destDir), env)
 
   const taskFiles = await findTaskCards(destDir)
   const updatedFiles = []
@@ -1155,6 +1167,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   for (const changed of updatedFiles) search?.noteChange(changed)
 
   const result = {
+    ...cleanup,
     from: shownRelPath(deskRoot, srcDir),
     to: shownRelPath(deskRoot, destDir),
     updated_files: updatedFiles.map(shownPath),

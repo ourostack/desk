@@ -9,6 +9,7 @@ import { catchUpBehind, lostToCheckout } from "../runtime/deliver.js"
 import { checkoutDelivery } from "../runtime/sync-worker.js"
 import { canonicalPath } from "../util/paths.js"
 import { readToolCommits } from "../util/tool-commits.js"
+import { readOnlyEnv } from "../util/read-only-git.js"
 
 const POLICY = ".desk/content-home.json"
 const repository = /^[\w.-]+\/[\w.-]+$/u
@@ -36,7 +37,7 @@ const GIT_TIMEOUT_MS = 10_000
 function git(root, args) {
   const quick = gitSeam.spawn === spawnSync ? fastGitAnswer(root, args) : null
   if (quick !== null) return quick
-  const run = (timeout) => gitSeam.spawn("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true, timeout })
+  const run = (timeout) => gitSeam.spawn("git", ["-C", root, ...args], { env: args[0] === "status" ? readOnlyEnv() : process.env, encoding: "utf8", windowsHide: true, timeout })
   const first = run(GIT_TIMEOUT_MS)
   return first.status === null ? run(GIT_TIMEOUT_MS * 3) : first
 }

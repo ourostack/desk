@@ -14,7 +14,7 @@
 import { promises as fs, existsSync } from "node:fs"
 import * as path from "node:path"
 import { normalizeRemote } from "../factory/binding.js"
-import { publicationDeferred } from "../runtime/publication-mode.js"
+import { liftHoldHint, publicationDeferred } from "../runtime/publication-mode.js"
 import { pullRequestRoute } from "../util/route-around.js"
 
 const GIT_TIMEOUT_MS = 60_000
@@ -34,12 +34,14 @@ const SPARSE = ["-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone
 
 export function requireSharedPublication(env = process.env) {
   if (publicationDeferred(env)) {
-    throw Object.assign(new Error("Keep the draft locally until you have permission to publish. Sending a note or a team lesson requires a pull request, and this session defers publication. Nothing was sent or saved."), { code: "deferred_shared_write" })
+    throw Object.assign(new Error(`Keep the draft locally until you have permission to publish. Sending a note or a team lesson requires a pull request, and this session defers publication. Nothing was sent or saved.${liftHoldHint(env)}`), { code: "deferred_shared_write" })
   }
 }
 
 export function runGit(args, { cwd, spawnGit, token, config = [] }) {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GIT_LFS_SKIP_SMUDGE: "1" }
+  delete env.COPILOT_AGENT_SESSION_ID
+  delete env.AGENCY_SESSION_ID
   // Only the network calls get the chosen account's token; hooks and every other Git call never see it.
   if (token !== undefined) env.GH_TOKEN = token
   const result = spawnGit("git", [...config, "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })

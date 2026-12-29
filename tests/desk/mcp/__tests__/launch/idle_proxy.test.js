@@ -38,12 +38,13 @@ function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, 
   let spawns = 0
 
   const launchTokens = []
-  function launchChild(token, binding) {
+  function launchChild(token, binding, stalls) {
     launchTokens.push(token)
     spawns += 1
     if (failSpawnAt.includes(spawns)) throw new Error(`spawn ${spawns} failed`)
     const child = new EventEmitter()
     child.binding = binding
+    child.stalls = stalls
     child.written = []
     child.ended = false
     child.killed = []
@@ -796,6 +797,38 @@ test("the next child gets only the authenticated desk binding, even with no decl
   const next = await resumedAfter(h, first)
   assert.equal(next.binding, "original")
   assert.ok(h.sent.every(line => !line.includes("original")))
+})
+
+test("a server stuck starting is replaced once its calls are answered, and a call sent meanwhile goes only to the next one (#4199)", async () => {
+  const h = harness({ ipc: true })
+  await handshaken(h)
+  const first = h.last()
+  first.hello()
+  await h.host(CALL(2))
+  await h.host(CALL(3))
+  first.ipc("stalled", {}, "wrong-token")
+  first.ipc("stalled")
+  answer(first, 2)
+  await h.flush()
+  assert.equal(ipcOps(first, "snapshot").length, 0, "a call is still waiting for its answer")
+  answer(first, 3)
+  await h.flush()
+  const [asked] = ipcOps(first, "snapshot")
+  first.ipc("snapshot-result", { id: asked.id, snapshot: SNAPSHOT })
+  first.ipc("stalled")
+  assert.equal(first.ended, true)
+  await h.host(CALL(4))
+  assert.equal(delivered(first, CALL(4)), 0)
+  first.leave(0)
+  await h.flush()
+  const next = h.last()
+  next.say({ jsonrpc: "2.0", id: RESUME, result: {} })
+  next.hello()
+  next.ipc("restore-result", { id: ipcOps(next, "restore")[0].id, outcome: "restored" })
+  await h.flush()
+  assert.equal(delivered(next, CALL(4)), 1)
+  assert.deepEqual(h.children.map((child) => child.stalls), [0, 1])
+  assert.equal(h.sees().filter((message) => message.error).length, 0)
 })
 
 test("each server gets its own private token, and nothing of the handoff reaches the host's stream", async () => {
@@ -2113,6 +2146,11 @@ test("the proxy answers the handshake and the tool list itself, then starts the 
   await quiet.host(INIT)
   await quiet.advance(10000)
   assert.equal(quiet.children.length, 1, "a host that asks for nothing still gets its server")
+  quiet.last().say(RESUMED)
+  await quiet.flush()
+  quiet.last().say(LISTED([{ name: "a_newer_tool" }]))
+  await quiet.flush()
+  assert.deepEqual(quiet.sees().map((message) => message.id), [1], "a host that has not finished its handshake is sent no notification")
 
   const late = harness({ front: FRONT })
   late.proxy.begin()
@@ -2132,6 +2170,66 @@ test("the proxy answers the handshake and the tool list itself, then starts the 
   await pinged.host({ jsonrpc: "2.0", id: 0, method: "ping" })
   await pinged.host(INIT)
   assert.deepEqual(pinged.last().written.map((message) => message.id), [0, 1], "a host that opens with anything else gets every answer from the server")
+})
+
+test("a tool list asked for after an idle stop is answered at once from the last one given, and the server that starts confirms it", async () => {
+  const TOOLS = [{ name: "desk_status" }]
+  const CHECK = { jsonrpc: "2.0", id: "desk-idle-proxy-list", method: "tools/list" }
+  const idled = async () => {
+    const h = harness()
+    await handshaken(h)
+    await h.host(TOOLS_LIST(2))
+    h.last().say({ jsonrpc: "2.0", id: 2, result: { tools: TOOLS } })
+    await h.flush()
+    await h.advance(IDLE)
+    h.sent.length = 0
+    return h
+  }
+
+  const h = await idled()
+  h.last().leave()
+  await h.host(TOOLS_LIST(3))
+  assert.deepEqual(h.sees(), [{ jsonrpc: "2.0", id: 3, result: { tools: TOOLS } }], "answered before the new server says anything")
+  assert.equal(h.children.length, 2)
+  await h.host(TOOLS_LIST(4))
+  await h.host(CALL(5))
+  h.last().say(RESUMED)
+  await h.flush()
+  assert.deepEqual(h.last().written.slice(1), [INITIALIZED, CHECK, CALL(5)], "the server is asked once, before the calls that waited")
+  h.last().say(LISTED(TOOLS))
+  await h.flush()
+  assert.deepEqual(h.sees().map((message) => message.id), [3, 4], "an unchanged list is not announced")
+
+  await h.advance(HOUR)
+  h.last().leave()
+  await h.host(TOOLS_LIST(6))
+  h.last().say(RESUMED)
+  await h.flush()
+  h.last().say(LISTED([{ name: "a_newer_tool" }]))
+  await h.flush()
+  assert.deepEqual(h.sees().at(-1), { jsonrpc: "2.0", method: "notifications/tools/list_changed" })
+
+  const stopping = await idled()
+  await stopping.host(TOOLS_LIST(3))
+  assert.deepEqual(stopping.sees().map((message) => message.id), [3], "answered while the old server is still ending")
+  stopping.last().leave()
+  assert.equal(stopping.children.length, 2)
+  stopping.last().say(RESUMED)
+  await stopping.flush()
+  assert.deepEqual(stopping.last().written.at(-1), CHECK)
+  stopping.last().leave(1)
+  assert.equal(stopping.children.length, 3, "a server that crashes before it confirms the list is replaced")
+  stopping.last().say(RESUMED)
+  await stopping.flush()
+  assert.deepEqual(stopping.last().written.at(-1), CHECK)
+  await stopping.advance(IDLE)
+  stopping.last().leave()
+  assert.equal(stopping.children.length, 3, "no server is started only to confirm the list")
+  await stopping.host(CALL(4))
+  stopping.last().say(RESUMED)
+  await stopping.flush()
+  assert.deepEqual(stopping.last().written.slice(1), [INITIALIZED, CHECK, CALL(4)], "a server stopped before it confirmed the list leaves that to the next one")
+  assert.deepEqual(stopping.sees().map((message) => message.id), [3], "the host never sees the proxy's own request")
 })
 
 test("a host that opens with server/discover, as Copilot does, is refused at once with the server's own answer and still gets its handshake before a server starts", async () => {
