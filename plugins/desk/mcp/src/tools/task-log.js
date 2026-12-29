@@ -14,7 +14,7 @@ import { stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
-import { logHeader, otherTextState, recordLogEntry, rememberLogEntry } from "../runtime/log-entries.js"
+import { logHeader, otherTextState, recordLogEntry, rememberLogEntry, stagedOnlyState } from "../runtime/log-entries.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -58,7 +58,7 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   const rel = deskRelativePath(root, file)
   // A log that is already staged goes out in one commit with the move that follows. One that also holds somebody's draft, or may, stays as it is, so the move refuses it.
   // The draft can be in the file or only in Git's index, where committing the file would replace it.
-  const holdsNoDraft = () => [false, true].every((staged) => otherTextState(root, rel, spawnGit, { staged }) === false)
+  const holdsNoDraft = () => [otherTextState, stagedOnlyState].every((state) => state(root, rel, spawnGit) === false)
   if (hasUnstagedWork(root, [rel], spawnGit) && holdsNoDraft()) commitDeskLogLocally(root, rel, spawnGit, env)
 }
 

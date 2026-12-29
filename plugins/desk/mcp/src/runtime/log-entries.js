@@ -288,6 +288,36 @@ export function otherTextState(root, rel, spawnGit, { staged = false } = {}) {
   }
 }
 
+/**
+ * Whether the version of the log at `rel` that Git's index holds has a change that isn't Desk's and that the file doesn't show, so that staging the
+ * file would drop it. Null when that cannot be told. An index left at a version already committed holds nobody's change.
+ */
+export function stagedOnlyState(root, rel, spawnGit) {
+  const other = otherTextState(root, rel, spawnGit, { staged: true })
+  if (other !== true) return other
+  try {
+    const { top } = checkoutOf(root)
+    const place = placeInCheckout({ top }, root, rel)
+    const file = gitSpelling(top, [place], spawnGit)(place)
+    const [head, staged] = ["HEAD", ""].map((commit) => textIn(top, commit, file, spawnGit, { sure: true }))
+    const [was, now, disk] = [head, staged, logOnDisk(top, file)].map((text) => lineCounts(text ?? ""))
+    const dropped = [...now].some(([line, times]) => times > (disk.get(line) ?? 0))
+    const putBack = [...was].some(([line, times]) => times > (now.get(line) ?? 0) && (disk.get(line) ?? 0) > (now.get(line) ?? 0))
+    if (!dropped && !putBack) return false
+    const git = logGit(top, spawnGit)
+    const committed = git(["log", "-1", "--format=%H", `--find-object=${git(["rev-parse", "--verify", `:${file}`])?.trim()}`, "HEAD", "--", file])
+    return committed === null ? null : committed.trim() === ""
+  } catch {
+    return null
+  }
+}
+
+function lineCounts(text) {
+  const counts = new Map()
+  for (const line of lf(text).split("\n")) if (line !== "") counts.set(line, (counts.get(line) ?? 0) + 1)
+  return counts
+}
+
 function otherTextIn(checkout, place, spawnGit, staged) {
   const records = [...readLogRecords(checkout), ...(unrecorded.get(checkout.dir) ?? [])]
   const spell = gitSpelling(checkout.top, [place, ...records.map((record) => record.path)], spawnGit)
