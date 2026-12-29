@@ -1,0 +1,154 @@
+// A stopped archive is finished even when Desk's own record of it is lost (#4239).
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { appendFileSync, cpSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { spawnSync } from "node:child_process"
+import { git, retry } from "./_archive_state_helpers.js"
+import { removeTree } from "../_remove_tree.js"
+import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
+import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onMain, openTask, put, read, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
+
+const entry = text => other => appendFileSync(path.join(other,source,"log.md"),`\n## 2026-02-02 00:00\n\n${text}\n`)
+const count = (text,part) => text.split(part).length - 1
+const save = (f,...paths) => desk_save({deskRoot:f.root,input:{paths,message:"as told"},schedulePush() {}})
+const stamp = (f,file,created) => writeFileSync(at(f,file),read(f,file).replace(/^created: .*$/mu,`created: ${created}`))
+
+for (const mode of MODES) for (const since of [false,true])
+test(`#4239: an entry pushed to the old folder is in the archived log once${since ? ", beside one written here since" : ""} (${mode})`,async () => {
+  const f = await openTask({log:true}), elsewhere = await elsewhereOn(f,mode)
+  forgetRecord(f)
+  elsewhere(entry("other machine"))
+  if (since) assert.equal((await update(f,{log:"written since"})).status,"logged")
+  assertFinished(f,await follow(f))
+  const text = onMain(f,log).stdout
+  assert.equal(count(text,"other machine"),1)
+  assert.equal(count(text,"old entry"),1)
+  assert.equal(count(text,"written since"),since ? 1 : 0)
+  assert.equal(existsSync(at(f,source)),false)
+  assert.equal(git(f.root,"for-each-ref","refs/worktree/desk-archive-took"),"")
+})
+
+for (const mode of MODES)
+test(`#4239: every other change made there comes in too, whatever the archive had already written (${mode})`,async () => {
+  const f = await withFiles({"list.md":"[Peer](../peer.md)\none\n","plan.txt":"p1\np2\np3\n","photo.bin":Buffer.from([0xff,0xfe,0x00]),"drop.txt":"drop\n"})
+  // Older versions, so that there is something to choose from.
+  for (const text of ["first\n","second\n"]) { writeFileSync(at(f,`${source}/plan.txt`),`p1\n${text}p3\n`); git(f.root,"commit","-qam",text.trim()) }
+  const elsewhere = await elsewhereOn(f,mode)
+  forgetRecord(f)
+  elsewhere(other => {
+    edits("list.md",text => `${text}theirs\n`)(other)
+    edits("plan.txt",text => `${text}theirs\n`)(other)
+    edits("task.md",text => `${text}\ntheirs\n`)(other)
+    adds("photo.bin",Buffer.from([0xff,0xfe,0x01]))(other)
+    adds("new.txt","theirs\n")(other)
+    unlinkSync(path.join(other,source,"drop.txt"))
+  })
+  put(f,"plan.txt",text => `mine\n${text}`)
+  assertFinished(f,await follow(f))
+  const held = name => onMain(f,`${destination}/${name}`)
+  assert.equal(held("list.md").stdout,"[Peer](../../peer.md)\none\ntheirs\n")
+  assert.equal(held("plan.txt").stdout,"mine\np1\nsecond\np3\ntheirs\n")
+  assert.equal(count(held("task.md").stdout,"theirs"),1)
+  assert.equal(held("new.txt").stdout,"theirs\n")
+  assert.deepEqual([...readFileSync(at(f,`${destination}/photo.bin`))],[0xff,0xfe,0x01])
+  assert.notEqual(held("drop.txt").status,0)
+})
+
+test("#4239: a record lost halfway through a retry leaves nothing out",async () => {
+  const f = await withFiles({"list.md":"one\n","plan.md":"p1\n"}), elsewhere = await elsewhereOn(f,"main")
+  forgetRecord(f)
+  elsewhere(other => { edits("list.md",text => `${text}theirs\na\nb\nc\n`)(other); edits("plan.md",text => `${text}theirs\n`)(other) })
+  let stoppedHere = false
+  await assert.rejects(retry(f,{...CANCEL,spawnGit(command,args,options) {
+    if (!stoppedHere && args.includes("--filters") && args.some(arg => arg.endsWith("plan.md"))) { stoppedHere = true; throw new Error("stopped here") }
+    return spawnSync(command,args,options)
+  }}),/stopped here/u)
+  assert.equal(read(f,`${destination}/list.md`),"one\ntheirs\na\nb\nc\n")
+  assertFinished(f,await follow(f))
+  assert.equal(committed(f,`${destination}/list.md`),"one\ntheirs\na\nb\nc\n")
+  assert.equal(committed(f,`${destination}/plan.md`),"p1\ntheirs\n")
+})
+
+// An archived task whose name a new one has since taken. `created` is the new one's.
+async function reused(created) {
+  const f = await openTask({log:true})
+  stamp(f,`${source}/task.md`,"'2026-01-01T10:00:00Z'")
+  git(f.root,"commit","-qam","first task")
+  const held = at(f,".git/held")
+  cpSync(f.source,held,{recursive:true})
+  assertFinished(f,await retry(f,CANCEL))
+  renameSync(held,f.source)
+  stamp(f,`${source}/task.md`,created)
+  writeFileSync(at(f,companion.replace("_archive/","")),"second task\n")
+  git(f.root,"add","-A"); git(f.root,"commit","-qm","second task")
+  return f
+}
+const archiveAs = (f,slug) => task_archive({deskRoot:f.root,input:{track:"t",slug,outcome:"cancelled"},schedulePush() {}})
+async function renamed(f) {
+  if (!existsSync(f.source)) git(f.root,"restore","--source=HEAD","--",source)
+  renameSync(f.source,at(f,"t/second"))
+  assert.equal((await save(f,source,"t/second")).status,"committed")
+  assert.equal((await archiveAs(f,"second")).status,"archived")
+  assert.equal(committed(f,"t/_archive/second/companion.txt"),"second task\n")
+  assert.equal(committed(f,companion),"companion\n")
+  assert.equal(git(f.root,"status","--porcelain"),"")
+}
+for (const gone of [false,true])
+test(`#4239: another task's archive is never joined or overwritten${gone ? ", when the folder is gone from the disk" : ""}, and the step given works`,async () => {
+  const f = await reused("'2026-01-02T10:00:00Z'"), tree = () => git(f.root,"ls-tree","-r","HEAD")
+  if (gone) await removeTree(f.source)
+  const before = [tree(),read(f,card),git(f.root,"status","--porcelain")]
+  await assert.rejects(retry(f,CANCEL),error => {
+    assert.equal(error.code,"task_archive_archive_holds_a_different_task")
+    assert.match(error.message,gone ? /Copy "t\/mode-proof" back from the last commit under another name/u : /Move "t\/mode-proof" to another name/u)
+    return true
+  })
+  assert.deepEqual([tree(),read(f,card),git(f.root,"status","--porcelain")],before)
+  await renamed(f)
+})
+
+for (const [what,created] of Object.entries({"only have the day":"2026-01-01","don't say when they were made":"soon"}))
+test(`#4239: cards that ${what} can't show one task, so both ways on are given and both work`,async () => {
+  const other = await reused(created)
+  stamp(other,card,created)
+  git(other.root,"commit","-qam","older cards")
+  await assert.rejects(retry(other,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+  await renamed(other)
+  // The same task: an archive that stopped, and the folder came back.
+  const f = await openTask({log:true})
+  stamp(f,`${source}/task.md`,created)
+  git(f.root,"commit","-qam","older card")
+  const elsewhere = await elsewhereOn(f,"main")
+  forgetRecord(f)
+  elsewhere(entry("other machine"))
+  writeFileSync(at(f,`${source}/unsaved.txt`),"unsaved\n")
+  await assert.rejects(retry(f,CANCEL),/save "t\/mode-proof" with desk_save, delete that folder from the disk, then run it again/u)
+  assert.equal((await save(f,source)).status,"committed")
+  await removeTree(f.source)
+  assertFinished(f,await follow(f))
+  assert.equal(count(committed(f,log),"other machine"),1)
+  assert.equal(committed(f,`${destination}/unsaved.txt`),"unsaved\n")
+})
+
+test("#4239: a card nobody can read says nothing about which task it is",async () => {
+  const f = await stopped(await openTask({log:true}))
+  forgetRecord(f)
+  git(f.root,"restore","--source=HEAD","--",source)
+  writeFileSync(at(f,card),"---\ncreated: [\n---\n")
+  await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+  unlinkSync(at(f,card))
+  await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+})
+
+test("#4239: an unsaved file in the folder that came back is named, and nothing is lost",async () => {
+  const f = await stopped(await openTask({log:true}))
+  forgetRecord(f)
+  git(f.root,"restore","--source=HEAD","--",source)
+  writeFileSync(at(f,`${source}/mine.txt`),"mine\n")
+  await assert.rejects(retry(f,CANCEL),/Move "t\/mode-proof\/mine\.txt" to "t\/_archive\/mode-proof\/mine\.txt"/u)
+  renameSync(at(f,`${source}/mine.txt`),at(f,`${destination}/mine.txt`))
+  assertFinished(f,await follow(f))
+  assert.equal(committed(f,`${destination}/mine.txt`),"mine\n")
+})

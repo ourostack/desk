@@ -5,7 +5,7 @@ import fs from "node:fs/promises"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
-import { archiveFixture, archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
+import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { removeTree } from "../_remove_tree.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -13,49 +13,7 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
-
-const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`, log = `${destination}/log.md`
-const CANCEL = {input:{track:"t",slug:"mode-proof",outcome:"cancelled"}}
-const at = (f,file) => path.join(f.root,file)
-const read = (f,file) => readFileSync(at(f,file),"utf8")
-const committed = (f,file) => spawnSync("git",["-C",f.root,"show",`HEAD:${file}`],{encoding:"utf8"}).stdout
-const stopAt = file => ({search:{noteChange(changed) { if (changed === file) throw new Error("stopped") }}})
-const update = (f,fields) => task_update({deskRoot:f.root,input:{track:"t",slug:"mode-proof",...fields},schedulePush() {}})
-
-async function openTask({log:withLog = false} = {}) {
-  const f = withLog ? await taskWithLog() : await archiveFixture()
-  const file = path.join(f.source,"task.md")
-  writeFileSync(file,read(f,`${source}/task.md`).replace(/^status: done$/mu,"status: processing"))
-  if (withLog) {
-    writeFileSync(path.join(f.source,"log.md"),"# Log: t/mode-proof\n\n## 2026-01-01 00:00\n\nold entry\n")
-    writeFileSync(path.join(f.source,"companion.txt"),"companion\n")
-  }
-  git(f.root,"add","-A")
-  git(f.root,"commit","-qm","open task")
-  return f
-}
-async function stopped(f,file = card,extra = CANCEL) {
-  await assert.rejects(retry(f,{...extra,...stopAt(file)}),/stopped/u)
-  return f
-}
-function assertFinished(f,result,status = "cancelled") {
-  assert.equal(result.status,"archived",result.publication?.reason ?? result.next)
-  assert.equal(git(f.root,"status","--porcelain"),"")
-  assert.equal(git(f.root,"ls-tree","-r","HEAD","--",source),"")
-  assert.match(committed(f,card),new RegExp(`^status: ${status}$`,"mu"))
-}
-// Makes the desk_save call the reply gives, word for word.
-async function saveAsTold(f,result,file,beside = []) {
-  assert.equal(result.status,"archive_pending")
-  const step = result.route_around.steps.find(entry => entry.tool === "desk_save")
-  assert.deepEqual(step.arguments.paths,[file,...beside])
-  assert.ok(result.next.includes(JSON.stringify(step.arguments)),"the sentence gives the same call")
-  const saved = await desk_save({deskRoot:f.root,input:step.arguments,schedulePush() {}})
-  assert.equal(saved.status,"committed",JSON.stringify(saved))
-  const last = result.route_around.steps.at(-1)
-  assert.equal(last.tool,"task_archive")
-  return retry(f,{input:last.arguments})
-}
+import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveAsTold, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
 
 const COMMITTERS = {
   "nobody has committed":() => {},
@@ -243,26 +201,6 @@ test("#4143: a retry that stops after it updates the links in a file committed s
 
 const posix = {skip:process.platform === "win32"}
 const pathspecNul = (f,text) => spawnSync("git",["-C",f.root,"update-index","--index-info"],{input:text})
-const companion = `${destination}/companion.txt`
-async function onBranch(f,{own = false,main = false} = {}) {
-  const origin = path.join(await mkTempDeskRoot(),"origin.git"), other = path.join(await mkTempDeskRoot(),"other")
-  spawnSync("git",["init","-q","--bare","-b","main",origin])
-  git(f.root,"remote","add","origin",origin)
-  git(f.root,"push","-q","-u","origin","main")
-  git(f.root,"remote","set-head","origin","main")
-  if (!main) git(f.root,"checkout","-qb","feature")
-  if (own) {
-    writeFileSync(at(f,"mine.md"),"mine\n")
-    git(f.root,"add","--","mine.md")
-    git(f.root,"commit","-qm","mine")
-  }
-  await stopped(f)
-  spawnSync("git",["clone","-q",origin,other])
-  git(other,"config","user.name","Other")
-  git(other,"config","user.email","other@example.invalid")
-  // Another machine writes to the task where it still is there.
-  return change => { git(other,"pull","-q","--ff-only"); change(other); git(other,"add","-A"); git(other,"commit","-qm","other machine"); git(other,"push","-q") }
-}
 const otherEntry = other => appendFileSync(path.join(other,source,"log.md"),"\n## 2026-02-02 00:00\n\nother machine\n")
 
 for (const own of [false,true])
@@ -351,8 +289,6 @@ test("#4143: an entry from elsewhere stands before what was written here, and a 
   assert.match(git(f.root,"show",`origin/main:${log}`),/old entry[\s\S]*other machine[\s\S]*mine/u)
 })
 
-const edits = (name,change) => other => { const file = path.join(other,source,name); writeFileSync(file,change(readFileSync(file,"utf8"))) }
-const adds = (name,text) => other => writeFileSync(path.join(other,source,name),text)
 // Another machine's change, and what the archived file then holds (null: it is gone).
 const ELSEWHERE = {
   "a note on the card":[edits("task.md",text => `${text}\nother machine\n`),"task.md",/^status: cancelled$[\s\S]*other machine/mu],
@@ -365,14 +301,6 @@ const ELSEWHERE = {
   "a changed executable bit":[other => chmodSync(path.join(other,source,"companion.txt"),0o755),"companion.txt",/^companion\n$/u],
   "a deleted file":[other => unlinkSync(path.join(other,source,"companion.txt")),"companion.txt",null],
 }
-const MODES = ["main","feature","own"]
-// `main` is pulled here, as Desk's own sync does; another branch only sees it when the archive asks.
-async function elsewhereOn(f,mode) {
-  if (mode !== "main") return onBranch(f,{own:mode === "own"})
-  const change = await onBranch(f,{main:true})
-  return edit => { change(edit); git(f.root,"pull","-q","--ff-only") }
-}
-const onMain = (f,file) => spawnSync("git",["-C",f.root,"show",`${git(f.root,"branch","--show-current").trim() === "main" ? "HEAD" : "origin/main"}:${file}`],{encoding:"utf8"})
 for (const [what,[change,name,wanted]] of Object.entries(ELSEWHERE)) for (const mode of MODES)
 test(`#4143: ${what} made elsewhere in the old folder is taken into the archive (${mode})`,what.includes("bit") ? posix : {},async () => {
   const f = await openTask({log:true}), elsewhere = await elsewhereOn(f,mode)
@@ -421,28 +349,6 @@ for (const mode of MODES) test(`#4143: the same lines changed here and elsewhere
   assert.equal(onMain(f,companion).stdout,"companion\njoined\n")
 })
 
-// Follows what the replies say, word for word, until the archive is no longer waiting. `asked` collects the replies.
-async function follow(f,asked = [],calls = 6) {
-  let input = CANCEL.input, result
-  for (let i = 0; i < calls; i += 1) {
-    result = await retry(f,{input})
-    if (result.status !== "archive_pending") return result
-    asked.push(result.next)
-    for (const step of result.route_around.steps) {
-      if (step.tool === "desk_save") assert.equal((await desk_save({deskRoot:f.root,input:step.arguments,schedulePush() {}})).status,"committed")
-      if (step.tool === "task_archive") input = step.arguments
-    }
-  }
-  return result
-}
-const put = (f,name,change) => writeFileSync(at(f,`${destination}/${name}`),change(read(f,`${destination}/${name}`)))
-const withFiles = async files => {
-  const f = await openTask({log:true})
-  for (const [name,text] of Object.entries(files)) writeFileSync(at(f,`${source}/${name}`),text)
-  git(f.root,"add","-A"); git(f.root,"commit","-qm","files")
-  return f
-}
-const saveHere = async (f,name) => assert.equal((await desk_save({deskRoot:f.root,input:{paths:[`${destination}/${name}`],message:"mine"},schedulePush() {}})).status,"committed")
 const about = replies => replies.filter(text => text.startsWith("Somebody ")).length
 
 for (const mode of MODES) test(`#4143: a file changed here and deleted elsewhere is asked about once, and what is here then stands (${mode})`,async () => {
@@ -602,8 +508,8 @@ test("#4143: an archive another machine finished meanwhile is finished here too"
 })
 
 test("#4143: without Desk's record of the stopped archive, what was done elsewhere still comes in",async () => {
-  const f = await openTask({log:true}), elsewhere = await onBranch(f), dir = path.join(resolveDeskStateDir(),"pending-captures")
-  for (const name of readdirSync(dir)) if (readFileSync(path.join(dir,name),"utf8").includes(JSON.stringify(git(f.root,"rev-parse","--show-toplevel").trim()))) unlinkSync(path.join(dir,name))
+  const f = await openTask({log:true}), elsewhere = await onBranch(f)
+  forgetRecord(f)
   elsewhere(edits("companion.txt",text => `${text}other machine\n`))
   const result = await retry(f,CANCEL)
   assertFinished(f,result.route_around?.steps.some(step => step.tool === "desk_save") ? await saveAsTold(f,result,card) : result)
