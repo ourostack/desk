@@ -76,6 +76,8 @@ async function settle(desk, expected) {
   assert.deepEqual(files(desk), expected)
   assert.equal(catchUpBehind({ root: desk }).state, "current")
   assert.deepEqual([files(desk), note(desk), read(desk, "other.md")], [expected, null, "incoming\n"])
+  // Nothing Desk staged is left: what somebody put back is an ordinary edit and an untracked file.
+  assert.equal(git(desk, ["status", "--porcelain"]), `${expected[0] === "two\n" ? " M z.txt\n" : ""}${expected[1] ? "?? new.md\n" : ""}`)
 }
 
 for (const at of STOPS) for (const restored of [false, true]) {
@@ -138,6 +140,7 @@ for (const at of STOPS) test(`#4249: with nothing new to bring in, only what Des
   await write(desk, "other.md", "old\n")
   catchUpBehind({ root: desk })
   assert.deepEqual([files(desk), note(desk)], [["two\n", null], null])
+  assert.equal(git(desk, ["status", "--porcelain"]), " M z.txt\n")
 })
 
 for (const at of STOPS) test(`#4249: an update that writes its files again and is stopped again is still undone (${at})`, async () => {

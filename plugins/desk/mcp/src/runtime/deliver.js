@@ -2979,8 +2979,7 @@ function checkoutObstacles(git, head, target, earlier = []) {
   const different = cached(target)
   const work = paths(["ls-files", "--modified", "--others", "-z"])
   if (!incoming || !staged || !different || !work) return null
-  // A file changed after Desk stopped writing an earlier target's files is somebody's own, even with the same bytes.
-  const changedSince = (file, written) => written !== undefined && onDisk(path.join(top, file))?.ctimeMs >= written
+  const undone = new Set()
   for (const version of earlier) {
     // A revert has no HEAD-to-target diff. If the interrupted move installed
     // its index, compare the working file against both versions as usual.
@@ -2988,8 +2987,9 @@ function checkoutObstacles(git, head, target, earlier = []) {
     const newer = incomingEntries(git, version.target, target, { GIT_NO_REPLACE_OBJECTS: "1" })
     if (!otherStaging || !newer) return null
     for (const [file, entry] of newer) {
-      if (staged.has(file) && version.entries.has(file) && !otherStaging.has(file) &&
-          !changedSince(file, version.written)) incoming.set(file, entry)
+      if (!staged.has(file) || !version.entries.has(file) || otherStaging.has(file)) continue
+      if (!incoming.has(file)) undone.add(file)
+      incoming.set(file, entry)
     }
   }
   const incomingPaths = new Set([...incoming.keys()].filter(file => different.has(file)))
@@ -3005,12 +3005,19 @@ function checkoutObstacles(git, head, target, earlier = []) {
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
   for (const { entries, written } of earlier) {
-    const candidates = [...touched].filter(file => entries.has(file) && !finished.has(file) && !changedSince(file, written) &&
+    const candidates = [...touched].filter(file => entries.has(file) && !finished.has(file) &&
       (incomingPaths.has(file) || (!incoming.has(file) && !staged.has(file))))
     const verified = finishedPaths(git, top, candidates, entries)
     if (!verified) return null
     for (const file of verified) {
       const entry = entries.get(file)
+      // Changed after Desk stopped writing, so somebody put this text back. Only the staging, which was Desk's, is undone.
+      if (written !== undefined && onDisk(path.join(top, file))?.ctimeMs >= written) {
+        if (!undone.has(file)) continue
+        matches.push({ file, ...incoming.get(file) })
+        finished.add(file)
+        continue
+      }
       resumed.push({ path: file, entry: entry.mode === "0" ? null : entry })
       matches.push({ file, ...entry })
       finished.add(file)
@@ -3137,7 +3144,7 @@ function unfinishedMove(git, index, upstream, head, fetched) {
   }
   const targets = []
   const landed = new Set()
-  let rewritten = false
+  const rewritten = new Set()
   for (const target of move.targets) {
     if (pruned(target)) continue
     const local = reached(target, head)
@@ -3160,7 +3167,7 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     if (unrelated(target)) continue
     // The checkout can never move there now, but it still says which files Desk wrote.
     targets.push(target)
-    rewritten = true
+    rewritten.add(target)
   }
   let finished = "finished"
   if (move.repairs.length) {
@@ -3410,7 +3417,7 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     const read = git(["merge-base", head, prior], undefined, original)
     const base = read.stdout.trim()
     if (read.status !== 0 || read.error || read.signal || !OBJECT_ID.test(base)) return { state: "behind", reason: "moved" }
-    if (base === head && unfinished.targets.length === 1 && !unfinished.rewritten) {
+    if (base === head && unfinished.targets.length === 1 && !unfinished.rewritten.size) {
       const finished = catchUp({ git, index, upstream, head, target: prior })
       if (finished.state !== "caught_up") return finished
       forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
@@ -3420,7 +3427,8 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     // one the interrupted checkout wrote. Verify each possible version.
     const entries = incomingEntries(git, base, prior, original)
     if (!entries) return { state: "behind", reason: "moved" }
-    earlier.push({ target: prior, entries, written: unfinished.written.get(prior) })
+    // Text that upstream's history holds is never lost, so only a commit that was force-pushed away needs the time.
+    earlier.push({ target: prior, entries, written: unfinished.rewritten.has(prior) ? unfinished.written.get(prior) : undefined })
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
   if (unfinished && followed.state !== "behind") forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
