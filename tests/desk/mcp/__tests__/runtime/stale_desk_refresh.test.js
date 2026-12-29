@@ -288,6 +288,22 @@ test("a recorded failure shows in the next boot as the manual step; an attempt w
   assert.equal(calls.length, 0)
 })
 
+test("a session opened while another session's update runs is told to leave it, until the limit has passed", async () => {
+  const { stateDir, options } = await ctx()
+  const stamp = path.join(stateDir, REFRESH_STAMP_FILE)
+  const at = Date.now()
+  await fs.writeFile(stamp, JSON.stringify({ attempted_at: new Date(at).toISOString(), host: "claude", ok: null }))
+  const calls = []
+  const io = out()
+  await runBootCli({ argv: ["--json"], env: {}, io, bootFn: stale("claude"), refreshOptions: { stateDir, allowInTest: true, pluginRoot: CLAUDE_ROOT, spawn: fakeSpawn(calls), now: () => at + 299_000 } })
+  const { auto_refresh, line } = JSON.parse(io.chunks[0]).stale_desk
+  assert.equal(auto_refresh, "running")
+  assert.equal(line, `Desk 3.2.0-alpha.153 is 19 releases behind main (3.2.0-alpha.172); an update that another session started may still be running, until ${new Date(at + 300_000).toISOString().slice(11, 19)} UTC at the latest. Leave it to finish, then start a new session. If that session is behind too, update it with /plugin, then start a new session.`)
+  assert.equal(calls.length, 0)
+  assert.equal(planStaleRefresh({ ...options, now: () => at + 300_000 }).state, "skipped", "a runner that died is not waited for")
+  assert.equal(planStaleRefresh({ ...options, agentHost: "copilot", now: () => at }).state, "skipped", "another host's update does not update this one")
+})
+
 test("current Desk, a Copilot dev checkout and an underivable host start nothing", async () => {
   const { stateDir } = await ctx()
   const calls = []

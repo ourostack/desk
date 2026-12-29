@@ -114,8 +114,8 @@ function freshStamp(stamp, now) {
 }
 
 /**
- * Decides, without changing anything, what a boot should say and do about a stale finding: `{ state: "ready", plan, dir }`, or
- * a state meaning the manual step stands: `disabled`, `skipped` (an attempt in the last hour), `failed` (that attempt failed),
+ * Decides, without changing anything, what a boot should say and do about a stale finding: `{ state: "ready", plan, dir }`,
+ * `{ state: "running", line }` while an earlier boot's update of this host may still be going, or a state meaning the manual step stands: `disabled`, `skipped` (an attempt in the last hour), `failed` (that attempt failed),
  * `unavailable` (no command can be derived). Never throws. `allowInTest` lifts the node:test off switch.
  */
 export function planStaleRefresh({ finding, env, pluginRoot, agentHost, homeDir, now = Date.now, stateDir, allowInTest = false }) {
@@ -124,12 +124,21 @@ export function planStaleRefresh({ finding, env, pluginRoot, agentHost, homeDir,
     if (!allowInTest && looksLikeNodeTestRunner(env)) return { state: "disabled" }
     const dir = stateDir ?? resolveDeskStateDir({ env })
     const stamp = readStamp(path.join(dir, REFRESH_STAMP_FILE))
-    if (freshStamp(stamp, now)) return { state: stamp.ok === false ? "failed" : "skipped" }
+    if (freshStamp(stamp, now)) {
+      const endsBy = Date.parse(stamp.attempted_at) + REFRESH_TIMEOUT_MS
+      if (stamp.ok === null && stamp.host === agentHost && now() < endsBy) return { state: "running", line: runningLine(finding, endsBy) }
+      return { state: stamp.ok === false ? "failed" : "skipped" }
+    }
     const plan = refreshPlan({ env, pluginRoot, agentHost, homeDir: homeDir ?? os.homedir() })
     return plan === null ? { state: "unavailable" } : { state: "ready", plan, dir }
   } catch {
     return { state: "unavailable" }
   }
+}
+
+/** The finding's line while another session's update runs. A runner that died leaves the same stamp, so it also says what to do after the limit. */
+function runningLine(finding, endsBy) {
+  return `Desk ${finding.running} is ${behindText(finding.behind)} ${channelLabel(finding.channel)} (${finding.latest}); an update that another session started may still be running, until ${new Date(endsBy).toISOString().slice(11, 19)} UTC at the latest. Leave it to finish, then start a new session. If that session is behind too, ${finding.refresh}.`
 }
 
 /** The finding's line for a refresh that has started: what boot reports, in place of the manual step. */
