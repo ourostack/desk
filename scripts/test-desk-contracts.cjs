@@ -1558,11 +1558,16 @@ contract("interaction-style opens the reply to a human who is leaving with what 
   for (const promise of [
     /The reply to "I'm stepping away" opens with that list, before any tool call, status or other work, and holds only what you already know is theirs\./u,
     /A sign-in, setting or check you haven't tried isn't theirs, so leave it off the list, even as a fallback\./u,
-    /Straight after the list, say you're on it and what depends on it, take it up next as step 2 allows, and tell them how it went\./u,
+    /Straight after the list, name each one that could still end with them and what depends on it, take it up next as step 2 allows, and tell them how it went\./u,
     /If your attempt fails, try another route before you ask, and say what you tried\./u,
-    /If nothing is theirs yet but one of these is open, don't say you need nothing; open with this: "Nothing for you so far\./u,
+    /If nothing is theirs yet but one of these could still end with them, don't say you need nothing; open with this: "Nothing for you so far\./u,
+    /Work that's yours however it turns out, such as tests still to run, doesn't count\./u,
     /When you need nothing, the reply opens with one line that says so/u,
   ]) assert.match(leaving, promise);
+  assert.match(
+    text("plugins/desk/skills/interaction-style/SKILL.md"),
+    /They are stepping away:.*If nothing is theirs yet but something you're still trying could end with them, it says that instead/u,
+  );
 });
 requires(
   "plugins/desk/skills/desk-problem/SKILL.md",
