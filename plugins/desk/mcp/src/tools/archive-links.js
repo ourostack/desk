@@ -260,13 +260,14 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
 }
 
 /**
- * Applies a plan after the folder has moved: the task's other Markdown files are rewritten in place, and inbound files go through
+ * Applies a plan after the folder has moved: the task's Markdown files other than `card`, which holds its card, are rewritten in place, and inbound files go through
  * `prepared.relinkInbound`, which also stages them into the archive commit. Never throws.
  */
-export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChange }) {
+export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, noteChange }) {
   const { state, sourcePrefix, destinationPrefix } = plan
   for (const name of plan.outbound) {
-    if (name === "task.md" || prepared.rewrote(name)) continue
+    // The card's own text, wherever it is kept, is rewritten once, together with its status.
+    if (name === "task.md" || name === card || prepared.rewrote(name)) continue
     const file = path.join(archiveDir, name)
     const rel = `${destinationPrefix}/${name}`
     try {
@@ -287,9 +288,10 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
       }
       noteUnresolved(state, rel, linked.unresolved)
       if (linked.rewritten === 0) continue
-      await prepared.cardWriting(linked.text, name)
+      const takeBack = await prepared.cardWriting(linked.text, name)
       // Recording the text runs Git, which gives another writer time to save.
       if (!prepared.holds(name, await fs.readFile(file))) {
+        takeBack?.()
         noteMiss(state, { file: rel, reason: "it changed after the archive read it" })
         continue
       }

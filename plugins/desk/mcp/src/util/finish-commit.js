@@ -33,6 +33,8 @@
 // an unrelated branch advance can start a new qualification. An uncertain result is never retried.
 
 import { spawnSync } from "node:child_process"
+import { realpathSync } from "node:fs"
+import path from "node:path"
 
 import { indexEntries, QUALIFY_AGAIN, readBackCommit } from "./git-stage.js"
 import { recordToolCommit } from "./tool-commits.js"
@@ -74,6 +76,14 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
 
 const committed = head => ({ state: "committed", reason: "HEAD holds exactly the captured change at these paths", head })
 
+// The file that holds an archived card's text: task.md, or the one a linked card names. Null when there is none to read.
+function cardFile(root, destination) {
+  try {
+    const folder = realpathSync(path.join(root, destination))
+    return `${destination}/${path.relative(folder, realpathSync(path.join(folder, "task.md"))).split(path.sep).join("/")}`
+  } catch { return null }
+}
+
 // Validate the whole move before accepting even an exact match: a capture of the log alone can match HEAD.
 function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, head, now) {
   const [source, destination, ...others] = paths
@@ -110,7 +120,7 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   const withLog = saved ? [...was, saved].sort() : was
   const nowFolders = folders(now)
   // Desk's background commit can land the move while a retry is still rewriting the card. task_archive then commits just that card.
-  const card = `${destination}/task.md`
+  const card = cardFile(root, destination)
   const lateCard = same(pathsOf(nowFolders), pathsOf(folders(wanted))) &&
     nowFolders.every(line => wanted.includes(line) || (pathOf(line) === card && (wrote.includes(line) || moved.includes(line))))
   if (!lateCard && !same(nowFolders, was) && !same(nowFolders, withLog)) return held("Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits.")

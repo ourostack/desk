@@ -49,7 +49,7 @@ import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-
 import { readCommittedCard, committedReaders, defaultBranchLacking, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
-import { prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
+import { cardName, prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
@@ -1719,7 +1719,7 @@ function stepAnswer({ row, blocked, ready, notes }) {
 // (`requestTaskTerminalSync` only requests one for a terminal status), but
 // the finalize request still fires.
 // What a reply says a card's status is; a card can lack one.
-const saidStatus = status => status ?? "no status"
+const saidStatus = status => status || "no status"
 
 // undefined when the card has no `status`, null when there is no card that can be read.
 async function archivedTaskStatus(archivedFile) {
@@ -2100,7 +2100,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     await prepared.afterMove()
     search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
     search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
-    if (linkPlan) await relinkArchiveLinks({ plan: linkPlan, prepared, archiveDir, noteChange: (file) => search?.noteChange(relPath(deskRoot, file)) })
+    // A linked card's text is in the file it names. One outside the folder is still read and written through the link.
+    const card = (await pathExists(path.join(archiveDir, "task.md")) ? await cardName(archiveDir) : null) ?? "task.md"
+    if (linkPlan) await relinkArchiveLinks({ plan: linkPlan, prepared, archiveDir, card, noteChange: (file) => search?.noteChange(relPath(deskRoot, file)) })
 
     const filePath = await target([track, "_archive", slug, "task.md"])
     let finalStatus = null
@@ -2150,12 +2152,14 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
           expected = head + finished.body
         }
       }
-      if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/task.md`, readable: cardReadable })
+      if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/${card}`, readable: cardReadable })
       if (expected !== raw) {
-        await prepared.cardWriting(expected)
+        const takeBack = await prepared.cardWriting(expected)
         // Recording the text runs Git, which gives another writer time to save, so the card is checked again just before it is replaced.
-        if (!(await fs.readFile(filePath)).equals(sourceCardBytes))
+        if (!(await fs.readFile(filePath)).equals(sourceCardBytes)) {
+          takeBack?.()
           throw Object.assign(new Error("task_archive: Call task_archive again: card changed after admission; outside edits were retained"), { code: "task_archive_card_changed_after_admission_outside" })
+        }
         await writeFileAtomic(filePath, expected)
         search?.noteChange(relPath(deskRoot, filePath))
       }
