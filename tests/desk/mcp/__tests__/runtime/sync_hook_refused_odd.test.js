@@ -3,9 +3,10 @@
 import { mock, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import fs, { appendFileSync, chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
+import { removeTreeSync } from "../_remove_tree.js"
 import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
 import { BEHIND, good, hookOn, put, upstreamMoves, work } from "./_hook_refused.js"
 
@@ -68,7 +69,7 @@ test("a file in a folder the remote replaced with a link is not written through 
       git(desk, ["pull", "-q", "--rebase", "origin", "main"])
       git(desk, ["push", "-q", "origin", "HEAD:main"])
       git(elsewhere, ["pull", "-q", "--rebase", "origin", "main"])
-      rmSync(path.join(elsewhere, "kit"), { recursive: true })
+      removeTreeSync(path.join(elsewhere, "kit"))
       symlinkSync("notes", path.join(elsewhere, "kit"))
       git(elsewhere, ["add", "-A"])
       git(elsewhere, ["commit", "-q", "-m", "kit is a link"])
