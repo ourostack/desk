@@ -730,11 +730,11 @@ const NO_NOTE = (text) => text.replace("First note.\n", "")
 const PUT_BACK = (text) => `${text}First note.\n`
 const status = (from, to) => (text) => text.replace(`(a/task.md) | ${from}`, `(a/task.md) | ${to}`)
 // Makes each change a minute after the one before, on this branch, on main or on both.
-const inTurn = async ({ mine, other, theirs }, steps) => {
+const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i) => 60 * (i + 1))) => {
   const start = Math.floor(Date.now() / 1000)
   try {
     for (const [i, [change, where]] of steps.entries()) {
-      process.env.GIT_COMMITTER_DATE = `@${start + 60 * (i + 1)} +0000`
+      process.env.GIT_COMMITTER_DATE = `@${start + seconds[i]} +0000`
       if (where === "merge") {
         git(other, "merge", "-q", "--no-ff", "--no-edit", "mine")
         git(other, "push", "-q", "origin", "main")
@@ -748,6 +748,50 @@ const inTurn = async ({ mine, other, theirs }, steps) => {
   }
 }
 const LONG = "Published words. ".repeat(30).trim()
+for (const [what, track, steps, seconds, says] of [
+  ["main rewords a replaced line", TABLE, [
+    [(text) => text.replace("First note.", "Ask Lee."), "mine"],
+    [(text) => text.replace("First note.", "First note, theirs.\n\nAsk Lee."), "theirs"],
+  ], undefined, /took out .*First note\./u],
+  ["main rewords before adding the replacement", TABLE, [
+    [(text) => text.replace("First note.", "Ask Lee."), "mine"],
+    [(text) => text.replace("First note.", "First note, theirs."), "theirs"],
+    [(text) => `${text}\nAsk Lee.\n`, "theirs"],
+  ], undefined, /took out .*First note\./u],
+  ["main adds the words under a different new bold label", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n**Risks**\n\nNone yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n**Risks**\n\nFixed.\n\n**Asks**\n\nNone yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main adds the words under a different new list item", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - None yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - Fixed.\n- Asks\n  - None yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main has a restored line elsewhere", TABLE, [
+    [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"],
+    [(text) => `${text}\n## Asks\n\nFirst note.\n`, "theirs"], [PUT_BACK, "mine"],
+  ], undefined, /First note\./u],
+  ["both restorations share a Git second", TABLE, [
+    [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"], [PUT_BACK, "mine"],
+  ], [1, 3, 4, 3], /First note\./u],
+  ["the branch restoration has an earlier Git second", TABLE, [
+    [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"], [PUT_BACK, "mine"],
+  ], [1, 3, 4, 2], /First note\./u],
+]) test(`a save preserves the branch's edit when ${what}`, async () => {
+  const checkouts = await fixture({ track })
+  const { mine, main, origin } = checkouts
+  await inTurn(checkouts, steps, seconds)
+  const before = main(TRACK)
+  const tip = git(origin, "rev-parse", "main")
+  const mineNow = (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), mineNow)
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, says)
+  assert.equal(git(origin, "rev-parse", "main"), tip)
+  assert.equal(main(TRACK), before)
+  assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), mineNow)
+})
+
 for (const [what, steps, says] of [
   ["took back text main has", [[PARA, "both"], [(text) => text.replace("\n\nBranch paragraph", ""), "mine"]], /took out "## Notes\\nBranch paragraph"/u],
   ["put back text main took out", [[(text) => text.replace("First note.\n", ""), "both"], [(text) => `${text}First note.\n`, "mine"]], /added "## Notes\\nFirst note\."/u],
