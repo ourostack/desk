@@ -125,6 +125,26 @@ test("wherever the hook is kept, it decides about the saves as they would land, 
   }
 })
 
+test("a folder beside the hook holds nothing back, and a refusal is still remembered", async () => {
+  const { desk } = await mkShared()
+  const hook = await hookOn(desk, "exit 1")
+  mkdirSync(path.join(desk, ".git", "hooks", "pre-push.d"))
+  await good(desk)
+  await work(desk)
+  const runs = hook.runs()
+  await work(desk)
+  assert.equal(status(desk).reason, "hook_refused")
+  assert.equal(hook.runs(), runs)
+})
+
+test("a hook that takes itself away while it refuses holds nothing back", async () => {
+  const { origin, desk } = await mkShared()
+  await hookOn(desk, "rm -f .git/hooks/pre-push\nexit 1")
+  await good(desk)
+  await work(desk)
+  assert.ok(subjectsOnOrigin(origin).includes("mine"))
+})
+
 test("a hooks folder that is missing or isn't a folder holds nothing back", async () => {
   for (const make of [() => {}, (place) => writeFileSync(place, "not a folder\n")]) {
     const { origin, desk } = await mkShared()

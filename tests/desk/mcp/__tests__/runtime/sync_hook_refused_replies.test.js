@@ -8,7 +8,8 @@ import * as path from "node:path"
 import { commitFiles, mkCrewFixture, prPublicationServer, readGuardLog } from "./_admission_isolation_helpers.js"
 import { bare, commit, git, logBacklog, mkDiverged, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
 import { SECRET, hookOn, REFUSE, counting, work, status, show, upstreamMoves, GUARDED, namingHook, bad, good } from "./_hook_refused.js"
-import { deskPushReceipt } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { git as inCrew, other, publishedCrew, save } from "./_crew_sync_fixtures.js"
+import { deskPushNote, deskPushReceipt, readSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { overdueWords } from "../../../../../plugins/desk/mcp/src/runtime/overdue-words.js"
@@ -243,13 +244,42 @@ test("a refused save is named with its age and the way out, by the save and by d
   assert.equal(full.sync.reason, "hook_refused")
 })
 
-test("a hooks folder Git cannot name or Desk cannot read never hides a refusal", async () => {
-  const { desk } = await mkDiverged()
-  await hookOn(desk, "exit 1")
-  const spawnGit = (cmd, args, opts) => args.includes("--git-path") && args.includes("hooks") ? { status: 128, stdout: "", stderr: "fatal: boom\n" } : spawnSync(cmd, args, opts)
-  const result = deliver({ root: desk, spawnGit })
-  assert.equal(result.reason, "hook_refused")
-  assert.equal(result.hook_refusal, undefined)
+test("a hooks folder or unsaved edits Git cannot name never hide a refusal", async () => {
+  for (const [label, fails] of [
+    ["the hooks folder", (args) => args.includes("--git-path") && args.includes("hooks")],
+    ["the edits", (args) => args.includes("--untracked-files=all")],
+  ]) {
+    const { desk } = await mkDiverged()
+    await hookOn(desk, "exit 1")
+    const spawnGit = (cmd, args, opts) => fails(args) ? { status: 128, stdout: "", stderr: "fatal: boom\n" } : spawnSync(cmd, args, opts)
+    const result = deliver({ root: desk, spawnGit })
+    assert.equal(result.reason, "hook_refused", label)
+    assert.equal(result.hook_refusal, undefined, label)
+  }
+})
+
+test("a Crew save the hook refuses is told with the way out, and still is when the remote then can't be reached", async () => {
+  const { root, env, local, work: publish } = await publishedCrew()
+  await hookOn(root, "exit 1")
+  local(other, "Waiting")
+  assert.equal((await publish()).reason, "hook_refused")
+  assert.match(deskPushNote({ root, env, note: "queued" }).desk_note, /1 Crew save is waiting.*pre-push hook refused.*--show-refusal/u)
+  inCrew(root, "remote", "set-url", "origin", `${root}-gone`)
+  assert.notEqual((await publish()).reason, "hook_refused")
+  assert.match(deskPushNote({ root, env, note: "queued" }).desk_note, /1 Crew save is waiting.*may not notice another repair/u)
+})
+
+test("words like a hook's from the remote don't make a Crew save the hook's refusal", async () => {
+  const { root, env, peer, local, remote, work: publish } = await publishedCrew()
+  save(peer, "notes.txt", "Peer")
+  inCrew(peer, "push", "-q")
+  const before = remote("rev-parse", "main")
+  local(other, "Waiting")
+  const result = await publish((cmd, args, opts) => args.includes("push") ? { status: 1, stdout: "", stderr: "refused by hook\n" } : spawnSync(cmd, args, opts))
+  assert.equal(result.unpushed, 1)
+  assert.notEqual(result.reason, "hook_refused")
+  assert.equal(readSyncStatus({ root, env }).hook_refusal, undefined)
+  assert.equal(remote("rev-parse", "main"), before)
 })
 
 test("ages under two minutes read as words", () => {

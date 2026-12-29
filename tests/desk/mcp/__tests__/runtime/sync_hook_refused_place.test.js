@@ -5,7 +5,7 @@ import { strict as assert } from "node:assert"
 import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { hookOn, counting, work, status, bad, REFUSE_BAD, put, decides, settingsFor } from "./_hook_refused.js"
+import { hookOn, counting, work, status, bad, good, upstreamMoves, BEHIND, REFUSE_BAD, put, decides, settingsFor } from "./_hook_refused.js"
 
 test("a setting or tool found by where the desk is still decides about the saves", async () => {
   const ownHooks = (desk) => {
@@ -39,6 +39,18 @@ test("a setting or tool found by where the desk is still decides about the saves
   assert.ok(existsSync(dir))
 })
 
+test("of settings from several files, the one that counts in the checkout counts in the copy", async () => {
+  await decides({
+    label: "settings", behind: true,
+    prepare: (desk) => {
+      settingsFor(desk, "[check]\n\tmode = first\n")
+      writeFileSync(`${desk}-second`, "[check]\n\tmode = second\n")
+      git(desk, ["config", "include.path", `${desk}-second`.replaceAll("\\", "/")])
+    },
+    body: `[ "$(git config check.mode)" = second ] || exit 1\n${REFUSE_BAD}`,
+  })
+})
+
 test("a check that is skipped in the copy holds the saves when it is what refused them beside an unsaved edit", async () => {
   const { origin, desk } = await mkShared()
   await bad(desk)
@@ -65,18 +77,25 @@ test("a remote whose address depends on where the desk is can be reached from th
 })
 
 test("a tracked tool put back by hand outside a sparse checkout decides about the saves", async () => {
-  const { origin, desk } = await mkShared()
   const tool = `#!/bin/sh\n${REFUSE_BAD}\n`
-  put(desk, "checks/run", tool)
-  git(desk, ["add", "checks/run"])
-  git(desk, ["commit", "-q", "-m", "a tool"])
-  git(desk, ["push", "-q", "origin", "HEAD:main"])
-  git(desk, ["sparse-checkout", "set", "--no-cone", "/*", "!/checks/"])
-  assert.equal(existsSync(path.join(desk, "checks", "run")), false)
-  put(desk, "checks/run", tool)
-  await hookOn(desk, "[ -x checks/run ] || exit 0\nexec checks/run")
-  await bad(desk)
-  await work(desk)
-  assert.equal(status(desk).reason, "hook_refused")
-  assert.equal(subjectsOnOrigin(origin).includes("mine"), false)
+  const prepare = async (desk) => {
+    git(desk, ["sparse-checkout", "set", "--no-cone", "/*", "!/checks/"])
+    assert.equal(existsSync(path.join(desk, "checks", "run")), false)
+    put(desk, "checks/run", tool)
+  }
+  for (const [behind, save] of [[false, bad], [true, bad], [true, good]]) {
+    const { origin, desk, elsewhere } = await mkShared()
+    put(desk, "checks/run", tool)
+    git(desk, ["add", "checks/run"])
+    git(desk, ["commit", "-q", "-m", "a tool"])
+    git(desk, ["push", "-q", "origin", "HEAD:main"])
+    git(elsewhere, ["pull", "-q", "--ff-only", "origin", "main"])
+    if (behind) await upstreamMoves(elsewhere, "notes/remote.md")
+    await prepare(desk)
+    await hookOn(desk, `[ -x checks/run ] || exit 0\n${behind ? BEHIND : ":"}\nexec checks/run`)
+    await save(desk)
+    await work(desk)
+    assert.equal(subjectsOnOrigin(origin).includes("mine"), save === good)
+    if (save === bad) assert.equal(status(desk).reason, "hook_refused")
+  }
 })

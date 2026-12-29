@@ -7,7 +7,7 @@ import { rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { bare, commit, git, mkDiverged, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { SECRET, hookOn, gitRunsConfiguredHooks, toolIn, REFUSE, counting, work, status, good } from "./_hook_refused.js"
+import { SECRET, hookOn, gitRunsConfiguredHooks, toolIn, REFUSE, counting, work, status, good, upstreamMoves } from "./_hook_refused.js"
 import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 
 test("a push that is lost to a race is not called the hook's refusal", async () => {
@@ -127,4 +127,16 @@ test("a hook that can't start has refused, and is tried again once it is repaire
   writeFileSync(hook, "#!/bin/sh\nexit 0\n")
   await work(desk)
   assert.ok(subjectsOnOrigin(origin).includes("mine"))
+})
+
+test("a hook that refuses once and then accepts doesn't hold the saves for the next worker", async () => {
+  for (const behind of [true, false]) {
+    const { origin, desk, elsewhere } = await mkShared()
+    if (behind) await upstreamMoves(elsewhere, "notes/remote.md")
+    await good(desk)
+    const once = path.join(await mkTempRoot("desk-once-"), "ran")
+    await hookOn(desk, `[ -f '${once}' ] && exit 0\ntouch '${once}'\nexit 1`)
+    await work(desk)
+    assert.ok(subjectsOnOrigin(origin).includes("mine"), behind ? "behind" : "not behind")
+  }
 })
