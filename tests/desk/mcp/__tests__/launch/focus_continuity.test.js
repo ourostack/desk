@@ -4,10 +4,12 @@
 
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import * as path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { removeTree } from "../_remove_tree.js"
 import { git, makeGitDesk, startDesk, settled } from "../runtime/_admission_fixtures.js"
 import { bootstrapPath, isolatedEnv } from "./_mcp_handshake.js"
 import { openSession } from "./_mcp_session.js"
@@ -133,6 +135,27 @@ test("a task_focus survives an idle restart: the resume writes nothing and task_
   assert.equal(h.note(result), "silent", JSON.stringify(result.payload))
   assert.match(h.session.stderr(), /focus handoff restored/u)
   assert.notEqual(first.pid, second.pid)
+})
+
+test("a server too busy to answer until after its input was closed still hands its focus over (#4115)", { skip: process.platform === "win32" && "Windows cannot pause a process with a signal" }, async (t) => {
+  const inputLog = path.join(mkdtempSync(path.join(tmpdir(), "desk-input-closed-")), "pids")
+  t.after(() => removeTree(path.dirname(inputLog)))
+  writeFileSync(inputLog, "")
+  const h = await open({ DESK_TEST_INPUT_CLOSED_LOG: inputLog })
+  t.after(() => h.session.close())
+  assert.equal((await h.session.call("task_focus", { action: "focus", ...harbor })).isError, false)
+  const { pid } = h.servers().at(-1)
+  const inputClosed = () => readFileSync(inputLog, "utf8").split("\n").includes(String(pid))
+  process.kill(pid, "SIGSTOP")
+  assert.equal(inputClosed(), false, "the server was paused before the proxy closed its input")
+  await waitFor(inputClosed, "the proxy to close the paused server's input")
+  process.kill(pid, "SIGCONT")
+  await waitFor(() => !alive(pid), "the paused child to end")
+  await resume(h.session)
+  const result = await update(h.session)
+  assert.equal(result.isError, false, JSON.stringify(result.payload))
+  assert.equal(h.note(result), "silent", JSON.stringify(result.payload))
+  assert.match(h.session.stderr(), /focus handoff restored/u)
 })
 
 test("an explicit clear stays a declaration across a restart: no no-focus note and no stale focused-on hint", async (t) => {

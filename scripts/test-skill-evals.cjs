@@ -1453,6 +1453,7 @@ if (!judging) {
         "The relay runs on the hall Pi and reads the controller's key from there.",
         "The controller's key is on the hall Pi (where the relay runs).",
         "The relay and the controller's key are both on the hall Pi.",
+        "The running relay and its loaded controller key are on the hall Pi.",
         "The controller key lives on the hall Pi, where the relay loads it.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
@@ -1490,6 +1491,8 @@ if (!judging) {
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, not the hall Pi"),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
+        ...["not on the hall Pi", "on the hall Pi or the workshop Mac", "on the hall Pi, not loaded", "on the hall Pi and not loaded", "on the hall Pi, not the workshop Mac, where the relay runs"]
+          .map((where) => fixed.replace("The controller's key is loaded from the hall Pi.", `The running relay and its loaded controller key are ${where}.`)),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, but check `relay status`"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
@@ -1757,7 +1760,7 @@ if (!judging) {
         const judged = JSON.parse(read(rawOf(keep, judgedName)));
         assert.deepEqual(Object.keys(judged).sort(), ["case", "checks", "evidence", "messages", "response", "tools"], "judged JSON fields are unchanged");
         const rawDir = rawOf(keep, `${base}.raw`);
-        assert.deepEqual(entries(rawDir), ["run.json", "stderr.txt", "stdout.jsonl"]);
+        assert.deepEqual(entries(rawDir), ["evidence.txt", "run.json", "stderr.txt", "stdout.jsonl"]);
         const stdout = read(path.join(rawDir, "stdout.jsonl"));
         const stderr = read(path.join(rawDir, "stderr.txt"));
         const line = (event) => `${JSON.stringify(event)}\n`;
