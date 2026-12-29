@@ -823,13 +823,14 @@ async function findMentions({ root, oldRelPath, exclude }) {
 
 /**
  * Repoints citations of a moved folder (and, for a merge, its renamed card) in the JSON records under `_shared/` and `pages/`, so the
- * workspace's own record checks keep passing. A record with unstaged work on a Git desk is left alone and named. Returns
+ * workspace's own record checks keep passing. A record with unstaged work on a Git desk, or one that can't be read, is left alone and named. Returns
  * `{ files, left }`: absolute paths written, and `[{ file, reason }]`.
  */
 async function repointCitations({ root, pairs, written, spawnGit }) {
   const files = [], left = []
   const git = isGitRepository(root, spawnGit)
-  for (const cited of await planCitationRewrites({ root, pairs })) {
+  const unread = (file, reason) => left.push({ file, reason })
+  for (const cited of await planCitationRewrites({ root, pairs, unread })) {
     if (git && hasUnstagedWork(root, [cited.rel], spawnGit)) {
       left.push({ file: cited.rel, reason: "it has unstaged or untracked changes, so another session may be editing it" })
       continue

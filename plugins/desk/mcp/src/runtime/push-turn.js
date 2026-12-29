@@ -1,4 +1,4 @@
-// How a push worker waits for its turn on Windows, which has no `/bin/sh` to wait in (`WAIT_THEN_PUSH` in sync-worker.js).
+// How a push worker waits for its turn on Windows, which has no `/bin/sh` to wait in (`WAIT_THEN_PUSH` in push-order.js).
 // It is loaded by a process that may wait for an hour, so it imports nothing but Node's own file module.
 import { readFileSync } from "node:fs"
 

@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import {
   attributeDeskPath,
+  blockedPathsOf,
   blockingEntriesFor,
   formatBlockingSummary,
   hasStructuredAdmissionRefusal,
@@ -135,6 +136,9 @@ test("parseAdmissionRefusal strictly requires local authoritative guard markers 
   ] }), [{ path: "solo/task/a.html", task: "solo/task", reason: "HTML; too big" }, { path: "solo/task/b.html", task: "solo/task" }], "each path once, with its reasons")
   assert.match(blockedWords("admission_blocked", [], [{ path: "solo/task/a.html", reason: "HTML" }, { path: "solo/task/a.html", reason: "too big" }]), /: solo\/task\/a\.html: HTML; too big$/u)
   assert.equal(blockingEntriesFor({ paths: Array(85).fill("solo/task/a.html") }).length, 1)
+  assert.deepEqual(blockedPathsOf({ blocking: [{ path: "solo/task/a.html", reason: "HTML" }], paths: ["solo/task/a.html", "state.json"] }), [
+    { path: "solo/task/a.html", task: "solo/task", reason: "HTML" }, { path: "state.json", task: null },
+  ], "a conflict beside withheld work is named too")
   assert.deepEqual(blockingEntriesFor({ paths: ["solo-track/solo-task/a.html"] }), [
     { path: "solo-track/solo-task/a.html", task: "solo-track/solo-task" },
   ])

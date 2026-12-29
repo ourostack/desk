@@ -164,22 +164,22 @@ const queued = new AsyncLocalStorage()
 /** Track only the records this call created, never a later entry at the same path. */
 export const withQueuedLogs = (ids, run) => queued.run(ids, run)
 
-/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that takes the record back. Null when it could not be recorded. A log in another repository needs no record. */
+/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that says whether Desk has finished with that record, which right after a commit means the commit holds the texts. Null when it could not be recorded. A log in another repository needs no record. */
 export function recordLogEntry(root, rel, texts) {
   try {
     const checkout = checkoutOf(root)
     const log = placeInCheckout(checkout, root, rel)
     const folder = path.join(checkout.dir, FOLDER)
     const name = path.join(folder, `${Date.now()}-${randomBytes(8).toString("hex")}`)
-    const takeBack = () => rmSync(`${name}.json`, { force: true })
-    if (log === null) return takeBack
+    const finished = () => !existsSync(`${name}.json`)
+    if (log === null) return finished
     mkdirSync(folder, { recursive: true })
     // An identical entry can be withdrawn and replaced within one minute. Timestamps alone cannot identify its writer.
     const offset = lstatSync(path.join(checkout.top, log), { throwIfNoEntry: false })?.size ?? 0
     writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), offset, texts }))
     renameSync(`${name}.new`, `${name}.json`)
     queued.getStore()?.add(path.basename(`${name}.json`))
-    return takeBack
+    return finished
   } catch {
     return null
   }
@@ -227,6 +227,12 @@ export function readLogRecords({ dir }, { strict = false } = {}) {
       return []
     }
   })
+}
+
+/** The files of the records for the log at `rel` (relative to `root`). A record names its log as this function finds it, before Git's spelling is applied. */
+export function recordsOf(checkout, root, rel) {
+  const log = placeInCheckout(checkout, root, rel)
+  return new Set(readLogRecords(checkout).filter((record) => record.path === log).map((record) => record.file))
 }
 
 // Git may store or check out a log with other line endings than Desk wrote.
