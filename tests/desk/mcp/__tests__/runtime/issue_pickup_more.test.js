@@ -1643,8 +1643,15 @@ test("a Git that never answers is a journal out of reach, and a repository Git r
     await assert.rejects(pinned(), { code: "invalid" })
   }
   writeFileSync(config, healthy)
-  // SSH says the same last line about a machine it never reached.
-  assert.equal(journalGitFailure(Object.assign(new Error("Retry: ssh: connect to host example.com port 22: Connection refused\nfatal: Could not read from remote repository."), { code: "work_journal_git_failed" })).code, "work_journal_unreachable")
+  // Git's own words for a far side that failed, beside those for one that ran and couldn't use the repository.
+  for (const [words, code] of [
+    ["ssh: connect to host example.com port 22: Connection refused\nfatal: Could not read from remote repository.", "work_journal_unreachable"],
+    ["fatal: the remote end hung up unexpectedly", "work_journal_unreachable"],
+    ["fatal: expected 'acknowledgments'", "work_journal_unreachable"],
+    ["remote: fatal error in commit_refs\nerror: failed to push some refs to 'https://example.com/shared.git'", "work_journal_unreachable"],
+    ["fatal: unexpected line in packed-refs: broken\nfatal: expected flush after ref listing", undefined],
+    ["remote: fatal: bad tree object\nfatal: the remote end hung up unexpectedly", undefined],
+  ]) assert.equal(journalGitFailure(Object.assign(new Error(`Retry: ${words}`), { code: "work_journal_git_failed" }))?.code, code, words)
 
   renameSync(path.join(w.remote, "HEAD"), path.join(w.remote, "HEAD.gone"))
   await assert.rejects(journal.swap(current, { ...current, changed: true }), { code: "work_journal_git_failed" })
