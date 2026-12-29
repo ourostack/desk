@@ -244,7 +244,9 @@ gh run download <run id> -R ourostack/desk -D <folder>
 node scripts/eval-transcripts.cjs open <private key file> <another folder> <folder>/*/*.sealed
 ```
 
-A case that reaches `case_timeout_seconds` keeps what it had written. A case still going when the run is cancelled, or stopped at 345 minutes to leave time for the upload, leaves only its `one-attempt.started` mark, and only with `one_attempt`. The key changes nothing about what the log prints, so leave `print_replies` off for a private run.
+A case that reaches `case_timeout_seconds` keeps what it had written. If the run is cancelled, or stopped at 345 minutes to leave time for the upload, a case whose agent is still working leaves no output, only the `one-attempt.started` mark when `one_attempt` is set.
+
+The key changes nothing about what the log prints. A failed check still prints the judge's reason, which can quote the reply, and `print_replies` prints the whole reply, so leave that off for a private run. Open only files from a run you started: anyone can encrypt to a public key.
 
 ### Running two versions in turns
 
@@ -252,10 +254,13 @@ Add `second_ref` to run two commits in one job: `ref` is version A and goes firs
 
 ```
 gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
-  -f ref=<commit A> -f second_ref=<commit B> -f suites="evals/<suite>.json" -f rounds=8 -f transcripts_key=<public key>
+  -f ref=<commit A> -f second_ref=<commit B> -f suites="evals/<suite>.json" -f rounds=8 \
+  -f allow_stale_sources=true -f transcripts_key=<public key>
 ```
 
-Each case gets one try, as with the runner's `--one-attempt`. The first run without a verdict ends the job red and no later one starts, for either version. A judged miss is a result, so it stops nothing. GitHub's re-run button won't repeat such a run; start a new one if the old one shouldn't count. For the same rule on one commit, set `one_attempt`. All its suites need one machine, and two versions never write a receipt.
+Without `allow_stale_sources`, a version whose sources changed since the suite was last reviewed stops the run before any case starts.
+
+Each case gets one try, as with the runner's `--one-attempt`. When a case gets no verdict, the other cases in that suite run still finish, then the job ends red and no later suite run starts, for either version. To stop after every single case, use a suite with one case. A judged miss is a result, so it stops nothing. GitHub's re-run button won't repeat such a run; start a new one if the old one shouldn't count. For the same rule on one commit, set `one_attempt`. All its suites need one machine, and two versions never write a receipt.
 
 A job lasts six hours at most, so split a long series into several dispatches with an even number of rounds each. A new dispatch doesn't know that an earlier one stopped, so check that one before you start it.
 

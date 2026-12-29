@@ -79,8 +79,12 @@ function seal(from, to, key) {
   for (const name of folders) {
     // tar's own messages could name what is inside, so they stay out of the public log.
     const tar = spawnSync("tar", ["-czf", "-", "-C", from, name], { maxBuffer: biggestFolder, stdio: ["ignore", "pipe", "ignore"] });
-    if (tar.stdout?.length > 0) fs.writeFileSync(path.join(to, `${name}.sealed`), encrypt(publicKey, tar.stdout));
-    if (tar.status !== 0) failed.push(name);
+    try {
+      if (tar.stdout?.length > 0) fs.writeFileSync(path.join(to, `${name}.sealed`), encrypt(publicKey, tar.stdout));
+      if (tar.status !== 0) failed.push(name);
+    } catch (error) {
+      failed.push(`${name} (${error.code ?? "could not be written"})`);
+    }
   }
   console.log(folders.length === 0 ? "No round started, so there are no transcripts to keep." : `Encrypted ${folders.length - failed.length} of ${folders.length} round folders.`);
   if (failed.length > 0) throw new Error(`not encrypted whole: ${failed.join(", ")}. What could be read of them is still uploaded`);
@@ -89,16 +93,20 @@ function seal(from, to, key) {
 function open(keyFile, to, files) {
   const privateKey = crypto.createPrivateKey(fs.readFileSync(keyFile));
   fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+  const failed = [];
   for (const file of files) {
-    const name = path.basename(file, ".sealed");
-    const folder = path.join(to, name);
-    if (fs.existsSync(folder)) throw new Error(`${folder} is already there. Open into a new folder`);
-    let plain;
-    try { plain = decrypt(privateKey, fs.readFileSync(file)); } catch (error) { throw new Error(`${file}: ${error.message}`); }
-    const tar = spawnSync("tar", ["-xzf", "-", "-C", to], { input: plain, encoding: "utf8" });
-    if (tar.status !== 0) throw new Error(`${file}: decrypted, but its archive is incomplete: ${tar.stderr.trim()}`);
-    console.log(folder);
+    const folder = path.join(to, path.basename(file, ".sealed"));
+    try {
+      if (fs.existsSync(folder)) throw new Error(`${folder} is already there. Open into a new folder`);
+      const plain = decrypt(privateKey, fs.readFileSync(file));
+      const tar = spawnSync("tar", ["-xzf", "-", "-C", to], { input: plain, encoding: "utf8" });
+      if (tar.status !== 0) throw new Error(`decrypted, but its archive is incomplete, so ${folder} may lack files: ${tar.stderr?.trim()}`);
+      console.log(folder);
+    } catch (error) {
+      failed.push(`${file}: ${error.message}`);
+    }
   }
+  if (failed.length > 0) throw new Error(failed.join("\n"));
 }
 
 function main([command, ...args], env) {

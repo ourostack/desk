@@ -507,7 +507,9 @@ function folder(t, name) {
 test("transcripts are encrypted and uploaded by steps without the login, whatever the run's result, and nothing else is uploaded", () => {
   const { inputs } = workflow.on.workflow_dispatch
   assert.deepEqual([inputs.second_ref.default, inputs.one_attempt.default, inputs.transcripts_key.default], ["", false, ""])
-  for (const each of [sealStep, uploadStep]) {
+  const stopStep = job.steps.find(({ name }) => name === "Stop an eval that outlived its step")
+  assert.ok(job.steps.indexOf(stopStep) < job.steps.indexOf(sealStep))
+  for (const each of [stopStep, sealStep, uploadStep]) {
     assert.equal(each.if, "${{ always() && inputs.transcripts_key != '' }}")
     assert.ok(job.steps.indexOf(each) > job.steps.indexOf(step))
   }
@@ -553,6 +555,14 @@ test("the preview checks both versions, and refuses two that would run the same 
   assert.equal(both.status, 0, both.stderr)
   const trees = both.stdout.trim().split("\n").map((line) => parseOptions(JSON.parse(line).slice(2), api).inputRoot)
   assert.deepEqual(trees, ["wording-under-test", "second-wording-under-test"].map((tree) => path.join(main, tree)))
+  // A second version the run would refuse has to stop here, before the first has used its one try.
+  const stale = `node() { case "$*" in (*/second-*) echo "comparison: 1 case; review changed sources before running";; (*) echo "comparison: 1 case";; esac; }`
+  for (const [ALLOW_STALE, status] of [["false", 1], ["true", 0]]) {
+    const changed = previewResult(main, { stub: stale, SECOND_REF: "other", SUITES_FROM: "candidate", ALLOW_STALE })
+    assert.equal(changed.status, status, changed.stdout)
+    assert.equal(/::error title=Changed sources::.* in second-wording-under-test /u.test(changed.stdout), status === 1)
+  }
+  assert.equal(previewResult(main, { stub: `node() { echo "review changed sources before running"; }` }).status, 0, "an ordinary run's preview still only says so")
   const same = previewResult(main, { stub, SECOND_REF: "other" })
   assert.equal(same.status, 1)
   assert.match(same.stdout, /::error title=Nothing to compare/u)

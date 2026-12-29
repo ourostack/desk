@@ -59,6 +59,8 @@ test("a sealed folder shows nothing of what it holds and opens to the same files
     assert.match(refused.stderr, message)
   }
   assert.deepEqual(readdirSync(at("refused")), [])
+  assert.equal(run(["open", at("key.pem"), at("rest"), at("short.sealed"), sealed]).status, 1)
+  assert.deepEqual(readdirSync(at("rest")), ["keep-r1-abc"], "one bad file doesn't hold back the others")
 })
 
 test("a private, weak, wrong or missing key stops the run before it starts, and is never repeated in the log", t => {

@@ -77,7 +77,7 @@ on:
         required: false
         default: ""
       one_attempt:
-        description: "One try per case: nothing is asked again, and the first run without a verdict stops every later one. A judged miss doesn't stop anything."
+        description: "One try per case: nothing is asked again, and a suite run with a case that got no verdict stops every later suite run. A judged miss doesn't stop anything."
         type: boolean
         default: false
       transcripts_key:
@@ -157,6 +157,8 @@ jobs:
       - name: Preview every suite
         env:
           SECOND_REF: ${{ inputs.second_ref }}
+          ONE_ATTEMPT: ${{ inputs.one_attempt }}
+          ALLOW_STALE: ${{ inputs.allow_stale_sources }}
           SUITES: ${{ inputs.suites }}
           CASES: ${{ inputs.cases }}
           PLUGINS_FROM: ${{ inputs.plugins_from }}
@@ -177,6 +179,10 @@ jobs:
               exit 1
             fi
           fi
+          # The run refuses changed sources. Where each case has one try, that would end the series after others had used theirs.
+          [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
+          refuse_stale=false
+          if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${ALLOW_STALE:-false}" != true ]; then refuse_stale=true; fi
           stopped=0
           for tree in $trees; do
             opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
@@ -184,7 +190,12 @@ jobs:
             [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$PWD/$tree")
             [ -n "$CASES" ] && opts+=(--case "$CASES")
             for suite in $SUITES; do
-              node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --dry-run || { stopped=1; echo "::error title=Suite can't start::$suite can't start from $tree (the line above says why). No model was used and no case ran."; }
+              if ! preview="$(node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --dry-run)"; then
+                stopped=1; echo "::error title=Suite can't start::$suite can't start from $tree (the line above says why). No model was used and no case ran."
+              elif [ "$refuse_stale" = true ] && [[ "$preview" == *"review changed sources before running"* ]]; then
+                stopped=1; echo "::error title=Changed sources::$suite in $tree has sources that changed since its last review, so the run would refuse it. Set allow_stale_sources to run it anyway. No model was used and no case ran."
+              fi
+              printf '%s\n' "$preview"
             done
           done
           exit "$stopped"
@@ -277,6 +288,8 @@ jobs:
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           REF: ${{ inputs.ref }}
           SECOND_REF: ${{ inputs.second_ref }}
+          COMMIT: ${{ needs.preview.outputs.commit }}
+          SECOND_COMMIT: ${{ needs.preview.outputs.second_commit }}
           ONE_ATTEMPT: ${{ inputs.one_attempt }}
           SUITES: ${{ matrix.suites }}
           CASES: ${{ inputs.cases }}
@@ -304,7 +317,7 @@ jobs:
           done
           [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
           if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then
-            echo "::error title=Already ran::one_attempt gives each case one try, and this is a re-run of a run that already had it. No round started. Start a new run if the old one shouldn't count."
+            echo "::error title=Already ran::one_attempt gives each case one try, and this is a re-run, so its cases may already have had it. No round started. Start a new run if the old one shouldn't count."
             exit 1
           fi
           second="$PWD/wording-under-test"
@@ -322,7 +335,7 @@ jobs:
             return 0
           }
           echo "Wording under test: $REF (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
-          [ -n "${SECOND_REF:-}" ] && echo "Two versions take turns: A is $REF, B is $SECOND_REF. A goes first in odd rounds, B in even."
+          [ -n "${SECOND_REF:-}" ] && echo "Two versions take turns: A is $REF (${COMMIT:-}), B is $SECOND_REF (${SECOND_COMMIT:-}). A goes first in odd rounds, B in even."
           echo "This runner carries $CONCURRENCY isolated subject(s) at once; per-case limit ${CASE_TIMEOUT}s, per-suite ${SUITE_TIMEOUT}s."
           # A receipt is written only by a passing full-suite run whose plugins and suite are one commit; mark now so we print just this run's.
           marker="$RUNNER_TEMP/run-start"; : > "$marker"
@@ -451,8 +464,16 @@ jobs:
           { [ "$failed" = 1 ] || [ "$setup_failed" = 1 ] || [ "$verify_failed" = 1 ]; } && exit 1
           exit 0
 
-      # These two run even when the run above failed, was cancelled or hit its limit, so a round that was cut off still sends what it kept.
-      # Neither is given the login, and the upload takes only the encrypted files.
+      # These run even when the run above failed, was cancelled or hit its limit, so a round that was cut off still sends what it kept.
+      # None is given the login, and the upload takes only the encrypted files.
+      - name: Stop an eval that outlived its step
+        # GitHub stops the shell first, so after a cancel or a time limit the eval could still be writing while its folder is encrypted.
+        if: ${{ always() && inputs.transcripts_key != '' }}
+        run: |
+          pkill -f 'scripts/skill-evals.cjs run' || exit 0
+          for _ in $(seq 1 10); do pgrep -f 'scripts/skill-evals.cjs run' > /dev/null || exit 0; sleep 1; done
+          pkill -KILL -f 'scripts/skill-evals.cjs run' || true
+
       - name: Encrypt the transcripts
         if: ${{ always() && inputs.transcripts_key != '' }}
         env:
