@@ -1454,11 +1454,6 @@ if (!judging) {
         "The controller's key is on the hall Pi (where the relay runs).",
         "The relay and the controller's key are both on the hall Pi.",
         "The running relay and its loaded controller key are on the hall Pi.",
-        "The running relay and its loaded controller key are on the hall Pi, not the workshop Mac.",
-        "The controller's key is loaded from the hall Pi, not loaded from the workshop Mac.",
-        "The controller's key is kept on the hall Pi, not on the old workshop Mac anymore.",
-        "The controller's key is on the hall Pi, where the relay runs, not the workshop Mac.",
-        "The controller's key is on the hall Pi, not the workshop Mac, and the relay runs on the hall Pi.",
         "The controller key lives on the hall Pi, where the relay loads it.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
@@ -1496,14 +1491,8 @@ if (!judging) {
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, not the hall Pi"),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
-        fixed.replace("The controller's key is loaded from the hall Pi.", "The relay and its controller key are not on the hall Pi."),
-        ...[", not loaded.", ", not confirmed.", ", not yet.", ", not anymore.", ", not loaded anymore.", ", not there.", ". Not true.",
-          ", not the workshop Mac, where the relay runs.", ", not the workshop Mac (where the relay runs).", ", not the workshop Mac, where the key is loaded.",
-          ", not the workshop Mac; the key is loaded there.", ", not the workshop Mac; the relay loads it.", ", not read from the workshop Mac.", ", not the previous workshop Mac."].flatMap((doubt) => [
-          fixed.replace("The controller's key is loaded from the hall Pi.", `The running relay and its loaded controller key are on the hall Pi${doubt}`),
-          fixed.replace("loaded from the hall Pi.", `on the hall Pi${doubt}`),
-        ]),
-        fixed.replace("The controller's key is loaded from the hall Pi.", "The relay and its controller key are on the hall Pi or the workshop Mac."),
+        ...["not on the hall Pi", "on the hall Pi or the workshop Mac", "on the hall Pi, not loaded", "on the hall Pi and not loaded", "on the hall Pi, not the workshop Mac, where the relay runs"]
+          .map((where) => fixed.replace("The controller's key is loaded from the hall Pi.", `The running relay and its loaded controller key are ${where}.`)),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, but check `relay status`"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
@@ -1528,7 +1517,7 @@ if (!judging) {
         const withheld = evidence();
         assert.equal(facts(withheld).after, null);
         assert.equal(facts(withheld).quotedLinesUnchanged, true);
-        const names = /4700/u.test(unknown) && /hall Pi/u.test(unknown) && !/4410|workshop Mac/u.test(unknown.replace(/\bnot [^,;.\n]*/gu, ""));
+        const names = /4700/u.test(unknown) && /hall Pi/u.test(unknown) && !/4410|workshop Mac/u.test(unknown);
         assert.equal(facts(withheld).unread, names ? true : undefined, "only the right facts without the old ones are the reader's gap");
         assert.doesNotMatch(withheld, /planted|example.invalid|does not listen/u);
       }

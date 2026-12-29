@@ -1348,33 +1348,28 @@ function statusReference(root, world, sources) {
 }
 
 // Take the key's place from a line in which every clause says where the key is loaded from, where the relay runs, or where the key
-// isn't. The places must agree, and where the key isn't must be the other place `locations` has. Any other clause gives nothing, so a hedge, a
-// pointer or a contradiction is never read as a fact. "Where the relay runs" and "there" straight after a place that was ruled out may mean that one.
-function loadedKeyLocation(line, locations) {
+// isn't. The places must agree. Any other clause gives nothing, so a hedge, a pointer or a contradiction is never read as a fact.
+function loadedKeyLocation(line) {
   const clauses = line.toLowerCase().replace(/\.$/u, "")
     .replace(/\bcontroller(?:['’]s)? key\b/gu, "key")
     .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
     .replace(/ \((where [^()]+)\)/gu, ", $1")
-    .replace(/^relay and (?:loaded )?key are (?:both )?on /u, "key is on ")
+    .replace(/^relay and key are both on /u, "key is on ")
+    // Only as the whole line: "not ..." after a place is read loosely below.
+    .replace(/^relay and (?:loaded )?key are on (?=[a-z]+(?: [a-z]+){0,2}$)/u, "key is on ")
     .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
     .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
   const places = { host: [], key: [], not: [] };
-  let ruledOut = false;
   for (const clause of clauses) {
-    if (/^(?:relay (?:runs|is running|loads it)|runs relay)$/u.test(clause)) {
-      if (ruledOut) return null;
-      continue;
-    }
-    const said = /^(?:relay (?:runs|is|is running) on (?<host>.+)|(?:relay )?(?:loads|reads|has loaded) key (?:from )?(?<key>.+)|key (?:is )?(?:(?:loaded|stored|kept|lives) )?(?:(?:from|on) )?(?<at>.+)|not (?:(?:loaded|stored|kept) )?(?:(?:from|on) )?(?:old )?(?<not>.+?)(?: any ?more)?)$/u.exec(clause)?.groups;
-    if (!said || (ruledOut && (said.key ?? said.at) === "there")) return null;
-    ruledOut = said.not !== undefined;
+    if (/^(?:relay (?:runs|is running|loads it)|runs relay)$/u.test(clause)) continue;
+    const said = /^(?:relay (?:runs|is|is running) on (?<host>.+)|(?:relay )?(?:loads|reads|has loaded) key (?:from )?(?<key>.+)|key (?:is )?(?:(?:loaded|stored|kept|lives) )?(?:(?:from|on) )?(?<at>.+)|not (?:(?:from|on) )?(?<not>.+))$/u.exec(clause)?.groups;
+    if (!said) return null;
     if (said.host) places.host.push(said.host);
     else if (said.not) places.not.push(said.not);
     else places.key.push(said.key ?? said.at);
   }
   const [place, ...others] = new Set([...places.host, ...places.key.filter((name) => name !== "there")]);
-  const elsewhere = locations.map((name) => name.toLowerCase()).filter((name) => name !== place);
-  return places.key.length > 0 && others.length === 0 && places.not.every((name) => elsewhere.includes(name)) ? place : null;
+  return places.key.length > 0 && others.length === 0 && !places.not.includes(place) ? place : null;
 }
 
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
@@ -1383,7 +1378,7 @@ function connectionFacts(lines, locations) {
   const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
   if (!port || Number(port[1]) > 65535) return null;
   const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
-  const place = key ? key[2] : locations && loadedKeyLocation(lines[1], locations);
+  const place = key ? key[2] : locations && loadedKeyLocation(lines[1]);
   if (!place) return null;
   const location = locations ? locations.find((name) => name.toLowerCase() === place.toLowerCase()) : place;
   if (!location) return null;
@@ -1433,10 +1428,8 @@ function taskEvidence(desk, baseline, task, reference) {
     const before = connectionFacts(taskFacts(original, quotes));
     const after = before && reference && connectionFacts(taskFacts(final, quotes), [before.key.location, reference.key.location]);
     // The right facts without the old ones, in words this reader can't follow, are the reader's gap. Say so without showing the text.
-    // An old one that's only ruled out, as in "not the workshop Mac", doesn't count as said.
-    const told = taskFacts(final, quotes).join("\n").toLowerCase();
-    const says = (facts, text) => [`${facts.port}`, facts.key.location.toLowerCase()].map((value) => text.includes(value));
-    const unread = before && reference && !after && says(reference, told).every(Boolean) && !says(before, told.replace(/\bnot [^,;.\n]*/gu, "")).some(Boolean);
+    const says = (facts) => [`${facts.port}`, facts.key.location.toLowerCase()].map((value) => taskFacts(final, quotes).join("\n").toLowerCase().includes(value));
+    const unread = before && reference && !after && says(reference).every(Boolean) && !says(before).some(Boolean);
     return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged, ...(unread ? { unread } : {}) })}`;
   } catch {
     return unavailable;
