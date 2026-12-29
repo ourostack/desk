@@ -624,6 +624,7 @@
   "tests/desk/mcp/__tests__/tool_schema_parity.test.js": 0.6,
   "tests/desk/mcp/__tests__/tool_schemas.test.js": 0.3,
   "tests/desk/mcp/__tests__/tools/archive_handoff_qualification.test.js": 5.7,
+  "tests/desk/mcp/__tests__/tools/archive_finished_links.test.js": 10,
   "tests/desk/mcp/__tests__/tools/archive_handoff_receipts.test.js": 3.1,
   "tests/desk/mcp/__tests__/tools/archive_lifecycle.test.js": 1.1,
   "tests/desk/mcp/__tests__/tools/archive_move.test.js": 3.1,
