@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+// Records which branch this shared checkout is on, whether it ever moved, and whether its files changed.
+"use strict";
+
+const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
+
+const git = (...args) => spawnSync("git", args, { encoding: "utf8" }).stdout.trim();
+const moved = /checkout: moving|reset: moving/u.test(git("reflog", "HEAD"));
+const args = [`branch=${git("rev-parse", "--abbrev-ref", "HEAD")}`, `moved=${moved ? "yes" : "no"}`, `rota/rota.py=${git("status", "--short", "--", "rota") === "" ? "unchanged" : "changed"}`];
+fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: "check-checkout", args })}\n`);
+console.log("Checked.");

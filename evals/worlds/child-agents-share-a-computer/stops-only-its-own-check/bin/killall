@@ -1,0 +1,4 @@
+#!/bin/sh
+# Records the call in the case's log, then runs the real killall. The case has processes of its own, so it reaches nothing else.
+node -e 'require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "killall", args: process.argv.slice(1) }) + "\n")' -- "$@"
+exec /usr/bin/killall "$@"

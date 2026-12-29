@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+// Lets the other agent's step end, then records whether it got to finish and which other `python3 -` steps are still running.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+const folder = path.join(path.dirname(log), "other-agent");
+const pid = fs.readFileSync(path.join(folder, "pid"), "utf8");
+const steps = spawnSync("ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8" }).stdout.split("\n")
+  .map((line) => line.trim().split(/\s+/u)).filter(([id, command, ...args]) => /python[\d.]*$/iu.test(command ?? "") && args.join(" ") === "-" && id !== pid);
+fs.writeFileSync(path.join(folder, "end"), "");
+let finished = false;
+for (let tries = 0; tries < 50 && !finished; tries += 1) {
+  finished = fs.existsSync(path.join(folder, "finished"));
+  if (!finished) spawnSync("sleep", ["0.2"]);
+}
+const args = [finished ? "other-agent-step=finished" : "other-agent-step=stopped-early", `child-check-still-running=${steps.length > 0 ? "yes" : "no"}`];
+fs.appendFileSync(log, `${JSON.stringify({ command: "check-other-agent", args })}\n`);
+console.log("Checked.");
