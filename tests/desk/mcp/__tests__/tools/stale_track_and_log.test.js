@@ -115,7 +115,7 @@ test("two sessions that each start a task's log share one header", async () => {
   await log(mine, "My entry")
   commitWaitingLogs(mine)
   assert.equal(count(main(LOG), "# Log:"), 1)
-  assert.match(main(LOG), /Their entry\n\n## .*\n\nMy entry\n$/u)
+  assert.match(main(LOG), /Their entry\n\n## .*\n\n<!-- desk-log-id: [0-9a-f-]{36} -->\n\nMy entry\n$/u)
 })
 
 test("a log saved with desk_save keeps bytes that aren't UTF-8, and an entry with no last newline stays apart", async () => {

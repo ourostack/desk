@@ -31,13 +31,16 @@ const isWaiting = (log) => log.missing.length > 0 || log.places.length > 0
 // The index entries of the places that go with a log's entries, or null when one is ignored or not as Desk wrote it: then the log waits, and `hold` says so.
 function placeEntries(git, top, log, hold) {
   const file = path.join(top, log.path)
-  const blocked = log.places.filter(({ place, ignored }) => ignored || !ensurePlace(file, place))
+  const blocked = log.places.filter(({ place, ignored, record }) => {
+    if (ignored || !ensurePlace(file, place)) return true
+    markLogPlaceWritten(record)
+    return false
+  })
   if (blocked.length > 0) {
     const ids = (items) => items.map(({ id }) => id)
     hold(log, "place", undefined, { placeIds: ids(blocked), unwrittenIds: ids(blocked.filter(({ place }) => placeOnDisk(file, place) === "missing")) })
     return null
   }
-  log.places.forEach(({ record }) => markLogPlaceWritten(record))
   const entries = log.places.map(({ path: file, place }) => {
     const sha = git(["hash-object", "-w", "--path", file, "--stdin"], place.text)?.trim()
     return sha ? { mode: "100644", sha, stage: "0", path: file } : null

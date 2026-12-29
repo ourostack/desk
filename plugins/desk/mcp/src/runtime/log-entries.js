@@ -475,8 +475,12 @@ export function logPlaces(root, rel, spawnGit) {
   // Asked before anything is staged: `git add` of the log with an ignored file fails, and still stages the log.
   const ignored = inCheckout.length === 0 ? new Set() : ignoredLogs(checkout.top, inCheckout, spawnGit)
   if (ignored === null || inCheckout.some((place) => ignored.has(place))) return null
-  if (!own.every((record) => ensurePlace(file, record.place))) return null
-  own.forEach(record => markLogPlaceWritten(record.file))
+  let complete = true
+  for (const record of own) {
+    if (ensurePlace(file, record.place)) markLogPlaceWritten(record.file)
+    else complete = false
+  }
+  if (!complete) return null
   return own.map((record) => path.posix.join(path.posix.dirname(rel), record.place.name))
 }
 
