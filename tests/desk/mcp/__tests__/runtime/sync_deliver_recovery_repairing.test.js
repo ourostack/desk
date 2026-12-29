@@ -234,7 +234,9 @@ test("#3731: keeps the note of such a move until its index is finished", async t
   const { desk, marker } = await lateMove()
   const index = path.join(desk, ".git/index")
   const before = readFileSync(index)
-  const note = readFileSync(marker, "utf8").replace("From: ", "Landed: ")
+  const [, from, to] = /^From: (\S+) (\S+)$/mu.exec(readFileSync(marker, "utf8"))
+  // An older Desk takes the first line for a target, so it must not be the one that landed.
+  const note = `${from}\nmain\nLanded: ${from} ${to}\n`
   const waits = (options, ...expected) => {
     const result = catchUpBehind({ root: desk, ...options })
     assert.deepEqual([result.state, result.reason], expected)

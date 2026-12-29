@@ -82,13 +82,17 @@ export function readMove(index) {
     const [kind, from, to] = line.split(" ")
     return { from, to, landed: kind === "Landed:" }
   })
-  const settled = new Set(repairs.filter(({ landed }) => landed).map(({ to }) => to))
+  const settled = new Set(repairs.filter(({ landed }) => landed).flatMap(({ from, to }) => [from, to]))
   return { file, text, branch, repairs, targets: [first, ...later].filter(id => OBJECT_ID.test(id) && !settled.has(id)) }
 }
 
-/** The text of a note. Older versions of Desk need a commit on its first line. */
+/**
+ * The text of a note. Its first line is always a commit. With no target left that is where a landed repair started: an older
+ * version of Desk judges files on disk by that line, and the checkout holds this commit already.
+ */
 export function moveText({ branch, targets, repairs }) {
-  const [first, ...later] = new Set([...targets, ...repairs.filter(({ landed }) => landed).map(({ to }) => to)])
+  const ids = [...targets]
+  const [first, ...later] = ids.length ? ids : [repairs[0].from]
   const lines = repairs.map(({ from, to, landed }) => `${landed ? "Landed" : "From"}: ${from} ${to}`)
   return [first, branch, ...later, ...new Set(lines), ""].join("\n")
 }
