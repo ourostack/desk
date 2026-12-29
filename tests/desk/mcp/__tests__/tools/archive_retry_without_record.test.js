@@ -35,6 +35,8 @@ test(`#4239: every other change made there comes in too, whatever the archive ha
   const f = await withFiles({"list.md":"[Peer](../peer.md)\none\n","plan.txt":"p1\np2\np3\n","photo.bin":Buffer.from([0xff,0xfe,0x00]),"drop.txt":"drop\n"})
   // Older versions, so that there is something to choose from.
   for (const text of ["first\n","second\n"]) { writeFileSync(at(f,`${source}/plan.txt`),`p1\n${text}p3\n`); git(f.root,"commit","-qam",text.trim()) }
+  // One has no such folder: the task had another name for a while.
+  for (const [from,to] of [[source,"t/away"],["t/away",source]]) { git(f.root,"mv",from,to); git(f.root,"commit","-qm",`to ${to}`) }
   const elsewhere = await elsewhereOn(f,mode)
   forgetRecord(f)
   elsewhere(other => {
