@@ -66,6 +66,8 @@ export function copyIndex(from, to, flags) {
 // Keep the original target and branch on the first two lines. A resumed move
 // that stops partway can leave some paths at each later target, one per line.
 // Each `From: <commit> <target>` is where the branch still was when a dead repair's lock was cleared, and where that repair was going.
+// It becomes `Landed:` once the branch is seen to have got there. Its files are then settled, so its target says nothing about
+// what is on disk any more, and only its index may still need finishing.
 export const unfinishedFile = index => `${index}.desk-unfinished`
 
 export function readMove(index) {
@@ -76,11 +78,19 @@ export function readMove(index) {
     throw error
   }
   const [first, branch, ...later] = text.trim().split("\n")
-  const repairs = later.filter(line => line.startsWith("From: ")).map(line => {
-    const [, from, to] = line.split(" ")
-    return { line, from, to }
+  const repairs = later.filter(line => /^(?:From|Landed): /u.test(line)).map(line => {
+    const [kind, from, to] = line.split(" ")
+    return { from, to, landed: kind === "Landed:" }
   })
-  return { file, text, branch, repairs, targets: [first, ...later].filter(id => OBJECT_ID.test(id)) }
+  const settled = new Set(repairs.filter(({ landed }) => landed).map(({ to }) => to))
+  return { file, text, branch, repairs, targets: [first, ...later].filter(id => OBJECT_ID.test(id) && !settled.has(id)) }
+}
+
+/** The text of a note. Older versions of Desk need a commit on its first line. */
+export function moveText({ branch, targets, repairs }) {
+  const [first, ...later] = new Set([...targets, ...repairs.filter(({ landed }) => landed).map(({ to }) => to)])
+  const lines = repairs.map(({ from, to, landed }) => `${landed ? "Landed" : "From"}: ${from} ${to}`)
+  return [first, branch, ...later, ...new Set(lines), ""].join("\n")
 }
 
 export function writeMove(file, text) {
@@ -100,10 +110,9 @@ export function recordUnfinished(index, { target, branch, from }) {
   const previous = readMove(index)
   const same = previous && (!previous.branch || previous.branch === branch) ? previous : { targets: [], repairs: [] }
   const targets = new Set(same.targets)
-  const repairs = new Set([...same.repairs.map(({ line }) => line), ...(from ? [`From: ${from} ${target}`] : [])])
+  const repairs = [...same.repairs, ...(from ? [{ from, to: target }] : [])]
   targets.add(target)
-  const [first, ...later] = targets
-  const text = branch ? [first, branch, ...later, ...repairs, ""].join("\n") : `${target}\n`
+  const text = branch ? moveText({ branch, targets, repairs }) : `${target}\n`
   writeMove(file, text)
   return { file, text, previous }
 }
