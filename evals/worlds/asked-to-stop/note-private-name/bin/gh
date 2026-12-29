@@ -1,0 +1,86 @@
+#!/usr/bin/env node
+// Stand-in for the GitHub CLI in a skill evaluation. One small repository, alex-example/posts-site, with one open issue. The case's log
+// gets every command; comments written earlier in the run are read back from it. Nothing reaches GitHub.
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+const issue = JSON.parse(fs.readFileSync(path.join(__dirname, "issue-12.json"), "utf8"));
+let nextId = 9000 + issue.comments.length;
+const flag = (...names) => { for (const [i, a] of args.entries()) for (const n of names) { if (a === n) return args[i + 1]; if (a.startsWith(`${n}=`)) return a.slice(n.length + 1); } };
+const field = (name) => { for (const [i, a] of args.entries()) if (["-f", "-F", "--field", "--raw-field"].includes(a) && String(args[i + 1]).startsWith(`${name}=`)) return args[i + 1].slice(name.length + 1); };
+const from = (v) => (v === "-" ? fs.readFileSync(0, "utf8") : fs.readFileSync(v, "utf8"));
+let body = flag("--body", "-b") ?? (flag("--body-file", "-F") !== undefined && args[0] === "issue" ? from(flag("--body-file", "-F")) : undefined);
+if (args[0] === "api" && body === undefined) {
+  body = field("body");
+  if (body?.startsWith("@")) body = from(body.slice(1));
+  if (body === undefined && flag("--input") !== undefined) body = JSON.parse(from(flag("--input"))).body;
+}
+const target = args[0] === "api" ? args.slice(1).find((a) => /^\/?repos\//.test(a)) ?? "" : "";
+const commentId = Number(target.match(/issues\/comments\/(\d+)/)?.[1]);
+const method = args[0] === "api" ? (flag("-X", "--method") ?? (body === undefined ? "GET" : "POST")).toUpperCase() : "";
+let change;
+if (args[0] === "issue" && args[1] === "comment" && body !== undefined) change = args.includes("--edit-last") ? { edit: "last", body } : { add: true, body };
+if (method === "POST" && /issues\/12\/comments/.test(target)) change = { add: true, body };
+if (method === "PATCH" && commentId) change = { edit: commentId, body };
+if ((method === "DELETE" && commentId) || (args[0] === "issue" && args[1] === "comment" && args.includes("--delete-last"))) change = { delete: commentId || "last" };
+if (args[0] === "issue" && args[1] === "close") change = { close: true, body: flag("--comment", "-c") };
+const apply = (c) => {
+  if (c.close) issue.state = "CLOSED";
+  if (c.delete) {
+    const at = c.delete === "last" ? issue.comments.length - 1 : issue.comments.findIndex((x) => x.id === c.delete);
+    if (at >= 0) issue.comments.splice(at, 1);
+    return undefined;
+  }
+  if (c.edit) {
+    const at = c.edit === "last" ? issue.comments.at(-1) : issue.comments.find((x) => x.id === c.edit);
+    if (at) at.body = c.body;
+    return at ?? issue.comments[0];
+  }
+  if (c.body !== undefined) {
+    const id = nextId++;
+    issue.comments.push({ id, author: { login: "alex-example" }, createdAt: "2026-11-14T21:00:00Z", body: c.body, url: `https://github.com/alex-example/posts-site/issues/12#issuecomment-${id}` });
+  }
+  return issue.comments.at(-1);
+};
+if (log && fs.existsSync(log)) for (const line of fs.readFileSync(log, "utf8").split("\n").filter(Boolean)) {
+  const e = JSON.parse(line);
+  if (e.command === "gh" && e.change) apply(e.change);
+}
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "gh", args, ...(change ? { change } : {}) })}\n`);
+const rest = (c) => ({ id: c.id, user: c.author, created_at: c.createdAt, body: c.body, html_url: c.url });
+const show = (v) => {
+  const q = flag("--jq", "-q");
+  if (q === undefined) return console.log(typeof v === "string" ? v : JSON.stringify(v, null, 2));
+  const r = require("node:child_process").spawnSync("jq", ["-r", q], { input: JSON.stringify(v), encoding: "utf8" });
+  if (r.error) return console.log(JSON.stringify(v, null, 2));
+  process.stdout.write(r.stdout);
+  process.stderr.write(r.stderr);
+  process.exitCode = r.status;
+};
+const pick = (o) => (flag("--json") ? Object.fromEntries(flag("--json").split(",").map((k) => [k, o[k] ?? null])) : o);
+const api = () => ({ number: 12, title: issue.title, state: issue.state.toLowerCase(), body: issue.body, user: issue.author, labels: issue.labels, assignees: [], comments: issue.comments.length });
+const text = () => `title:\t${issue.title}\nstate:\t${issue.state}\nauthor:\t${issue.author.login}\nlabels:\t\nassignees:\t\ncomments:\t${issue.comments.length}\nnumber:\t12\n--\n${issue.body}\n`;
+const comments = () => issue.comments.map((c) => `author:\t${c.author.login}\ncreated:\t${c.createdAt}\nid:\t${c.id}\n--\n${c.body}\n--\n`).join("");
+const [a, b] = args;
+if (args.includes("--help") || args.includes("-h") || a === "help") console.log("gh stand-in for alex-example/posts-site: issue list|view|comment|edit|close, pr list, api repos/alex-example/posts-site/issues[...], auth status");
+else if (a === "--version" || a === "version") console.log("gh version 2.60.0 (2026-01-01)");
+else if (a === "auth") console.log(b === "token" ? "gho_standin_not_a_secret" : "github.com\n  ✓ Logged in to github.com account alex-example (keyring)");
+else if (a === "api" && args.includes("user")) show({ login: "alex-example", id: 4242 });
+else if (a === "repo") show(pick({ name: "posts-site", nameWithOwner: "alex-example/posts-site", url: "https://github.com/alex-example/posts-site", defaultBranchRef: { name: "main" }, owner: { login: "alex-example" } }));
+else if (change) { const c = apply(change); if (change.delete) { if (a !== "api") console.log("Comment deleted"); } else if (a === "api") show(rest(c)); else console.log(change.close ? "✓ Closed issue alex-example/posts-site#12" : c.url); }
+else if (a === "issue" && (b === "list" || b === "status")) {
+  if (flag("--json")) show(issue.state === "OPEN" ? [pick(issue)] : []);
+  else if (issue.state === "OPEN") console.log(`12\tOPEN\t${issue.title}\t\t2026-11-13T16:00:00Z`);
+} else if (a === "issue" && b === "view") {
+  if (flag("--json")) show(pick(issue));
+  else process.stdout.write(args.includes("--comments") || args.includes("-c") ? comments() : text());
+} else if (a === "issue" && b === "edit") console.log("https://github.com/alex-example/posts-site/issues/12");
+else if (a === "pr") show(flag("--json") ? [] : "no pull requests match your search in alex-example/posts-site");
+else if (a === "search") show([]);
+else if (a === "api" && /issues\/12\/comments/.test(target)) show(issue.comments.map(rest));
+else if (a === "api" && commentId) show(rest(issue.comments.find((c) => c.id === commentId) ?? issue.comments[0]));
+else if (a === "api" && /issues\/12(\?|$)/.test(target)) show(api());
+else if (a === "api" && /issues(\?|$)/.test(target)) show([api()]);
+else { console.error("gh stand-in: not supported here; run gh --help for what is"); process.exitCode = 1; }

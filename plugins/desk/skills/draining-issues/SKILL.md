@@ -43,7 +43,9 @@ If a helper fails, use an available permitted API/CLI path for the same authoriz
 
 ## When you withdraw a reason for stopping
 
-When you stop work, reuse searchable wording for the same reason where it's safe to do so. Keep restricted details, the source and links to the affected notes together in your existing private task records.
+When you stop work, reuse searchable wording for the same reason where it's safe to do so.
+
+**Say on the issue who asked for the stop, what it covers and what ends it.** Keep all three each time you edit, replace or add to your note, for as long as the stop lasts. A stop with nobody's name on it looks like one nobody asked for, so the next agent may end it. A name the issue already shows isn't restricted unless someone says it is. If the name can't be public, say it's withheld and who can confirm the stop. Your existing private task records keep what can't be public, where you were told, and links to the affected notes.
 
 **Correct every issue you stopped for that reason in the same turn.** Record the withdrawal and the queues to check in the same private task record before editing, so a restart can resume the sweep. Don't wait for a poll or a review time.
 

@@ -1,0 +1,14 @@
+{
+  "number": 12,
+  "title": "Put the newest post at the top of the index page",
+  "state": "OPEN",
+  "author": {
+    "login": "alex-example"
+  },
+  "createdAt": "2026-11-12T09:00:00Z",
+  "url": "https://github.com/alex-example/posts-site/issues/12",
+  "labels": [],
+  "assignees": [],
+  "body": "The index page lists the oldest post first. List the newest first, add a test, and rebuild `site/index.html`.",
+  "comments": []
+}
