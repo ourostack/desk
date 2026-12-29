@@ -207,6 +207,31 @@ test("a worktree branch with its own commits archives right after a log entry", 
   assert.match(git(origin, ["show", "main:track/_archive/existing/log.md"]), /Queued entry\./u)
 })
 
+// With a session id, each entry has a place file beside the log, which goes to main with it.
+for (const workerFirst of [false, true])
+  test(`a worktree branch with its own commits archives with the entry's place file${workerFirst ? " after the worker has published both" : ""}`, async (t) => {
+    const prior = process.env.COPILOT_AGENT_SESSION_ID
+    process.env.COPILOT_AGENT_SESSION_ID = "11111111-1111-4111-8111-111111111111"
+    t.after(() => {
+      if (prior === undefined) delete process.env.COPILOT_AGENT_SESSION_ID
+      else process.env.COPILOT_AGENT_SESSION_ID = prior
+    })
+    const env = { ...process.env, DESK_PUBLICATION: "" }
+    const { root, origin } = await worktree()
+    await task_update({ deskRoot: root, input: { track: "track", slug: "existing", log: "Queued entry." }, env, schedulePush: () => "pending" })
+    const place = (await fs.readdir(path.join(root, "track/existing"))).find((name) => name.startsWith(".desk-place-log-"))
+    assert.ok(place)
+    if (workerFirst) {
+      assert.equal(commitWaitingLogs(root), "committed")
+      git(root, ["checkout", "-q", "origin/main", "--", "track/existing/log.md"])
+      git(root, ["commit", "-qm", "The log alone"])
+    }
+    const archived = await archive(root, "existing", env)
+    assert.equal(archived.status, "archived", JSON.stringify(archived))
+    for (const [where, ref] of [[root, "HEAD"], [origin, "main"]]) assert.ok(git(where, ["ls-tree", "-r", "--name-only", ref]).includes(`track/_archive/existing/${place}`))
+    assert.equal(dirty(root, "track"), "")
+  })
+
 // Taking the entry along brings main's newer files into the checkout, which must happen before the archive reads them.
 const mainGains = (shared, rel, text) => {
   const clone = path.join(path.dirname(shared.root), "clone")
@@ -295,6 +320,15 @@ test("an index Git refuses to change leaves the branch as it was", async () => {
   commitWaitingLogsForArchive(root, path.join(root, "track/existing"), (command, args, options) =>
     args.includes("update-index") ? { status: 1, stdout: "", stderr: "refused" } : spawnSync(command, args, options))
   assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+})
+
+test("when Git can't list the place files, a worktree branch's log is still committed for the archive", async () => {
+  const { root } = await worktree()
+  await queue(root, "Queued entry.")
+  assert.equal(commitWaitingLogs(root), "committed")
+  commitWaitingLogsForArchive(root, path.join(root, "track/existing"), (command, args, options) =>
+    args.includes("ls-tree") && args.includes("--name-only") ? { status: 128, stdout: "", stderr: "failed" } : spawnSync(command, args, options))
+  assert.match(git(root, ["show", "HEAD:track/existing/log.md"]), /Queued entry\./u)
 })
 
 test("another writer's text in a worktree branch's log still stops the archive and is committed nowhere", async () => {
@@ -439,6 +473,44 @@ for (const inStore of [true, false]) test(`commitDeskLogLocally commits only the
   assert.equal(git(root, ["show", "HEAD:track/existing/log.md"]), "entry")
   assert.notEqual(dirty(root, "track/other/log.md"), "", "the other log still waits")
   assert.equal(git(origin, ["rev-parse", "HEAD"]), originHead, "nothing was pushed")
+})
+
+const CHAT = "22222222-2222-4222-8222-222222222222"
+const placeFiles = async (root) => (await fs.readdir(path.join(root, "track/existing"))).filter((name) => name.startsWith(".desk-place-log-"))
+
+test("a deferred entry's commit holds the file that says which chat wrote it, so the session can archive", async () => {
+  const { root } = await fixture(["other"])
+  await update(root, { slug: "other", log: "Waits." }, { ...ordinaryEnv, COPILOT_AGENT_SESSION_ID: CHAT })
+  assert.equal((await update(root, { log: "Desk note." }, { ...deferredEnv, COPILOT_AGENT_SESSION_ID: CHAT })).commit, "committed")
+  const [place] = await placeFiles(root)
+  assert.deepEqual(git(root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).split("\n").sort(), [`track/existing/${place}`, "track/existing/log.md"].sort())
+  assert.ok(ARCHIVED.has((await archive(root)).status))
+})
+
+for (const env of [ordinaryEnv, deferredEnv]) test(`a move${env === deferredEnv ? " with publication deferred" : ""} commits nothing when somebody changed the file that says which chat wrote Desk's entry`, async () => {
+  const { root } = await fixture()
+  assert.equal((await update(root, { log: "Desk note." }, { ...ordinaryEnv, COPILOT_AGENT_SESSION_ID: CHAT })).commit, "queued")
+  const [place] = await placeFiles(root)
+  await fs.writeFile(path.join(root, "track/existing", place), "somebody's text\n")
+  const head = git(root, ["rev-parse", "HEAD"])
+  await assert.rejects(rename(root, env), { code: "move_commit_or_finish_that_work" })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.equal(readFileSync(path.join(root, "track/existing", place), "utf8"), "somebody's text\n")
+})
+
+for (const env of [ordinaryEnv, deferredEnv]) test(`a move${env === deferredEnv ? " with publication deferred" : ""} commits nothing while Git ignores the file that says which chat wrote Desk's entry`, async () => {
+  const { root } = await fixture()
+  await fs.appendFile(path.join(root, ".git/info/exclude"), ".desk-place-log-*\n")
+  assert.equal((await update(root, { log: "Desk note." }, { ...env, COPILOT_AGENT_SESSION_ID: CHAT })).commit, "queued")
+  const head = git(root, ["rev-parse", "HEAD"])
+  await assert.rejects(rename(root, env), { code: "move_commit_or_finish_that_work" })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  // Once the rule is gone, both go along.
+  await fs.writeFile(path.join(root, ".git/info/exclude"), "")
+  await rename(root, env)
+  const [place] = (await fs.readdir(path.join(root, "track/renamed"))).filter((name) => name.startsWith(".desk-place-log-"))
+  assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /Desk note\./u)
+  assert.ok(git(root, ["show", `HEAD:track/renamed/${place}`]))
 })
 
 test("a deferred entry on a detached checkout stays queued, committing nothing", async () => {
