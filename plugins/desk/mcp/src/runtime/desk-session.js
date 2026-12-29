@@ -64,6 +64,8 @@ const STATUS_WAIT_MS = 50
 const STATUS_BUDGET_MS = 90
 // A live reply can afford a cold Git worker and more than one read. The whole check shares this budget, not each log.
 const LOG_CHECK_BUDGET_MS = 500
+// What Git gets to confirm which saves still wait, on top of the budget above, when a reply's detail is not its own. This check holds up the whole process, so it has to be short.
+const WAITING_SAVES_BUDGET_MS = 60
 // A hosted Desk has no startup hook waiting on its status and a much smaller machine, so there desk_status waits for a detail that started after the call: one from before it can predate the chat's own last save.
 const HOSTED_STATUS_BUDGET_MS = 10000
 // How long one runtime status computation may run before desk_status stops waiting on it and starts another, so only a computation that is stuck (a filesystem read that never returns, say) is abandoned.
@@ -1290,6 +1292,14 @@ export function createDeskSession(deps) {
     if (payload.status_detail_from) delete payload.desk_log_conflicts
     if (logCheck && generation === contextGeneration && !context.resolutionFailed && context.phase?.name !== "resolving_inputs") {
       payload = { ...payload, ...logCheck }
+    }
+    // Only a detail this call computed itself knows the saves waiting now. An earlier one misses a save cut off since and repeats one that has landed (#3731).
+    // While the destination is verified again, an answer still gives the admitted desk's detail if it has one, so its saves are read again too.
+    if (logCheck && stamped === null && generation === contextGeneration && !context.resolutionFailed && context.runtimeServer.savesStillWaiting &&
+        (context.phase?.name !== "resolving_inputs" || detailFrom !== null)) {
+      const { waiting_saves: _earlier, ...rest } = payload
+      const saves = context.root.worktree ? [] : context.runtimeServer.savesStillWaiting({ root: context.root.root, env, budgetMs: WAITING_SAVES_BUDGET_MS })
+      payload = { ...rest, ...(saves.length > 0 ? { waiting_saves: saves } : {}) }
     }
     // Search status comes straight from the session's search engine, which answers at once. The runtime status run
     // also carries it, but on a large desk that run rarely finishes within this call's budget.

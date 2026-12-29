@@ -299,6 +299,8 @@ function emitNativeStageSummary(summary, requestId, write) {
 }
 
 
+export { savesStillWaiting } from "./runtime/waiting-saves.js"
+
 export function logConflictFields(options) {
   return trackStatusCall(options.signal, checkLogConflicts(options))
 }
