@@ -3,10 +3,12 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
+import { EventEmitter } from "node:events"
 import { promises as fs } from "node:fs"
 import { createRequire } from "node:module"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
+import { commandRunner } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { linksIn, settledLinks, stepRuns } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -438,4 +440,41 @@ for (const [how, last, signal, first = ""] of [
     }
     for (let waited = 0; running() && waited < 20_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(running(), false)
+  })
+
+// Run inside this process, because one that a signal really ends never records what it covered.
+for (const someoneElse of [false, true])
+  test(`with two lookups running, one ending leaves the other to stop with the process, and the signal is ${someoneElse ? "left to another listener" : "sent on"}`, async (t) => {
+    const endings = ["exit", "SIGTERM", "SIGINT", "SIGHUP"]
+    const others = process.rawListeners("SIGTERM")
+    process.removeAllListeners("SIGTERM")
+    t.after(() => { for (const listener of others) process.on("SIGTERM", listener) })
+    const heard = t.mock.fn()
+    if (someoneElse) process.on("SIGTERM", heard)
+    t.after(() => process.off("SIGTERM", heard))
+    const counts = () => endings.map((ending) => process.listenerCount(ending))
+    const before = counts()
+    const children = []
+    const spawn = () => {
+      const stream = () => Object.assign(new EventEmitter(), { unref() {} })
+      const child = Object.assign(stream(), { stdout: stream(), stderr: stream(), kill: t.mock.fn() })
+      children.push(child)
+      return child
+    }
+    const lookUp = commandRunner("gh", { spawn })
+    const lookups = [lookUp([], { background: true }), lookUp([], { background: true })]
+    const during = counts()
+    assert.deepEqual(during, before.map((count) => count + 1), "two lookups share one listener for each ending")
+    children[0].emit("close", 0)
+    assert.deepEqual(counts(), during, "the lookup still running is still stopped with the process")
+
+    const sent = t.mock.method(process, "kill", () => true)
+    process.emit("SIGTERM", "SIGTERM")
+    sent.mock.restore()
+    assert.deepEqual(children.map((child) => child.kill.mock.calls.map((call) => call.arguments)), [[], [["SIGKILL"]]])
+    assert.deepEqual(sent.mock.calls.map((call) => call.arguments), someoneElse ? [] : [[process.pid, "SIGTERM"]])
+    assert.equal(heard.mock.callCount(), someoneElse ? 1 : 0)
+    assert.deepEqual(counts(), before)
+    children[1].emit("close", null)
+    assert.deepEqual((await Promise.all(lookups)).map((result) => result.code), [0, null])
   })
