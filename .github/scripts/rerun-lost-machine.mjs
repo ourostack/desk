@@ -18,8 +18,10 @@ const realGh = (...args) => execFileSync("gh", args, { encoding: "utf8", maxBuff
 export function main({ gh = realGh, env = process.env } = {}) {
   const base = `repos/${env.GITHUB_REPOSITORY}`
   const run = JSON.parse(gh("api", `${base}/actions/runs/${env.RUN_ID}`))
-  if (run.run_attempt !== 1 || run.status !== "completed") return "Nothing to do: the run was already started again."
-  const pages = JSON.parse(gh("api", `${base}/actions/runs/${env.RUN_ID}/attempts/1/jobs?per_page=100`, "--paginate", "--slurp"))
+  // Main tests skips its first attempt, and main-turn.yml starts the second.
+  const first = run.path === ".github/workflows/main-tests.yml" ? 2 : 1
+  if (run.run_attempt !== first || run.status !== "completed") return "Nothing to do: the run was already started again."
+  const pages = JSON.parse(gh("api", `${base}/actions/runs/${env.RUN_ID}/attempts/${first}/jobs?per_page=100`, "--paginate", "--slurp"))
   const jobs = pages.flatMap((page) => page.jobs)
   const lost = lostJobs(jobs)
   if (lost.length === 0) return "Nothing to do: every machine reported how its job ended."
