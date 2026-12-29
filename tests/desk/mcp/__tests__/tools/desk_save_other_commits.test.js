@@ -2,16 +2,19 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs } from "node:fs"
-import { spawnSync } from "node:child_process"
+import { promises as fs, writeFileSync } from "node:fs"
+import childProcess, { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { syncBuiltinESMExports } from "node:module"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitPaths, stagedEntries } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const THEIRS = "base\ntheir line\n"
+const realSpawn = childProcess.spawnSync
 
 function git(root, args, options = {}) {
-  const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", ...options })
+  const result = realSpawn("git", ["-C", root, ...args], { encoding: "utf8", ...options })
   assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`)
   return result.stdout.trim()
 }
@@ -53,6 +56,27 @@ function raceAfter(when, nth, act) {
   return { spawn, raced: () => seen >= nth }
 }
 
+const stepSaying = (steps, words) => steps.find(({ step }) => words.test(step))
+
+// Every module's own `spawnSync` runs `act` right after the `nth` Git process of `save`, so the save still takes the path it takes with real Git.
+async function saveWhile(nth, act, save) {
+  let seen = 0
+  childProcess.spawnSync = (command, args, options) => {
+    const result = realSpawn(command, args, options)
+    if (command === "git" && (seen += 1) === nth) act()
+    return result
+  }
+  syncBuiltinESMExports()
+  try {
+    return { answer: await save(), raced: seen >= nth }
+  } finally {
+    childProcess.spawnSync = realSpawn
+    syncBuiltinESMExports()
+  }
+}
+
+const save = (root, input) => desk_save({ deskRoot: root, input: { message: "ours", ...input }, schedulePush: () => {} })
+
 const CASES = {
   "an ordinary edit": { file: "notes/a.md", paths: ["notes/a.md"], change: (root) => fs.writeFile(path.join(root, "notes/a.md"), "base\nour line\n") },
   "a staged deletion": { file: "notes/a.md", paths: ["notes/a.md"], change: (root) => git(root, ["rm", "-q", "notes/a.md"]) },
@@ -75,9 +99,9 @@ for (const [name, { file, paths, tidy, change }] of Object.entries(CASES)) {
     assert.equal(git(root, ["show", `HEAD:${file}`]), THEIRS.trim())
     assert.notEqual(answer.status, "committed")
     assert.match(answer.commit.reason, /another commit changed/u)
-    const [read, again] = answer.commit.route_around.steps
-    assert.match(git(root, read.argv.slice(3)), /^\+their line$/mu)
-    assert.match(again.step, /desk_save call again/u)
+    const { steps } = answer.commit.route_around
+    assert.match(git(root, steps[0].argv.slice(3)), /^\+their line$/mu)
+    assert.ok(stepSaying(steps, /desk_save call again/u))
   })
 
   test(`${name} is committed on top of a commit to another file`, async () => {
@@ -113,7 +137,7 @@ git update-ref HEAD "$(git commit-tree "$(git write-tree)" -p HEAD -m theirs)"
     assert.equal(git(root, ["show", `HEAD:${file}`]), THEIRS.trim())
     assert.equal(git(root, ["log", "--format=%s"]), "theirs\nseed")
     assert.notEqual(answer.status, "committed")
-    assert.match(answer.commit.route_around.steps[1].step, /desk_save call again/u)
+    assert.ok(stepSaying(answer.commit.route_around.steps, /desk_save call again/u))
   })
 }
 
@@ -134,7 +158,239 @@ test("a save whose text another session has already committed is not told that i
   await fs.writeFile(path.join(root, "notes/a.md"), THEIRS)
   git(root, ["add", "notes/a.md"])
   const staged = stagedEntries(root, ["notes/a.md"], spawnSync)
+  const base = git(root, ["rev-parse", "HEAD"])
   commitElsewhere(root, "notes/a.md", THEIRS)
-  const answer = commitPaths(root, ["notes/a.md"], "ours", spawnSync, undefined, { saves: { files: ["notes/a.md"], staged, listing: ["notes/a.md"], folders: [] } })
+  const answer = commitPaths(root, ["notes/a.md"], "ours", spawnSync, undefined, { saves: { files: ["notes/a.md"], staged, base, listing: ["notes/a.md"], folders: [] } })
   assert.match(answer.stderr, /nothing to commit: HEAD already holds these paths/u)
+})
+
+const FULL = {
+  "an edit": { ...CASES["an ordinary edit"] },
+  "`files`": { file: "notes/a.md", files: [{ path: "notes/a.md", content: "base\nour line\n" }], change: () => {} },
+  "an unstaged deletion": { file: "notes/a.md", paths: ["notes/a.md"], change: (root) => fs.rm(path.join(root, "notes/a.md")) },
+  "a move": CASES["a staged move"],
+  "a folder": { file: "notes/a.md", paths: ["notes"], change: CASES["an ordinary edit"].change },
+  "a tidy": CASES["a tidy's move"],
+  "a file name Git reads as a pattern": { file: "notes/[x].md", paths: ["notes/[x].md"], change: (root) => fs.writeFile(path.join(root, "notes/[x].md"), "base\nour line\n") },
+}
+const inputOf = ({ paths, files, tidy }) => ({ ...(paths ? { paths } : {}), ...(files ? { files } : {}), ...(tidy ? { tidy } : {}) })
+const SEED = { "notes/a.md": "base\n", "notes/b.md": "base\n", "notes/[x].md": "base\n" }
+// Starting Git is slow on Windows, so every fourth place is tried there.
+const STRIDE = process.platform === "win32" ? 4 : 1
+
+async function deskHolding(files) {
+  const root = await mkTempDeskRoot()
+  git(root, ["init", "-q"])
+  for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["core.autocrlf", "false"]]) git(root, ["config", key, value])
+  for (const [file, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true })
+    await fs.writeFile(path.join(root, file), text)
+  }
+  git(root, ["add", "-A"])
+  git(root, ["commit", "-q", "-m", "seed"])
+  return root
+}
+
+// A desk and the commit another session is about to land on it, ready as an object so that landing it is one Git call.
+async function withTheirs(file, files = SEED) {
+  const root = await deskHolding(files)
+  const seed = git(root, ["rev-parse", "HEAD"])
+  const theirs = commitElsewhere(root, file, THEIRS)
+  git(root, ["update-ref", "HEAD", seed, theirs])
+  return { root, seed, theirs, land: () => realSpawn("git", ["-C", root, "update-ref", "HEAD", theirs, seed], { encoding: "utf8" }).status === 0 }
+}
+
+for (const [name, spec] of Object.entries(FULL)) {
+  const skip = process.platform === "win32" && name.includes("pattern") ? "Windows has no such file names" : false
+  for (const [what, other] of [["the same file", spec.file], ["another file", "notes/b.md"]]) {
+    test(`a commit to ${what} landing after any one of the Git calls that save ${name} is kept`, { skip }, async () => {
+      const files = process.platform === "win32" ? { "notes/a.md": "base\n", "notes/b.md": "base\n" } : SEED
+      let places = 0
+      for (let nth = 1; nth < 200; nth += STRIDE) {
+        const { root, theirs, land } = await withTheirs(other, files)
+        await spec.change(root)
+        let landed = false
+        const { answer, raced } = await saveWhile(nth, () => { landed = land() }, () => save(root, inputOf(spec)))
+        if (!raced) break
+        if (!landed) {
+          assert.equal(git(root, ["log", "--format=%s"]), "ours\nseed", `after Git call ${nth}`)
+          assert.equal(answer.status, "committed", `after Git call ${nth}`)
+          break
+        }
+        places += 1
+        const said = `after Git call ${nth}: ${JSON.stringify(answer)}`
+        assert.equal(git(root, ["show", `HEAD:${other}`]), THEIRS.trim(), said)
+        if (what === "another file") {
+          assert.equal(answer.status, "committed", said)
+          assert.equal(git(root, ["log", "--format=%s"]), "ours\ntheirs\nseed", said)
+        } else {
+          assert.equal(git(root, ["rev-parse", "HEAD"]), theirs, said)
+          assert.equal(answer.status, "commit_failed", said)
+          assert.match(answer.commit.reason, /another commit changed .* so nothing was committed/u, said)
+          assert.match(answer.next, /another commit changed/u, said)
+          assert.ok(stepSaying(answer.commit.route_around.steps, /desk_save call again/u), said)
+        }
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 5 })
+      }
+      assert.ok(places > 2, `only ${places} places were tried`)
+    })
+  }
+}
+
+// Lands the other commit in the middle of a save, on whichever path the save takes.
+async function beatenSave(root, input, act) {
+  const { answer } = await saveWhile(3, act, () => save(root, input))
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  return answer.commit.route_around.steps
+}
+
+for (const name of ["an unstaged deletion", "a move", "a tidy", "an edit"]) {
+  const spec = FULL[name]
+  test(`after another commit wins against ${name}, keeping the other version leaves nothing staged`, async () => {
+    const { root, land } = await withTheirs(spec.file)
+    await spec.change(root)
+    const steps = await beatenSave(root, inputOf(spec), land)
+    const keep = stepSaying(steps, /keep the other version/u)
+    git(root, keep.argv.slice(3))
+    assert.equal(await fs.readFile(path.join(root, spec.file), "utf8"), THEIRS)
+    assert.equal(git(root, ["status", "--porcelain"]).replace(/^\?\? .*$/gmu, "").trim(), "")
+  })
+
+  test(`after another commit wins against ${name}, saving again still finishes it`, async () => {
+    const { root, land } = await withTheirs(spec.file)
+    await spec.change(root)
+    await beatenSave(root, inputOf(spec), land)
+    const answer = await save(root, inputOf(spec))
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.equal(git(root, ["log", "--format=%s", "-n", "2"]).split("\n")[1], "theirs")
+  })
+}
+
+test("the steps show every commit that changed the file since the save began", async () => {
+  const { root, land } = await withTheirs("notes/a.md")
+  await FULL["an edit"].change(root)
+  const steps = await beatenSave(root, { paths: ["notes/a.md"] }, () => { land(); commitElsewhere(root, "notes/a.md", `${THEIRS}their second line\n`) })
+  const shown = git(root, steps[0].argv.slice(3))
+  assert.match(shown, /^\+their line$/mu)
+  assert.match(shown, /^\+their second line$/mu)
+})
+
+test("`files` saved with an `expected_hash` is told the hash to pass next time", async () => {
+  const hash = (text) => createHash("sha256").update(text).digest("hex")
+  const { root, land } = await withTheirs("notes/a.md")
+  const files = [{ path: "notes/a.md", content: "base\nour line\n", expected_hash: hash("base\n") }]
+  const steps = await beatenSave(root, { files }, land)
+  const again = stepSaying(steps, /desk_save call again/u).step
+  const told = /notes\/a\.md ([0-9a-f]{64})/u.exec(again)?.[1]
+  assert.equal(told, hash(await fs.readFile(path.join(root, "notes/a.md"))))
+  const answer = await save(root, { files: [{ path: "notes/a.md", content: `${THEIRS}our line\n`, expected_hash: told }] })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "base\ntheir line\nour line")
+})
+
+for (const [name, input] of [["an edit", { paths: ["notes/a.md"] }], ["`files`", { files: FULL["`files`"].files }]]) {
+  test(`${name} beaten by an ordinary commit in the same checkout is told that its own text is gone from disk`, async () => {
+    for (let nth = 1; nth < 60; nth += STRIDE) {
+      const root = await deskHolding({ "notes/a.md": "base\n" })
+      await FULL["an edit"].change(root)
+      let landed = false
+      const { answer, raced } = await saveWhile(nth, () => {
+        if (git(root, ["log", "--format=%s"]) !== "seed") return
+        writeFileSync(path.join(root, "notes/a.md"), THEIRS)
+        landed = [["add", "notes/a.md"], ["commit", "-q", "-m", "theirs"]].every((args) => realSpawn("git", ["-C", root, ...args]).status === 0)
+      }, () => save(root, input))
+      if (!raced || !landed) break
+      const said = `after Git call ${nth}: ${JSON.stringify(answer)}`
+      // Written before Desk reads or writes the file, their text is all an edit finds, and `files` writes over it knowingly.
+      if (answer.status === "nothing_to_commit") continue
+      assert.equal(git(root, ["show", "HEAD:notes/a.md"]), THEIRS.trim(), said)
+      assert.equal(answer.status, "commit_failed", said)
+      if ((await fs.readFile(path.join(root, "notes/a.md"), "utf8")) === THEIRS) {
+        assert.ok(stepSaying(answer.commit.route_around.steps, /no longer holds|has changed on disk/u), said)
+      }
+    }
+  })
+}
+
+test("a file edited again during the save commits the version Desk read and keeps the later edit", async () => {
+  const root = await makeDesk()
+  await FULL["an edit"].change(root)
+  await fs.writeFile(path.join(root, ".git/hooks/pre-commit"), "#!/bin/sh\nprintf 'typed later\\n' >> notes/a.md\n", { mode: 0o755 })
+  const answer = await save(root, { paths: ["notes/a.md"] })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "base\nour line")
+  assert.match(await fs.readFile(path.join(root, "notes/a.md"), "utf8"), /typed later/u)
+})
+
+for (const [name, spec] of [["deletion", CASES["a staged deletion"]], ["move", CASES["a staged move"]]]) {
+  test(`a ${name} still commits when the pre-commit hook stages a file of its own`, async () => {
+    const root = await makeDesk()
+    await spec.change(root)
+    await fs.writeFile(path.join(root, ".git/hooks/pre-commit"), "#!/bin/sh\necho made > made.txt\ngit add made.txt\n", { mode: 0o755 })
+    const answer = await save(root, { paths: spec.paths })
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.equal(git(root, ["show", "HEAD:made.txt"]), "made")
+    assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "notes/a.md"]), "")
+  })
+}
+
+test("a deletion still commits, with its hooks run, on a Git that has no `git hook run`", { skip: process.platform === "win32" ? "the stand-in for an old Git is a shell script" : false }, async () => {
+  const root = await makeDesk()
+  await CASES["a staged deletion"].change(root)
+  await fs.writeFile(path.join(root, ".git/hooks/pre-commit"), "#!/bin/sh\n: > .git/hook-ran\n", { mode: 0o755 })
+  const real = realSpawn("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
+  const bin = await fs.mkdtemp(path.join(root, ".git", "old-"))
+  await fs.writeFile(path.join(bin, "git"), `#!/bin/sh\nfor word in "$@"; do\n  [ "$word" = hook ] && { echo "git: 'hook' is not a git command. See 'git --help'." >&2; exit 1; }\ndone\nexec "${real}" "$@"\n`, { mode: 0o755 })
+  const before = process.env.PATH
+  process.env.PATH = `${bin}${path.delimiter}${before}`
+  try {
+    const answer = await save(root, { paths: ["notes/a.md"] })
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+  } finally {
+    process.env.PATH = before
+  }
+  await fs.access(path.join(root, ".git/hook-ran"))
+})
+
+test("a folder with a file left out keeps another session's commit to a file it does save", async () => {
+  const { root, theirs, land } = await withTheirs("notes/a.md")
+  await FULL["an edit"].change(root)
+  await fs.writeFile(path.join(root, "notes/b.md"), "left out\n")
+  await beatenSave(root, { paths: ["notes", ":!notes/b.md"] }, land)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), theirs)
+  assert.equal(await fs.readFile(path.join(root, "notes/b.md"), "utf8"), "left out\n")
+})
+
+test("a desk inside a bigger repository keeps the other commit, and its steps work there", async () => {
+  const { root, theirs, land } = await withTheirs("desk/notes/a.md", { "desk/notes/a.md": "base\n" })
+  const desk = path.join(root, "desk")
+  await FULL["an edit"].change(desk)
+  const steps = await beatenSave(desk, { paths: ["notes/a.md"] }, land)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), theirs)
+  assert.match(git(desk, steps[0].argv.slice(3)), /^\+their line$/mu)
+  git(desk, stepSaying(steps, /keep the other version/u).argv.slice(3))
+  assert.equal(await fs.readFile(path.join(desk, "notes/a.md"), "utf8"), THEIRS)
+})
+
+test("the first commit of a repository, made by another session during a save, is kept", async () => {
+  const { root, seed, theirs } = await withTheirs("notes/a.md", { "notes/a.md": "base\n" })
+  git(root, ["update-ref", "-d", "HEAD", seed])
+  await FULL["an edit"].change(root)
+  const steps = await beatenSave(root, { paths: ["notes/a.md"] }, () => git(root, ["update-ref", "HEAD", theirs]))
+  assert.equal(git(root, ["rev-parse", "HEAD"]), theirs)
+  assert.match(git(root, steps[0].argv.slice(3)), /their line/u)
+})
+
+test("more files than one command line holds are saved, and never over another session's commit", async () => {
+  const count = process.platform === "win32" ? 300 : 2600
+  const name = (i) => `notes/${"long-".repeat(28)}${i}.md`
+  const root = await deskHolding(Object.fromEntries(Array.from({ length: count }, (_, i) => [name(i), "base\n"])))
+  const edit = () => Promise.all(Array.from({ length: count }, (_, i) => fs.writeFile(path.join(root, name(i)), "ours\n")))
+  await edit()
+  let theirs = null
+  await beatenSave(root, { paths: ["notes"] }, () => { theirs = commitElsewhere(root, name(7), THEIRS) })
+  assert.equal(git(root, ["rev-parse", "HEAD"]), theirs)
+  const answer = await save(root, { paths: ["notes"] })
+  assert.equal(answer.status, "committed", JSON.stringify(answer).slice(0, 2000))
+  assert.equal(git(root, ["diff", "--name-only", "HEAD~1", "HEAD"]).split("\n").length, count)
 })

@@ -16,11 +16,13 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
-import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
+import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, fitsCommandLine, inScope, operationAnswer, treeLines } from "./cas-commit.js"
 import { clearDeadLock, deadLockClearsAt, unownedLockAdvice } from "./index-lock.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { changedNames, readOnlyEnv, readsWorktreeNames } from "./read-only-git.js"
+
+export { fitsCommandLine }
 
 // Bounds every git call so a hung hook or a held lock can never block a tool
 // call indefinitely. Git hooks stay enabled — disabling them is not this
@@ -247,10 +249,10 @@ export function hasUnmergedPath(root, relPaths, spawnGit) {
 
 /**
  * What is staged at `relPaths`, with renames detected: `[{ status, paths }]`, where `status` is git's letter plus a rename's similarity (`R100`, `D`, `A`, `M`)
- * and `paths` is the old and new path of a rename or the one path otherwise. Returns `null` when Git fails, so a caller refusing on it fails safe.
+ * and `paths` is the old and new path of a rename or the one path otherwise. Returns `null` when Git fails, so a caller refusing on it fails safe. `against` compares with that commit or tree instead of HEAD.
  */
-export function stagedChanges(root, relPaths, spawnGit) {
-  const result = run(spawnGit, root, ["diff", "--cached", "--no-relative", "-M", "--name-status", "-z", "--", ...relPaths])
+export function stagedChanges(root, relPaths, spawnGit, against = null) {
+  const result = run(spawnGit, root, ["diff", "--cached", "--no-relative", "-M", "--name-status", "-z", ...(against === null ? [] : [against]), "--", ...relPaths])
   if (result.status !== 0) return null
   const fields = result.stdout.split("\0")
   const changes = []
@@ -264,19 +266,44 @@ export function stagedChanges(root, relPaths, spawnGit) {
 }
 
 /**
- * What is staged at `relPaths`, all read together so an exclusion applies to every one of them: `[{ path, entry, from }]`, with `path` from the
- * repository's top, `entry` as `mode sha`, or `""` for a deletion, and `from` what HEAD holds there, in the same form. A rename is its deletion and its addition. Null when Git fails.
+ * What is staged at `relPaths`, all read together so an exclusion applies to every one of them: `[{ path, entry }]`, with `path` from the repository's
+ * top and `entry` as `mode sha`, or `""` for a deletion. A rename is its deletion and its addition. Null when Git fails. `against` compares with that commit or tree instead of HEAD.
  */
-export function stagedEntries(root, relPaths, spawnGit) {
-  const result = run(spawnGit, root, ["diff", "--cached", "--no-relative", "--raw", "--no-abbrev", "--no-renames", "-z", "--", ...relPaths])
+export function stagedEntries(root, relPaths, spawnGit, against = null) {
+  const result = run(spawnGit, root, ["diff", "--cached", "--no-relative", "--raw", "--no-abbrev", "--no-renames", "-z", ...(against === null ? [] : [against]), "--", ...relPaths])
   if (result.error || result.status !== 0) return null
   const fields = result.stdout.split("\0")
   const entries = []
   for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [oldMode, mode, oldSha, sha, status] = fields[i].split(" ")
-    entries.push({ path: fields[i + 1], entry: status === "D" ? "" : `${mode} ${sha}`, from: status === "A" ? "" : `${oldMode.slice(1)} ${oldSha}` })
+    const [, mode, , sha, status] = fields[i].split(" ")
+    entries.push({ path: fields[i + 1], entry: status === "D" ? "" : `${mode} ${sha}` })
   }
   return entries
+}
+
+/**
+ * What this call has to commit at `relPaths` (`staged`, as `stagedEntries`) and everything staged in the repository (`everything`, as `stagedChanges`), when HEAD was
+ * `base` as the call began (`""` for unborn). Another session's commit can land in between. A file this index still holds as `base` did is then that session's change
+ * alone, and one HEAD already holds as this index does is already committed, so neither is this call's. Null when Git fails.
+ */
+export function stagedSince(root, relPaths, base, spawnGit) {
+  const staged = stagedEntries(root, relPaths, spawnGit)
+  const everything = staged === null ? null : stagedChanges(root, [], spawnGit)
+  const now = everything === null ? null : headOf(root, spawnGit)
+  if (now === null) return null
+  if (now === base) return { staged, everything }
+  const against = base === "" ? emptyTree(root, spawnGit) : base
+  const since = against === null ? null : stagedEntries(root, relPaths, spawnGit, against)
+  const all = since === null ? null : stagedChanges(root, [], spawnGit, against)
+  if (all === null) return null
+  const waiting = new Set(staged.map((change) => change.path))
+  const uncommitted = new Set(everything.flatMap((change) => change.paths))
+  return { staged: since.filter((change) => waiting.has(change.path)), everything: all.filter((change) => change.paths.every((file) => uncommitted.has(file))) }
+}
+
+function emptyTree(root, spawnGit) {
+  const made = run(spawnGit, root, ["mktree"], { input: "" })
+  return made.error || made.status !== 0 ? null : String(made.stdout).trim()
 }
 
 /** The files at `relPaths` that `git add` would stage, from the repository's top (`prefix` is `root` there), or null when Git fails. A submodule's own dirty files are left out: this repository can't stage them. `submodules: false` leaves submodules out altogether. */
@@ -295,7 +322,18 @@ export function repositoryPrefix(root, spawnGit) {
 
 /** The index entries at exactly `relPaths`: `[{ mode, sha, stage, path }]`, or `null` when Git fails. A path the index does not hold has no entry. */
 export function indexEntries(root, relPaths, spawnGit) {
-  const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...relPaths])
+  return entriesAt(root, relPaths, spawnGit)
+}
+
+/** `indexEntries` for `files` by name, however many there are and whatever is in their names. */
+function indexFiles(root, files, spawnGit) {
+  if (fitsCommandLine(files)) return entriesAt(root, files.map(literalPath), spawnGit)
+  const wanted = new Set(files)
+  return entriesAt(root, [], spawnGit)?.filter((entry) => wanted.has(entry.path)) ?? null
+}
+
+function entriesAt(root, specs, spawnGit) {
+  const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...specs])
   if (result.error || result.status !== 0) return null
   return result.stdout.split("\0").filter(Boolean).map((record) => {
     const [meta, entryPath] = detailsAndPath(record)
@@ -350,6 +388,19 @@ function treeEntries(root, commit, relPaths, spawnGit) {
   }).sort()
 }
 
+/**
+ * Which of `relPaths` another commit changed between `base` and `now` (HEADs, `""` for unborn), leaving something other than `expected` (sorted `mode sha\tpath`
+ * lines, what this call would commit): committing over those would undo that commit. A folder counts every file in it. Null when Git cannot say.
+ */
+export function changedBetween(root, relPaths, base, now, expected, spawnGit) {
+  if (base === now) return []
+  const [old, held] = [base, now].map((commit) => commit === "" ? [] : treeEntries(root, commit, relPaths, spawnGit))
+  if (old === null || held === null) return null
+  const byPath = (lines) => new Map(lines.map(detailsAndPath).map(([meta, file]) => [file, meta]))
+  const [was, is, ours] = [old, held, expected].map(byPath)
+  return [...new Set([...was.keys(), ...is.keys()])].filter((file) => is.get(file) !== was.get(file) && is.get(file) !== ours.get(file)).sort()
+}
+
 const entryLines = (entries) => entries.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
 const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
@@ -371,17 +422,24 @@ function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
   if (after === before) return { readback: "absent" }
   if (after === "") return unknown
   // Only commits that touch these paths count toward the bound, so any number of unrelated commits (or a merge carrying none of them) cannot hide a landed change. `--full-history` keeps every side of a merge; `:(literal)` keeps a path with glob characters literal.
-  const listed = run(spawnGit, root, ["rev-list", `--max-count=${READBACK_LIMIT + 1}`, "--full-history", before === "" ? after : `${before}..${after}`, "--", ...relPaths.map((p) => `:(literal)${p}`)])
+  // Too many paths for a command line: every new commit is read, and each one's files are matched here instead.
+  const fits = fitsCommandLine(relPaths)
+  const specs = fits ? relPaths.map((p) => `:(literal)${p}`) : []
+  const scope = new Set(relPaths)
+  const listed = run(spawnGit, root, ["rev-list", `--max-count=${READBACK_LIMIT + 1}`, "--full-history", before === "" ? after : `${before}..${after}`, "--", ...specs])
   if (listed?.status !== 0) return unknown
   const commits = String(listed.stdout).split("\n").map((line) => line.trim()).filter(Boolean)
   if (commits.length > READBACK_LIMIT) return unknown
   let others = true
+  let touching = 0
   for (const commit of commits) {
     // `-m` diffs a merge against each parent, so a merge that itself changed these paths counts as touching them; it is then never ours (the whole-commit diff below is empty), and the answer stays unknown.
-    const ours = run(spawnGit, root, ["diff-tree", "--root", "-m", "--no-commit-id", "-r", "--name-only", "-z", commit, "--", ...relPaths])
+    const ours = run(spawnGit, root, ["diff-tree", "--root", "-m", "--no-commit-id", "-r", "--name-only", ...(fits ? [] : ["--relative"]), "-z", commit, "--", ...specs])
     // A listed commit that Git cannot show touching the paths is not ours to rule out: unknown, never absent.
-    const inside = ours?.status === 0 ? nulList(ours).length : 0
+    const inside = ours?.status === 0 ? nulList(ours).filter((file) => fits || inScope(scope, file)).length : 0
+    if (inside === 0 && !fits && ours?.status === 0) continue
     if (inside === 0) return unknown
+    touching += 1
     if (expected === null) return unknown
     const all = run(spawnGit, root, ["diff-tree", "--root", "--no-commit-id", "-r", "--name-only", "-z", commit])
     const body = run(spawnGit, root, ["log", "-1", "--format=%B", commit])
@@ -397,7 +455,7 @@ function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
     if (now === null) return unknown
     return sameEntries(now, expected) ? { readback: "committed", commit } : { readback: "unknown", landed: { commit, head: after } }
   }
-  if (commits.length === 0) return { readback: "absent" }
+  if (touching === 0) return { readback: "absent" }
   return others ? { ...unknown, others } : unknown
 }
 
@@ -445,14 +503,16 @@ function branchOf(root, spawnGit) {
  * judged holds the commit (what the hook wrote stays written); one that writes only to the working tree does not. The real index is untouched, so other staged work stays staged,
  * and a later edit to a file in the working tree can never ride along. Returns `{ ok, stderr }`, and on a failure the read-back and capture
  * (`afterFailedCommit`), with `overtaken` when another commit changed these paths after `head`, the HEAD `entries` were read on: what was captured
- * is then older than what HEAD holds, and committing it would undo that commit. Never throws on a Git failure.
+ * is then older than what HEAD holds, and committing it would undo that commit. `theirs` names those files and `now` that HEAD. `asGitCommit` is `commitCaptured`'s.
+ * Never throws on a Git failure.
  */
-export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS, head } = {}) {
+export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS, head, asGitCommit = false } = {}) {
   const deadline = { at: Date.now() + budgetMs }
   const step = budgeted(spawnGit, deadline)
   const refusal = commitBranchRefusal(root, step, stateBranch)
   if (refusal !== null) return { ok: false, stderr: refusal, readback: "absent" }
-  let before = head ?? headOf(root, step)
+  const base = head ?? headOf(root, step)
+  let before = base
   const branch = branchOf(root, step)
   if (before === null || branch === null) return { ok: false, stderr: "Git could not read the branch and HEAD to commit on, so nothing was committed", readback: "absent" }
   // What this call means to commit is exactly `entries` at `relPaths`, and nothing at the paths the index does not hold.
@@ -469,22 +529,29 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     }
     return Date.now() >= deadline.at ? { ...answer, stderr: `${reason}; the commit's time budget ran out before the result could be read back, so its read-back is unknown: read back before anything else` } : answer
   }
-  const operation = operationAnswer(step, root)
+  const operation = operationAnswer(step, root, { asGitCommit })
   if (operation) return failed(operation.reason, false)
-  if (sameEntries(before === "" ? [] : treeEntries(root, before, relPaths, step), expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
-  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
+  const attempt = () => commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit), asGitCommit })
+  // Every commit since `base` is compared with `base`, so a repair never names the winning commit as its parent and overwrites it.
+  const qualify = (now) => {
+    const theirs = changedBetween(root, relPaths, base, now, expected, step)
+    if (theirs === null) return failed("nothing was committed: Git could not read what another commit changed", false)
+    // Said outright: this commit was never made or was refused, so there is nothing to read back.
+    if (theirs.length > 0) return { ok: false, stderr: "nothing was committed: another commit changed these paths first", readback: "absent", overtaken: true, theirs, now, capture: { before, branch, expected } }
+    before = now
+    if (sameEntries(now === "" ? [] : treeEntries(root, now, relPaths, step), expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
+    return null
+  }
+  const first = qualify(head === undefined ? base : headOf(root, step) ?? base)
+  if (first !== null) return first
+  let answer = attempt()
   // Another writer moved the branch while this commit was being qualified. Nothing was changed, so it is qualified again on the branch as it now is, here, within the same budget, rather than handed back.
   for (let again = 0; answer.state === "held" && answer.moved === true && again < QUALIFY_AGAIN; again += 1) {
     const now = headOf(root, step)
     if (now === null || now === before) break
-    const theirs = treeEntries(root, now, relPaths, step)
-    const overtaken = theirs === null || !sameEntries(theirs, before === "" ? [] : treeEntries(root, before, relPaths, step))
-    const inHead = sameEntries(theirs, expected)
-    // A repair must still compare against the last safe parent. Naming the winning commit would let the repair overwrite it.
-    if (overtaken && !inHead) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
-    before = now
-    if (inHead) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead }
-    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
+    const stop = qualify(now)
+    if (stop !== null) return stop
+    answer = attempt()
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
@@ -590,11 +657,34 @@ function capturedPaths(root, relPaths, spawnGit, entries) {
 /** `rel` as a pathspec for that one file or folder. Git reads some names as patterns, so `[ab].md` would also take in `a.md`. */
 export const literalPath = (rel) => (/[*?[\]\\]|^:/u.test(rel) ? `:(literal)${rel}` : rel)
 
-/** Whether `files` fit on one Git command line beside its options: Windows takes 32,767 characters in all, macOS about a million with the environment. */
-export const fitsCommandLine = (files, platform = process.platform) => files.reduce((sum, file) => sum + file.length + 12, 0) < (platform === "win32" ? 24_000 : 400_000)
-
 // A path written the way the index spells it (no `./`, no `..`, not absolute): the private-index commit matches paths by that spelling.
 const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === p && !p.startsWith("../") && p !== "." && !p.includes("\\")
+
+/**
+ * Commits a save's files as they were staged, compared from `base`, the HEAD the save began on. A file another commit changed since then is never committed over:
+ * the answer is `overtaken` and names it in `theirs`. Null with an injected runner once nothing stands in the way: its caller then runs `git commit`.
+ */
+function commitSaved(root, { files, staged, base }, message, spawnGit, stateBranch) {
+  const refused = (stderr) => ({ ok: false, stderr, readback: "absent" })
+  const beaten = ({ theirs, now }) => ({ ...refused(`another commit changed ${theirs.join(", ")} while Desk was saving, so nothing was committed`), overtaken: true, theirs, now })
+  const saving = files.map((path, i) => ({ path, entry: staged[i].entry }))
+  const now = headOf(root, spawnGit)
+  const theirs = now === null ? null : changedBetween(root, files, base, now, saving.filter(({ entry }) => entry !== "").map(({ path, entry }) => `${entry}\t${path}`), spawnGit)
+  if (theirs === null) return refused("git could not read what other commits changed while Desk was saving, so nothing was committed; save again")
+  if (theirs.length > 0) return beaten({ theirs, now })
+  const entries = indexFiles(root, files, spawnGit)
+  if (entries === null) return refused("git could not read the index, so nothing was committed; save again")
+  const conflicts = [...new Set(entries.filter((entry) => entry.stage !== "0").map((entry) => entry.path))]
+  if (conflicts.length > 0) return refused(`Git holds ${conflicts.join(", ")} in conflict, so nothing was committed; resolve the conflict, then save again`)
+  const held = new Map(entries.map((entry) => [entry.path, `${entry.mode} ${entry.sha}`]))
+  const moved = saving.filter(({ path, entry }) => (held.get(path) ?? "") !== entry).map(({ path }) => path)
+  if (moved.length > 0) return refused(`another Git process changed what is staged for ${moved.join(", ")} while Desk was saving; save again`)
+  if (spawnGit !== spawnSync) return null
+  // Outside this one case Desk used to run `git commit` here, so what that allows stays allowed: a hook that stages a file, a revert being finished, an older Git.
+  const plain = fitsCommandLine(files) && files.every((file) => plainRelative(file) && held.has(file)) && capturedPaths(root, files.map(literalPath), spawnGit, entries) !== null
+  const answer = commitIndexPaths(root, files, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: base, asGitCommit: !plain })
+  return answer.overtaken ? beaten(answer) : answer
+}
 
 /**
  * `git commit` exactly `relPaths` (relative to `root`) with `message`, never
@@ -604,7 +694,7 @@ const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === 
  * commit. Returns `{ ok, stderr }`; never throws on a Git failure. A call
  * that runs past `GIT_TIMEOUT_MS` (a hung commit hook, most often) is killed
  * and reported as `{ ok: false, stderr: "timeout" }`. `keepNewer` names the cards whose newer published version is kept (`publishCardCommit`).
- * `saves`, from a caller whose `relPaths` can hold folders and patterns, is the files it found staged there: `{ files, staged, listing, folders }`, with `files` relative to `root` and `listing` every path the caller gave,
+ * `saves`, from a caller whose `relPaths` can hold folders and patterns, is the files it found staged there: `{ files, staged, base, listing, folders }`, with `base` the HEAD the call began on, `files` relative to `root` and `listing` every path the caller gave,
  * in the order of `staged` (`stagedEntries`). Exactly those are committed, and nothing is when the index or HEAD no longer holds one of them as read. `folders` is
  * where a publication may put a log that only the default branch has.
  */
@@ -622,31 +712,22 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   }
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
   if (refusal !== null) return { ok: false, stderr: refusal, readback: "absent" }
+  if (saves !== null) {
+    const answer = commitSaved(root, saves, message, spawnGit, stateBranch)
+    if (answer !== null) return answer
+  }
   const before = headOf(root, spawnGit)
   const branch = branchOf(root, spawnGit)
   if (saves !== null && fitsCommandLine(saves.files)) relPaths = saves.files
   const specs = relPaths === saves?.files ? relPaths.map(literalPath) : relPaths
   const entries = indexEntries(root, specs, spawnGit)
-  if (saves !== null && entries !== null) {
-    const now = new Map(entries.map((entry) => [entry.path, `${entry.mode} ${entry.sha}`]))
-    const moved = saves.files.filter((file, i) => (now.get(file) ?? "") !== saves.staged[i].entry)
-    if (moved.length > 0) return { ok: false, stderr: `another Git process changed what is staged for ${moved.join(", ")} while Desk was saving; save again`, readback: "absent" }
-    // A commit made from another checkout leaves this index as it was, so only what HEAD holds shows it. `before` is read first: a commit after this check is caught when the branch is moved.
-    const held = stagedEntries(root, specs, spawnGit)
-    if (held === null) return { ok: false, stderr: "git could not list the staged changes: its call failed or was cut off", readback: "absent" }
-    const read = new Map(saves.staged.map((change) => [change.path, change.from]))
-    const theirs = held.filter((change) => read.get(change.path) !== change.from).map((change) => change.path)
-    if (theirs.length > 0) return { ok: false, stderr: `another commit changed ${theirs.join(", ")} while Desk was saving, so nothing was committed`, readback: "absent", overtaken: true }
-  }
   const expected = capturedPaths(root, specs, spawnGit, entries)
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
   if (spawnGit === spawnSync && expected !== null && relPaths.every(plainRelative)) {
-    // Only when every path is one file: `saves.files` names each file, deleted ones too. Any other path the index doesn't hold can be a folder, which keeps the commit it always had.
-    if (entries !== null && (relPaths === saves?.files || relPaths.every((p) => entries.some((entry) => entry.path === p)))) {
+    // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
+    if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
       const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
-      // Read again only when the other writer's change is in this index too. The same entries on their commit would undo it.
-      const reread = answer.overtaken && again < QUALIFY_AGAIN ? indexEntries(root, specs, spawnGit) : null
-      return reread !== null && !sameEntries(entryLines(reread), entryLines(entries)) ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1, saves }) : answer
+      return answer.overtaken && again < QUALIFY_AGAIN ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 }) : answer
     }
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:

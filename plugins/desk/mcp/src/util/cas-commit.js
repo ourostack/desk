@@ -4,7 +4,7 @@
 // that knows how, so every caller that needs a commit published only against a qualified parent shares it.
 
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
@@ -24,6 +24,9 @@ const NO_HOOK_RUN = /'hook' is not a git command/u
 
 // Without `--missing-ok`, a partial clone downloads every file it lacks, which is the whole desk, before it writes the tree.
 const WRITE_TREE = ["write-tree", "--missing-ok"]
+
+/** Whether `files` fit on one Git command line beside its options: Windows takes 32,767 characters in all, macOS about a million with the environment. */
+const fitsCommandLine = (files, platform = process.platform) => files.reduce((sum, file) => sum + file.length + 12, 0) < (platform === "win32" ? 24_000 : 400_000)
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
 
@@ -48,11 +51,18 @@ let lastTree = { key: "", lines: [] }
 
 const memoKey = (root, commit, paths) => `${root}\0${commit}\0${paths.join("\0")}`
 
+// For a list too long for one command line: every entry is read, and only those at `paths` are kept.
+function keepsPaths(paths) {
+  const scope = new Set(paths)
+  return (line) => inScope(scope, detailsAndPath(line)[1])
+}
+
 function treeLines(spawnGit, root, commit, paths, failure = {}) {
   const memo = isRealGit(spawnGit)
   const key = memoKey(root, commit, paths)
   if (memo && lastTree.key === key) return [...lastTree.lines]
-  const tree = git(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...paths])
+  const fits = fitsCommandLine(paths)
+  const tree = git(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...(fits ? paths : [])])
   if (!tree.ok) {
     failure.stderr = tree.stderr
     return null
@@ -61,7 +71,7 @@ function treeLines(spawnGit, root, commit, paths, failure = {}) {
     const [meta, entryPath] = detailsAndPath(record)
     const [mode, , sha] = meta.split(" ")
     return `${mode} ${sha}\t${entryPath}`
-  }).sort()
+  }).filter(fits ? () => true : keepsPaths(paths)).sort()
   if (memo) lastTree = { key, lines }
   return [...lines]
 }
@@ -99,12 +109,14 @@ function writeTree(run, from, changes, inside = false) {
 // one-parent commit of a few paths, so while any of these is in progress it holds and moves nothing.
 const OPERATIONS = [["MERGE_HEAD", "a merge"], ["CHERRY_PICK_HEAD", "a cherry-pick"], ["REVERT_HEAD", "a revert"], ["sequencer", "a cherry-pick or revert sequence"], ["rebase-merge", "a rebase"], ["rebase-apply", "a rebase or git am"]]
 
-/** The Git operation in progress in this checkout, `null` for none, or a held/unknown answer when it holds or cannot be read. */
-function operationAnswer(spawnGit, root) {
+/** The Git operation in progress in this checkout, `null` for none, or a held/unknown answer when it holds or cannot be read. `asGitCommit` lets a revert through, as `git commit -- <paths>` does. */
+function operationAnswer(spawnGit, root, { asGitCommit = false } = {}) {
   const where = git(spawnGit, root, ["rev-parse", "--path-format=absolute", ...OPERATIONS.flatMap(([name]) => ["--git-path", name])])
   const files = where.stdout.split("\n").filter(Boolean)
   if (!where.ok || files.length !== OPERATIONS.length) return { state: "unknown", reason: "Git could not say whether a merge, cherry-pick, revert or rebase is in progress" }
-  const found = OPERATIONS.find((_, i) => existsSync(files[i]))
+  const inProgress = OPERATIONS.filter((_, i) => existsSync(files[i]))
+  const reverting = asGitCommit && inProgress.some(([name]) => name === "REVERT_HEAD")
+  const found = inProgress.find(([name]) => !(reverting && (name === "REVERT_HEAD" || name === "sequencer")))
   return found ? held(`${found[1]} is in progress in this checkout; git commit has its own rules for it, so Desk does not finish the change by hand and nothing was committed`) : null
 }
 
@@ -136,6 +148,33 @@ function budgeted(spawnGit, deadline) {
   bounded.real = spawnGit.real ?? spawnGit
   bounded.budgeted = true
   return bounded
+}
+
+// Runs one hook file through Git's own shell, for a Git older than 2.36: an alias starts in the checkout's top folder, as a hook does, and finds a shell on Windows too.
+const RUN_HOOK_FILE = ["-c", `alias.desk-hook-file=!f() { "$DESK_HOOK_FILE" "$@"; }; f`, "desk-hook-file"]
+
+/** The hook file Git would run for `name`, or null when there is none it would run. */
+function hookFile(spawnGit, root, name) {
+  const found = git(spawnGit, root, ["rev-parse", "--path-format=absolute", "--git-path", `hooks/${name}`])
+  const file = found.stdout.replace(/\r?\n$/u, "")
+  if (!found.ok || file === "") return null
+  try {
+    accessSync(file, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK)
+    return file
+  } catch {
+    return null
+  }
+}
+
+/** `writeTree` for thousands of files, whose folders would each cost two Git calls: one private index takes them all. */
+function wideTree(run, head, { entries, gone }) {
+  const seed = head === "" ? { ok: true } : run(["read-tree", head])
+  if (!seed.ok) return { failure: `git read-tree failed: ${seed.stderr}` }
+  const none = "0".repeat(entries[0]?.sha.length ?? head.length)
+  const listed = run(["update-index", "-z", "--index-info"], [...gone.map((file) => `0 ${none}\t${file}\0`), ...entries.map(({ path: file, meta }) => `${meta}\t${file}\0`)].join(""))
+  if (!listed.ok) return { failure: `git update-index failed: ${listed.stderr}` }
+  const made = run(WRITE_TREE)
+  return made.ok ? { tree: made.stdout.trim() } : { failure: `git write-tree failed: ${made.stderr}` }
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -171,8 +210,10 @@ function verifyBranch(spawnGit, root, branch, phase) {
  * needs, both off by default so the hand finish is unchanged: `toolCommit` keeps Desk's own commit marker in what Git and the
  * hooks see (a Desk tool's commit, which the card guard lets through), and `deadline` holds every Git call it makes, the reads
  * after the branch update included, to one total time budget ending then (see `budgeted`), in place of each step's own bound.
+ * `asGitCommit` is for a change that `git commit -- <paths>` used to make: what a pre-commit hook stages is committed too, and a Git
+ * without `git hook run` still runs the repository's hooks.
  */
-function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: unbudgeted, env, toolCommit, deadline = null, backgroundPostCommit = false }) {
+function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: unbudgeted, env, toolCommit, deadline = null, backgroundPostCommit = false, asGitCommit = false }) {
   const spawnGit = budgeted(unbudgeted, deadline)
   const bound = deadline === null ? `the ${COMMIT_TIMEOUT_MS / 1000} s bound` : "the end of the commit's time budget"
   const prefixRead = git(spawnGit, root, ["rev-parse", "--show-prefix"])
@@ -193,7 +234,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const gone = [...new Set([...paths, ...headLeaves.map((line) => detailsAndPath(line)[1])])].filter((p) => !kept.has(p))
     const run = (args, input) => git(spawnGit, root, args, { env: own, input })
     const change = { entries: wanted.map(detailsAndPath).map(([meta, p]) => ({ path: full(p), meta, sha: meta.split(" ")[1], stage: 0 })), gone: gone.map(full) }
-    const written = writeTree(run, head, [...change.gone.map((p) => [p, null]), ...change.entries.map((entry) => [entry.path, entry.meta])])
+    const written = !fitsCommandLine(paths) ? wideTree(run, head, change) : writeTree(run, head, [...change.gone.map((p) => [p, null]), ...change.entries.map((entry) => [entry.path, entry.meta])])
     if (written.failure !== undefined) return held(`nothing was committed: ${written.failure}`)
     const { tree } = written
     // Read again before running anything: the tree is HEAD plus this change, so it is right only on that HEAD.
@@ -215,11 +256,18 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     }
     const hookEnv = { ...own, GIT_EDITOR: ":" }
     // The hooks that can stop a commit are the user's own code, so their running time is not Desk's to budget: each gets the full bound, and the budget moves out by as long as it ran.
+    let ownHooks = false
     const hook = (name, ...args) => {
       if (unhooked) return { ok: true, skipped: true }
       const own = name !== "post-commit"
       const started = Date.now()
-      const answer = git(own ? unbudgeted : spawnGit, root, ["hook", "run", "--ignore-missing", name, ...(args.length > 0 ? ["--", ...args] : [])], { env: hookEnv, timeout: COMMIT_TIMEOUT_MS })
+      const runner = own ? unbudgeted : spawnGit
+      let answer = ownHooks ? null : git(runner, root, ["hook", "run", "--ignore-missing", name, ...(args.length > 0 ? ["--", ...args] : [])], { env: hookEnv, timeout: COMMIT_TIMEOUT_MS })
+      if (asGitCommit && (answer === null || (!answer.ok && NO_HOOK_RUN.test(answer.stderr)))) {
+        ownHooks = true
+        const file = hookFile(runner, root, name)
+        answer = file === null ? { ok: true } : git(runner, root, [...RUN_HOOK_FILE, ...args], { env: { ...hookEnv, DESK_HOOK_FILE: file }, timeout: COMMIT_TIMEOUT_MS })
+      }
       if (own && !answer.cut && deadline !== null) deadline.at += Date.now() - started
       return answer
     }
@@ -232,7 +280,8 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     if (!pre.ok) return stopped("pre-commit", pre)
     const treeAfter = pre.skipped ? { ok: true, stdout: tree } : run(WRITE_TREE)
     if (!treeAfter.ok) return held(`nothing was committed: git write-tree after pre-commit failed: ${treeAfter.stderr}`)
-    if (treeAfter.stdout.trim() !== tree)
+    const hooked = treeAfter.stdout.trim()
+    if (hooked !== tree && !asGitCommit)
       return held("nothing was committed: the pre-commit hook changed what would be committed; Desk commits only the captured change", { refused: true })
     const messageFile = path.join(dir, "COMMIT_EDITMSG")
     writeFileSync(messageFile, `${message}\n`)
@@ -245,13 +294,13 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     if (cleaned.stdout.trim() === "") return held("nothing was committed: the commit message is empty after the hooks ran")
     writeFileSync(messageFile, cleaned.stdout)
     const sign = git(spawnGit, root, ["config", "--type=bool", "--get", "commit.gpgSign"]).stdout.trim() === "true"
-    const committed = git(spawnGit, root, ["commit-tree", tree, ...(head === "" ? [] : ["-p", head]), "-F", messageFile, ...(sign ? ["-S"] : [])], { env: refEnv, timeout: COMMIT_TIMEOUT_MS })
+    const committed = git(spawnGit, root, ["commit-tree", hooked, ...(head === "" ? [] : ["-p", head]), "-F", messageFile, ...(sign ? ["-S"] : [])], { env: refEnv, timeout: COMMIT_TIMEOUT_MS })
     if (!committed.ok) return held(`nothing was committed: git commit-tree failed: ${committed.stderr}`)
     const commitId = committed.stdout.trim()
     if (deadline !== null && Date.now() >= deadline.at) return held("nothing was committed: the commit's time budget ran out before the branch was moved")
     const leftAfter = verifyBranch(spawnGit, root, branch, "while the hooks ran")
     if (leftAfter) return leftAfter
-    const operationLast = operationAnswer(spawnGit, root)
+    const operationLast = operationAnswer(spawnGit, root, { asGitCommit })
     if (operationLast) return operationLast
     // The one dispatch that moves anything: a compare-and-swap of the branch from exactly the HEAD that was qualified. If any
     // other writer moved it since, Git refuses and nothing is overwritten; it is never repeated.
@@ -263,7 +312,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const nowRead = git(spawnGit, root, ["rev-parse", "--verify", "-q", ref])
     const now = nowRead.ok ? nowRead.stdout.trim() : null
     if (now === commitId) {
-      const post = backgroundPostCommit ? startPostCommit(root, env) : hook("post-commit")
+      const post = backgroundPostCommit ? startPostCommit(root, env, ownHooks ? hookFile(spawnGit, root, "post-commit") : undefined) : hook("post-commit")
       if (post.notRun) return { state: "unknown", reason: `the branch holds the commit, but the commit's time budget ran out before the post-commit hook could run, so it was not run; read back before anything else and never commit it again`, commit: commitId }
       return afterPostCommit({ spawnGit, root, branch, commitId, post, bound })
     }
@@ -287,13 +336,14 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
 // repository on a busy machine), so a Desk save starts it detached and returns. It runs on the real index, as it does under git
 // commit, never on the private one this call removes. A start that fails is the same as a hook that failed to start under
 // git commit: the commit stands.
-function startPostCommit(root, env) {
-  if (fastGitAnswer(root, ["hook", "run", "--ignore-missing", "post-commit"])?.skipped === true) {
+function startPostCommit(root, env, file) {
+  if (file === null || fastGitAnswer(root, ["hook", "run", "--ignore-missing", "post-commit"])?.skipped === true) {
     return { ok: true, cut: false, notRun: false, stdout: "", stderr: "" }
   }
   const { GIT_INDEX_FILE: _private, ...clean } = env
   try {
-    const child = spawn("git", ["-C", root, "hook", "run", "--ignore-missing", "post-commit"], { detached: true, stdio: "ignore", windowsHide: true, env: clean })
+    const args = file === undefined ? ["hook", "run", "--ignore-missing", "post-commit"] : RUN_HOOK_FILE
+    const child = spawn("git", ["-C", root, ...args], { detached: true, stdio: "ignore", windowsHide: true, env: file === undefined ? clean : { ...clean, DESK_HOOK_FILE: file } })
     child.on("error", Function.prototype)
     child.unref()
   } catch {
@@ -334,4 +384,4 @@ function builtAgainst({ spawnGit, root, head, tree, paths, wanted, scope }) {
   return outside.length === 0 ? null : `outside the captured paths: ${outside.join(", ")}`
 }
 
-export { GIT_MAX_OUTPUT, git, detailsAndPath, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }
+export { GIT_MAX_OUTPUT, fitsCommandLine, inScope, git, detailsAndPath, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }

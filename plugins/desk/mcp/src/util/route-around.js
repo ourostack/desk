@@ -336,6 +336,7 @@ export const UNFINISHED = Object.freeze({ COMMIT: "commit", PULL_REQUEST: "pull_
 
 // `where` names the route's field in the result, so the sentence points at it.
 export function unfinishedNext(route, where, kind = UNFINISHED.COMMIT) {
+  if (route.overtaken) return `Nothing was committed: another commit changed ${route.overtaken.join(", ")} first. Follow ${where}.steps to take that change in and save again, or to keep the other version.`
   if (route.publication_deferred) return route.held ? route.summary : `Follow ${where}.steps in this isolated checkout, then verify the local commit with ${where}.committed_locally_when. Keep publication deferred.`
   if (route.push_attempted === false) return `Desk stopped before pushing. Do not repeat the write. Follow ${where}.steps to check the remote and use the saved commit.`
   if (route.publication) return `The publication may have merged. Do not repeat the write. Follow ${where}.steps to check this checkout.`
