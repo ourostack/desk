@@ -950,7 +950,8 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   }
   if (isGitRepository(effectiveRoot, spawnGit)) {
     // Git can't hold files behind a link either: it would drop the link from its index to add them.
-    for (let parent = path.dirname(destDir); parent !== effectiveRoot; parent = path.dirname(parent)) {
+    for (let depth = 1; depth < destSegments.length; depth += 1) {
+      const parent = await target(destSegments.slice(0, depth))
       if (!lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) continue
       throw Object.assign(new Error(`task_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, parent)}: replace the link with the folder it leads to, then move again. Nothing can be moved into a linked folder on a Git desk. Nothing was moved`), { code: "task_update_move_into_linked_folder" })
     }
