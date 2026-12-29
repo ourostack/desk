@@ -278,12 +278,17 @@ test("#4091: a file put back to its last commit isn't blamed on someone else",as
   assert.match(reasons(result)["plan.md"],/as it was last committed/u)
 })
 
+// The names of Desk's records about this desk. JSON doubles a Windows path's backslashes, so both are compared with plain slashes.
+const slashed = text => text.replace(/\\+/gu,"/")
+const recordsFolder = () => path.join(resolveDeskStateDir(),"pending-captures")
+const records = f => existsSync(recordsFolder())
+  ? readdirSync(recordsFolder()).filter(name => slashed(readFileSync(path.join(recordsFolder(),name),"utf8")).includes(slashed(f.root))) : []
+
 test("#4091: a retry still answers when Git or Desk's own record can't be used",async () => {
   const f = await archiveWhileLocked(await linkedTask("done"))
   git(f.root,"add","-A")
   git(f.root,"commit","-qm","another session's save of everything")
-  const records = path.join(resolveDeskStateDir(),"pending-captures")
-  const ours = readdirSync(records).filter(name => name.endsWith(".json") && readFileSync(path.join(records,name),"utf8").includes(f.root))
+  const ours = records(f).filter(name => name.endsWith(".json"))
   assert.ok(ours.length > 0)
   let refused = 0
   const spawnGit = (command,args,options) => args.includes("ls-tree") && args.at(-1) === "plan.md"
@@ -293,14 +298,14 @@ test("#4091: a retry still answers when Git or Desk's own record can't be used",
   assert.equal(unread.links,undefined)
   assert.equal(refused,1)
   // Desk writes a record beside the old one first, so a file already in that place makes the write fail.
-  const blocks = ours.map(name => path.join(records,`${name}.${process.pid}.tmp`))
+  const blocks = ours.map(name => path.join(recordsFolder(),`${name}.${process.pid}.tmp`))
   for (const file of blocks) writeFileSync(file,"")
   const unsettled = await retry(f)
   assert.equal(unsettled.status,"already_archived")
   assert.equal(unsettled.links,undefined)
   for (const file of blocks) await fs.unlink(file)
   assert.equal((await retry(f)).links,undefined)
-  assert.ok(ours.every(name => JSON.parse(readFileSync(path.join(records,name),"utf8")).settled))
+  assert.ok(ours.every(name => JSON.parse(readFileSync(path.join(recordsFolder(),name),"utf8")).settled))
 })
 
 // Stops the archive once it has written `file`, or at the move itself.
@@ -468,8 +473,7 @@ test("#4091: a retry updates a file whose update was recorded just before the ar
   const f = await linkedTask("done")
   await stopAt(f,"plan.md")
   // As if the process had ended between the two: the record is there, and the file is as it was before it.
-  const records = path.join(resolveDeskStateDir(),"pending-captures")
-  const file = readdirSync(records).map(name => path.join(records,name)).find(name => name.endsWith(".json") && readFileSync(name,"utf8").includes(f.root))
+  const file = path.join(recordsFolder(),records(f).find(name => name.endsWith(".json")))
   const record = JSON.parse(readFileSync(file,"utf8"))
   assert.match(record.wrote.at(-1),/\tplan\.md$/u)
   git(f.root,"checkout","--","plan.md")
@@ -480,10 +484,6 @@ test("#4091: a retry updates a file whose update was recorded just before the ar
   assert.equal(named(result).length,0)
 })
 
-const records = f => {
-  const folder = path.join(resolveDeskStateDir(),"pending-captures")
-  return existsSync(folder) ? readdirSync(folder).filter(name => readFileSync(path.join(folder,name),"utf8").includes(f.root)) : []
-}
 const quiet = async f => {
   for (let run = 0; run < 2; run++) {
     const result = await retry(f)
