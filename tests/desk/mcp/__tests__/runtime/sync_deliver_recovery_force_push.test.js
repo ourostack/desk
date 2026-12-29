@@ -11,7 +11,7 @@ import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliv
 
 const STOPS = ["read-tree", "update-ref"]
 
-// Ends Desk right after Git wrote the files, or just before the branch moves.
+// Ends Desk before or right after Git writes the files, or just before the branch moves.
 function interrupt(desk, at) {
   const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
   const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
@@ -19,6 +19,7 @@ function interrupt(desk, at) {
     import { catchUpBehind } from ${JSON.stringify(module.href)}
     catchUpBehind({ root: process.cwd(), spawnGit(cmd, args, opts) {
       if (${JSON.stringify(at)} === "update-ref" && args.includes("update-ref") && args.includes("-m")) process.exit(79)
+      if (${JSON.stringify(at)} === "before" && args.includes("read-tree") && args.includes("-u")) process.exit(79)
       const result = spawnSync(cmd, args, opts)
       if (${JSON.stringify(at)} === "read-tree" && args.includes("read-tree") && args.includes("-u") && result.status === 0) process.exit(79)
       return result
@@ -64,10 +65,10 @@ const note = desk => read(desk, ".git/index.desk-unfinished")
 const KEPT = ["two\n", "added\n"]
 const UNDONE = ["one\n", null]
 
-async function heldBack(desk) {
-  await write(desk, "other.md", "draft\n")
+async function heldBack(desk, file = "other.md") {
+  await write(desk, file, "draft\n")
   const held = catchUpBehind({ root: desk })
-  assert.deepEqual([held.state, held.reason, held.paths], ["behind", "local_changes", ["other.md"]])
+  assert.deepEqual([held.state, held.reason, held.paths], ["behind", "local_changes", [file]])
 }
 
 async function settle(desk, expected) {
@@ -86,7 +87,7 @@ for (const at of STOPS) for (const restored of [false, true]) {
     const { desk } = shared
     await forcePush(shared)
     await heldBack(desk)
-    assert.match(note(desk), /^Written: [0-9a-f]{40} \d+$/mu)
+    assert.match(note(desk), /^Written: \d+$/mu)
     if (restored) await putBack(desk)
     assert.equal(catchUpBehind({ root: desk }).state, "behind")
     assert.deepEqual(files(desk), KEPT)
@@ -155,6 +156,48 @@ for (const at of STOPS) test(`#4249: an update that writes its files again and i
   await forcePush(shared)
   await heldBack(desk)
   await settle(desk, UNDONE)
+})
+
+// A person's file stays theirs through every later update, whatever Desk writes beside it and wherever it is stopped.
+for (const at of ["before", ...STOPS]) for (const newer of [false, true]) {
+  test(`#4249: text put back stays when the next update${newer ? " to a newer commit" : ""} is stopped too (${at})`, async () => {
+    const shared = await interrupted("read-tree")
+    const { desk, elsewhere } = shared
+    await heldBack(desk, "z.txt")
+    await putBack(desk)
+    if (newer) {
+      await commit(elsewhere, "newer.md", "newer\n", "newer target")
+      git(elsewhere, ["push", "-q"])
+      git(desk, ["fetch", "-q"])
+    }
+    interrupt(desk, at)
+    if (newer) git(elsewhere, ["reset", "-q", "--hard", "HEAD~1"])
+    await forcePush(shared)
+    assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+    assert.deepEqual([files(desk), read(desk, "newer.md"), note(desk)], [KEPT, null, null])
+    assert.equal(git(desk, ["status", "--porcelain"]), " M z.txt\n?? new.md\n")
+  })
+}
+
+test("#4249: files a refused update put back are still Desk's own", async () => {
+  const shared = await interrupted("read-tree")
+  const { desk, elsewhere } = shared
+  await heldBack(desk, "z.txt")
+  await write(desk, "z.txt", "two\n")
+  git(elsewhere, ["reset", "-q", "--hard", "HEAD~1"])
+  await write(elsewhere, "z.txt", "three\n")
+  await write(elsewhere, "new.md", "replaced\n")
+  git(elsewhere, ["add", "-A"])
+  git(elsewhere, ["commit", "-qm", "replacement"])
+  git(elsewhere, ["push", "-qf"])
+  git(desk, ["fetch", "-q"])
+  // `z.txt` is somebody's, so it holds the update back until they give it up.
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["z.txt"])
+  git(desk, ["checkout", "-q", "HEAD", "--", "z.txt"])
+  await heldBackByLock(desk)
+  assert.equal(read(desk, "new.md"), "added\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual([files(desk), note(desk), git(desk, ["status", "--porcelain"])], [["three\n", "replaced\n"], null, ""])
 })
 
 test("#4249: a note another session has locked or changed is left as it is", async () => {

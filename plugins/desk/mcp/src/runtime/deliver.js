@@ -3004,7 +3004,7 @@ function checkoutObstacles(git, head, target, earlier = []) {
   if (!finished) return null
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
-  for (const { entries, written } of earlier) {
+  for (const { entries, note } of earlier) {
     const candidates = [...touched].filter(file => entries.has(file) && !finished.has(file) &&
       (incomingPaths.has(file) || (!incoming.has(file) && !staged.has(file))))
     const verified = finishedPaths(git, top, candidates, entries)
@@ -3012,7 +3012,7 @@ function checkoutObstacles(git, head, target, earlier = []) {
     for (const file of verified) {
       const entry = entries.get(file)
       // Changed after Desk stopped writing, so somebody put this text back. Only the staging, which was Desk's, is undone.
-      if (written !== undefined && onDisk(path.join(top, file))?.ctimeMs >= written) {
+      if (note && isTheirs(note, top, file)) {
         if (!undone.has(file)) continue
         matches.push({ file, ...incoming.get(file) })
         finished.add(file)
@@ -3181,7 +3181,7 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     }
   }
   if (targets.length) {
-    recordWritten(index, move, targets)
+    recordWritten(git, index, move, targets, head)
     return { ...move, targets, rewritten }
   }
   // Going on without it stops nothing that would have worked before, and the next sync tries again.
@@ -3190,18 +3190,34 @@ function unfinishedMove(git, index, upstream, head, fetched) {
   return null
 }
 
+const fileId = ({ ino, ctimeMs }) => `${ino}:${ctimeMs}`
+
+// Whether somebody changed `file` after Desk had stopped writing. Only its change time can say so: its text may be just what Desk wrote.
+function isTheirs({ written, kept }, top, file) {
+  const stat = onDisk(path.join(top, file))
+  return Boolean(stat) && (stat.ctimeMs >= written || kept.get(file) === fileId(stat))
+}
+
 // A move that was killed may not have said when it stopped writing files. Nothing writes them while this holds the lock, so it had
-// stopped by now. From here on, text somebody puts back is theirs, however long another file holds the update back (#4249).
-function recordWritten(index, move, targets) {
-  const unknown = targets.filter(target => !move.written.has(target))
-  if (!move.branch || !unknown.length) return
-  if (lockIndex(index, `moving this checkout to ${unknown[0]}`, `Branch: ${move.branch}\n`) !== "locked") return
+// stopped by now. From here on, text somebody puts back is theirs, however long another file holds the update back (#4249). The next
+// update takes the time off again, so note the files that are already theirs first.
+function recordWritten(git, index, move, targets, head) {
+  if (!move.branch) return
+  let { written, kept } = move
+  if (written) {
+    const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
+    const original = { GIT_NO_REPLACE_OBJECTS: "1" }
+    const wrote = targets.map(target => incomingEntries(git, git(["merge-base", head, target], undefined, original).stdout.trim(), target, original))
+    if (!top || wrote.includes(null)) return
+    const theirs = wrote.flatMap(entries => [...entries.keys()]).filter(file => isTheirs(move, top, file))
+    kept = new Map(theirs.map(file => [file, fileId(onDisk(path.join(top, file)))]))
+  } else written = writtenBy()
+  const text = moveText({ ...move, written, kept })
+  if (text === move.text || lockIndex(index, `moving this checkout to ${targets[0]}`, `Branch: ${move.branch}\n`) !== "locked") return
   try {
     if (readFileSync(move.file, "utf8") !== move.text) return
-    const written = new Map([...move.written, ...unknown.map(target => [target, writtenBy()])])
-    const text = moveText({ ...move, written })
     writeMove(move.file, text)
-    Object.assign(move, { text, written })
+    Object.assign(move, { text, written, kept })
   } catch { /* The next sync tries again. */ } finally {
     removeWithRetry(`${index}.lock`, { force: true })
   }
@@ -3427,8 +3443,8 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     // one the interrupted checkout wrote. Verify each possible version.
     const entries = incomingEntries(git, base, prior, original)
     if (!entries) return { state: "behind", reason: "moved" }
-    // Text that upstream's history holds is never lost, so only a commit that was force-pushed away needs the time.
-    earlier.push({ target: prior, entries, written: unfinished.rewritten.has(prior) ? unfinished.written.get(prior) : undefined })
+    // Text that upstream's history holds is never lost, so only a commit that was force-pushed away needs the note.
+    earlier.push({ target: prior, entries, note: unfinished.rewritten.has(prior) ? unfinished : null })
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
   if (unfinished && followed.state !== "behind") forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
@@ -3481,16 +3497,31 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     let installing
     // So can a move beside the note of one whose index is not finished yet, or one that writes a target's files again.
     const beside = ordinary && !earlier.length && existsSync(unfinishedFile(index)) ? readMove(index) : null
-    if (ordinary && (!beside || beside.repairs.length || beside.written.size)) {
+    if (ordinary && (!beside || beside.repairs.length || beside.written)) {
       try {
         installing = recordUnfinished(index, { target, branch: upstream.branch })
       } catch (error) {
         return unverifiedIndex(`Desk could not record the checkout target (${error.code})`)
       }
     }
-    const settled = result => {
-      // A refusal or successful rollback undoes only this attempt.
-      if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? stillUnfinished(installing.previous, upstream.branch) : installing.previous)
+    if (!ordinary) {
+      // Its target stays in the lock, but the time has to go before it writes.
+      try {
+        const previous = readMove(index)
+        if (previous?.written) {
+          const text = moveText({ ...previous, written: undefined })
+          writeMove(previous.file, text)
+          installing = { file: previous.file, text, previous }
+        }
+      } catch {
+        return changed
+      }
+    }
+    // A refusal or successful rollback undoes only this attempt. A rollback wrote files again, so it takes a new time.
+    const settled = (result, rolledBack = false) => {
+      const previous = installing?.previous
+      const before = rolledBack && previous?.written ? { text: moveText({ ...previous, written: writtenBy() }) } : previous
+      if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? stillUnfinished(previous, upstream.branch) : before)
       return result
     }
     // A repair still holds the lock naming its target. If it cannot put the
@@ -3498,7 +3529,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     // The earlier target remains evidence for any files this attempt never wrote.
     const unfinishedRepair = () => {
       try {
-        recordUnfinished(index, { target, branch: upstream.branch })
+        recordUnfinished(index, { target, branch: upstream.branch, written: writtenBy() })
         return changed
       } catch (error) {
         return uncertain(`Desk could not record the interrupted repair (${error.code})`)
@@ -3507,7 +3538,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     // Git checks every file before it writes any, so a refusal leaves them all alone.
     const move = run(["read-tree", "-m", "-u", base, target], CHECKOUT_TIMEOUT_MS, smudge)
     if (move.error || move.signal) return ordinary ? uncertain("Git did not confirm the checkout update") : unfinishedRepair()
-    if (move.status !== 0) return ordinary ? settled({ refusal: move }) : refused(run, move)
+    if (move.status !== 0) return ordinary ? settled({ refusal: move }) : settled(refused(run, move))
     // An ordinary move keeps Git's usual ordering: the index is visible to
     // other workers before the branch compare-and-swap.
     if (ordinary) {
@@ -3540,7 +3571,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     if (landed) publish()
     // The branch did not take the update, so the index from before it is the right one,
     // and any file still holding the incoming version matches at the next sync.
-    return settled(changed)
+    return settled(changed, true)
   })
   // A plain read-tree would silently skip a path upstream changed and reverted.
   if (earlier.length) {
