@@ -861,6 +861,22 @@ test("merge-when-green: a pull request that changes while it is checked stays in
   assert.doesNotMatch(await after({ labels: [] }), /#18/u)
 })
 
+test("merge-when-green: a pull request that changes during each of two polls is recorded as waiting once", async () => {
+  const pushed = { head: { sha: HEAD_B, ref: "feature/x", repo: { full_name: "o/pages" } } }
+  const w = await laterPullWorld({ later: [{}, pushed, {}, pushed] })
+  const again = /#18 waiting on another look on the next poll, because it changed during this one(?! \(as of)/u
+  for (const at of [NOW, NOW + 30 * SECOND]) {
+    await w.poll(at)
+    assert.match(w.status(at), again)
+  }
+  assert.equal(w.state("pages merge").history.filter((entry) => entry.event === "waiting" && entry.number === 18).length, 1)
+})
+
+test("merge-when-green: a pull request an older Desk saved without a reason is listed as waiting on its first look", () => {
+  const states = { "pages merge": { lastPollAt: new Date(NOW).toISOString(), prs: { 18: {} }, history: [] } }
+  assert.match(relayStatusLines([MERGE], states, NOW)[0], /#18 waiting on its first look/u)
+})
+
 test("merge-when-green: a poll that merges and then stops names the ones it never reached, and dates what it knew before", async () => {
   const w = await laterPullWorld({ later: [{ mergeable_state: "blocked" }], ready: { draft: true } })
   await w.poll(NOW)
