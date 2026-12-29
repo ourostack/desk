@@ -1,1 +1,0 @@
-**When finished work falls short of what you asked for, the message that hands you the leftover step should say so.** Agents often noted the gap in the task log, then sent you the step as ordinary setup. Desk's reminder now asks them to put what you asked for and what's missing right before the step, in the same message.

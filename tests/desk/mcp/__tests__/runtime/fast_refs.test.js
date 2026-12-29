@@ -182,6 +182,11 @@ test("a missing hook and an unset gpgSign are answered from files, any mention a
     const quietHook = ["hook", "run", "--ignore-missing", "commit-msg"]
     writeFileSync(path.join(git, "config"), "[core]\n\thooksPath = h\n")
     assert.equal(fastGitAnswer(root, quietHook), null)
+    for (const name of ["hooks", "hooks/pre-push"]) {
+      assert.equal(fastGitAnswer(root, ["rev-parse", "--git-path", name]), null, "only Git knows where core.hooksPath leads")
+      assert.equal(fastGitAnswer(root, ["rev-parse", "--path-format=absolute", "--git-path", name]), null)
+    }
+    assert.equal(fastGitAnswer(root, ["rev-parse", "--git-path", "HEAD"]).stdout, `${path.join(git, "HEAD")}\n`)
     writeFileSync(path.join(git, "config"), "[commit]\n\tgpgSign = true\n")
     assert.equal(fastGitAnswer(root, gpg), null)
     writeFileSync(path.join(git, "config"), "")
