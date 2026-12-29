@@ -730,7 +730,7 @@ const NO_NOTE = (text) => text.replace("First note.\n", "")
 const PUT_BACK = (text) => `${text}First note.\n`
 const status = (from, to) => (text) => text.replace(`(a/task.md) | ${from}`, `(a/task.md) | ${to}`)
 // Makes each change a minute after the one before, on this branch, on main or on both.
-const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i) => 60 * (i + 1))) => {
+const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i) => 60 * (i + 1)), file = TRACK) => {
   const start = Math.floor(Date.now() / 1000)
   try {
     for (const [i, [change, where]] of steps.entries()) {
@@ -740,8 +740,8 @@ const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i)
         git(other, "push", "-q", "origin", "main")
         continue
       }
-      if (where !== "theirs") await commitOwn(mine, TRACK, change)
-      if (where !== "mine") await theirs(TRACK, change)
+      if (where !== "theirs") await commitOwn(mine, file, change)
+      if (where !== "mine") await theirs(file, change)
     }
   } finally {
     delete process.env.GIT_COMMITTER_DATE
@@ -776,7 +776,7 @@ for (const [what, track, steps, seconds, says] of [
   ["the branch restoration has an earlier Git second", TABLE, [
     [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"], [PUT_BACK, "mine"],
   ], [1, 3, 4, 2], /First note\./u],
-]) test(`a save preserves the branch's edit when ${what}`, async () => {
+]) test(`a save preserves the branch's edit when ${what}`, { todo: what.includes("Git second") ? "Git cannot order independent commits from their timestamps" : false }, async () => {
   const checkouts = await fixture({ track })
   const { mine, main, origin } = checkouts
   await inTurn(checkouts, steps, seconds)
@@ -790,6 +790,35 @@ for (const [what, track, steps, seconds, says] of [
   assert.equal(git(origin, "rev-parse", "main"), tip)
   assert.equal(main(TRACK), before)
   assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), mineNow)
+})
+
+for (const [what, steps] of [
+  ["a replaced line is reworded", [
+    [(text) => text.replace("First note.", "Ask Lee."), "mine"],
+    [(text) => text.replace("First note.", "First note, theirs.\n\nAsk Lee."), "theirs"],
+  ]],
+  ["the same words are under another new label", [
+    [(text) => text.replace("First note.", "**Risks**\n\nNone yet."), "mine"],
+    [(text) => text.replace("First note.", "**Risks**\n\nFixed.\n\n**Asks**\n\nNone yet."), "theirs"],
+  ]],
+  ["the restored line is in another entry", [
+    [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"],
+    [(text) => text + entry(2, "First note."), "theirs"], [PUT_BACK, "mine"],
+  ]],
+]) test(`a log save preserves the branch's edit when ${what}`, async () => {
+  const checkouts = await fixture({ log: HEADER + entry(1, "First note.") })
+  const { mine, main, origin } = checkouts
+  await inTurn(checkouts, steps, undefined, LOG)
+  const before = main(LOG)
+  const tip = git(origin, "rev-parse", "main")
+  const mineNow = (await fs.readFile(path.join(mine, LOG), "utf8")) + entry(3, "Saved later.")
+  await fs.writeFile(path.join(mine, LOG), mineNow)
+  const answer = await again(mine, LOG)
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /First note\.|None yet\./u)
+  assert.equal(git(origin, "rev-parse", "main"), tip)
+  assert.equal(main(LOG), before)
+  assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), mineNow)
 })
 
 for (const [what, steps, says] of [
