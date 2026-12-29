@@ -227,7 +227,8 @@ const backgroundChildren = new Set()
 const ENDINGS = ["exit", "SIGTERM", "SIGINT", "SIGHUP"]
 
 function stopWithProcess(child) {
-  if (backgroundChildren.size === 0) for (const ending of ENDINGS) process.on(ending, stopBackgroundChildren)
+  // First in line, so it is gone before a listener that only acts when it is the last one left (as signal-exit does) counts who remains.
+  if (backgroundChildren.size === 0) for (const ending of ENDINGS) process.prependListener(ending, stopBackgroundChildren)
   backgroundChildren.add(child)
   const ended = () => {
     backgroundChildren.delete(child)

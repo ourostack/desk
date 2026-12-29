@@ -408,18 +408,30 @@ test("a card edit says that a finished check is an earlier answer", async () => 
   assert.match(second.report_as, /had finished at \d{4}-.*GitHub hasn't answered since\.$/u)
 })
 
-for (const [how, last, signal] of [["ends by itself", "", null], ["is told to end", "process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 100000)", "SIGTERM"]])
+const toldToEnd = "process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 100000)"
+// signal-exit, which the coverage run loads into every process, leaves a signal to whoever else listens for it.
+const politeListener = `process.on("SIGTERM", function polite() {
+        if (process.listenerCount("SIGTERM") > 1) return
+        process.off("SIGTERM", polite)
+        process.kill(process.pid, "SIGTERM")
+      })`
+for (const [how, last, signal, first = ""] of [
+  ["ends by itself", "", null],
+  ["is told to end", toldToEnd, "SIGTERM"],
+  ["is told to end and another listener leaves the signal to Desk", toldToEnd, "SIGTERM", politeListener],
+])
   test(`a lookup that goes on after the reply does not keep the process open, and stops when the process ${how}`, { skip: signal !== null && process.platform === "win32" }, async () => {
     const module = new URL("../../../../../plugins/desk/mcp/src/runtime/boot.js", import.meta.url).href
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import { writeSync } from "node:fs"
       import { spawn } from "node:child_process"
       import { commandRunner } from ${JSON.stringify(module)}
+      ${first}
       const shown = (...args) => { const child = spawn(...args); writeSync(1, String(child.pid)); return child }
       commandRunner(process.execPath, { spawn: shown })(["-e", "setTimeout(() => {}, 120000)"], { timeoutMs: 120000, background: true })
       ${last}
     `], { timeout: 90_000, killSignal: "SIGKILL", encoding: "utf8" })
-    assert.equal(result.signal, signal, result.stderr)
+    assert.equal(result.signal, signal, `lookup process: ${result.stdout || "never started"}\n${result.stderr}`)
     const running = () => {
       try { return process.kill(Number(result.stdout), 0) } catch { return false }
     }
