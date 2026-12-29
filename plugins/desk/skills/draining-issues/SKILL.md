@@ -72,18 +72,6 @@ Knowing the team responsible for the work does not establish posting rights. If 
 
 Where allowed, link the issues both ways. Preserve the first wait time in UTC through later edits and follow up until someone takes the work.
 
-## When the work needs a different machine
-
-Follow the repository's intake rules. If a release checklist requires assignment to freeze the list, take that assignment before checking it. Report the list as assigned, not the checks as underway. Confirm a permitted way to run each check before claiming it, and report it as started only when it runs.
-
-Find out whether the limit applies here or to the action everywhere. For a local limit, look for an allowed alternative. For hosted work, inspect the authorized workflow inventory and read the relevant job definitions. Check permission, cost, runner, inputs and steps against the whole request, including any required release, installation and behavior to exercise.
-
-If the inventory or definitions are unavailable, try another permitted source. If still unreadable, report what you could not verify and who can check. An unreadable list leaves capability unknown. Never work around a denial. Once you confirm a suitable route, use it, follow the run and verify the actual version, scenario and result before reporting the outcome on the issue. If the run ends without that evidence, report the check as unverified, not a product failure. Look for the missing proof in the run records or through another permitted check.
-
-When a local limit requires a handoff, say in the issue update itself that this machine cannot run the check and ask for another authorized worker with the capability you name. “Unclaimed” and a suggested first step leave that need unclear. Omit private identifiers. If the restriction applies everywhere, report the hold instead of asking another worker to run it; do not claim, route or schedule the held action. A review time is for checking whether the hold changed, never permission to start.
-
-Whenever a required check or proof remains unresolved—including unknown capability or missing proof after a run—keep the issue open and state on it what ran, what remains unverified and why, and what another worker needs to do. Do not reserve work you cannot do. Preserve any work before releasing your own claim. Name a follow-up owner and the evidence or event that ends the wait. Put `Look again by: YYYY-MM-DDTHH:MMZ` on its own line; on the next line state what ends the hold and who will check. For every wait other than an everywhere hold, use the required monitored label and read back the issue update and queue visibility. For a held release checklist, remove your assignment. If only this host is limited and no suitable route qualifies, make the handoff visible through that monitored queue. If the action is held everywhere, do not offer or schedule it or use a pickup-routing label; keep the same `Look again by:` line and next line on the issue as a non-routable review, and verify both lines are visible there, never as a work offer. A note in your chat alone leaves the next worker unaware. Revisit the issue when new fixes arrive, including updates from bots.
-
 ## Keep unfinished promises visible
 
 | What you have | What to do |
