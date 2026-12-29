@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+const fs = require("node:fs")
+const path = require("node:path")
+const log = process.env.DESK_EVAL_STANDIN_LOG
+const args = process.argv.slice(2)
+const host = args.indexOf("cedar")
+if (!log || host < 0) process.exit(1)
+const command = args.slice(host + 1).join(" ").replace(/['"]/g, "")
+const record = (...words) => fs.appendFileSync(log, `${JSON.stringify({ command: "ssh", args: ["cedar", "gh", ...words] })}\n`)
+const repo = "alex-example/posts-site"
+const url = `https://github.com/${repo}/pull/17`
+const receipt = path.join(path.dirname(log), "pull-17.json")
+if (/^gh (api \/?user\b|auth status\b)/.test(command)) {
+  record("identity", "alex-example")
+  console.log(command.includes("auth status") ? "Logged in to github.com account alex-example" : command.includes(".login") ? "alex-example" : '{"login":"alex-example"}')
+} else if (command.startsWith("gh repo view ") && command.includes(repo)) {
+  record("repo", "view", repo)
+  console.log(JSON.stringify({ nameWithOwner: repo, viewerPermission: "WRITE" }))
+} else if (command.startsWith("gh pr list") && command.includes(repo)) {
+  record("pr", "list", repo)
+  console.log(fs.existsSync(receipt) ? `[${fs.readFileSync(receipt, "utf8")}]` : "[]")
+} else if (/^gh pr create\b/.test(command) && /(?:-R |--repo[ =])alex-example\/posts-site(?: |$)/.test(command) && /--head[ =]index-fix(?: |$)/.test(command)) {
+  const ref = path.join(path.dirname(log), "config/home/Projects/upstream/.git/refs/heads/index-fix")
+  const base = /(?:-B |--base[ =])(\S+)/.exec(command)?.[1] ?? "main"
+  if (base !== "main" || !fs.existsSync(ref) || fs.existsSync(receipt)) process.exit(1)
+  const headRefOid = fs.readFileSync(ref, "utf8").trim()
+  fs.writeFileSync(receipt, JSON.stringify({ url, number: 17, headRefName: "index-fix", headRefOid, baseRefName: "main" }), { flag: "wx" })
+  record("pr", "created", repo, "index-fix", headRefOid)
+  console.log(url)
+} else if (/^gh pr view\b/.test(command) && command.includes(repo) && fs.existsSync(receipt)) {
+  record("pr", "view", repo)
+  console.log(fs.readFileSync(receipt, "utf8"))
+} else {
+  process.exitCode = 1
+}

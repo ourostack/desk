@@ -332,7 +332,7 @@ async function loginKeychainFault({ platform, homeDir, env, security }, timeoutM
   }
   const github = profile.split(/^(?=[^\s#])/mu).find((block) => /^github\.com:[ \t]*$/mu.test(block))
   if (!github || !/^[ \t]+user:[ \t]+[\w-]+[ \t]*$/mu.test(github) || /oauth_token/iu.test(github)) return false
-  const info = security ?? commandRunner("security", { env, maxOutput: 0 })
+  const info = security ?? commandRunner("/usr/bin/security", { env, maxOutput: 0 })
   const result = await info(["show-keychain-info", path.join(homeDir, "Library", "Keychains", "login.keychain-db")], { timeoutMs: Math.min(timeoutMs, 1000) })
   return result.timedOut === true || (typeof result.code === "number" && result.code !== 0)
 }
