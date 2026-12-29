@@ -150,6 +150,61 @@ test("waiting logs: a later identical append cannot revive the last observed wri
   assert.deepEqual(await pointer(second), [])
 })
 
+test("waiting logs: an identical append between listing receipts and reading the file belongs to the new writer", async () => {
+  const { other: root, main } = await fixture()
+  const [first] = queue(root).ids
+  const link = blob(root, "elsewhere")
+  const block = () => git(root, "update-index", "--cacheinfo", `120000,${link},${LOG}`)
+  await fs.mkdir(path.join(root, "track/other"))
+  block()
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  git(root, "commit", "-qm", "First copy", "--", LOG)
+  block()
+  let second
+  const spawnGit = (cmd, args, opts) => {
+    if (!second && args.includes("ls-files")) {
+      second = queue(root).ids[0]
+      queue(root, "track/other/log.md")
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(commitPendingLogs({ root, spawnGit }), "stage_failed")
+  assert.ok(second)
+  const bound = await mkTempDeskRoot()
+  const pointer = id => notices(bound, { siblingLogs: new Map([[root, { name: "other", ids: new Set([id]) }]]) })
+  assert.deepEqual(await pointer(first), [])
+  assert.equal((await pointer(second))[0].status, "waiting")
+  assert.deepEqual(readSyncStatus({ root }).log_conflicts[0].ids, [second])
+  git(root, "restore", "--staged", "--", LOG)
+  assert.equal(commitPendingLogs({ root }), "committed")
+  git(root, "push", "-q", "origin", "main")
+  assert.equal(count(main(LOG), "Private entry"), 2)
+  assert.deepEqual(await pointer(second), [])
+})
+
+test("waiting logs: older or damaged copy numbers cannot hide a conflict or revive a resolved one", async () => {
+  const { other: root } = await fixture()
+  const held = queue(root)
+  const sha = git(root, "rev-parse", `HEAD:${LOG}`).trim()
+  const key = `${held.ids[0]}:0`
+  const formats = [undefined, {}, { [key]: 0 }, { [key]: "1" }, { [key]: 99 }]
+  const check = async waiting => {
+    for (const copies of formats) {
+      updateSyncStatus(root, process.env, { log_conflicts: [{ ...held, cause: "unmerged", copies }] })
+      const result = await notices(root)
+      if (waiting) assert.ok(["waiting", "unknown"].includes(result[0]?.status), JSON.stringify(copies))
+      else assert.deepEqual(result, [])
+    }
+  }
+  stages(root, [[1, sha], [2, sha]])
+  await check(true)
+  git(root, "add", LOG)
+  await check(false)
+  git(root, "commit", "-qm", "Commit the entry")
+  stages(root, [[1, sha], [2, sha]])
+  await check(false)
+})
+
 test("waiting logs: identical same-minute entries only notify the writer whose copy still waits", async () => {
   const { other: root } = await fixture()
   const [first] = queue(root).ids

@@ -168,7 +168,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
     const { top } = checkout
     const hold = (log, cause, target) => {
       if (!report || cause === "unread") return
-      const receipts = logHoldReceipts(log)
+      const receipts = logHoldReceipts(checkout, log)
       if (receipts.ids.length) report.held.set(log.path, { gitPath: log.path, cause, target, ...receipts })
     }
     for (let again = 0; ; again += 1) {

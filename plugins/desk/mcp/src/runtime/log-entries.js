@@ -278,7 +278,7 @@ export async function heldLogEntries(root, holds, signal) {
         if (record.path !== hold.gitPath && !samePlace(top, record.path, hold.gitPath)) continue
         for (const [index, text] of record.texts.entries()) {
           const copy = hold.copies?.[`${id}:${index}`]
-          if (text && (!hold.copies || copy)) candidates.push({ id, text, copy })
+          if (text && (hold.ids.includes(id) || HEADER.test(lf(text)))) candidates.push({ id, text, copy })
         }
       }
       if (budget && !candidates.length) continue
@@ -304,7 +304,12 @@ export async function heldLogEntries(root, holds, signal) {
 }
 
 // Keep the ordinal of each copy the worker saw, not its text. A later identical append belongs to a different writer.
-export function logHoldReceipts({ records, occurrences }) {
+export function logHoldReceipts(checkout, { path: file, records, occurrences }) {
+  // A writer records before appending. A second copy can reach disk after the worker listed just the first receipt.
+  // Refresh attribution only, never the batch being published or the live reply's bounded reads.
+  if (occurrences.some(part => part.copy > 1)) {
+    records = readLogRecords(checkout).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
+  }
   const missing = Map.groupBy(occurrences, part => part.key)
   const ids = new Set()
   const copies = {}
@@ -363,7 +368,9 @@ export function compareLog(base, disk, texts) {
   for (const { at, key } of found.toReversed()) rest = rest.slice(0, at) + rest.slice(at + key.length)
   const stillMissing = (text, copy) => {
     const { before, total } = held.get(lf(text))
-    return before < copy && copy <= total
+    // Older reports have no ordinals. A damaged ordinal cannot prove the entry was committed either.
+    if (!Number.isSafeInteger(copy) || copy < 1 || copy > total) return before < total
+    return before < copy
   }
   return { missing: found.map(({ text }) => text), occurrences: found, stillMissing, rest, settled: (text) => held.get(lf(text)).settled, whole: (text) => held.get(lf(text)).whole }
 }
