@@ -385,15 +385,17 @@ function settleStopped(git, source, destination) {
  * whether Desk has a record of such an archive that nothing has finished since. When it has, `waiting` lists the files that hold exactly what the
  * archive wrote and that nobody has committed, `before(file)` is a file's text when the archive started (null when Git has none), `ignored(file)`
  * whether Git ignores it, `versions(file)` the texts committed there since, `committed(file)` the last of them or the one from before, `drafts()` the
- * Markdown and JSON files that differ from it, and `updated(file, ...texts)` the first of `texts` the archive recorded writing there (undefined for none of them, null
- * when it recorded nothing). `told` is what `tell` last kept, and `settle()` marks the record finished.
+ * Markdown and JSON files that differ from it, `holds(file)` whether the last commit has that file or folder, and `updated(file, ...texts)` the first of
+ * `texts` the archive recorded writing there (undefined for none of them, null when it recorded nothing). `told` is what `tell` last kept, and
+ * `settle()` marks the record finished.
  */
 export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnGit }) {
   const git = await gitContext(effectiveRoot, spawnGit)
   if (!git) return { git: false, stopped: false }
   const source = gitPath(git, srcDir), destination = gitPath(git, archiveDir)
   const records = stoppedRecords(git, source, destination)
-  if (records.length === 0) return { git: true, stopped: false }
+  const holds = file => runGit(git.root, ["cat-file", "-e", `${git.head}:${gitPath(git, file)}`], spawnGit).status === 0
+  if (records.length === 0) return { git: true, stopped: false, holds }
   const wrote = new Set(records.flatMap(record => record.wrote)), waiting = []
   const fileOf = key => path.join(effectiveRoot, path.relative(git.physicalRoot, path.join(git.root, key)))
   const textAt = (commit, file) => {
@@ -408,7 +410,7 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
     if (wrote.has(line) && line !== `${held.mode} ${held.sha}\t${key}`) waiting.push(file)
   }
   return {
-    git: true, stopped: true, waiting,
+    git: true, stopped: true, waiting, holds,
     before: file => textAt(records[0].before, file),
     committed: file => textAt(git.head, file),
     versions(file) {
@@ -836,7 +838,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         await fs.writeFile(file, after)
       } catch (error) {
         withdraw()
-        return `it couldn't be written (${error.code})`
+        throw error
       }
       if (git) inbound.set(key, { file, after, mode, sha, previous })
       return null

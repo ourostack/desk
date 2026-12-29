@@ -2,7 +2,7 @@
 // checked or rewritten is reported in the `links` report; it never stops the archive.
 import { existsSync, promises as fs } from "node:fs"
 import * as path from "node:path"
-import { linkTargets, movedLinks, rewriteForMove } from "../util/archive-links.js"
+import { linkSpots, movedLinks, rewriteForMove } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites, rewriteCitations } from "../util/citations.js"
@@ -252,24 +252,45 @@ const STILL_OLD = "it still names the task's old folder"
 const INNER_OLD = "its links are still written for the task's old folder"
 const NEW_OLD_LINK = "it links to the task's old folder"
 
-// Every place a text points, with how often: Markdown links and backticked paths, or the paths a JSON record cites.
-function targetsOf(text, rel) {
-  if (rel.endsWith(".md")) return linkTargets(text)
-  const targets = new Map()
-  for (const [target] of text.matchAll(/[A-Za-z0-9_./-]+/gu)) targets.set(target, (targets.get(target) ?? 0) + 1)
-  return targets
+// Every place a text points, in order: Markdown links and backticked paths, or the paths a JSON record cites.
+const spotsOf = (text, rel) => rel.endsWith(".md") ? linkSpots(text)
+  : [...text.matchAll(/[A-Za-z0-9_./-]+/gu)].map((match) => ({ target: match[0], start: match.index, end: match.index + match[0].length }))
+
+// How many characters `one` from `i` and `other` from `j` share, reading in the direction `step`. Both ending there counts as one more.
+const NEARBY = 200
+function shared(one, i, other, j, step) {
+  for (let n = 0; n < NEARBY; n++) {
+    const char = one[i + n * step]
+    if (char !== other[j + n * step]) return n
+    if (char === undefined) return n + 1
+  }
+  return NEARBY
 }
 
-// The targets the archive would have moved in `before` that `now` still has, counted, because one link's new text can be another's old one.
+/**
+ * The targets the archive would have moved in `before` that `now` still has where they were. One link's new text can be another's old one, and a later
+ * note can name the old folder, so each link is looked up by the text around it: as it was, or as `after` has it, whichever fits best.
+ */
 function leftOver({ before, after, now, rel }) {
-  const [was, wanted, is] = [before, after, now].map((text) => targetsOf(text, rel))
-  const more = (targets, target) => (targets.get(target) ?? 0) > (wanted.get(target) ?? 0)
-  return [...was.keys()].filter((target) => more(was, target) && more(is, target))
+  const texts = [before, after, now].map((text) => text.replaceAll("\r\n", "\n")), [was, wanted, is] = texts.map((text) => spotsOf(text, rel))
+  const fit = (spot, text, place) => shared(texts[2], spot.start - 1, text, place.start - 1, -1) + shared(texts[2], spot.end, text, place.end, 1)
+  return was.filter((place, index) => {
+    const moved = wanted[index]
+    if (moved.target === place.target) return false
+    let best = -1, old = false
+    for (const spot of is) for (const [text, held] of [[texts[0], place], [texts[1], moved]]) {
+      if (spot.target !== held.target) continue
+      const score = fit(spot, text, held)
+      if (score > best) [best, old] = [score, held === place]
+    }
+    return old
+  }).map((place) => place.target)
 }
 
 /**
  * The files whose links are still old once a task's move is committed, as a link report. Changes no desk file. With `finished`, only a move Desk
- * recorded and never finished is asked about in a desk with Git, because an ordinary archive has already named what it had to leave.
+ * recorded and never finished is asked about in a desk with Git, because an ordinary archive has already named what it had to leave. Without Git, the
+ * track card tells: an archive writes it last.
  * `archive` is `stoppedArchive`'s answer. A stopped archive never got to say what it had to leave, so that is named too, once: `state.once` says some
  * of the named files are of that kind.
  */
@@ -280,9 +301,9 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   /* istanbul ignore next -- see planFailed. */
   if (plan === null) return state
   const { sourcePrefix, destinationPrefix } = plan
-  const rewrite = (text, rel, mentions) => rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix, mentions })
-  const led = (text, rel) => movedLinks({ text, filePath: rel, sourcePrefix, destinationPrefix, exists: (target) => existsSync(path.join(effectiveRoot, target)) })
   const fileOf = (rel) => path.join(effectiveRoot, rel)
+  const rewrite = (text, rel, mentions) => rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix, mentions })
+  const led = (text, rel) => movedLinks({ text, filePath: rel, sourcePrefix, destinationPrefix, exists: (target) => existsSync(fileOf(target)) || archive.holds?.(fileOf(target)) })
   // The text the archive started from. A file of the moved folder was at its old place then.
   const beforeOf = (rel) => archive.before(fileOf(under(rel, destinationPrefix) ? sourcePrefix + rel.slice(destinationPrefix.length) : rel))
   // Whether `now` still has a link of `before` as it was. Once a commit has put them all right, one that looks the same was written since.
@@ -299,8 +320,9 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   }
   // `old` is named until it is put right, and `once` only until it has been said.
   const old = new Map(), once = [...planned.not_rewritten]
-  const trackRel = `${track}/track.md`, trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
-  const outside = [...plan.inbound, { rel: trackRel, before: trackText, ...rewrite(trackText, trackRel) }]
+  const trackRel = `${track}/track.md`, trackText = await fs.readFile(trackFile, "utf8").catch(() => ""), trackLinks = rewrite(trackText, trackRel)
+  if (finished && !archive.git && trackLinks.rewritten === 0 && trackText.includes(`_archive/${slug}/`)) return state
+  const outside = [...plan.inbound, { rel: trackRel, before: trackText, ...trackLinks }]
   // Said first, so a reason found below replaces it.
   if (archive.stopped) for (const file of archive.waiting) old.set(deskPath(effectiveRoot, file), UNCOMMITTED)
   for (const { rel, before: held, rewritten, unresolved } of outside) {
@@ -328,7 +350,7 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
     if (text === null) once.push({ file: rel, reason: bytes === null ? UNREADABLE : NOT_UTF8 })
     else if (before !== null) {
       if (keepsOld(rel, before, text)) old.set(rel, INNER_OLD)
-      const held = linkTargets(text)
+      const held = new Set(linkSpots(text).map((spot) => spot.target))
       for (const miss of rewrite(before, rel).unresolved) if (miss.destination === null || held.has(miss.destination)) once.push({ file: rel, ...miss })
     } else {
       const { old: stranded, either } = led(text, rel)
@@ -339,7 +361,8 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
       else if (updated === null) once.push({ file: rel, reason: UNSURE })
     }
   }
-  for (const [file, reason] of old) noteMiss(state, { file, reason })
+  // The track card comes last, because putting it right is how a desk without Git tells that an archive finished.
+  for (const [file, reason] of [...old].sort(([one], [other]) => (one === trackRel) - (other === trackRel))) noteMiss(state, { file, reason })
   if (!archive.stopped) return state
   const keyOf = ({ file, destination }) => destination ? `${file}\n${destination}` : file
   const untold = once.filter((miss) => !archive.told.includes(keyOf(miss)))

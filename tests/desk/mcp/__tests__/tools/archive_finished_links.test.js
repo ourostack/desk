@@ -191,7 +191,7 @@ test("#4091: a linked file that can't be written keeps its text on disk and in t
   const result = await retry(f)
   assert.equal(result.status,"archived",result.publication?.reason)
   assert.deepEqual(named(result),["plan.md"])
-  assert.match(result.links.not_rewritten[0].reason,/couldn't be written/u)
+  assert.match(result.links.not_rewritten[0].reason,/^its links were not rewritten: EACCES: permission denied, open '.*plan\.md'$/u)
   assert.equal(read(f,"plan.md"),"[Proof](t/mode-proof/task.md)\n")
   assert.equal(committed(f,"plan.md"),"[Proof](t/mode-proof/task.md)\n")
   assertLinks(f,["plan.md"])
@@ -415,7 +415,7 @@ for (const staged of [false,true]) test(`#4091: a retry updates a track card nob
   }
 })
 
-test("#4091: without Git, a finished archive is quiet about later text and names a link that no longer leads anywhere",async () => {
+test("#4091: without Git, a finished archive is quiet about later text",async () => {
   const f = await withFiles({[`${source}/peer.md`]:"[Peer](../peer/task.md#top), [web](https://example.invalid/), [here](#top) and [up](../)\n"})
   await fs.mkdir(path.join(f.root,"t/peer"),{recursive:true})
   await fs.writeFile(path.join(f.root,"t/peer/task.md"),"x\n")
@@ -425,7 +425,7 @@ test("#4091: without Git, a finished archive is quiet about later text and names
   appendFileSync(path.join(f.root,"plan.md"),"It used to be in `t/mode-proof/notes.md`.\n")
   assert.equal((await retry(f)).links,undefined)
   writeFileSync(path.join(f.root,destination,"peer.md"),"[Peer](../peer/task.md)\n")
-  assert.deepEqual(named(await retry(f)),[`${destination}/peer.md`])
+  assert.equal((await retry(f)).links,undefined)
 })
 
 test("#4091: without Git, a linked file that can't be written is named and the archive finishes",{skip:process.platform === "win32" || process.getuid?.() === 0},async () => {
@@ -434,7 +434,14 @@ test("#4091: without Git, a linked file that can't be written is named and the a
   await fs.chmod(path.join(f.root,"plan.md"),0o444)
   const result = await retry(f)
   assert.equal(result.status,"archived")
-  assert.match(reasons(result)["plan.md"],/couldn't be written/u)
+  assert.match(reasons(result)["plan.md"],/^its links were not rewritten: EACCES: permission denied, open '.*plan\.md'$/u)
+  await quiet(f)
+  // One that stopped before its last write, the track card, never said so.
+  const g = await linkedTask("done")
+  await removeTree(path.join(g.root,".git"))
+  await fs.chmod(path.join(g.root,"plan.md"),0o444)
+  await stopAt(g,card)
+  assert.deepEqual(named(await retry(g)),["plan.md","t/track.md"])
 })
 
 test("#4091: a linked file deleted since the archive stopped isn't named",async () => {
@@ -562,20 +569,18 @@ const unreadable = {skip:process.platform === "win32" || process.getuid?.() === 
 test("#4091: without Git, a file that can't be read is passed over and the others are still checked",unreadable,async () => {
   const f = await linkedTask("done")
   await removeTree(path.join(f.root,".git"))
-  assert.equal((await retry(f)).status,"archived")
+  await stops["left only the moved folder"](f)
   await fs.chmod(path.join(f.root,inside),0o000)
-  await quiet(f)
-  writeFileSync(path.join(f.root,"other.md"),"[Notes](t/mode-proof/notes.md)\n")
-  assert.deepEqual(named(await retry(f)),["other.md"])
+  assert.deepEqual(named(await retry(f)),["_shared/record.json","other.md","plan.md",card,"t/track.md"].sort())
 })
-test("#4091: a file of the moved folder that can't be read is named once as unchecked",unreadable,async () => {
-  const f = await linkedTask("done")
+test("#4091: an ignored file of the moved folder that can't be read is named once as unchecked",unreadable,async () => {
+  const f = await withFiles({[`${source}/a.local.md`]:"[up](../)\n"},{ignore:"*.local.md\n"}), ignored = `${destination}/a.local.md`
   await stopAt(f,"t/track.md")
   commitAll(f)
-  await fs.chmod(path.join(f.root,inside),0o000)
+  await fs.chmod(path.join(f.root,ignored),0o000)
   const result = await retry(f)
-  assert.deepEqual(named(result),[inside])
-  assert.match(reasons(result)[inside],/couldn't be read/u)
+  assert.deepEqual(named(result),[ignored])
+  assert.match(reasons(result)[ignored],/couldn't be read/u)
   await quiet(f)
 })
 
@@ -615,4 +620,57 @@ test("#4091: every step a retry gives can be followed, and is given once",async 
   assert.match(said[`${destination}/lost.local.md`],/still written for the task's old folder/u)
   assert.equal(said[`${destination}/since.local.md`],undefined)
   assert.match(result.next,/then commit what Git tracks/u)
+})
+
+// A note about the old folder, or a right link spelled like the old one, saved together with the update.
+const ADDED = {"b.md":"It moved from `t/mode-proof/notes.md`.\n",[inside]:"[The archive](../)\n","_shared/history.json":'{"was":"t/mode-proof/notes.md"}\n'}
+const LINKED = {"b.md":"See `t/mode-proof/notes.md`.\n",[`${source}/notes.md`]:"[Track](../)\n","_shared/history.json":'{"now":"t/mode-proof/notes.md"}\n'}
+const add = f => { for (const [file,text] of Object.entries(ADDED)) appendFileSync(path.join(f.root,file),text) }
+const RIGHT = {"b.md":"See `t/_archive/mode-proof/notes.md`.\n",[inside]:"[Track](../../)\n","_shared/history.json":'{"now":"t/_archive/mode-proof/notes.md"}\n'}
+for (const who of ["the archive","a person"])
+test(`#4091: a file ${who} put right isn't called old for what was added before it was committed`,async () => {
+  const f = await withFiles(LINKED)
+  await stopAt(f,who === "the archive" ? "t/track.md" : destination)
+  if (who === "a person") {
+    commitMove(f)
+    for (const [file,text] of Object.entries({...LINKS,...RIGHT,"t/track.md":trackText("_archive/mode-proof"),"_shared/record.json":`${JSON.stringify({source:card})}\n`,[card]:read(f,card).replace("](../../plan.md)","](../../../plan.md)")})) writeFileSync(path.join(f.root,file),text)
+  }
+  for (const [file,text] of Object.entries(RIGHT)) assert.equal(read(f,file),text)
+  add(f)
+  commitAll(f)
+  await quiet(f)
+})
+test("#4091: a file whose old link stays is named, whichever side of it a right one is added",async () => {
+  for (const place of [(old,right) => old + right,(old,right) => right + old]) {
+    const f = await withFiles(LINKED)
+    await stopAt(f)
+    commitMove(f)
+    for (const [file,right] of Object.entries(RIGHT)) writeFileSync(path.join(f.root,file),place(read(f,file),`Later, ${right}`))
+    for (const file of ["plan.md","other.md","_shared/record.json","t/track.md"]) await fs.unlink(path.join(f.root,file))
+    commitAll(f)
+    for (let run = 0; run < 2; run++) assert.deepEqual(named(await retry(f)),[...Object.keys(RIGHT),card].sort())
+  }
+})
+test("#4091: an old link in a long file is still found among many that look alike",async () => {
+  const line = "- `t/mode-proof/notes.md` holds the notes, which is a line long enough to fill what is compared around each link\n"
+  const f = await withFiles({"list.md":line.repeat(9)})
+  await stopAt(f)
+  commitMove(f)
+  const lines = read(f,"list.md").replaceAll("t/mode-proof/","t/_archive/mode-proof/").split("\n")
+  lines[8] = line.trimEnd()
+  writeFileSync(path.join(f.root,"list.md"),lines.join("\n"))
+  for (const file of ["plan.md","other.md","_shared/record.json","t/track.md"]) await fs.unlink(path.join(f.root,file))
+  commitAll(f)
+  assert.ok(named(await retry(f)).includes("list.md"))
+})
+test("#4091: an old link to a file this checkout leaves out is named until it is put right",async () => {
+  const f = await withFiles({[`${source}/notes.md`]:"[Shot](../shot.png)\n","t/shot.png":"png\n"})
+  git(f.root,"sparse-checkout","set","--no-cone","/*","!*.png")
+  assert.equal(existsSync(path.join(f.root,"t/shot.png")),false)
+  await stopAt(f)
+  commitMove(f)
+  for (let run = 0; run < 2; run++) assert.match(reasons(await retry(f))[inside] ?? "",/still written for the task's old folder/u)
+  writeFileSync(path.join(f.root,inside),"[Shot](../../shot.png)\n")
+  commitAll(f)
+  assert.equal(reasons(await retry(f))[inside],undefined)
 })
