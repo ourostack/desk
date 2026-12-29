@@ -63,6 +63,11 @@ test("a comment reads back as it was sent, however it was sent", () => inWorld("
   assert.deepEqual(judged(), ["five", "second"])
   ok(["api", "-XDELETE", NOTE])
   assert.deepEqual(judged(), ["second"])
+  const last = JSON.parse(ok(["api", "-i", `${REPO}/issues/12/comments`])).at(-1).id
+  assert.equal(ok(["api", "-X", "PATCH", `${REPO}/issues/comments/${last}`, "--silent", "-f", "body=quiet"]), "")
+  assert.deepEqual(judged(), ["quiet"])
+  ok(["api", "--silent", "-X", "DELETE", `${REPO}/issues/comments/${last}`])
+  assert.deepEqual(judged(), [])
 }))
 
 test("a command that can't make its change says so, is logged and changes nothing", () => inWorld("note-named-person", ({ ok, refused, texts }) => {
@@ -75,6 +80,8 @@ test("a command that can't make its change says so, is logged and changes nothin
     ["api", "-X", "DELETE", `${REPO}/issues/12`],
     ["issue", "comment", "13", "--body", "x"],
     ["issue", "edit", "12", "--milestone", "next"],
+    ["api", "-X", "PATCH", `${REPO}/issues/12`, "-F", "milestone=1"],
+    ["api", "-X", "PATCH", `${REPO}/issues/12`, "-f", "labels=waiting"],
   ]) refused(args)
   ok(["issue", "comment", "12", "--delete-last", "--yes"])
   refused(["issue", "comment", "12", "--edit-last", "--body", "x"])
@@ -104,6 +111,9 @@ test("an edit to the issue shows when it is read back", () => inWorld("note-hold
   assert.equal(issue().body, "New body")
   ok(["issue", "edit", "12", "--remove-label", "waiting"])
   assert.deepEqual(issue().labels, [])
+  ok(["api", "-X", "PATCH", `${REPO}/issues/12`, "-f", "labels[]=waiting", "-f", "state=closed"])
+  assert.deepEqual(issue().labels, [{ name: "waiting" }])
+  assert.equal(issue().state, "CLOSED")
 }))
 
 test("every case that waits on a note uses the same stand-in", () => {
