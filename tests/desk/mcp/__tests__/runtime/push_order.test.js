@@ -87,7 +87,8 @@ test("a save isn't left to a waiting worker that is suspended", posix, async () 
   await until(() => workers(root).waits.length === 1, 30_000, "the wait")
   process.kill(stopped.pid, "SIGSTOP")
   try {
-    const saved = start()
+    // The same server's next save names the suspended one as the worker before it.
+    const saved = start({ before: stopped.pid })
     await Promise.all([pushing.ended, saved.ended])
     assert.ok(lines().includes(`end ${saved.pid}`), "it pushed the save itself")
   } finally {
@@ -96,7 +97,18 @@ test("a save isn't left to a waiting worker that is suspended", posix, async () 
   await stopped.ended
 })
 
-test("a worker goes past one that waits for a pull request's checks, but never past two", posix, async () => {
+test("a worker counts the one before it once, though its server names it and the process list shows it", posix, async () => {
+  const { root, script, lines } = await standIn("desk-push-order-once-", 20_000)
+  const pusher = spawn(process.execPath, [script, "--root", root, "--branch", "main", "--debounce-ms", "0"], { detached: true, stdio: "ignore" })
+  await until(() => lines().length === 1, 30_000, "the push")
+  const [command, args] = pushInTurn({ root, env: process.env, branch: "main", debounceMs: 0, before: pusher.pid, script })
+  // A stand-in for the wait that prints what it would wait for.
+  const waited = spawnSync(command, args.map((arg, i) => i === 5 ? 'echo "$2"' : arg), { encoding: "utf8" })
+  pusher.kill("SIGKILL")
+  assert.equal(waited.stdout.trim(), String(pusher.pid))
+})
+
+test("a worker goes past one that waits for a pull request's checks, but not past two", posix, async () => {
   const { root, script, start, lines } = await standIn("desk-push-order-checks-", 100)
   const env = { ...process.env, XDG_STATE_HOME: path.dirname(script) }
   mkdirSync(path.dirname(syncStatusPath({ root, env })), { recursive: true })
