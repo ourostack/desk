@@ -116,6 +116,7 @@ jobs:
     outputs:
       code: ${{ steps.scope.outputs.code }}
       evals: ${{ steps.scope.outputs.evals }}
+      shard-list: ${{ steps.shards.outputs.shard-list }}
     steps:
       # One fetch from the Git server took all 10 of this job's minutes, and turned main red (#4077). Stop a stalled checkout, then restore the
       # copy the checkout-copy job keeps: asking the server again from the same machine can stall too (#3966). Every job here recovers with the
@@ -193,6 +194,10 @@ jobs:
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Count the coverage shards the measured test times need
+        id: shards
+        run: node tools/desk-build/scripts/count-coverage-shards.js >> "$GITHUB_OUTPUT"
 
       - name: Set up Node
         if: steps.scope.outputs.code == 'true'
@@ -501,11 +506,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The split size is strategy.job-total, so adding or removing a shard here is the only change needed. Twenty-four shards (a step takes
-        # its weights' sum, about 3.5 minutes at most, balanced by tools/desk-build/config/coverage-shards.json; coverage_shards.test.js holds the
-        # slowest under 4 minutes, so the 7-minute watchdog has real headroom): a pull request waits for the slowest shard, and its whole run, release included, has to
-        # fit in 10 minutes. Twelve shards ran 4 to 6 minutes (run 44651529125, 2026-11-20), and one hit the watchdog; sixteen reached the 4-minute limit once the skill eval tests were weighed at their measured time (2026-12-22), eighteen once the Crew tests were (2026-12-27), twenty once the times were measured again (2026-12-28), and twenty-two once the tests of a stopped archive came (2026-12-29).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from tools/desk-build/config/coverage-shards.json. A step
+        # takes about the sum of its files' weights, so the 7-minute watchdog has twice that. The split size is strategy.job-total.
+        shard: ${{ fromJSON(needs.quick-checks.outputs.shard-list) }}
     steps:
       # Checkout once took 567 seconds of this job's time, so a stalled one stops after a minute.
       - name: Check out repository
