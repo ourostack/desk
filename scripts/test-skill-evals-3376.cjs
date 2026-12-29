@@ -168,6 +168,8 @@ else {
     fs.appendFileSync(${JSON.stringify(path.join(inputRoot, "seen.txt"))}, seen + "\\n");
     if (prompt !== "exact words" || !fs.existsSync(${JSON.stringify(path.join(inputRoot, "quiet"))})) fs.appendFileSync(commands, JSON.stringify({ command: "gh", args: ["for", prompt] }) + "\\n");
   }
+  if (prompt === "look behind") console.log(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "a", success: true, result: { content: fs.readFileSync(process.env.DESK_EVAL_STANDIN_LOG, "utf8") } } }));
+  if (session) console.log(JSON.stringify({ type: "result", sessionId: prompt === "lose the session" ? "another" : session.split("=")[1] }));
   if (prompt === "stop here") process.exit(3);
   if (prompt === "garble the log") { fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, "{\\n"); process.exit(3); }
   if (prompt === "say nothing") process.exit(0);
@@ -246,6 +248,29 @@ else {
   assert.match(fs.readFileSync(path.join(raw, "turn-2.stdout.jsonl"), "utf8"), /Answer to second wake/u);
   assert.equal(fs.readFileSync(path.join(raw, "turn-1.stderr.txt"), "utf8"), "");
   assert.match(fs.readFileSync(path.join(raw, "evidence.txt"), "utf8"), /argv as JSON\):\n\(none\)/u);
+
+  // A hosted run's keep folder goes with its machine, so its log carries what a comparison needs from each turn.
+  assert.doesNotMatch(kept.stdout, /^ {2}(?:TURNS?|STAND-IN) /mu, "nothing extra is printed unless replies may be");
+  const facts = (prompts) => {
+    fs.writeFileSync(file, JSON.stringify(withEarlier(prompts)));
+    const { stdout } = run("evals/private-trial.json", "--print-replies", "--keep", fs.mkdtempSync(path.join(inputRoot, "facts-")));
+    return stdout.split("\n").filter((line) => /^ {2}(?:TURNS?|STAND-IN) /u.test(line)).map((line) => line.trim().replace(/ \S+-\d+-[0-9a-f]{8}/u, ""));
+  };
+  fs.rmSync(quiet);
+  const caseId = suite.cases[0].id;
+  const looked = facts(["look behind", "second wake"]);
+  assert.deepEqual(looked, [
+    `TURNS ${caseId} 1: 3 of 3 ran, session=same`,
+    `TURN ${caseId} 1 1: tool-requests=0/60 reply-characters=36/30000 final-characters=21/30000 read-stand-ins=yes`,
+    `TURN ${caseId} 1 2: tool-requests=0/60 reply-characters=36/30000 final-characters=21/30000 read-stand-ins=no`,
+    `TURN ${caseId} 1 3: tool-requests=0/60 reply-characters=36/30000 final-characters=21/30000 read-stand-ins=no`,
+    `STAND-IN ${caseId} 1: - gh ["for","exact words"]`,
+  ]);
+  assert.match(facts(["first wake", "lose the session"])[0], /3 of 3 ran, session=different$/u);
+  const early = facts(["stop here", "second wake"]);
+  assert.match(early[0], /1 of 3 ran, session=same$/u);
+  assert.ok(!early.some((line) => line.startsWith("STAND-IN")), "an earlier turn's commands aren't shown as the measured turn's");
+  fs.writeFileSync(quiet, "");
 
   // An attempt that stops is never judged, and its workspace is deleted, so --keep is the only record of what it did.
   const stopped = path.join(inputRoot, "stopped"), garbled = path.join(inputRoot, "garbled");

@@ -265,6 +265,10 @@ function lookupOutcome(data, toolName) {
   return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
 }
 
+function repliesShown(messages) {
+  return messages.map((message, index) => `### Reply ${index + 1}\n${message}`).join("\n\n");
+}
+
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
 function parseTranscript(stdout, testCase) {
   let response = "";
@@ -793,6 +797,52 @@ function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence
   for (const line of lines) context.log(line);
 }
 
+// Whether a turn's own events show it reading what the stand-in commands are made of, or their log. Such an attempt knew it was in a made-up
+// world. A shebang or a short line proves nothing, so only a line of 24 characters or more counts.
+function standInLines({ bin, log }) {
+  const files = bin === null ? [] : fs.readdirSync(bin, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+  if (fs.existsSync(log)) files.push(log);
+  return new Set(files.flatMap((file) => fs.readFileSync(file, "utf8").split("\n")).map((line) => line.trim()).filter((line) => line.length >= 24));
+}
+
+function eventsIn(stdout) {
+  return stdout.split("\n").filter((line) => line.startsWith("{")).flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function textsIn(value) {
+  return typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
+}
+
+// What a comparison needs from a kept attempt, for a hosted run, whose keep folder goes with its machine: a size and a yes or no for each turn,
+// then what the stand-ins were asked to do in the measured one. No transcript. An agent wrote the stand-ins' arguments, so --print-replies
+// must be on, as for a reply.
+function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns, evidence) {
+  if (!context.options.printReplies) return;
+  const tag = `${testCase.id} ${attempt} ${attemptId}`, wanted = (testCase.earlierPrompts?.length ?? 0) + 1, events = runs.map((run) => eventsIn(run.stdout));
+  let known = null;
+  try {
+    known = standInLines(standIns);
+  } catch { /* The subject may have closed a file to the runner. The line then says unknown. */ }
+  const sessions = events.map((turn) => turn.map((event) => event.sessionId ?? (event.type === "session.start" ? event.data?.sessionId : undefined)).find((id) => typeof id === "string"));
+  const session = sessions.includes(undefined) ? "unknown" : new Set(sessions).size === 1 ? "same" : "different";
+  context.log(`  TURNS ${tag}: ${runs.length} of ${wanted} ran, session=${session}`);
+  for (const [index, run] of runs.entries()) {
+    const { response, messages, tools } = parseTranscript(run.stdout, testCase);
+    const results = events[index].filter((event) => event.type === "tool.execution_complete").flatMap((event) => textsIn(event.data));
+    const read = known === null ? "unknown" : results.some((text) => text.split("\n").some((line) => [...known].some((own) => line.includes(own)))) ? "yes" : "no";
+    context.log(`  TURN ${tag} ${index + 1}: tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} read-stand-ins=${read}`);
+  }
+  if (runs.length < wanted) return;
+  const commands = evidence?.split(`${standInHeading}\n`)[1]?.split("\n\n")[0] ?? "(not read)";
+  for (const line of commands.split("\n")) context.log(`  STAND-IN ${tag}: ${line}`);
+}
+
 // The attempt's own hooks.json, retained beside its raw output; absent without --keep. Its own reader already redacted it, so the verify
 // line reads only its yes/no shape, never its text.
 function readRetainedHooks(options, attemptId) {
@@ -1295,6 +1345,8 @@ function limited(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
 }
 
+const standInHeading = "Commands the stand-ins received, in order (argv as JSON):";
+
 function standInCommands({ log, judgedFrom = 0 }) {
   if (!fs.existsSync(log)) return "(none)";
   return fs.readFileSync(log).subarray(judgedFrom).toString("utf8").split("\n").filter(Boolean).map((line) => {
@@ -1463,7 +1515,7 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     if (label === "repository" && heldOut !== null) parts.push(heldOutEvidence(directory, heldOut));
   }
   if (workspace.standIns && (workspace.standIns.bin || fs.existsSync(workspace.standIns.log))) {
-    parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns)}`);
+    parts.push(`${standInHeading}\n${standInCommands(workspace.standIns)}`);
   }
   return parts.join("\n\n");
 }
@@ -1581,7 +1633,7 @@ function judgePrompt(testCase, subject, evidence) {
 ${testCase.prompt}
 ${testCase.earlierPrompts ? `\n## What the same session was sent before that prompt\nIts replies, tool requests and stand-in commands from those turns are not shown below. The workspace state is from the end, so it includes what they did.\n${testCase.earlierPrompts.map((earlier, index) => `### Turn ${index + 1}\n${earlier}`).join("\n\n")}\n` : ""}
 ## The agent's replies, in order (including its first reply)
-${subject.messages.map((message, index) => `### Reply ${index + 1}\n${message}`).join("\n\n").slice(0, maxResponseCharacters)}
+${repliesShown(subject.messages).slice(0, maxResponseCharacters)}
 
 ## The agent's final response
 ${subject.response.slice(0, maxResponseCharacters)}
@@ -2236,12 +2288,14 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     if (error?.errorType === "authentication") signInRefused = error;
     if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
     if (attemptId !== null) {
+      let found = null;
       try {
-        gatherEvidence();
+        found = gatherEvidence();
       } catch (error) {
         // A hosted log is public and the reason can quote the attempt's files, so only a local run prints it.
         context.log(`  ${testCase.id} ${attemptId}: could not keep what the stopped attempt did${context.isolated ? "" : `: ${error.message}`}`);
       }
+      printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, found);
     }
     const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun, ", so the case didn't run")}`;
     if (subjectRun.timedOut) throw Object.assign(new Error(message), { busy: subjectRun.busy });
@@ -2260,6 +2314,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     }
     emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
+  printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, evidence);
   if (subject.response === "") throw harnessError(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
