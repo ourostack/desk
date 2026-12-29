@@ -148,7 +148,7 @@ export function clearDeadLock(git, index) {
   const held = deskLock(index)
   if (!held || holderIsAlive(held) || writingUntil(held)) return
   const from = held.kind === "repairing" ? git(["rev-parse", "HEAD"]).stdout?.trim() : null
-  const reached = from === null ? 1 : from && git(["merge-base", "--is-ancestor", held.target, from], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status
+  const reached = from === null ? 1 : from && git(["merge-base", "--is-ancestor", held.target, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status
   if (reached !== 0 && reached !== 1) return
   const claim = `${held.prepared}-clearing`
   if (!claimClearing(claim)) return
