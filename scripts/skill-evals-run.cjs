@@ -2041,7 +2041,7 @@ function retainedHooks(context, workspace, authority) {
     const readable = path.join(context.template.directory, "readable");
     const [program, ...args] = isolation.confined([process.execPath, path.join(readable, "skill-evals-run.cjs"), "hooks"], {
       // The Linux walls hold only what they are given, so the reader needs Node's own folder too.
-      caseDirectory: reader, readable: [readable, workspace.directory], port: context.model.port, env: {},
+      caseDirectory: reader, readable: [readable, workspace.directory, ...harnessReadableDirs([process.execPath])], port: context.model.port, env: {},
     });
     const input = JSON.stringify({ directory: workspace.directory, cwd: workspace.repo ?? workspace.desk, authority });
     const result = spawnSync(program, args, { cwd: reader, input, encoding: "utf8", timeout: 5000, maxBuffer: 16384 });
