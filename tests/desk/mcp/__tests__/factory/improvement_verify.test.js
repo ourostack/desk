@@ -10,13 +10,14 @@ import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
 
 import { cardFile, cardKey, claimNext, MEASURE_IDS, openImprovement, readCards, RECONCILE_REASONS, updateCard, updateCardsBatch } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
-import { readStatus, setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { factoryStateRoot, readStatus, setConsent, writeMarker } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import {
   CHECK_GAP_HOURS, CONFIRMED_COMMENT, DESK_PROBLEM_QUIET_DAYS, MAX_CHECKS_PER_RUN, MAX_READING_AGE_HOURS, RECURRING_VERIFYING_CHECKS, THIN_CHECKS_BEFORE_ESCALATION, UNVERIFIED_COMMENT,
   githubAccess, reading, runVerifyStep, withFields,
 } from "../../../../../plugins/desk/mcp/src/factory/improvement-verify.js"
-import { issuesElsewhere } from "../../../../../plugins/desk/mcp/src/factory/kaizen-desks.js"
+import { issuesElsewhere, recordDeskIssues } from "../../../../../plugins/desk/mcp/src/factory/kaizen-desks.js"
 import { removeTreeSync } from "../_remove_tree.js"
+import { recent, session } from "./_session_helpers.js"
 
 const NOW = new Date("2026-10-05T12:00:00.000Z")
 const DAY = 24 * 3600 * 1000
@@ -893,7 +894,12 @@ test("no issue is closed for a closed card until every card has been read, and t
   const recovered = { ...w, status: conditions(cond(filler)) }
   const readCardsImpl = async (input) => ({ ...(await readCards(input)), truncated: true })
   assert.deepEqual(await go(ctx, recovered, { readCardsImpl }), { ok: false, result: "cards_not_all_read", counts: { closed_unverified: 1, source_recovered: 1 } })
-  assert.deepEqual(w.writes, [])
+  // A card the check closes keeps its issue open, because a card that wasn't read may share it.
+  const own = await make(ctx, "friction_candidate", FR2, "verifying", { ...mirrored, kaizen_url: "https://github.com/ourostack/factory/issues/12" })
+  const confirmed = world({ issues: { 12: { body: BODY(PR, "3.2.0"), labels: ["confirmed"] } } })
+  assert.deepEqual(await go(ctx, confirmed, { readCardsImpl }), { ok: false, result: "cards_not_all_read", counts: { closed_confirmed: 1, confirmed: 1, issue_held: 1 } })
+  assert.deepEqual([w.writes, confirmed.writes], [[], []])
+  await edit(ctx, own, { kaizen_url: null })
   // Files that aren't cards hold nothing up.
   const folder = path.dirname(cardFile(ctx.deskRoot, ctx.personPrefix, key))
   await fs.writeFile(path.join(folder, ".DS_Store"), "")
@@ -1009,4 +1015,60 @@ test("another desk's use of an issue is found however the desk is known, and not
   mkdirSync(path.join(bad, "_meta", "improvement"), { recursive: true })
   await fs.writeFile(cardFile(bad, "", cardKey("andon", ANDON)), "not a card")
   assert.equal(await use(receipt(bad)), "unknown")
+}))
+
+test("a desk that can't be reached, or a list of desks that can't be read, holds every issue", { skip: process.platform === "win32" ? "Windows calls a path under a file missing, and links need a privilege there" : false }, () => scratch(async (ctx) => {
+  const use = async (status, options = {}) => (await issuesElsewhere(ctx.env, { ...ctx, status: { last_flush: {}, ...status }, ...options }))(mirrored.kaizen_url)
+  const receipt = (folder) => ({ derivations: { a: null, b: { desk_root: folder } } })
+  const file = path.join(ctx.base, "file")
+  await fs.writeFile(file, "")
+  assert.equal(await use({}), "free")
+  assert.equal(await use(receipt(path.join(file, "desk"))), "unknown", "the desk's path runs through a file")
+
+  const link = path.join(ctx.base, "link")
+  await fs.symlink(path.join(ctx.base, "drive-not-attached"), link)
+  assert.equal(await use(receipt(link)), "unknown", "the desk is a link to a folder that isn't there")
+
+  const crew = path.join(ctx.base, "crew")
+  mkdirSync(crew)
+  await fs.writeFile(path.join(crew, "desks"), "")
+  assert.equal(await use(receipt(crew)), "unknown", "the people on the desk can't be listed")
+
+  const markers = path.join(await factoryStateRoot(ctx.env), "markers")
+  removeTreeSync(markers)
+  await fs.writeFile(markers, "")
+  assert.equal(await use({}), "unknown", "the sessions on this machine can't be listed")
+}))
+
+test("a desk that doesn't answer in time holds every issue", (t) => scratch(async (ctx) => {
+  const use = async () => (await issuesElsewhere(ctx.env, { ...ctx, status: { last_flush: {} } }))(mirrored.kaizen_url)
+  assert.equal(await use(), "free")
+  t.mock.method(globalThis, "setTimeout", (late) => queueMicrotask(late))
+  assert.equal(await use(), "unknown")
+}))
+
+test("a desk is found from a running session, a file among its people is passed over, and a damaged record holds nothing", () => scratch(async (ctx) => {
+  const url = mirrored.kaizen_url
+  const use = async (status = {}, env = ctx.env) => (await issuesElsewhere(env, { ...ctx, status: { last_flush: {}, ...status } }))(url)
+  const crew = path.join(ctx.base, "crew")
+  mkdirSync(path.join(crew, "desks", "sam", "_meta"), { recursive: true })
+  await fs.writeFile(path.join(crew, "desks", "README.md"), "")
+  const seen = { derivations: { a: { desk_root: crew } } }
+  assert.equal(await use(seen), "free")
+  assert.equal(await use({ kaizen_desks: { relative: [url], [path.join(ctx.base, "gone")]: url } }), "free")
+  assert.equal(await use({}, { ...ctx.env, HOME: "" }), "free", "with no HOME the account's own folder is used")
+
+  await make({ ...ctx, deskRoot: crew, personPrefix: "desks/sam" }, "andon", ANDON, "open", mirrored)
+  const marker = await session({ base: ctx.base, desk: crew, env: ctx.env })
+  await writeMarker(ctx.env, { ...marker, desk_root: crew, cwd: crew, updated_at: recent(-3600000) })
+  assert.equal(await use(), "used")
+}))
+
+test("a desk's issues are recorded once, and a desk with none leaves no record", () => scratch(async (ctx) => {
+  const record = async (urls) => recordDeskIssues(ctx.env, { ...ctx, status: await readStatus(ctx.env), urls: new Set(urls) })
+  await record([])
+  assert.equal((await readStatus(ctx.env))?.kaizen_desks, undefined)
+  await record([mirrored.kaizen_url])
+  await record([mirrored.kaizen_url])
+  assert.deepEqual((await readStatus(ctx.env)).kaizen_desks, { [path.join(ctx.deskRoot, "")]: [mirrored.kaizen_url] })
 }))

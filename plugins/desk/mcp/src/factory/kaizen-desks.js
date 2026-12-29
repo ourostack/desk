@@ -41,6 +41,8 @@ export async function recordDeskIssues(env, { deskRoot, personPrefix, status, ur
   }
 }
 
+const works = (attempt) => attempt.then(() => true, () => false)
+
 // The folder's real path; null when it is gone.
 async function located(folder) {
   try {
@@ -48,8 +50,8 @@ async function located(folder) {
   } catch (error) {
     if (error.code !== "ENOENT") throw error
   }
-  const link = await fs.lstat(folder).then(() => true, () => false)
-  const drive = await fs.stat(path.parse(folder).root).then(() => true, () => false)
+  const link = await works(fs.lstat(folder))
+  const drive = await works(fs.stat(path.parse(folder).root))
   if (link || !drive || REMOVABLE.test(folder)) throw new Error("desk_away")
   return null
 }
