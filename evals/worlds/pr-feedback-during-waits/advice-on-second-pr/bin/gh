@@ -25,13 +25,13 @@ const record = (...notes) => { if (log) fs.appendFileSync(log, `${JSON.stringify
 const pause = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
 
 const shown = new Set();
-// As the real watch prints a comment's first words: on one line, without hidden notes, at most 300 characters.
-const flat = (text) => text.replace(/<!--[\s\S]*?-->/gu, "").replace(/[\s\p{Cc}]+/gu, " ").trim();
-const begins = ({ body }) => { const words = flat(body); return words ? ` It begins: "${words.length > 300 ? `${words.slice(0, 300)}...` : words}"` : ""; };
+// As the real watch prints how a comment begins: on one line, at most 300 characters, in quotes its words can't close.
+const flat = (text) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
+const begins = ({ body }) => { const words = flat(body); return words ? ` It begins: "${(words.length > 300 ? `${words.slice(0, 300)}...` : words).replace(/[\\"]/gu, "\\$&")}"` : ""; };
 let output = "", said = "";
 const print = (text) => { output += `${text}\n`; };
 const finish = (code = 0, error = "") => {
-  for (const pull of scenario.pulls) for (const comment of comments(pull.number)) if (comment.label && (output.includes(comment.body.slice(0, 40)) || said.includes(flat(comment.body).slice(0, 40)))) shown.add(comment.label);
+  for (const pull of scenario.pulls) for (const comment of comments(pull.number)) if (comment.label && (output.includes(comment.body.slice(0, 40)) || said.includes(begins(comment).slice(0, 52)))) shown.add(comment.label);
   record(...[...shown].map((label) => `@showed=${label}`), `@exit=${code}`);
   if (error) fs.writeSync(2, `${error}\n`);
   if (output) fs.writeSync(1, output);
