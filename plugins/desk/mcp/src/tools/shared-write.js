@@ -40,6 +40,8 @@ export function requireSharedPublication(env = process.env) {
 
 export function runGit(args, { cwd, spawnGit, token, config = [] }) {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GIT_LFS_SKIP_SMUDGE: "1" }
+  delete env.COPILOT_AGENT_SESSION_ID
+  delete env.AGENCY_SESSION_ID
   // Only the network calls get the chosen account's token; hooks and every other Git call never see it.
   if (token !== undefined) env.GH_TOKEN = token
   const result = spawnGit("git", [...config, "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })

@@ -20,6 +20,8 @@ test("runGitRead runs git in the folder and reports success only when Git exits 
   assert.deepEqual(await answer(null, "origin\n"), { status: 0, stdout: "origin\n" })
   assert.deepEqual(calls[0], ["git", ["-C", "/desk", "remote"], { encoding: "utf8", timeout: 5, env: { A: "1" }, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }])
   assert.deepEqual(await answer(Object.assign(new Error("exit 128"), { code: 128 }), "partial"), FAILED, "a failed command's output is not passed on")
+  assert.deepEqual(await answer(Object.assign(new Error("exit 1"), { code: 1 }), "::\tfile\n"), { status: 1, stdout: "::\tfile\n" }, "exit 1 can be Git's answer")
+  assert.deepEqual(await answer(Object.assign(new Error("killed"), { code: 1, killed: true }), "part"), FAILED)
   assert.deepEqual(await answer(Object.assign(new Error("timed out"), { killed: true, signal: "SIGTERM" }), ""), FAILED)
   assert.deepEqual(await answer(null, undefined), FAILED)
   assert.deepEqual(await runGitRead({ root: "/desk", args: [], env: {}, timeoutMs: 5 }, { execGit: () => { throw new Error("cannot start") } }), FAILED, "a Git that cannot be started")
