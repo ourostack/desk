@@ -27,7 +27,7 @@ export function readCommittedCard(filePath, spawnGit, revision = "HEAD") {
   const prefixRes = runReadGit(dir, ["rev-parse", "--show-prefix"], spawnGit)
   if (topRes.status !== 0 || prefixRes.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
   const top = String(topRes.stdout).trim()
-  const repoRel = `${String(prefixRes.stdout).trim()}${path.basename(filePath)}`
+  const repoRel = `${String(prefixRes.stdout).replace(/\r?\n$/u, "")}${path.basename(filePath)}`
   const listed = runReadGit(top, ["ls-tree", "-r", "-z", headCommit, "--", repoRel], spawnGit)
   if (listed.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
   const record = String(listed.stdout).split("\0").find((entry) => {
