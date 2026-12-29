@@ -408,6 +408,12 @@ function joinLog(sides) {
   if (!mine.startsWith(base)) return joinEdits({ ...sides, base: withShared(base, main, mine) })
   const added = entriesOf(mine.slice(base.length))
   let text = main
+  if (base === "" && added.length > 0 && !added[0].startsWith("## ") && !main.startsWith("## ")) {
+    // Both sides began the log, so it has one heading: the one that holds the other, or main's with the lines only this one has.
+    const [heading, ...rest] = entriesOf(main), here = added.shift(), lines = linesIn(heading ?? "")
+    if (heading !== undefined) text = `${holdsAll(here, heading) ? here : `${bare(heading)}\n${linesOf(here).filter((line) => !lines.has(line)).join("\n")}`.replace(/[\r\n]*$/u, "\n\n")}${rest.join("")}`
+    else text = here
+  }
   if (base !== "" && added.length > 0 && !added[0].startsWith("## ")) {
     // Words added under the last entry belong to that entry, not to the one main has after it.
     if (!main.startsWith(base)) return joinEdits(sides)

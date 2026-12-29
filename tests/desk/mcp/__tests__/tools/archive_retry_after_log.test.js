@@ -411,20 +411,178 @@ for (const mode of MODES) test(`#4143: the same lines changed here and elsewhere
   }
   const asked = await retry(f,CANCEL)
   assert.equal(asked.status,"archive_pending")
+  assert.equal(asked.route_around.steps.filter(step => step.argv).length,2)
   for (const name of names) for (const said of [asked.next,asked.next_action,asked.publication.reason]) assert.ok(said.includes(`"${source}/${name}"`) && said.includes(`"${destination}/${name}"`),said)
   // The command shows the change when it is copied word for word.
-  if (process.platform !== "win32") assert.equal(spawnSync("sh",["-c",/`([^`]+)`/u.exec(asked.next)[1]],{encoding:"utf8"}).stdout.match(/^\+theirs$/gmu)?.length,2)
+  if (process.platform !== "win32") for (const [,command] of [...asked.next.matchAll(/`(git[^`]+)`/gu)].slice(0,2)) assert.match(spawnSync("sh",["-c",command],{encoding:"utf8"}).stdout,/^\+theirs$/mu)
   assertFinished(f,await retry(f,{input:asked.route_around.steps.at(-1).arguments}))
   for (const name of names) assert.equal(onMain(f,`${destination}/${name}`).stdout,"mine\n")
   assert.equal(onMain(f,companion).stdout,"companion\njoined\n")
 })
 
-test("#4143: a file changed here and deleted elsewhere stays",async () => {
-  const f = await openTask({log:true}), elsewhere = await onBranch(f)
-  elsewhere(other => unlinkSync(path.join(other,source,"companion.txt")))
-  appendFileSync(at(f,companion),"mine\n")
-  assertFinished(f,await saveAsTold(f,await retry(f,CANCEL),companion))
-  assert.equal(onMain(f,companion).stdout,"companion\nmine\n")
+// Follows what the replies say, word for word, until the archive is no longer waiting. `asked` collects the replies.
+async function follow(f,asked = [],calls = 6) {
+  let input = CANCEL.input, result
+  for (let i = 0; i < calls; i += 1) {
+    result = await retry(f,{input})
+    if (result.status !== "archive_pending") return result
+    asked.push(result.next)
+    for (const step of result.route_around.steps) {
+      if (step.tool === "desk_save") assert.equal((await desk_save({deskRoot:f.root,input:step.arguments,schedulePush() {}})).status,"committed")
+      if (step.tool === "task_archive") input = step.arguments
+    }
+  }
+  return result
+}
+const put = (f,name,change) => writeFileSync(at(f,`${destination}/${name}`),change(read(f,`${destination}/${name}`)))
+const withFiles = async files => {
+  const f = await openTask({log:true})
+  for (const [name,text] of Object.entries(files)) writeFileSync(at(f,`${source}/${name}`),text)
+  git(f.root,"add","-A"); git(f.root,"commit","-qm","files")
+  return f
+}
+const saveHere = async (f,name) => assert.equal((await desk_save({deskRoot:f.root,input:{paths:[`${destination}/${name}`],message:"mine"},schedulePush() {}})).status,"committed")
+const about = replies => replies.filter(text => text.startsWith("Somebody ")).length
+
+for (const mode of MODES) test(`#4143: a file changed here and deleted elsewhere is asked about once, and what is here then stands (${mode})`,async () => {
+  for (const alsoHere of [false,true]) {
+    const f = await openTask({log:true}), elsewhere = await elsewhereOn(f,mode), asked = []
+    elsewhere(other => unlinkSync(path.join(other,source,"companion.txt")))
+    appendFileSync(at(f,companion),"mine\n")
+    await saveHere(f,"companion.txt")
+    const reply = await retry(f,CANCEL)
+    assert.match(reply.next,/^Somebody deleted "t\/mode-proof\/companion\.txt" after the folder moved/u)
+    if (alsoHere) unlinkSync(at(f,companion))
+    const result = await follow(f,asked)
+    if (alsoHere) { assert.match(JSON.stringify([result,...asked]),/archived/u); continue }
+    assertFinished(f,result)
+    assert.equal(about(asked),0)
+    assert.equal(onMain(f,companion).stdout,"companion\nmine\n")
+  }
+})
+
+for (const mode of MODES) test(`#4143: what was changed elsewhere survives saving, logging and noting here, however many files wait (${mode})`,async () => {
+  const f = await withFiles({"list.md":"one\ntwo\nthree\nfour\n","plan.md":"p1\np2\np3\np4\n"}), elsewhere = await elsewhereOn(f,mode), asked = []
+  elsewhere(other => { edits("list.md",text => text.replace("one","THEIRS"))(other); edits("plan.md",text => text.replace("p4","p4 theirs"))(other) })
+  if (mode !== "main") { await update(f,{log:"since"}); await update(f,{note:"a note"}) }
+  put(f,"list.md",text => text.replace("one","MINE"))
+  put(f,"plan.md",text => text.replace("p1","p1 mine"))
+  assertFinished(f,await follow(f,asked))
+  assert.equal(about(asked),1,asked.join("\n"))
+  assert.match(asked.find(text => text.startsWith("Somebody ")),/list\.md/u)
+  assert.equal(onMain(f,`${destination}/list.md`).stdout,"MINE\ntwo\nthree\nfour\n")
+  assert.equal(onMain(f,`${destination}/plan.md`).stdout,"p1 mine\np2\np3\np4 theirs\n")
+})
+
+for (const mode of MODES) test(`#4143: lines and notes from two pushes arrive once and in order while a file waits (${mode})`,async () => {
+  const f = await withFiles({"list.md":"one\n"}), elsewhere = await elsewhereOn(f,mode)
+  const push = n => elsewhere(other => { edits("list.md",text => `${text}theirs ${n}\n`)(other); if (n === 1) edits("companion.txt",text => `${text}c1\n`)(other) })
+  push(1)
+  put(f,"list.md",text => `${text}mine\n`)
+  await saveHere(f,"list.md")
+  put(f,"companion.txt",text => `draft\n${text}`)
+  assert.equal((await retry(f,CANCEL)).status,"archive_pending")
+  if (mode !== "main") push(2)
+  assertFinished(f,await follow(f))
+  assert.equal(onMain(f,`${destination}/list.md`).stdout,mode === "main" ? "one\ntheirs 1\nmine\n" : "one\ntheirs 1\ntheirs 2\nmine\n")
+  assert.equal(onMain(f,companion).stdout,"draft\ncompanion\nc1\n")
+})
+
+for (const mode of MODES) test(`#4143: a log both sides began has one heading and each entry once (${mode})`,async () => {
+  for (const heading of ["# Log: t/mode-proof\n","# Log: t/mode-proof\n\nIts own words.\n",""]) {
+    const f = await openTask(), elsewhere = await elsewhereOn(f,mode)
+    elsewhere(adds("log.md",`${heading}\n## 2026-02-01 00:00\n\nother 1\n`))
+    await update(f,{log:"since"})
+    assertFinished(f,await follow(f))
+    const text = onMain(f,log).stdout
+    assert.deepEqual(text.match(/^(?:other 1|since|# Log: .*|Its own words\.)$/gmu).toSorted(),["# Log: t/mode-proof",...heading.includes("own") ? ["Its own words."] : [],"other 1","since"],text)
+  }
+})
+
+test("#4143: what an undone archive had taken in is still in the next one",async () => {
+  const f = await openTask({log:true}), elsewhere = await onBranch(f,{own:true})
+  elsewhere(otherEntry)
+  appendFileSync(at(f,companion),"draft\n")
+  assert.equal((await retry(f,CANCEL)).status,"archive_pending")
+  assert.notEqual(git(f.root,"for-each-ref","refs/worktree/desk-archive-took"),"")
+  await fs.rm(at(f,destination),{recursive:true})
+  git(f.root,"checkout","--",source)
+  assertFinished(f,await follow(f))
+  assert.match(onMain(f,log).stdout,/other machine/u)
+})
+
+for (const mode of MODES) test(`#4143: a symbolic link made, pointed elsewhere or deleted there is taken in as one (${mode})`,posix,async () => {
+  const f = await openTask({log:true})
+  for (const name of ["kept","turned","gone","mine","text"]) symlinkSync("companion.txt",at(f,`${source}/${name}`))
+  git(f.root,"add","-A"); git(f.root,"commit","-qm","links")
+  const elsewhere = await elsewhereOn(f,mode), asked = []
+  elsewhere(other => {
+    const link = (name,to) => { if (name !== "made") unlinkSync(path.join(other,source,name)); if (to) symlinkSync(to,path.join(other,source,name)) }
+    link("made","log.md"); link("turned","log.md"); link("gone"); link("mine","log.md")
+    unlinkSync(path.join(other,source,"text")); writeFileSync(path.join(other,source,"text"),"now text\n")
+  })
+  unlinkSync(at(f,`${destination}/mine`)); symlinkSync("task.md",at(f,`${destination}/mine`))
+  assertFinished(f,await follow(f,asked))
+  assert.equal(about(asked),1,asked.join("\n"))
+  const held = name => onMain(f,`${destination}/${name}`).stdout
+  assert.deepEqual(["kept","turned","made","mine","text","gone"].map(held),["companion.txt","log.md","log.md","task.md","now text\n",""])
+})
+
+for (const mode of ["feature","own"]) test(`#4143: a file Git ignores here and has there is asked about once and never overwritten (${mode})`,async () => {
+  const f = await openTask({log:true})
+  writeFileSync(at(f,".gitignore"),"*.tmp\n")
+  git(f.root,"add","-A"); git(f.root,"commit","-qm","ignore")
+  const elsewhere = await elsewhereOn(f,mode), asked = []
+  writeFileSync(at(f,`${destination}/x.tmp`),"here\n")
+  elsewhere(other => { writeFileSync(path.join(other,source,"x.tmp"),"there\n"); git(other,"add","-f",`${source}/x.tmp`) })
+  assert.match((await follow(f,asked)).status,/^archived$/u,asked.join("\n"))
+  assert.equal(about(asked),1)
+  assert.equal(read(f,`${destination}/x.tmp`),"here\n")
+})
+
+test("#4143: a file written or edited here while the retry takes in the same one is never overwritten or deleted",async () => {
+  const CASES = {
+    "made here":[adds("extra.txt","theirs\n"),"extra.txt",args => args.includes("--filters") && args.at(-2) === `--path=${destination}/extra.txt`],
+    "edited here":[edits("companion.txt",text => `${text}theirs\n`),"companion.txt",args => args.includes("--filters") && args.at(-2) === `--path=${companion}`],
+    "edited here, deleted there":[other => unlinkSync(path.join(other,source,"companion.txt")),"companion.txt",(args,sha) => args.includes("cat-file") && args.at(-1) === sha],
+  }
+  for (const [what,[change,name,when]] of Object.entries(CASES)) {
+    const f = await openTask({log:true}), elsewhere = await onBranch(f), sha = git(f.root,"rev-parse",`HEAD:${source}/companion.txt`).trim()
+    elsewhere(change)
+    let done = false
+    const result = await retry(f,{...CANCEL,spawnGit(command,args,options) {
+      const answer = spawnSync(command,args,options)
+      if (!done && when(args,sha)) { done = true; appendFileSync(at(f,`${destination}/${name}`),"my text\n") }
+      return answer
+    }})
+    assert.ok(done,what)
+    assert.equal(result.status,"archive_pending",what)
+    assert.match(read(f,`${destination}/${name}`),/my text/u,what)
+    assertFinished(f,await follow(f))
+    assert.match(onMain(f,`${destination}/${name}`).stdout,/my text/u,what)
+  }
+})
+
+test("#4143: a retry cut off while it takes a change in is finished by the next one, with nothing twice",async () => {
+  for (const cut of ["-next","--filters"]) {
+    const f = await withFiles({"list.md":"one\n"}), elsewhere = await onBranch(f,{own:true})
+    const push = n => elsewhere(other => { edits("list.md",text => `${text}theirs ${n}\n`)(other); edits("companion.txt",text => `${text}c${n}\n`)(other) })
+    push(1)
+    put(f,"list.md",text => `${text}mine\n`)
+    await saveHere(f,"list.md")
+    let done = false
+    await retry(f,{...CANCEL,spawnGit(command,args,options) {
+      const answer = spawnSync(command,args,options)
+      if (!done && args.some(arg => arg.endsWith(cut)) && (cut !== "-next" || args.includes("update-ref"))) { done = true; throw new Error("cut off") }
+      return answer
+    }}).catch(error => assert.match(error.message,/cut off/u))
+    assert.ok(done,cut)
+    push(2)
+    assertFinished(f,await follow(f))
+    assert.equal(onMain(f,`${destination}/list.md`).stdout,"one\ntheirs 1\ntheirs 2\nmine\n",cut)
+    assert.equal(onMain(f,companion).stdout,"companion\nc1\nc2\n",cut)
+    assert.equal(git(f.root,"for-each-ref","refs/worktree/desk-archive-took"),"")
+  }
 })
 
 test("#4143: an archive another machine finished meanwhile is finished here too",async () => {
@@ -470,9 +628,14 @@ test("#4143: an old folder that came back with somebody's file names it, and fin
   const f = await stopped(await openTask())
   mkdirSync(at(f,source))
   writeFileSync(at(f,`${source}/kept.txt`),"kept\n")
-  await assert.rejects(retry(f,CANCEL),/Move "t\/mode-proof\/kept\.txt" into "t\/_archive\/mode-proof"/u)
+  await assert.rejects(retry(f,CANCEL),/Move "t\/mode-proof\/kept\.txt" to "t\/_archive\/mode-proof\/kept\.txt"/u)
   renameSync(at(f,`${source}/kept.txt`),at(f,`${destination}/kept.txt`))
   assertFinished(f,await saveAsTold(f,await retry(f,CANCEL),`${destination}/kept.txt`))
+  // One the archive has already is never to be replaced.
+  const both = await stopped(await openTask())
+  mkdirSync(at(both,source))
+  writeFileSync(at(both,`${source}/companion.txt`),"draft\n")
+  await assert.rejects(retry(both,CANCEL),/Put what should stay of "t\/mode-proof\/companion\.txt" into "t\/_archive\/mode-proof\/companion\.txt", which is already there, and delete "t\/mode-proof\/companion\.txt"/u)
 })
 
 test("#4143: a file taken out with git rm is named as deleted, and the reply says the same everywhere",async () => {

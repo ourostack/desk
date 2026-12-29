@@ -1153,14 +1153,17 @@ function saveFirstAnswer({ path, reason, files, why, desk, track, slug, outcome,
   return { next, ...archivePendingAnswer(path, publicationOf({ reason }), { summary: next, steps, committed_locally_when: route.committed_locally_when }), next_action: next }
 }
 
-// An archive that waits because this machine and another changed the same lines, one in the archived folder and one in the old. Only a person can say what should stay, so the
-// reply shows the other's change and takes the next call as the answer: the archive then goes ahead with the archived files as they are.
-function settleClashAnswer({ path, clash: { old, now, look }, desk, track, slug, outcome, evidence, route }) {
+// An archive that waits because somebody changed a file in the old folder in a way Desk can't join with the archived one. Only a person can say what should
+// stay, so the reply shows that change and takes the next call as the answer: the archive then goes ahead with the archived files as they are.
+function settleClashAnswer({ path, clash, desk, track, slug, outcome, evidence, route }) {
   const args = taskCall(desk, track, slug, { outcome, evidence }), names = files => files.map(file => JSON.stringify(file)).join(", ")
-  const settle = `Put what should stay into ${names(now)} and save it with desk_save.`
-  const next = `Somebody changed ${names(old)} after the folder moved, on lines that ${names(now)} has changed too, so Desk can't join them. See that change with \`${look.map(shellQuote).join(" ")}\`. ${settle} Then call task_archive with ${args}: it goes ahead with the archived version as you leave it.`
-  const steps = [{ step: `See what was changed in ${names(old)}.`, argv: look }, { step: settle }, { step: "Finish the archive.", tool: "task_archive", arguments: JSON.parse(args) }]
-  const reason = `the same lines were changed in ${names(old)} and in ${names(now)}`
+  const olds = deleted => clash.filter(file => file.deleted === deleted).map(file => file.old), looks = clash.map(file => file.look).filter(Boolean)
+  const did = [["changed", olds(false)], ["deleted", olds(true)]].filter(([, files]) => files.length).map(([verb, files]) => `${verb} ${names(files)}`).join(" and ")
+  const now = names(clash.map(file => file.now)), shown = looks.map(look => `\`${look.map(shellQuote).join(" ")}\``).join(", ")
+  const settle = `Make ${now} hold what should stay, and save it with desk_save if you change it.`
+  const next = `Somebody ${did} after the folder moved, and Desk can't join that with ${now} as it is here. ${shown ? `See the change with ${shown}. ` : ""}${settle} Then call task_archive with ${args}: it goes ahead with the archived version as you leave it.`
+  const steps = [...looks.map(look => ({ step: "See what was changed there.", argv: look })), { step: settle }, { step: "Finish the archive.", tool: "task_archive", arguments: JSON.parse(args) }]
+  const reason = `somebody ${did}, and that can't be joined with ${now}`
   return { next, ...archivePendingAnswer(path, publicationOf({ reason }), { summary: next, steps, committed_locally_when: route.committed_locally_when }), next_action: next }
 }
 
@@ -1945,7 +1948,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
 
   // An entry task_update just wrote may still wait for the push worker (#3877). Committing it can bring newer files in, so it comes before every read.
   // Any of Desk's own calls can have brought the old folder back, by taking in a change somebody made there.
-  if (await pathExists(srcDir) && await pathExists(archiveDir)) await clearReturnedFolder({ effectiveRoot, srcDir, archiveDir, spawnGit })
+  if (await pathExists(srcDir) && await pathExists(archiveDir)) await clearReturnedFolder({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit })
   if (await pathExists(srcDir)) commitWaitingLogsForArchive(deskRoot, srcDir, spawnGit)
   const srcExists = await pathExists(srcDir)
   const dstExists = await pathExists(archiveDir)
@@ -1963,7 +1966,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     if (publication.status === "pending") {
       commitWaitingLogsForArchive(deskRoot, archiveDir, spawnGit, { moved: true })
       // What somebody did in the old folder since comes in before the card is read.
-      took = await takeInOldFolder({ effectiveRoot, srcDir, archiveDir, spawnGit })
+      took = await takeInOldFolder({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit })
       if (took.clash) {
         await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
         const route = archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: publicationOf({}) })

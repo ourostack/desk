@@ -378,66 +378,110 @@ const blobBytes = (git, sha, how = ["blob"]) => git.spawnGit("git", ["-C", git.r
 // Where this branch last had the default branch's version of everything.
 const lastShared = (git, onto) => `${runGit(git.root, ["merge-base", git.head, onto], git.spawnGit).stdout}`.trim() || git.head
 const isAncestor = (git, old, commit) => runGit(git.root, ["merge-base", "--is-ancestor", old, commit], git.spawnGit).status === 0
-// One private ref per stopped archive and side ("head", or "main" for the default branch), for this checkout only: the commit up to which everything
-// done in the old folder is in the archived one, or was named to the person who then archived again. It outlives Desk's own record of the archive.
+// Private refs per stopped archive and side ("head", or "main" for the default branch), for this checkout only: the commit up to which everything done in
+// the old folder is in the archived one, or was named to the person who then archived again, and as "-next" the one a retry was taking in when it stopped.
+// They outlive Desk's own record of the archive.
+const TOOK = ["main", "head", "main-next", "head-next"]
 const tookRef = (source, side) => `refs/worktree/desk-archive-took/${createHash("sha1").update(source).digest("hex")}/${side}`
-const tookCommits = (git, source) => ["main", "head"].map(side => `${runGit(git.root, ["rev-parse", "--verify", "-q", tookRef(source, side)], git.spawnGit).stdout}`.trim()).filter(Boolean)
-const forgetTook = (git, source) => ["main", "head"].forEach(side => runGit(git.root, ["update-ref", "-d", tookRef(source, side)], git.spawnGit))
-/**
- * The task's files in `commit`, by name, from its old folder, or from the archived one when somebody has already archived it there. Null when it has neither.
- * A file only the archived folder has, while others are still at the old place, was saved there: `versions` then says what it was before.
- */
-function taskFiles(git, commit, srcDir, archiveDir, versions = new Map()) {
-  const [old, archived] = [srcDir, archiveDir].map(folder => new Map(headEntries({ ...git, head: commit }, folder).map(entry => [entry.path.slice(gitPath(git, folder).length + 1), entry])))
-  if (old.size === 0) return archived.size === 0 ? null : archived
-  for (const [name, entry] of versions) if (!old.has(name) && archived.has(name)) old.set(name, entry)
-  return old
-}
+const commitAt = (git, name) => `${runGit(git.root, ["rev-parse", "--verify", "-q", name], git.spawnGit).stdout}`.trim()
+const tookCommits = (git, source) => ["main", "head"].map(side => commitAt(git, tookRef(source, side))).filter(Boolean)
+const forgetTook = (git, source) => TOOK.filter(side => commitAt(git, tookRef(source, side))).forEach(side => runGit(git.root, ["update-ref", "-d", tookRef(source, side)], git.spawnGit))
 const same = (one, other) => one?.sha === other?.sha && one?.mode === other?.mode
 /**
- * Puts what somebody did in the old folder since it moved, here or on the default branch, into the archived one, as Git merges a change to a renamed
- * file: `commit` says up to where. Returns `{ changed, deleted, files, lines, clash }`. `changed` names every file somebody changed there, `deleted` those that
- * are gone there and here, `files` has the versions there, and `lines` the entries written, for a retry without Desk's record of the archive. `clash` lists the files where both changed the same
- * lines: they stay as they are, and the next call goes ahead with them. A file here that somebody hasn't saved is left for the archive to name first.
+ * The task's files in `commit` by name: `old` as somebody last had them in the old folder, and `archived` as they stand at the new place once the old
+ * folder is gone altogether. Saving one archived file takes its old path out of the branch, with whatever somebody had changed there, so `old` then has the
+ * version from just before. Only a file that somebody deleted is missing. `first` has the files as the archive found them, in the commit `from`.
  */
-export async function takeInOldFolder({ effectiveRoot, srcDir, archiveDir, spawnGit }) {
-  const took = { changed: new Set(), deleted: new Set(), files: new Map(), lines: [], clash: null }, git = await gitContext(effectiveRoot, spawnGit)
+function taskFiles(git, { from, first, commit, srcDir, archiveDir }) {
+  const [source, destination] = [srcDir, archiveDir].map(folder => gitPath(git, folder))
+  const at = (head, folder, place) => new Map(headEntries({ ...git, head }, folder).map(entry => [entry.path.slice(place.length + 1), entry]))
+  const old = at(commit, srcDir, source), standing = old.size, archived = at(commit, archiveDir, destination)
+  if (commit === from || (archived.size === 0 && standing > 0)) return { old, archived: null }
+  const removals = new Map()
+  let commitThere = null
+  const fields = readGit(git.root, ["log", "-m", "-z", "--format=%H", "--raw", "--no-renames", "--no-abbrev", "--diff-filter=D", `${from}..${commit}`, "--", source], git.spawnGit).split("\0")
+  for (const [i, field] of fields.entries()) {
+    const text = field.trim()
+    if (/^[0-9a-f]{40,64}$/u.test(text)) commitThere = text
+    if (!text.startsWith(":")) continue
+    const [mode, , sha] = text.slice(1).split(" "), name = fields[i + 1].slice(source.length + 1)
+    removals.set(name, [...removals.get(name) ?? [], { mode, sha, commit: commitThere }])
+  }
+  for (const [name, [last, ...earlier]] of removals) {
+    if (old.has(name) || headEntries({ ...git, head: last.commit }, path.join(archiveDir, name)).length === 0) continue
+    // A merge takes the path out of both its sides, and one of them can still have the file as the archive found it.
+    const { mode, sha } = [last, ...earlier].find(entry => !same(entry, first.get(name))) ?? last
+    old.set(name, { mode, sha, path: `${source}/${name}` })
+  }
+  return { old, archived: standing === 0 && archived.size > 0 ? archived : null }
+}
+/**
+ * Puts what somebody did in the old folder since it moved, here or on the default branch, into the archived one, as Git merges a change to a renamed
+ * file. Each side is taken in whole or not at all, so nothing is taken in twice when somebody pushes again in between. Returns `{ changed, deleted, files,
+ * lines, waits, clash }`. `changed` names every file somebody changed there, `deleted` those that are gone there and here, `files` has the versions there,
+ * and `lines` the entries written, for a retry without Desk's record of the archive. `waits` names a file here that has to be saved or put back first.
+ * `clash` lists the files where the two can't be joined: they stay as they are, and the next call goes ahead with them.
+ */
+export async function takeInOldFolder({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, spawnGit }) {
+  const took = { changed: new Set(), deleted: new Set(), files: new Map(), lines: [], waits: null, clash: null }, git = await gitContext(effectiveRoot, spawnGit)
   // Once this branch has committed the move, its old folder has nothing left to take in.
   if (!git?.head || headEntries(git, srcDir).length === 0) return took
   const [source, destination] = [srcDir, archiveDir].map(dir => gitPath(git, dir))
-  const target = defaultBranchForPublication(git.root, spawnGit), onto = `refs/remotes/origin/${target}`
+  const target = defaultBranchForPublication(git.root, spawnGit), onto = target === null ? null : `refs/remotes/origin/${target}`
   // What another machine has pushed since is only seen once it is fetched. Without an answer the archive goes by what is here, and publishing it asks again.
   if (target !== null) spawnGit("git", ["-C", git.root, "fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${onto}`], { windowsHide: true, encoding: "utf8", timeout: 30000 })
   const [record] = stoppedRecords(git, source, destination)
-  await knowLog(git, { record, took, onto: target === null ? null : onto, archiveDir })
+  await knowLog(git, { record, took, onto, archiveDir })
+  const context = { record, took, onto, effectiveRoot, srcDir, archiveDir }
   for (const side of ["head", ...(target === null ? [] : ["main"])]) {
-    const to = `${runGit(git.root, ["rev-parse", "--verify", "-q", side === "head" ? git.head : onto], spawnGit).stdout}`.trim()
-    const from = side === "main" ? lastShared(git, onto) : record?.before
-    const first = from ? taskFiles(git, from, srcDir, archiveDir) : null, there = first && to && taskFiles(git, to, srcDir, archiveDir, first)
-    // A task that is gone there altogether stays as it is here.
-    if (!first || !there) continue
-    const last = tookCommits(git, source).find(commit => isAncestor(git, commit, to) && isAncestor(git, from, commit))
-    const settled = last ? taskFiles(git, last, srcDir, archiveDir, first) ?? first : first
-    const clash = []
-    let waits = false
-    for (const name of new Set([...first.keys(), ...settled.keys(), ...there.keys()])) {
-      const now = there.get(name)
-      if (same(first.get(name), now) && same(settled.get(name), now)) continue
-      took.changed.add(name)
-      if (now) took.files.set(name, now)
-      if (!same(settled.get(name), now)) {
-        const outcome = await takeInFile(git, { name, before: settled.get(name), now, record, took, known: [first, there], onto: target === null ? null : onto, effectiveRoot, srcDir, archiveDir })
-        if (outcome === "waits") waits = true
-        if (outcome === "clash") clash.push(name)
+    const tip = commitAt(git, side === "head" ? git.head : onto)
+    // Counted from where the archive stopped: a save made since can have brought this branch up to the default branch.
+    const from = side === "main" ? lastShared({ ...git, head: record?.before ?? git.head }, onto) : record?.before
+    const first = from && tip ? new Map(headEntries({ ...git, head: from }, srcDir).map(entry => [entry.path.slice(source.length + 1), entry])) : new Map()
+    if (first.size === 0) continue
+    // What an earlier retry had begun to take in comes first: half of it may be here.
+    const begun = commitAt(git, tookRef(source, `${side}-next`))
+    for (const to of new Set([begun && isAncestor(git, begun, tip) ? begun : tip, tip])) {
+      const last = tookCommits(git, source).filter(commit => isAncestor(git, commit, to) && isAncestor(git, from, commit))
+        .reduce((newest, commit) => isAncestor(git, commit, newest) ? newest : commit, from)
+      const files = commit => taskFiles(git, { from, first, commit, srcDir, archiveDir })
+      const before = files(last), now = files(to), items = []
+      for (const name of new Set([...first.keys(), ...before.old.keys(), ...now.old.keys()])) {
+        const [was, is] = [before.old.get(name), now.old.get(name)]
+        if (same(first.get(name), is) && same(was, is)) continue
+        took.changed.add(name)
+        if (is) took.files.set(name, is)
+        if (!same(was, is)) items.push(await fileHere(git, { name, before: was, now: is, known: [first, now.old] }, context))
       }
-      if (!now && !await present(path.join(archiveDir, name))) took.deleted.add(name)
-    }
-    if (waits) continue
-    if (last !== to && took.changed.size > 0) runGit(git.root, ["update-ref", tookRef(source, side), to], spawnGit)
-    if (clash.length) {
-      const [old, now] = [srcDir, archiveDir].map(dir => clash.map(name => relative(effectiveRoot, path.join(dir, name))))
-      took.clash = { old, now, look: ["git", "-C", git.root, "diff", last ?? from, to, "--", ...clash.map(name => `${source}/${name}`)] }
-      return took
+      // Somebody finished the archive there. What they did to it since the old folder went is a change too, unless this checkout wrote it.
+      for (const [name, is] of now.archived ?? []) {
+        const [was, movedAlready] = before.archived?.has(name) ? [before.archived.get(name), true] : [now.old.get(name), false]
+        const item = await fileHere(git, { name, before: was, now: is, known: [first, now.old], there: true, movedAlready }, context)
+        if (same(was, is) || same(item.here, is) || item.wrote(is)) continue
+        took.changed.add(name)
+        took.files.set(name, is)
+        items.push(item)
+      }
+      took.waits = items.find(item => item.waits)?.name ?? null
+      if (took.waits !== null) return took
+      if (last !== to && took.changed.size > 0) runGit(git.root, ["update-ref", tookRef(source, `${side}-next`), to], spawnGit)
+      const clash = []
+      for (const item of items) {
+        const outcome = await takeInFile(git, item, context)
+        if (outcome === "clash") clash.push(item)
+        if (outcome === "waits") {
+          took.waits = item.name
+          return took
+        }
+      }
+      if (last !== to && took.changed.size > 0) for (const args of [[tookRef(source, side), to], ["-d", tookRef(source, `${side}-next`)]]) runGit(git.root, ["update-ref", ...args], spawnGit)
+      for (const name of took.changed) if (!now.old.has(name) && !await present(path.join(archiveDir, name))) took.deleted.add(name)
+      if (clash.length) {
+        const place = (item, dir) => relative(deskRoot, path.join(dir, item.name))
+        took.clash = clash.map(item => ({ old: place(item, srcDir), now: place(item, archiveDir), deleted: !item.now,
+          look: item.now ? ["git", "-C", git.root, ...(item.before ? ["diff", item.before.sha] : ["show"]), item.now.sha] : null }))
+        return took
+      }
     }
   }
   return took
@@ -464,56 +508,90 @@ function keepLines(git, record, took, key, lines) {
   changeRecord(() => recordCapture({ root: git.root, deskRoot: record.desk_root, paths: record.paths, message: record.message, id: record.id,
     capture: { before: record.before, branch: record.branch, expected: record.expected, wrote: record.wrote, found: record.found } }))
 }
-// Takes one file in. Answers "waits" for a file here that somebody hasn't saved, "clash" for one where both changed the same lines, and otherwise undefined.
-async function takeInFile(git, { name, before, now, record, took, known, onto, effectiveRoot, srcDir, archiveDir }) {
-  const file = path.join(archiveDir, name), key = gitPath(git, file), stat = await present(file), { spawnGit } = git
-  const link = stat?.isSymbolicLink() || [before, now].some(entry => entry?.mode === "120000")
-  if (!stat) {
-    // One deleted here is the archive's to name, unless it is gone there too.
-    if (before) return now ? "waits" : undefined
-    if (link) return "clash"
-  } else if (!stat.isFile() && !link) return "clash"
-  const bytes = stat && await readPayload(file, stat.isSymbolicLink() ? "link" : "file")
-  const here = stat && { mode: gitMode({ kind: stat.isSymbolicLink() ? "link" : "file", mode: Number(stat.mode & 0o777n) }, before ?? now, git), path: key }
-  if (stat) here.sha = blobHash(git, file, bytes, here.mode)
+// A changed file as it stands in the archived folder. `waits` says that somebody has to save it, or put it back, before anything can be joined with it.
+async function fileHere(git, item, { record, took, onto, archiveDir }) {
+  const { name, before, now, known } = item
+  const file = path.join(archiveDir, name), key = gitPath(git, file), stat = await present(file), kind = stat?.isSymbolicLink() ? "link" : "file"
+  const wrote = entry => [...record?.wrote ?? [], ...took.lines].includes(`${entry.mode} ${entry.sha}\t${key}`)
+  if (!stat) return { ...item, file, key, wrote, waits: Boolean(before && now) }
+  // Something else stands there now, such as a folder.
+  if (kind === "file" && !stat.isFile()) return { ...item, file, key, wrote, stat, blocked: true, waits: false }
+  const bytes = await readPayload(file, kind), here = { mode: gitMode({ kind, mode: Number(stat.mode & 0o777n) }, before ?? now, git), path: key }
+  here.sha = blobHash(git, file, bytes, here.mode)
   const versions = [...known.map(files => files.get(name)), ...[git.head, onto].filter(Boolean).flatMap(head => headEntries({ ...git, head }, file))]
-  if (stat && !versions.some(entry => same(entry, here)) && ![...record?.wrote ?? [], ...took.lines].includes(`${here.mode} ${here.sha}\t${key}`)) return "waits"
+  const saved = versions.some(entry => same(entry, here)) || wrote(here)
+  // Git ignores one like this here, so nobody can be asked to save it.
+  const blocked = !saved && !versions.slice(known.length).length && runGit(git.root, ["check-ignore", "-q", "--", key], git.spawnGit).status === 0
+  return { ...item, file, key, wrote, stat, kind, bytes, here, blocked, waits: !saved && !blocked }
+}
+// Takes one file in. Answers "clash" when it can't be joined with the one here, "waits" when somebody wrote to it just now, and otherwise undefined.
+async function takeInFile(git, { name, file, key, before, now, there: atNewPlace = false, movedAlready = false, stat, kind, bytes, here, blocked }, { record, took, effectiveRoot, srcDir, archiveDir }) {
+  if (blocked) return keepHere()
+  const link = kind === "link" || [before, now].some(entry => entry?.mode === "120000")
   const moved = text => name.endsWith(".md") ? archivedText({ text, rel: relative(effectiveRoot, file), effectiveRoot, srcDir, archiveDir }) : text
   const textOf = entry => entry ? utf8Text(blobBytes(git, entry.sha)) : null
   const [was, there, mine] = link ? [null, null, null] : [before, now, here].map(textOf)
+  const asIs = text => text, wasMoved = movedAlready ? asIs : moved, thereMoved = atNewPlace ? asIs : moved
+  const untouched = !here || here.sha === before?.sha || (mine !== null && was !== null && mine === wasMoved(was))
   if (!now) {
-    // Whoever deleted it there meant the text as it was. Anything written here since stays.
-    if (name !== "task.md" && (here.sha === before?.sha || (mine !== null && mine === moved(was ?? "")))) await fs.unlink(file)
+    if (!here || name === "task.md") return undefined
+    // Whoever deleted it there meant the text as it was.
+    if (!untouched) return keepHere()
+    if (!await asRead()) return "waits"
+    await fs.unlink(file)
     return undefined
   }
-  // Written there and here alike, or already as it is there.
+  if (here && same(here, now)) return undefined
   const mode = here && here.mode !== before?.mode ? here.mode : now.mode
   let text = null
-  if (here?.sha === now.sha || before?.sha === now.sha) text = mine
-  else if (link) return keepHere()
-  else if (there === null || (here && mine === null)) { if (here && here.sha !== before?.sha) return keepHere() }
-  else if (!here || here.sha === before?.sha) text = moved(there)
+  if (link) {
+    if (!untouched) return keepHere()
+  } else if (here?.sha === now.sha || before?.sha === now.sha) text = mine
+  else if (there === null || (here && mine === null)) { if (!untouched) return keepHere() }
+  else if (untouched) text = thereMoved(there)
   else {
     // An archive that stopped before it came to this file has left its links as they were.
-    const lines = value => new Set(value.split("\n")), [old, updated, held] = [was ?? "", moved(was ?? ""), mine].map(lines)
-    const raw = [...old].some(line => !updated.has(line) && held.has(line)), as = raw ? value => value : moved
-    const joined = joinTexts({ name, base: was === null ? null : as(was), main: as(there), mine, top: git.root, gitDir: checkoutOf(git.root).dir, spawnGit })
+    const lines = value => new Set(value.split("\n")), [old, updated, held] = [was ?? "", wasMoved(was ?? ""), mine].map(lines)
+    const raw = !atNewPlace && [...old].some(line => !updated.has(line) && held.has(line))
+    const joined = joinTexts({ name, base: was === null ? null : (raw ? asIs : wasMoved)(was), main: (raw ? asIs : thereMoved)(there), mine, top: git.root, gitDir: checkoutOf(git.root).dir, spawnGit: git.spawnGit })
     if (joined.clash) return keepHere()
     text = raw ? moved(joined.text) : joined.text
   }
   if (here && text === mine && mode === here.mode && text !== null) return undefined
+  const line = (entryMode, sha) => `${entryMode} ${sha}\t${key}`, hereLine = here ? [line(here.mode, here.sha)] : []
+  if (now.mode === "120000" && git.symlinks) {
+    keepLines(git, record, took, key, [...hereLine, line(now.mode, now.sha)])
+    if (!await asRead()) return "waits"
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    if (here) await fs.unlink(file)
+    return onlyNew(fs.symlink(`${blobBytes(git, now.sha)}`, file))
+  }
   // Git can write every line on disk with a carriage return.
   const plain = blobBytes(git, now.sha, ["--filters", `--path=${key}`]), windows = (bytes ?? plain).includes("\r\n") && !(text ?? "").includes("\r\n")
   const next = text === null || text === there ? text !== null && text === mine ? bytes : plain : Buffer.from(windows ? text.replaceAll("\n", "\r\n") : text)
-  keepLines(git, record, took, key, [...(here ? [`${here.mode} ${here.sha}\t${key}`] : []), `${mode} ${cleanHash(git, file, next)}\t${key}`])
-  if (bytes && !(await readPayload(file, "file")).equals(bytes)) return "waits"
+  keepLines(git, record, took, key, [...hereLine, line(mode, blobHash(git, file, next, mode))])
+  if (!await asRead()) return "waits"
   await fs.mkdir(path.dirname(file), { recursive: true })
-  await fs.writeFile(file, next)
-  await fs.chmod(file, mode === "100755" ? Number((stat?.mode ?? 0o644n) & 0o777n) | 0o111 : Number((stat?.mode ?? 0o644n) & 0o777n) & ~0o111)
+  if (kind === "link") await fs.unlink(file)
+  const written = await onlyNew(fs.writeFile(file, next, { flag: here && kind !== "link" ? "w" : "wx" }))
+  if (written) return written
+  const bits = Number((stat && kind !== "link" ? stat.mode : 0o644n) & 0o777n)
+  await fs.chmod(file, mode === "100755" ? bits | 0o111 : bits & ~0o111)
   return undefined
   function keepHere() {
     if (here) keepLines(git, record, took, key, [`${here.mode} ${here.sha}\t${key}`])
     return "clash"
+  }
+  async function asRead() {
+    const current = await present(file)
+    if (!here) return !current
+    return Boolean(current) && current.isSymbolicLink() === (kind === "link") && (await readPayload(file, kind)).equals(bytes)
+  }
+  function onlyNew(writing) {
+    return writing.then(() => undefined, error => {
+      if (error.code === "EEXIST") return "waits"
+      throw error
+    })
   }
 }
 // What Desk recorded that the interrupted archive itself wrote: every version of each path, oldest first; null when it has no record of that archive.
@@ -609,14 +687,16 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
  * Takes away an old folder that came back after a stopped archive moved it, when it holds nothing but what is committed: Git writes it again whenever the
  * checkout takes in a change somebody made there. Does nothing unless Desk has a trace of that archive. Throws, naming the file, when the folder holds something else.
  */
-export async function clearReturnedFolder({ effectiveRoot, srcDir, archiveDir, spawnGit }) {
+export async function clearReturnedFolder({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, spawnGit }) {
   const git = await gitContext(effectiveRoot, spawnGit)
   const checkout = git && checkoutOf(git.root), source = git && gitPath(git, srcDir)
   if (checkout && stoppedRecords(git, source, gitPath(git, archiveDir)).length + tookCommits(git, source).length > 0) {
     const kept = clearOldFolder(checkout, source, spawnGit)
     if (kept === undefined) return
-    const [old, name] = [srcDir, path.join(srcDir, kept.slice(source.length + 1))].map(file => relative(effectiveRoot, file))
-    throw Object.assign(new Error(`task_archive: Move ${JSON.stringify(name)} into ${JSON.stringify(relative(effectiveRoot, archiveDir))} if it should stay, or delete it, then run it again: the task's folder has already moved there, and ${JSON.stringify(old)} came back holding a file Git doesn't have; nothing was changed`), { code: "task_archive_the_old_folder_came_back" })
+    const name = kept.slice(source.length + 1), [old, file, place] = [srcDir, path.join(srcDir, name), path.join(archiveDir, name)].map(file => relative(deskRoot, file))
+    const todo = await present(path.join(archiveDir, name)) ? `Put what should stay of ${JSON.stringify(file)} into ${JSON.stringify(place)}, which is already there, and delete ${JSON.stringify(file)}`
+      : `Move ${JSON.stringify(file)} to ${JSON.stringify(place)} if it should stay, or delete it`
+    throw Object.assign(new Error(`task_archive: ${todo}, then run it again: the task's folder has already moved, and ${JSON.stringify(old)} came back holding a file Git doesn't have; nothing was changed`), { code: "task_archive_the_old_folder_came_back" })
   }
 }
 async function ancestry(boundary, destination) {
@@ -654,7 +734,7 @@ async function assertTrackIsUtf8(file, git, deskRoot) {
 }
 
 export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, srcFile, trackPlan, trackFile, slug, spawnGit, relocated = false, took }) {
-  if (relocated) took ??= await takeInOldFolder({ effectiveRoot, srcDir, archiveDir, spawnGit })
+  if (relocated) took ??= await takeInOldFolder({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit })
   const git = await gitContext(effectiveRoot, spawnGit, deskRoot)
   const snapshot = await tree(relocated ? archiveDir : srcDir)
   const fence = await ancestry(effectiveRoot, archiveDir)
@@ -732,6 +812,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       stagedRelocation = entries.length === 0
       sourceNames = new Set([...baseline.keys()].map((file) => file.slice(source.length + 1)))
       if (!baseline.size) assertAllSaved()
+      if (took.waits !== null) throw snapshot.has(took.waits) ? unsaved(took.waits) : missing(took.waits, `${source}/${took.waits}`)
       const target = defaultBranchForPublication(git.root, spawnGit), onto = `refs/remotes/origin/${target}`
       const goneThere = file => took.deleted.has(file.slice(source.length + 1))
       const stagedOld = stagedRelocation ? undefined : firstDifference(entries, baseline)
@@ -812,7 +893,11 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         throw Object.assign(new Error(`task_archive: Keep the index and the archive, resolve the difference in ${JSON.stringify(staged)}, then run it again: Git's index holds another version of it than the disk, and the archive would lose one of them; ${still}`), { code: "task_archive_the_interrupted_staged_move_does" })
       if (staged && !snapshot.has(nameOf(staged))) throw missing(nameOf(staged), published.some((entry) => entry.path === staged) ? staged : `${source}/${nameOf(staged)}`)
       if (staged) throw unsaved(nameOf(staged), "isn't staged as the rest of the folder is, and that isn't committed")
-    } else destinationVacant(git, archiveDir)
+    } else {
+      destinationVacant(git, archiveDir)
+      // What an archive that somebody undid had taken in says nothing about this one.
+      if (git.head) forgetTook(git, source)
+    }
     originals = stagedRelocation ? baseline : sourceIndex
     tracked = [...originals.keys()]
     // Files the desk's Git ignores (evidence media, .DS_Store) move with the folder and stay out of the index, as `git mv` leaves them.
@@ -1125,11 +1210,11 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     },
     async publish(message) {
       await fence.assert()
-      if (!sameTree(await tree(archiveDir), snapshot)) throw Object.assign(new Error("task_archive: Run it again: relocated bytes changed before staging; outside edits retained"), { code: "task_archive_relocated_bytes_changed_before_staging" })
+      if (!sameTree(await tree(archiveDir), snapshot)) throw Object.assign(new Error("task_archive: Run it again: relocated bytes changed before staging; outside edits retained"), { code: "task_archive_relocated_bytes_changed_hereLinestaging" })
       if (track && (!(await fs.lstat(track.file)).isFile() ||
           !isPathContained(fence.physical, await fs.realpath(track.file)) ||
           !(await fs.readFile(track.file)).equals(Buffer.from(track.after))))
-        throw Object.assign(new Error("task_archive: Run it again: track changed before publication"), { code: "task_archive_track_changed_before_publication" })
+        throw Object.assign(new Error("task_archive: Run it again: track changed before publication"), { code: "task_archive_track_changed_hereLinepublication" })
       if (!git) {
         const move = await plainMove(effectiveRoot, srcDir, archiveDir)
         changeRecord(stateDir => removeCaptureRecord({ stateDir, id: recordId }))
@@ -1252,7 +1337,7 @@ export async function prepareArchivedCardPublication({ effectiveRoot, deskRoot =
       } catch { return null }
     },
     async assertBefore() {
-      if (!(await sameTarget(before))) throw Object.assign(new Error("task_archive: Run it again: archived card changed before its report patch"), { code: "task_archive_archived_card_changed_before_its" })
+      if (!(await sameTarget(before))) throw Object.assign(new Error("task_archive: Run it again: archived card changed before its report patch"), { code: "task_archive_archived_card_changed_hereLineits" })
       if (git) assertGitState(git)
     },
     async publish(expected, message) {
