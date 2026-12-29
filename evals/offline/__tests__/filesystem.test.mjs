@@ -221,6 +221,26 @@ test("a real Git failure does not put raw Trace2 records in the error message", 
   });
 });
 
+test("a later seed failure reports its own phase without borrowing initialization traces", async t => {
+  const options = materialization();
+  const failure = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
+  const execute = childProcess.execFileSync;
+  t.mock.method(childProcess, "execFileSync", (command, args, settings) => {
+    if (args.includes("add")) {
+      assert.equal(settings.env.GIT_TRACE2_EVENT, undefined);
+      throw failure;
+    }
+    return execute(command, args, settings);
+  });
+  await assert.rejects(materializeFixture(options), error => {
+    assert.equal(error, failure);
+    assert.equal(error.fixtureGit.phase, "add");
+    assert.deepEqual(error.fixtureGit.traceEvents, []);
+    assert.match(error.message, /ETIMEDOUT[\s\S]*"phase":"add"/);
+    return true;
+  });
+});
+
 test("artifact inventory enforces the aggregate byte limit before reading another payload", t => {
   const root = fixture("abc");
   fs.writeFileSync(path.join(root, "second.txt"), "def");
