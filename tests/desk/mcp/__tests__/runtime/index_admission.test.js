@@ -9,7 +9,8 @@ import { main, parseArgs, resolveStartupStateBranch } from "../../../../../plugi
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { mkTempRoot } from "../_temp_roots.js"
-import { idleSearchEngine, sessionClosed, startInProcess } from "./_in_process_desk.js"
+import { idleSearchEngine, startInProcess } from "./_in_process_desk.js"
+import { sessionClosed } from "./_session_closed.js"
 import { osEnv } from "../_os_env.js"
 
 // Keep root resolution, the hook record, admission and protocol projection real.
@@ -414,6 +415,15 @@ test("a session that fails to close for any other reason fails its test at once 
   const error = Object.assign(new Error("reader did not exit"), { code: "status_reader_not_exited" })
   const session = { dispose: () => assert.fail("only an unsettled desk_status call is waited for again") }
   await assert.rejects(sessionClosed({ closed: Promise.reject(error), session }), error)
+})
+
+test("closing a session again fails at once on a different error, and within its deadline if it never returns (#4320)", async () => {
+  const unsettled = () => Promise.reject(Object.assign(new Error("still reading"), { code: "status_call_not_settled" }))
+  const error = Object.assign(new Error("reader did not exit"), { code: "status_reader_not_exited" })
+  let retries = 0
+  await assert.rejects(sessionClosed({ closed: unsettled(), session: { dispose: async () => { retries += 1; throw error } } }), error)
+  assert.equal(retries, 1)
+  await assert.rejects(sessionClosed({ closed: unsettled(), session: { dispose: () => new Promise(() => {}) } }, { deadlineMs: 20 }), { code: "status_call_not_settled", message: /still reading; still unsettled after 20 ms more/u })
 })
 
 test("crash handlers keep recording errors during the search engine close wait", { timeout: 10000 }, async (t) => {

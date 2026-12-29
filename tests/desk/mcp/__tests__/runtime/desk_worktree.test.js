@@ -14,7 +14,7 @@ import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-te
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { withWorktreePublication } from "../../../../../plugins/desk/mcp/src/runtime/worktree-publication.js"
-import { sessionClosed } from "./_in_process_desk.js"
+import { sessionClosed } from "./_session_closed.js"
 import { osEnv } from "../_os_env.js"
 import { git, branch, url, task, card, fixture } from "./_desk_worktree_helpers.js"
 

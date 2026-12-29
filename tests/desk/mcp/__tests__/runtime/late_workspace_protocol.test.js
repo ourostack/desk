@@ -12,6 +12,7 @@ import { copilotSessionFile, recordCopilotSession } from "../../../../../plugins
 import { lastStartRootKey } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { createStatusDiagnostics, finishStatusFixture } from "./_status_diagnostics.js"
+import { sessionClosed } from "./_session_closed.js"
 
 let sequence = 0
 const update = { track: "work", slug: "one", status: "processing" }
@@ -170,7 +171,7 @@ async function fixture(t, { explicit = false, person = null, capturedFolder = fa
     close: async () => {
       try {
         input.end()
-        await handle.closed
+        await sessionClosed(handle)
         assert.equal(handle.admission.running, false)
       } finally {
         resolveRunner.close()
