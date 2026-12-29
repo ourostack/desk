@@ -1,0 +1,42 @@
+name: Probe 4234
+on:
+  push:
+    branches: ["probe/4234-move"]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        code: [main, fix]
+    name: ${{ matrix.code }} | ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Choose the code
+        run: |
+          git config --global user.name Probe; git config --global user.email probe@example.invalid
+          if [ "${{ matrix.code }}" = main ]; then git checkout origin/main -- plugins/desk/mcp/src; fi
+          git status --short | head
+      - run: npm ci --no-audit --no-fund --silent
+        working-directory: plugins/desk/mcp
+      - name: New tests
+        working-directory: plugins/desk/mcp
+        run: |
+          T=../../../tests/desk/mcp/__tests__
+          node --import $T/_isolated_env.mjs --test --test-reporter=spec $T/tools/move_overtaken.test.js
+      - name: Existing tests that move something
+        if: ${{ !cancelled() && matrix.code == 'fix' }}
+        working-directory: plugins/desk/mcp
+        run: |
+          T=../../../tests/desk/mcp/__tests__
+          node --import $T/_isolated_env.mjs --test --test-reporter=spec $(grep -rlE "moveTask|renameTrack|patchMarkdownFrontmatter|track_update|git-stage" $T --include=*.test.js | grep -v move_overtaken)
