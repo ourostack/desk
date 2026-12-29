@@ -40,6 +40,25 @@ export class StreamTransport {
 }
 
 /**
+ * Wait for `handle`, a session main() started, to finish closing.
+ *
+ * desk_status answers before its work is finished, so on a slow machine that work can outlive the 1.5 s a close waits for it. The close then fails with `status_call_not_settled` while the call is still finishing, so ask the session to close again until the call has settled or `deadlineMs` has passed. Any other error fails at once.
+ */
+export async function sessionClosed({ closed, session }, { deadlineMs = 15000 } = {}) {
+  const deadline = Date.now() + deadlineMs
+  let closing = closed
+  for (;;) {
+    try {
+      await closing
+      return
+    } catch (error) {
+      if (error?.code !== "status_call_not_settled" || Date.now() >= deadline) throw error
+      closing = session.dispose()
+    }
+  }
+}
+
+/**
  * Start main() with `options` and connect a client. Returns `{ handle, client, call, status, statusUntil, close, stateHome }`.
  * `call(name, args)` parses the JSON payload; `status()` is desk_status after admission settles.
  */
@@ -105,7 +124,7 @@ export async function startInProcess(options = {}, { connect = true } = {}) {
     async close() {
       await client.close()
       if (!input.writableEnded) input.end()
-      await handle.closed
+      await sessionClosed(handle)
     },
   }
 }
