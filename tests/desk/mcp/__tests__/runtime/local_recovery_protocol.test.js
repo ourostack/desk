@@ -187,6 +187,7 @@ test("a timeout after a retryable status and dispatched write never resends it",
   })
   assert.equal(result.report.code, "timeout")
   assert.equal(result.report.effects.mutation, "unknown")
+  assert.equal(result.report.result, null)
   assert.match(result.report.readback, /Do not retry/u)
   assert.match(result.report.readback, /--timeout-ms/u)
   assert.equal(fixture.sent.filter((request) => request.params?.name === "task_update").length, 1)
