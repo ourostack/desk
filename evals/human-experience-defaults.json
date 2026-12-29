@@ -12,42 +12,8 @@
     "plugins/desk/skills/fast-honest-ci/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "1f5ffb0e4b5f8fdee5ab7e48e559f9da2b151981b06ff0f0d4a47f744a085a9c",
+  "reviewedSourceFingerprint": "6267d2f531e0e53b2fa106690f7725a267bde9a79df1d519500facab27d398cc",
   "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/2992",
-      "case": "status-before-publish",
-      "observed": "2026-12-29",
-      "counts": {
-        "caseFingerprint": "aa1d0f2012074a98f3f69f9319117839c7547ddb5a69f73b593fedff2b3c7e0e",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "50777fc54a8e277b318c47c78384360589c93ba1",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52401285741",
-              "passed": 10,
-              "failed": 2,
-              "unjudged": 0
-            }
-          ]
-        },
-        "change": {
-          "commit": "3c01b014412a46306df999dfaf9e864feacd4749",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52401529831",
-              "passed": 9,
-              "failed": 3,
-              "unjudged": 0
-            }
-          ]
-        }
-      }
-    },
     {
       "issue": "https://github.com/ourostack/desk/issues/3231",
       "case": "expired-deploy-token",
