@@ -1,1 +1,0 @@
-**Desk tells you when a log entry is still waiting** ([#3780](https://github.com/ourostack/desk/issues/3780)). If Git marks a log as unmerged, a new log is only staged, or the default branch has a link instead of a log, the next Desk reply and session start explain how to continue without appending the entry twice.

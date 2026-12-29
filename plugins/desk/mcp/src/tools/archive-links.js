@@ -101,7 +101,7 @@ export async function recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDi
     const adopted = await adopt(file, text => archivedText({ text, rel: file, effectiveRoot, srcDir, archiveDir })).catch((error) => {
       // Only a file that can't be read is left out. Anything else, such as Git failing, stops the retry as before.
       if (!["EACCES", "EPERM"].includes(error.code)) throw error
-      return { reason: "it couldn't be read" }
+      return { reason: `its permissions don't let Desk read it (${error.code})` }
     })
     if (adopted === true) state.rewritten.push(file)
     else if (adopted !== null) {

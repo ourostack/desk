@@ -980,5 +980,5 @@ test("#4091: a failure that isn't about reading one file still stops the retry",
   const git = {physicalRoot:root,head:"HEAD",scope:[],spawnGit:() => ({status:0,stdout:"",stderr:""})}
   const recover = code => recoverLinkedFiles(git,{effectiveRoot:root,srcDir:at(source),archiveDir:at(destination),staged:false,wrote:["plan.md"]},async () => { throw Object.assign(new Error("no answer"),{code}) })
   await assert.rejects(recover("git_failed"),/no answer/u)
-  assert.match((await recover("EPERM")).not_rewritten[0].reason,/couldn't be read/u)
+  assert.match((await recover("EPERM")).not_rewritten[0].reason,/don't let Desk read it \(EPERM\)/u)
 })
