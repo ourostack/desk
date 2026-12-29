@@ -69,6 +69,15 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   ...Object.fromEntries(Object.entries(ACTION_TOOLS).map(([name, tool]) => [name, tool.description])),
 })
 
-// The MCP annotations tools/list serves with each tool (readOnlyHint and the rest), by tool name: today the ones the
-// declarations in actions/ generate. The Ouro AX census reads a tool's read-only evidence here (ax/walkers/mcp.mts).
-export const TOOL_ANNOTATIONS = Object.freeze(Object.fromEntries(Object.entries(ACTION_TOOLS).map(([name, tool]) => [name, tool.annotations])))
+const READ_ONLY = new Set(["desk_search", "desk_recall", "desk_status", "desk_skill"])
+const DESTRUCTIVE = new Set(["task_archive", "desk_save"])
+
+// Ouro actions derives openWorldHint from consent, which cannot express remote reads or a non-destructive remote write.
+// Any first successful tool call can start session boot, which syncs and checks GitHub, so all tools are open-world.
+export const TOOL_ANNOTATIONS = Object.freeze(Object.fromEntries(TOOL_NAMES.map((name) => [
+  name,
+  Object.freeze({
+    ...(ACTION_TOOLS[name]?.annotations ?? { readOnlyHint: READ_ONLY.has(name), destructiveHint: DESTRUCTIVE.has(name) }),
+    openWorldHint: true,
+  }),
+])))

@@ -6,10 +6,9 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import * as path from "node:path"
-import { ACTION_TOOLS } from "../actions/served.js"
 import { readCrewRoster } from "../desk/crew-roster.js"
-import { TOOL_NAMES } from "../tool-names.js"
 import { readAgentsMd } from "./agents-md.js"
+export { TOOL_ANNOTATIONS } from "../tool-names.js"
 
 /** True when `env.DESK_HOSTED` is set and is neither empty nor `0`, compared exactly as given (no trimming). */
 export function isHosted(env) {
@@ -46,22 +45,6 @@ export function hostedRefusal(name, input, env) {
   const reason = HOSTED_UNAVAILABLE[name]
   return reason === undefined ? null : { status: "refused", code: "hosted_unavailable", tool: name, reason }
 }
-
-const READ_ONLY = new Set(["desk_search", "desk_recall", "desk_status", "desk_skill"])
-// Tools that can remove or overwrite what was there: archive relocates a task and desk_save replaces files.
-const DESTRUCTIVE = new Set(["task_archive", "desk_save"])
-// Everything else can contact a remote, including asynchronous publication and hosted pulls.
-const CLOSED_WORLD = new Set(["desk_ready", "desk_skill"])
-
-// Ouro actions derives openWorldHint from consent, which cannot express remote reads or a non-destructive remote write.
-// Keep its other hints, but classify open-world behavior independently for every tool, defaulting new tools to true.
-export const TOOL_ANNOTATIONS = Object.freeze(Object.fromEntries(TOOL_NAMES.map((name) => [
-  name,
-  Object.freeze({
-    ...(ACTION_TOOLS[name]?.annotations ?? { readOnlyHint: READ_ONLY.has(name), destructiveHint: DESTRUCTIVE.has(name) }),
-    openWorldHint: !CLOSED_WORLD.has(name),
-  }),
-])))
 
 // A hosted client's own memory (claude.ai's, ChatGPT's) would split durable context between the client and the desk.
 const CLIENT_MEMORY = "Don't use this client's built-in memory. Durable context, preferences and task state live in the desk, written through Desk's tools, and the desk wins over anything the client's memory recalls. Never save to that memory. If the client lets you turn its memory off, do so. If it doesn't and its memory is on, tell the user once that Desk keeps their memory in the desk and that they can turn the client's memory off in its settings."

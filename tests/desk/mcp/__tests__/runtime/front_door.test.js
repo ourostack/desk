@@ -6,7 +6,8 @@ import { PassThrough } from "node:stream"
 import { readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { DOCTOR_REPAIRS, FRONT_DOOR_TOOLS, startFrontDoor } from "../../../../../plugins/desk/mcp/src/runtime/front-door.js"
-import { TOOL_ANNOTATIONS as ADMITTED_ANNOTATIONS, TOOL_NAMES } from "../../../../../plugins/desk/mcp/src/tool-names.js"
+import { ACTION_TOOLS } from "../../../../../plugins/desk/mcp/src/actions/served.js"
+import { TOOL_NAMES } from "../../../../../plugins/desk/mcp/src/tool-names.js"
 
 function serve(options = {}) {
   const input = new PassThrough()
@@ -204,7 +205,7 @@ test("tools/list serves the declared annotations before and after the handshake:
     assert.equal(list.desk_doctor.readOnlyHint, false)
     assert.equal(list.task_archive.destructiveHint, true)
     assert.equal(list.desk_save.destructiveHint, true)
-    for (const [name, annotations] of Object.entries(ADMITTED_ANNOTATIONS)) {
+    for (const [name, { annotations }] of Object.entries(ACTION_TOOLS)) {
       const { openWorldHint: _generatedOpenWorld, ...generated } = annotations
       const { openWorldHint: _servedOpenWorld, ...served } = list[name]
       assert.deepEqual(served, generated, name)
@@ -220,8 +221,8 @@ test("tools/list tells clients which tools can reach outside the desk", async ()
   const expected = {
     task_create: true, task_update: true, task_archive: true, task_focus: true, task_signoff: true,
     track_create: true, track_update: true, friction_add: true, friction_rollup: true, lesson_add: true,
-    desk_save: true, note: true, desk_search: true, desk_recall: true, desk_ready: false,
-    desk_context: true, desk_status: true, desk_doctor: true, desk_skill: false,
+    desk_save: true, note: true, desk_search: true, desk_recall: true, desk_ready: true,
+    desk_context: true, desk_status: true, desk_doctor: true, desk_skill: true,
     improvement_open: true, improvement_next: true, improvement_update: true,
   }
   const tools = lines[0].result.tools

@@ -30,8 +30,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js"
 
-import { TOOL_NAMES, TOOL_DESCRIPTIONS } from "./tool-names.js"
-import { TOOL_ANNOTATIONS } from "./runtime/hosted.js"
+import { TOOL_NAMES, TOOL_DESCRIPTIONS, TOOL_ANNOTATIONS } from "./tool-names.js"
 import { unknownToolMessage } from "./tool-refusal.cjs"
 import { TOOL_INPUT_SCHEMAS } from "./tool-schemas.js"
 import { ACTION_TOOLS } from "./actions/served.js"
