@@ -1573,9 +1573,8 @@ function buildTreeWithOverrides({ topGit, gitDir, baseCommit, overrides }) {
   }
 }
 
-// Making a commit moves no branch, so one that timed out is asked for again with a checkout's room instead of dropping the whole
-// replay (#4181, #4195). Git can write the commit and still miss the deadline, even with exit 0. With both dates pinned the
-// second try names that same commit; without them the first is only an unused object.
+// `git commit-tree` can write the commit before it times out, and even exit 0 (#4181, #4195). Asking again is safe because it
+// moves no branch, even if the second try makes a commit with another ID.
 function commitTree(git, args, env) {
   const first = git(["commit-tree", ...args], undefined, env)
   return first.error?.code === "ETIMEDOUT" ? { ...git(["commit-tree", ...args], CHECKOUT_TIMEOUT_MS, env), retried: true } : first
@@ -1586,7 +1585,7 @@ function commitTreeOn({ topGit, tree, parent, subject, source, unread }) {
   // Node leaves an undefined variable out, so Git then uses the time now.
   const created = commitTree(topGit, [tree, "-p", parent, "-m", subject], { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
   const sha = created.stdout.trim()
-  return created.status === 0 && OBJECT_ID.test(sha) ? sha : null
+  return created.status === 0 && !created.error && OBJECT_ID.test(sha) ? sha : null
 }
 
 function validQuarantineCheckpoint(git, quarantine, head, onto) {

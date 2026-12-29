@@ -434,6 +434,7 @@ for (const ending of Object.keys(LATE)) for (const written of [true, false]) {
     assert.equal(seen.pushes, 1)
     assert.equal(bare(origin, ["rev-parse", "main"]).trim(), seen.commits[0])
     assert.deepEqual(subjectsOnOrigin(origin), ["second", "desk: local change", "elsewhere: remote change", "seed notes", "seed card"])
+    assert.deepEqual(["tasks/mine.md", "tasks/more.md", "notes/remote.md"].map(file => bare(origin, ["show", `main:${file}`])), ["mine\n", "more\n", "remote\n"])
     assert.deepEqual(undeliveredCommits({ root: desk }), [])
   })
 
@@ -453,6 +454,7 @@ for (const ending of Object.keys(LATE)) for (const written of [true, false]) {
 
     assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, fileProblem() {} }), { result: "ok" })
     assert.deepEqual(subjectsOnOrigin(origin), ["second", "desk: local change", "elsewhere: remote change", "seed notes", "seed card"])
+    assert.deepEqual(["tasks/mine.md", "tasks/more.md", "notes/remote.md"].map(file => bare(origin, ["show", `main:${file}`])), ["mine\n", "more\n", "remote\n"])
     assert.deepEqual(undeliveredCommits({ root: desk }), [])
     assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
     assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
