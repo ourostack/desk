@@ -18,6 +18,8 @@ import { isDeepStrictEqual } from "node:util"
 import { leftOutFiles } from "../util/left-out-files.js"
 import {
   nowIso,
+  assertCardUtf8,
+  readCardTextForUpdate,
   readMarkdown,
   parseMarkdownText,
   writeMarkdown,
@@ -1067,19 +1069,26 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   return withNext(result)
 }
 
-// Sets the task's `State` in the track card's Tasks table when the card has one in the documented format and no one has
-// unstaged edits in it; returns the card's path when it wrote it, else null. A track card that is missing, unreadable,
-// or has no such row is left alone.
+// The task itself is already saved. Only include the track in the commit if we wrote it.
 async function updateTrackRow({ trackFile, slug, status, spawnGit }) {
   try {
-    if (isGitRepository(path.dirname(trackFile), spawnGit) && hasUnstagedWork(path.dirname(trackFile), ["track.md"], spawnGit)) return null
-    const next = setTaskState(await fs.readFile(trackFile, "utf8"), slug, String(status))
+    // A peer can commit while Git checks the track. Build the edit from the bytes after that check.
+    const dir = path.dirname(trackFile)
+    const unstaged = isGitRepository(dir, spawnGit) && hasUnstagedWork(dir, ["track.md"], spawnGit)
+    const next = setTaskState(await readCardTextForUpdate(trackFile), slug, String(status))
     if (next === null) return null
+    if (unstaged) {
+      return { note: `Desk left the row in track.md alone because the file has unstaged changes. Check those edits and set State to ${status}.` }
+    }
     worktreePublication()?.capture(trackFile, next)
-    await fs.writeFile(trackFile, next, "utf8")
-    return trackFile
-  } catch {
-    return null
+    await writeFileAtomic(trackFile, next)
+    return { file: trackFile }
+  } catch (error) {
+    if (error.code === "ENOENT") return null
+    if (error.code === "fm_invalid_utf8") {
+      return { note: `Desk did not update the row in track.md because the file is not valid UTF-8. Open it in its original encoding, set State to ${status} and save it as UTF-8.` }
+    }
+    return { note: `Desk left the row in track.md unchanged: ${error.code ?? error.message}. Check for pending edits and write access, then set State to ${status}.` }
   }
 }
 
@@ -1193,7 +1202,8 @@ function patchedCardText(raw, existing, fields) {
  *
  * Preserves: `schema_version`, `created`. Always refreshes `updated` to now.
  *
- * Errors: refuses if the task doesn't exist.
+ * Errors: refuses if the task doesn't exist or its card is not UTF-8.
+ * If the task was saved but its track row could not be updated, `track_row_note` says why.
  *
  * Evidence on `done`: `evidence: { kind, ref }` is checked by `doneEvidence`.
  * What it can't confirm never stops the move: it goes on the card as
@@ -1353,7 +1363,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const trackFile = trackCardOf(filePath)
   // The steps are refreshed from GitHub first, from this read of the card. The card is then read again, whole, and everything this call writes
   // (its frontmatter, its step, the refreshed cells, the done check) is built from that second read, so nothing another session wrote during the wait is overwritten.
-  const seen = await readMarkdown(filePath)
+  const seen = await readMarkdown(filePath, { forUpdate: true })
   assertStaysFinished({ deskRoot, found, track, slug, status: frontmatter?.status, current: seen.data.status, code: "task_update_task_is_archived" })
   const pauseGiven = values.pause_reason !== undefined && values.pause_reason !== null
   const pausing = (frontmatter?.status ?? seen.data.status) === "paused" && (frontmatter?.status === "paused" || pauseGiven)
@@ -1392,7 +1402,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       actual: await fileRevision(filePath),
     })
   }
-  const existing = await readMarkdown(filePath)
+  const existing = await readMarkdown(filePath, { forUpdate: true })
   const committed = readCommittedCard(filePath, spawnGit)
   const oursFrontmatter = { ...seen.data, ...(frontmatter ?? {}) }
   const droppedLocalOnly = []
@@ -1584,7 +1594,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
   const trackRow = statusChanged ? await updateTrackRow({ trackFile, slug, status: merged.status, spawnGit }) : null
-  const companions = trackRow === null ? [] : [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")]
+  const companions = trackRow?.file ? [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")] : []
   if (lane && logged) companions.push("log.md")
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
@@ -1593,14 +1603,15 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const deskCommit = stage && !commit ? headSha(path.dirname(filePath), spawnGit, ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, filePath))
-  if (trackRow !== null) search?.noteChange(relPath(deskRoot, trackRow))
-  if (lane && commit) return withNext({ status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: relPath(deskRoot, filePath), commit })
+  if (trackRow?.file) search?.noteChange(relPath(deskRoot, trackRow.file))
+  const rowNote = trackRow?.note ? { track_row_note: trackRow.note } : {}
+  if (lane && commit) return withNext({ status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: relPath(deskRoot, filePath), commit, ...rowNote })
   // A note on an archived card doesn't start its job's evaluation again.
   const finishedNow = !archived || statusChanged || given !== undefined
   if (finishedNow && TERMINAL_STATUSES.has(merged.status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: merged.status })
   // A return asks the factory to re-derive the job's sessions, as a terminal move does; a return to a terminal status was asked for just above.
   else if (returnReason !== undefined) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
-  const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath), ...archivedAnswer({ deskRoot, found, track, slug }) }
+  const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath), ...rowNote, ...archivedAnswer({ deskRoot, found, track, slug }) }
   if (pause || keptPause) result.pause_reason = shownPauseReason(merged.pause_reason)
   else if (pauseGiven && !pausing) result.pause_note = PAUSE_NOT_USED
   if (pauseMissing !== undefined) result.pause_note = pauseNote(pauseMissing, { track, slug, resume: resumeStatus(existing.data, committed) })
@@ -2023,6 +2034,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       archiveBump.updated = nowIso()
       archiveBump.record = applyMove(recordSource, { to: archiveBump.status, at: archiveBump.updated })
     }
+    // Check the shared frontmatter writer's input before moving it. A plain move needs no decoding.
+    if (!relocated && (archiveBump || Object.hasOwn(sourceCard.data, "factory_report_unavailable"))) assertCardUtf8(sourceCardBytes, srcFile)
   }
 
   if (sourceCardBytes !== null && !(await fs.readFile(relocated ? archivedFile : srcFile)).equals(sourceCardBytes))
