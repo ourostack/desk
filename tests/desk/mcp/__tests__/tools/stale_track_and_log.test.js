@@ -748,6 +748,17 @@ const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i)
     delete process.env.GIT_AUTHOR_DATE
   }
 }
+// The save is published with main's text, and the answer names the branch's edit and the commit that has it.
+const saysWhatItReplaced = ({ answer, says, mine, head, file, saved, wanted }) => {
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(saved.replace(/\n{2,}/gu, "\n\n").trimEnd(), wanted.replace(/\n{2,}/gu, "\n\n").trimEnd())
+  assert.match(answer.merge_note, says)
+  assert.match(answer.merge_note, /main's text was kept/u)
+  assert.doesNotMatch(answer.merge_note, /kept both changes/u)
+  const command = `git show ${head.slice(0, 12)}:${file}`
+  assert.ok(answer.merge_note.includes(command), answer.merge_note)
+  assert.equal(git(mine, "show", `${head}:${file}`), git(mine, ...command.split(" ").slice(1)))
+}
 const LONG = "Published words. ".repeat(30).trim()
 for (const [what, track, steps, seconds, says] of [
   ["main rewords a replaced line", TABLE, [
@@ -781,7 +792,7 @@ for (const [what, track, steps, seconds, says] of [
   ["the branch restoration has an earlier Git second", TABLE, [
     [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"], [PUT_BACK, "mine"],
   ], [1, 3, 4, 2], /First note\./u],
-]) test(`a save preserves the branch's edit when ${what}`, { todo: what.includes("Git second") || what.includes("rewords") ? "Git history does not distinguish this from a published edit" : false }, async () => {
+]) test(`a save never undoes the branch's edit unsaid when ${what}`, async () => {
   const checkouts = await fixture({ track })
   const { mine, main, origin } = checkouts
   await inTurn(checkouts, steps, seconds)
@@ -789,7 +800,10 @@ for (const [what, track, steps, seconds, says] of [
   const tip = git(origin, "rev-parse", "main")
   const mineNow = (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later.")
   await fs.writeFile(path.join(mine, TRACK), mineNow)
+  const head = git(mine, "rev-parse", "HEAD").trim()
   const answer = await again(mine, TRACK)
+  // Git's history is the same as after an ordinary published edit here, so the save goes through and names what it replaced.
+  if (what.includes("Git second") || what.includes("rewords")) return saysWhatItReplaced({ answer, says, mine, head, file: TRACK, saved: main(TRACK), wanted: before.replace("Why it exists.", "Saved later.") })
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, says)
   assert.equal(git(origin, "rev-parse", "main"), tip)
@@ -826,6 +840,7 @@ for (const [what, ours, theirs] of [
   const answer = await again(mine, TRACK)
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
+  assert.match(answer.merge_note, /kept both changes/u)
 })
 
 test("a branch can save after main took in its replacement and added a separate note", async () => {
@@ -852,7 +867,7 @@ for (const [what, steps] of [
     [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"],
     [(text) => text + entry(2, "First note."), "theirs"], [PUT_BACK, "mine"],
   ]],
-]) test(`a log save preserves the branch's edit when ${what}`, { todo: what.includes("reworded") ? "Git history does not distinguish this from a published edit" : false }, async () => {
+]) test(`a log save never undoes the branch's edit unsaid when ${what}`, async () => {
   const checkouts = await fixture({ log: HEADER + entry(1, "First note.") })
   const { mine, main, origin } = checkouts
   await inTurn(checkouts, steps, undefined, LOG)
@@ -860,7 +875,9 @@ for (const [what, steps] of [
   const tip = git(origin, "rev-parse", "main")
   const mineNow = (await fs.readFile(path.join(mine, LOG), "utf8")) + entry(3, "Saved later.")
   await fs.writeFile(path.join(mine, LOG), mineNow)
+  const head = git(mine, "rev-parse", "HEAD").trim()
   const answer = await again(mine, LOG)
+  if (what.includes("reworded")) return saysWhatItReplaced({ answer, says: /took out ".*First note\./u, mine, head, file: LOG, saved: main(LOG), wanted: before + entry(3, "Saved later.") })
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, /First note\.|None yet\./u)
   assert.equal(git(origin, "rev-parse", "main"), tip)
