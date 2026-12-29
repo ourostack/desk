@@ -257,14 +257,20 @@ export async function readLogGit(root, args, signal) {
   return result.status === 0 ? result.stdout : null
 }
 
-/** Whether an ignore rule covers `file`, which need not exist. Never for a file the index holds. Null when Git could not say. */
+/** What Git said. Throws when it gave no answer, which a check must never take for a no. */
+export function answered(value) {
+  if (value === null) throw new Error("Git gave no answer")
+  return value
+}
+
+/** Whether an ignore rule covers `file`, which need not exist. Never for a file the index holds. Throws when Git could not say. */
 export async function isIgnoredPath(root, file, signal) {
   // With these options Git names every path it is asked about, so no output means that it gave no answer.
   const { stdout } = await gitReads.read({
     root, args: ["--no-optional-locks", "check-ignore", "-v", "-n", "--", file],
     env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
   }, { signal })
-  return stdout === "" ? null : !/^(?:::\t|[^\t]*?:\d+:!)/u.test(stdout)
+  return !/^(?:::\t|[^\t]*?:\d+:!)/u.test(answered(stdout || null))
 }
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.

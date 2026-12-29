@@ -8,7 +8,7 @@ import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
 import { compareLog, heldLogEntries, LOG_CHECK_BYTES, missingLogIds } from "./log-entries.js"
 import { commandArgument } from "./pr-publication.js"
-import { isIgnoredPath, logsMayBePending, readCheckedObject, readLogGit, syncStatusPath } from "./sync-worker.js"
+import { answered, isIgnoredPath, logsMayBePending, readCheckedObject, readLogGit, syncStatusPath } from "./sync-worker.js"
 
 const receiptId = id => typeof id === "string" && /^\d+-[a-f0-9]{16}\.json$/u.test(id)
 
@@ -72,12 +72,9 @@ async function blockedPlaces(root, { file, places, unwrittenIds = [] }, tree, si
   for (const place of places.filter(({ made }) => isLogPlace(made.name))) {
     const target = path.join(path.dirname(file), place.made.name)
     const ignored = await isIgnoredPath(root, target, signal)
-    if (ignored === null) return null
     const state = placeOnDisk(file, place.made)
     if (!ignored && state !== "changed" && !(state === "missing" && unwrittenIds.includes(place.id))) continue
-    const committed = await tree(target)
-    if (committed === null) return null
-    if (!committed) blocked.push({ ...place, cause: ignored ? "place_ignored" : `place_${state}` })
+    if (!answered(await tree(target))) blocked.push({ ...place, cause: ignored ? "place_ignored" : `place_${state}` })
   }
   return blocked
 }
@@ -103,7 +100,6 @@ async function current(root, record, excerpts, signal) {
   const remoteType = remote && !remote.startsWith("100")
   const headType = !target && local && !local.startsWith("100")
   const blocked = await blockedPlaces(root, record, at => tree(main || "HEAD", at), signal)
-  if (blocked === null) return unavailable(record)
   const waitsOnGit = headType || unmerged || indexType || remoteType || !(local || remote || !listed)
   if (!waitsOnGit && !blocked.length) return null
 
@@ -114,7 +110,8 @@ async function current(root, record, excerpts, signal) {
   if (bases.some(text => Buffer.byteLength(text) * record.entries.length > LOG_CHECK_BYTES)) return { ...unavailable(record), limited: true }
   const compared = compareLog(["", ...bases.map(text => Buffer.from(text).toString("latin1"))], record.disk, record.entries.map(entry => entry.text))
   const { ids, uncertain } = missingLogIds(record, compared)
-  const place = blocked.find(({ id }) => record.placeIds?.includes(id) || ids.includes(id) || uncertain.includes(id))
+  const holding = new Set([...record.placeIds ?? [], ...ids, ...uncertain])
+  const place = blocked.find(({ id }) => holding.has(id))
   const byPlace = place ? { ...record, ids, uncertain, cause: place.cause, place: place.made.name } : null
   if (!ids.length && !uncertain.length) return byPlace && { ...byPlace, committed: true }
   record = { ...record, ids, uncertain }

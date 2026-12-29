@@ -5,13 +5,14 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
-import { adoptOlderEntries, compareLog, logHeader, otherTextState, readLogRecords, recordLogEntry, rememberLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { adoptOlderEntries, compareLog, logHeader, logPlaces, otherTextState, readLogRecords, recordLogEntry, rememberLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { adoptMarkedEntries, logsMayBePending, markLogsPending, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { setIndexEntries } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { removeTree } from "../_remove_tree.js"
+import { mkTempRoot } from "../_temp_roots.js"
 
 // #3644: the push worker publishes the entries Desk wrote in a task's log and never what somebody else has there. Every desk and remote here is a scratch one.
 
@@ -755,4 +756,10 @@ test("main's newer text in a log is nobody's draft, and nobody can tell when Git
   await fs.writeFile(path.join(root, LOG), newer)
   git(root, ["add", "."])
   assert.deepEqual([otherTextState(root, LOG, spawnSync), otherTextState(root, LOG, cut("symbolic-ref"))], [false, null])
+})
+
+test("a log outside Git has no place files to commit", async () => {
+  const root = await mkTempRoot("desk-log-outside-git-")
+  writeFileSync(path.join(root, "log.md"), "# Log\n")
+  assert.equal(logPlaces(root, "log.md"), null)
 })

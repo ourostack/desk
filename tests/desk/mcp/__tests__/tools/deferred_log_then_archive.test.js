@@ -289,6 +289,15 @@ test("an index Git refuses to change leaves the branch as it was", async () => {
   assert.equal(git(root, ["rev-parse", "HEAD"]), head)
 })
 
+test("when Git can't list the place files, a worktree branch's log is still committed for the archive", async () => {
+  const { root } = await worktree()
+  await queue(root, "Queued entry.")
+  assert.equal(commitWaitingLogs(root), "committed")
+  commitWaitingLogsForArchive(root, path.join(root, "track/existing"), (command, args, options) =>
+    args.includes("ls-tree") && args.includes("--name-only") ? { status: 128, stdout: "", stderr: "failed" } : spawnSync(command, args, options))
+  assert.match(git(root, ["show", "HEAD:track/existing/log.md"]), /Queued entry\./u)
+})
+
 test("another writer's text in a worktree branch's log still stops the archive and is committed nowhere", async () => {
   const { root, origin } = await worktree()
   const log = path.join(root, "track/existing/log.md")

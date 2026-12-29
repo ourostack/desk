@@ -6,7 +6,7 @@ import * as path from "node:path"
 import { heldLogEntries, logHeader, recordLogEntry, withQueuedLogs } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { logConflictFields } from "../../../../../plugins/desk/mcp/src/runtime/log-conflicts.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
-import { commitPendingLogs, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { commitPendingLogs, isIgnoredPath, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { isLogPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
@@ -988,6 +988,10 @@ for (const branch of ["mine", "other"]) {
     assert.deepEqual(await notices(root), [])
   })
 }
+
+test("asking whether a path is ignored fails where Git has no answer", async () => {
+  await assert.rejects(isIgnoredPath(await mkTempDeskRoot(), "log.md"), /Git gave no answer/u)
+})
 
 test("waiting logs: an entry taken out of the log again needs no place", async () => {
   const { other: root } = await fixture()
