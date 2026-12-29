@@ -44,7 +44,7 @@ import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
-import { otherTextState } from "../runtime/log-entries.js"
+import { otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
@@ -317,9 +317,23 @@ function gitStepFailed(step, what, stderr) {
  */
 function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }) {
   const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
-  if (allowDirty || !isGitRepository(root, spawnGit)) return
+  if (!isGitRepository(root, spawnGit)) return
+  const changed = unstagedLogs(root, paths, spawnGit)
+  const apart = changed === null ? { rel: null, only: null } : changed.map((rel) => ({ rel, only: stagedOnlyState(root, rel, spawnGit) })).find(({ only }) => only !== false)
+  // Moving a folder stages its files as they are, so this change would be gone, whatever the caller allows.
+  if (apart?.only === true) {
+    throw Object.assign(new Error(`${tool}: Add the staged change in ${shown(apart.rel)} to the file, or unstage it, then move again: Git's index holds a change to that log that the file doesn't show, and the move would drop it. ` +
+      "Nothing was moved"), { code: "move_commit_or_finish_that_work" })
+  }
+  if (apart?.only === "conflict") {
+    throw Object.assign(new Error(`${tool}: Fix the conflict in ${shown(apart.rel)} and mark it resolved, then move again: Git still holds that log as an unresolved conflict. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
+  }
+  if (allowDirty) {
+    if (apart === undefined) return
+    throw Object.assign(new Error(`${tool}: Run the move again: a Git call failed or was cut off, so Desk can't tell whether ${apart.rel === null ? "a log there" : shown(apart.rel)} has a staged change that the move would drop. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
+  }
   if (hasUnstagedWork(root, paths.map((p) => relPath(root, p)), spawnGit)) {
-    const logs = unstagedLogs(root, paths, spawnGit).map((rel) => `, in ${shown(rel)}`).join("")
+    const logs = (changed ?? []).map((rel) => `, in ${shown(rel)}`).join("")
     throw Object.assign(new Error(
       `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files${logs}, so another session may be working there; ` +
         "commit or finish that work first, or pass allow_dirty: true to move it anyway"), { code: "move_commit_or_finish_that_work" })
@@ -332,11 +346,11 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
 }
 
-// The logs under `paths` that hold unstaged or untracked text, relative to `root`. None when Git can't say.
+// The logs under `paths` that hold unstaged or untracked text, relative to `root`. Null when Git can't say.
 function unstagedLogs(root, paths, spawnGit) {
   const listed = spawnGit("git", ["-C", root, "--literal-pathspecs", "ls-files", "--modified", "--others", "--exclude-standard", "-z", "--", ...paths.map((p) => relPath(root, p))],
     { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
-  return listed.status === 0 ? listed.stdout.split("\0").filter((rel) => path.posix.basename(rel) === "log.md") : []
+  return listed.status === 0 ? [...new Set(listed.stdout.split("\0"))].filter((rel) => path.posix.basename(rel) === "log.md") : null
 }
 
 // The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,
@@ -347,7 +361,8 @@ function otherStagedLog(root, paths, spawnGit) {
   if (staged.status !== 0) return { rel: null, other: false }
   for (const rel of staged.stdout.split("\0")) {
     if (path.posix.basename(rel) !== "log.md") continue
-    const other = otherTextState(root, rel, spawnGit)
+    // What would be committed is what is staged, and Git can be told to ignore the file.
+    const other = otherTextState(root, rel, spawnGit, { staged: true })
     if (other !== false) return { rel, other }
   }
   return null
