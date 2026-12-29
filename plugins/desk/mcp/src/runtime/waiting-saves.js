@@ -151,7 +151,7 @@ export function savesStillWaiting({ root, env, spawnGit = spawnSync, now = Date.
       .flatMap((record) => (stillWaiting(record, quick) ?? record).paths.map((file) => ({ file: path.join(record.root, file), at: Date.parse(record.created) })))
     const checkout = checkoutOf(root)
     const due = checkout === null ? [] : readLogRecords(checkout).filter((record) => now - record.at > LOG_DUE_MS)
-    const logs = due.length === 0 ? [] : waitingLogs(root, quick)
+    const logs = due.length === 0 ? [] : waitingLogs(root, quick, { entriesOnly: true })
     found.push(...due.filter((record) => logs.includes(record.path)).map((record) => ({ file: path.join(checkout.top, record.path), at: record.at })))
     const since = new Map()
     for (const { file, at } of found.sort((a, b) => a.at - b.at)) if (!since.has(file)) since.set(file, at)

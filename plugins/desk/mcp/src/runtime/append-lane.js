@@ -13,7 +13,7 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, realpathSync, statSync } from "node:fs"
 import * as path from "node:path"
-import { ensurePlace } from "../desk/record-place.js"
+import { ensurePlace, placeOnDisk } from "../desk/record-place.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
@@ -30,9 +30,11 @@ const isWaiting = (log) => log.missing.length > 0 || log.places.length > 0
 
 // The index entries of the places that go with a log's entries, or null when one is ignored or not as Desk wrote it: then the log waits, and `hold` says so.
 function placeEntries(git, top, log, hold) {
-  const blocked = log.places.filter(({ place, ignored }) => ignored || !ensurePlace(path.join(top, log.path), place))
+  const file = path.join(top, log.path)
+  const blocked = log.places.filter(({ place, ignored }) => ignored || !ensurePlace(file, place))
   if (blocked.length > 0) {
-    hold(log, "place", undefined, blocked.map(({ id }) => id))
+    const ids = (items) => items.map(({ id }) => id)
+    hold(log, "place", undefined, { placeIds: ids(blocked), unwrittenIds: ids(blocked.filter(({ place }) => placeOnDisk(file, place) === "missing")) })
     return null
   }
   const entries = log.places.map(({ path: file, place }) => {
@@ -58,14 +60,14 @@ function checkoutNow(root) {
   }
 }
 
-/** The task logs, relative to the checkout's top and with `/`, that hold an entry of Desk's HEAD lacks. When Git cannot say, every log with a recorded entry. */
-export function waitingLogs(root, spawnGit = spawnSync) {
+/** The task logs, relative to the checkout's top and with `/`, that hold an entry of Desk's HEAD lacks, or only an entry's place. When Git cannot say, every log with a recorded entry. `entriesOnly` leaves out a log that waits only for a place. */
+export function waitingLogs(root, spawnGit = spawnSync, { entriesOnly = false } = {}) {
   const checkout = checkoutNow(root)
   const records = checkout === null ? [] : readLogRecords(checkout)
   if (records.length === 0) return []
   const head = headOf(checkout.top, spawnGit)
   const logs = head === null ? null : readWaitingLogs(checkout, head, spawnGit)
-  return logs === null ? [...new Set(records.map((record) => record.path))] : logs.filter(isWaiting).map((log) => log.path)
+  return logs === null ? [...new Set(records.map((record) => record.path))] : logs.filter(entriesOnly ? (log) => log.missing.length > 0 : isWaiting).map((log) => log.path)
 }
 
 /** Waits until no waiting log has changed for `quietMs`, at most `maxWaitMs`. `sleep` is the caller's clock. */
@@ -189,7 +191,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
     const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
     const { top } = checkout
-    const hold = (log, cause, target, placeIds) => {
+    const hold = (log, cause, target, held) => {
       if (!report || cause === "unread") return
       let receipts
       try {
@@ -198,7 +200,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
         // The block is real even if its writer cannot be verified. Omit copy numbers and continue the other logs.
         receipts = { ids: log.records.map(record => path.basename(record.file)), refreshFailed: true }
       }
-      if (receipts.ids.length) report.held.set(log.path, { gitPath: log.path, cause, target, placeIds, ...receipts })
+      if (receipts.ids.length || held) report.held.set(log.path, { gitPath: log.path, cause, target, ...held, ...receipts })
     }
     for (let again = 0; ; again += 1) {
       const head = headOf(top, spawnGit)
@@ -236,7 +238,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
           const reason = waitReason(git, log, indexed(log))
           if (reason) hold(log, reason, target)
           return !reason
-        }).map((log) => ({ ...log, saved: placeEntries(git, top, log, (held, cause, _, placeIds) => hold(held, cause, target, placeIds)) })).filter((log) => log.saved !== null)
+        }).map((log) => ({ ...log, saved: placeEntries(git, top, log, (log, cause, _, held) => hold(log, cause, target, held)) })).filter((log) => log.saved !== null)
         if (ready.length === 0) return "stage_failed"
         committed = publishLogs(checkout, ready, commitMessage(ready.map((log) => log.path)), target, spawnGit, hold)
         logs = committed.ok ? ready.filter((log) => committed.sent.has(log.path)) : ready

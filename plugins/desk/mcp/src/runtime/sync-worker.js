@@ -154,6 +154,7 @@ function combineLogHolds(current, incoming, desk) {
   const previous = new Set(current.ids ?? [])
   const next = new Set(incoming.ids)
   const copies = { ...current.copies, ...incoming.copies }
+  const both = key => [...new Set([...current[key] ?? [], ...incoming[key] ?? []])]
   // A delayed worker can finish last. Use the observation that matches the file still on disk.
   const live = current.version && current.version === logVersion(path.join(desk, incoming.path)) ? current : incoming
   for (const key of Object.keys(copies)) {
@@ -164,7 +165,7 @@ function combineLogHolds(current, incoming, desk) {
     ...incoming, target: incoming.target ?? current.target, headerId: incoming.headerId ?? current.headerId,
     version: live.version, queueVersion: live.queueVersion,
     copies, ids: [...new Set([...previous, ...next])],
-    placeIds: [...new Set([...current.placeIds ?? [], ...incoming.placeIds ?? []])],
+    placeIds: both("placeIds"), unwrittenIds: both("unwrittenIds"),
   }
 }
 

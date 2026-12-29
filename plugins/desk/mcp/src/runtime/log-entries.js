@@ -329,15 +329,15 @@ export async function heldLogEntries(root, holds, signal) {
         budget -= bytes.length
         const record = parseRecord(receipt, bytes.toString("utf8"))
         if (record.path !== hold.gitPath && !samePlace(top, record.path, hold.gitPath)) continue
-        if (record.place) places.push({ id, made: record.place })
+        if (record.place) places.push({ id, made: record.place, texts: record.texts })
         for (const [index, text] of record.texts.entries()) {
           const copy = hold.copies?.[`${id}:${index}`]
           if (text && (hold.ids.includes(id) || (id === hold.headerId && HEADER.test(lf(text))))) candidates.push({ id, text, copy })
         }
       }
-      if (budget && !candidates.length) continue
+      if (budget && !candidates.length && !places.length) continue
       // Bound the matching work as well as the read: each recorded entry can cost one pass over the log.
-      const bytes = budget ? await readForNotice(file, budget / candidates.length, signal) : undefined
+      const bytes = budget ? await readForNotice(file, budget / Math.max(1, candidates.length), signal) : undefined
       if (bytes === null) continue
       if (!bytes) {
         held.push({ ...hold, unavailable: true, limited: true })
@@ -349,9 +349,11 @@ export async function heldLogEntries(root, holds, signal) {
       const entries = candidates.filter(entry => normalized.includes(lf(entry.text)))
       // The generated header counts when comparing staged text, but never identifies a waiting writer on its own.
       const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
-      if (!ids.length) continue
+      // An entry somebody took out of the log again needs no place.
+      const written = places.filter(({ texts }) => texts.every(text => normalized.includes(lf(text))))
+      if (!ids.length && !written.length) continue
       const changed = await possibleReplacement(queue, hold, known, signal)
-      held.push({ ...hold, ids, entries, disk, changed, places, file })
+      held.push({ ...hold, ids, entries, disk, changed, places: written, file })
     } catch {
       held.push({ ...hold, unavailable: true })
     }

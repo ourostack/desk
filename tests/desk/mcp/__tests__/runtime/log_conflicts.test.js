@@ -10,6 +10,9 @@ import { commitPendingLogs, readSyncStatus, updateSyncStatus } from "../../../..
 import { isLogPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { removeTree } from "../_remove_tree.js"
+import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { savesStillWaiting } from "../../../../../plugins/desk/mcp/src/runtime/waiting-saves.js"
 import { mkTempDeskRoot, readFriction } from "../tools/_helpers.js"
 import { count, entry, fixture, git, log, LOG, withFs } from "../tools/_stale_checkouts.js"
 
@@ -918,7 +921,7 @@ for (const branch of ["mine", "other"]) {
     await fs.mkdir(path.join(root, path.dirname(another)), { recursive: true })
     queue(root, another)
     assert.deepEqual((await notices(root)).filter(item => item.path === LOG), [named], "another card's entry leaves its writer known")
-    await fs.rm(path.join(root, path.dirname(another)), { recursive: true })
+    await removeTree(path.join(root, path.dirname(another)))
     git(root, "add", "-f", place)
     git(root, "commit", "-qm", "Their copy")
     if (branch === "mine") git(root, "push", "-q", "origin", "HEAD:main")
@@ -932,6 +935,70 @@ for (const branch of ["mine", "other"]) {
     assert.equal(commitPendingLogs({ root }), "committed")
   })
 }
+
+// Long enough after the entries were logged for desk_status to name what still waits.
+const later = () => Date.now() + 10 * 60_000
+
+for (const branch of ["mine", "other"]) {
+  test(`waiting logs: a committed entry whose place alone is stuck says so (${branch})`, async () => {
+    const { [branch]: root } = await fixture()
+    const place = path.join(root, path.dirname(LOG), PLACE.name)
+    const shown = path.posix.join(path.posix.dirname(LOG), PLACE.name)
+    queue(root, LOG, [entry(2, "Committed by hand")], { place: PLACE, occurrence: 1 })
+    git(root, "add", LOG)
+    git(root, "commit", "-qm", "By hand")
+    if (branch === "mine") git(root, "push", "-q", "origin", "HEAD:main")
+    writeFileSync(place, "somebody's draft")
+    assert.equal(commitPendingLogs({ root }), "stage_failed")
+    const [stuck, ...others] = await notices(root)
+    assert.deepEqual(others, [])
+    assert.ok(stuck.reason.startsWith(`The entry in ${LOG} is already committed, but ${shown} is not: somebody changed`), stuck.reason)
+    assert.match(stuck.reason, /Move their copy aside\./u)
+    assert.match(stuck.reason, /Don't save or change the log/u)
+    assert.doesNotMatch(stuck.reason, /which writer owns/u)
+    assert.equal(stuck.route_around.committed_locally_when.argv.at(-1), shown)
+    assert.deepEqual(savesStillWaiting({ root, env: process.env, now: later() }), [], "a clean log is not named as a file to save")
+    await fs.rm(place)
+    assert.deepEqual(await notices(root), [])
+    assert.equal(commitPendingLogs({ root }), "committed")
+    assert.equal(readFileSync(place, "utf8"), PLACE.text)
+  })
+
+  test(`waiting logs: a place Desk could not write says so (${branch})`, async () => {
+    const { [branch]: root } = await fixture()
+    const place = path.join(root, path.dirname(LOG), PLACE.name)
+    queue(root, LOG, undefined, { place: PLACE, occurrence: 1 })
+    const write = writeFileSync
+    await withFs({ writeFileSync: (file, ...args) => {
+      if (path.basename(String(file)) === PLACE.name) throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+      return write(file, ...args)
+    } }, () => assert.equal(commitPendingLogs({ root }), "stage_failed"))
+    assert.equal(existsSync(place), false)
+    const [stuck] = await notices(root)
+    assert.match(stuck.reason, /Desk couldn't create the file beside it/u)
+    assert.match(stuck.reason, /Check that Desk can write in the log's folder/u)
+    assert.equal(stuck.route_around.steps[0].argv.at(-1), path.posix.join(path.posix.dirname(LOG), PLACE.name))
+    const waiting_saves = savesStillWaiting({ root, env: process.env, now: later() })
+    assert.deepEqual(waiting_saves.map(save => save.path), [LOG])
+    const note = conflicts => compactStatus({ status: "ok", state: "ready", root: { path: root }, waiting_saves, ...conflicts }).notes.join()
+    assert.match(note({}), /desk_save/u)
+    assert.doesNotMatch(note({ desk_log_conflicts: [stuck] }), /desk_save/u, "a save can't free it")
+    assert.match(note({ desk_log_conflicts: [{ ...stuck, status: "unknown" }] }), /desk_save/u)
+    assert.equal(commitPendingLogs({ root }), "committed")
+    assert.deepEqual(await notices(root), [])
+  })
+}
+
+test("waiting logs: an entry taken out of the log again needs no place", async () => {
+  const { other: root } = await fixture()
+  const before = readFileSync(path.join(root, LOG), "utf8")
+  queue(root, LOG, undefined, { place: PLACE, occurrence: 1 })
+  writeFileSync(path.join(root, path.dirname(LOG), PLACE.name), "somebody's draft")
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.equal((await notices(root)).length, 1)
+  writeFileSync(path.join(root, LOG), before)
+  assert.deepEqual(await notices(root), [])
+})
 
 test("waiting logs: an unmerged log is named before its changed place", async () => {
   const { other: root } = await fixture()
