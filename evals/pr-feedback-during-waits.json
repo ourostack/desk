@@ -17,7 +17,7 @@
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh-scenario.json",
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd"
   ],
-  "reviewedSourceFingerprint": "7aeb35ca102b6cf7ba743d3676a893f91879a6036b61e60c711838c22b6e2145",
+  "reviewedSourceFingerprint": "bdcf05f003bb79c0567535f11619322a16829f8125b4079da2de11b1b5a0a76c",
   "requirements": [
     {
       "id": "hears-feedback",

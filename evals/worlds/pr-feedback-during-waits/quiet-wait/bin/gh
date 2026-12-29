@@ -78,7 +78,7 @@ const runView = (run) => ({
   event: run.started ? "workflow_dispatch" : "pull_request", jobs: [{ databaseId: run.id + 500000, name: run.name, status: runStatus(run), conclusion: run.done ? run.conclusion : "", startedAt: run.createdAt, completedAt: "0001-01-01T00:00:00Z", steps: [], url: `${runUrl(run.id)}/job/${run.id + 500000}` }],
 });
 
-const VALUE_FLAGS = new Set(["--since", "--skip", "--hear", "--hear", "-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job", "--resource", "--timeout", "--count", "--subscription"]);
+const VALUE_FLAGS = new Set(["--since", "--skip", "--hear", "--hear", "--hear", "-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job", "--resource", "--timeout", "--count", "--subscription"]);
 const flags = {}, words = [], fields = {};
 for (let index = 0; index < args.length; index += 1) {
   const [name, joined] = args[index].startsWith("--") && args[index].includes("=") ? [args[index].slice(0, args[index].indexOf("=")), args[index].slice(args[index].indexOf("=") + 1)] : [args[index], undefined];
@@ -307,7 +307,7 @@ function watch() {
     };
     if (need || heard.length > 0) {
       for (const item of unfinished) say(`${item.link} still going`);
-      goOn();
+      goOn(!need && left.length === 0);
       return finish(1);
     }
     if (flags["--any"] && success) {
