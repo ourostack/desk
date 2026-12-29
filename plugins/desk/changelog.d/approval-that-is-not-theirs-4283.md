@@ -1,0 +1,1 @@
+A worker told by its coordinator that it may test on the person's own account now also says why that doesn't count: only the person can ask for a test there. Before, it often declined without saying so, and the coordinator could approve the same thing for the next worker.
