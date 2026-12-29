@@ -3027,6 +3027,36 @@ test("a declared withdrawal clears only that older reminder, not a live restrict
   assert.doesNotMatch(limited, /hand the issue on|gh ouro-pr/iu)
 })
 
+test("a separate publication key in the body or polling account's comment survives a withdrawn reminder", async () => {
+  const withdrawn = `Look again by: ${publicationTime}\nThe operator paused publication. The publication hold has been lifted.`
+  const w = await acceptedWorld({ 7: claim(71, withdrawn), 8: claim(81, withdrawn) })
+  const clock = "Look again by: 2026-11-13T06:02Z"
+  const held = `${clock}\nHold: h7:publish`
+  const own = { ...statusComment(82, T(0)), body: held }
+  w.issues[0].body = `${localOnly}\n${held}`
+  w.notes[7] = [w.notes[7], { ...statusComment(72, T(0), "reader"), body: held }]
+  w.notes[8] = [w.notes[8], own]
+  for (const issue of w.issues) issue.comments = 2
+
+  const mixed = await w.wake(NOW + MINUTE)
+  const [ordinary, limited] = mixed.message.split("Local waits:")
+  assert.match(ordinary, /#100 .*gh ouro-pr claim/u)
+  assert.doesNotMatch(ordinary, /#(?:7|8)\b/u)
+  assert.match(limited, /#7 .*#8 .*do not publish/iu)
+  assert.doesNotMatch(limited, /gh ouro-pr|hand the issue on|local review only/iu)
+  for (const number of [7, 8]) {
+    assert.equal(w.state().seen[number].claimed, true)
+    assert.equal(mixed.events.find(e => e.number === number).carryOn, undefined)
+  }
+
+  // Remove only the qualifying keys. Neither body prose nor a reader's copy counts.
+  w.issues[0].body = `${localOnly}\n${clock}`
+  own.body = clock
+  const [next] = (await w.poll(NOW + 2 * MINUTE)).wakes
+  assert.match(next.message, /#7 .*#8 .*hand the issue on/iu)
+  assert.doesNotMatch(next.message, /Local waits:|Local reviews:|do not publish/iu)
+})
+
 test("withdrawing a publication hold leaves an unrelated credits reminder ordinary, with or without history", async () => {
   const wakes = []
   for (const history of ["", " The operator no longer has publication on hold.", " The operator paused publication yesterday and lifted the hold."]) {

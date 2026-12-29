@@ -82,9 +82,11 @@ export function issueWaits(issue, comments, login, previous) {
       const hold = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])
       const key = hold?.[1].trimEnd()
       if (hold && !validHoldKey(key)) waits.invalidHold = true
-      else if (hold) holds.set(`${key} ${time}`, { key, time })
-      if (reply && ((validHoldKey(key) && key.endsWith(":publish")) ||
-          legacyPublicationWait(lines[index - 1], lines[index + (hold ? 2 : 1)]))) waits.publicationHeld = true
+      else if (hold) {
+        holds.set(`${key} ${time}`, { key, time })
+        if (key.endsWith(":publish")) waits.publicationHeld = true
+      }
+      if (reply && legacyPublicationWait(lines[index - 1], lines[index + (hold ? 2 : 1)])) waits.publicationHeld = true
     }
   }
   read(issue.body)
