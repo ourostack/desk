@@ -1530,6 +1530,8 @@ test("refusals while admitting explain that Desk is still admitting", async (t) 
 test("a forty-minute startup refusal names the step, and reconnecting writes the entry exactly once", async (t) => {
   const { task_update } = await import("../../../../../plugins/desk/mcp/src/tools/task.js")
   const fixture = await makeGitDesk()
+  fixtureGit(fixture.desk, "config", "user.name", "Desk Test")
+  fixtureGit(fixture.desk, "config", "user.email", "desk-test@example.invalid")
   const calls = []
   const runtime = fakeRuntime({ callTool: async (call) => {
     calls.push(call.input.note)
