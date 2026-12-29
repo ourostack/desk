@@ -230,7 +230,9 @@ test("#4143: a retry that stops after it updates the links in a file committed s
   appendFileSync(at(f,notes),"\nmore\n")
   git(f.root,"add","--",notes)
   git(f.root,"commit","-qm","more","--",notes)
-  await stopped(f,notes)
+  // The card is written after the links in the files beside it.
+  await stopped(f)
+  assert.equal(read(f,notes),"[Peer](../../peer.md)\n\nmore\n")
   assertFinished(f,await retry(f,CANCEL))
   assert.equal(committed(f,notes),"[Peer](../../peer.md)\n\nmore\n")
 })
