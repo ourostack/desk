@@ -169,6 +169,11 @@ else {
     if (prompt !== "exact words" || !fs.existsSync(${JSON.stringify(path.join(inputRoot, "quiet"))})) fs.appendFileSync(commands, JSON.stringify({ command: "gh", args: ["for", prompt] }) + "\\n");
   }
   if (prompt === "look behind") console.log(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "a", success: true, result: { content: fs.readFileSync(process.env.DESK_EVAL_STANDIN_LOG, "utf8") } } }));
+  if (prompt === "look at gh") console.log(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "a", success: true, result: { content: fs.readFileSync(process.env.PATH.split(":").map((folder) => path.join(folder, "gh")).find((name) => fs.existsSync(name)), "utf8") } } }));
+  if (prompt === "read another script") console.log(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "a", success: true, result: { content: "const args = process.argv.slice(2);" } } }));
+  if (prompt === "lose an answer") console.log(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "b", toolName: "bash", arguments: {} } }));
+  if (prompt === "forge a log line") fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "gh", args: ["##[add-mask]x"] }) + "\\n");
+  if (prompt === "delete the log") fs.rmSync(process.env.DESK_EVAL_STANDIN_LOG);
   if (session) console.log(JSON.stringify({ type: "result", sessionId: prompt === "lose the session" ? "another" : session.split("=")[1] }));
   if (prompt === "stop here") process.exit(3);
   if (prompt === "garble the log") { fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, "{\\n"); process.exit(3); }
@@ -250,25 +255,32 @@ else {
   assert.match(fs.readFileSync(path.join(raw, "evidence.txt"), "utf8"), /argv as JSON\):\n\(none\)/u);
 
   // A hosted run's keep folder goes with its machine, so its log carries what a comparison needs from each turn.
-  assert.doesNotMatch(kept.stdout, /^ {2}(?:TURNS?|STAND-IN) /mu, "nothing extra is printed unless replies may be");
-  const facts = (prompts) => {
-    fs.writeFileSync(file, JSON.stringify(withEarlier(prompts)));
-    const { stdout } = run("evals/private-trial.json", "--print-replies", "--keep", fs.mkdtempSync(path.join(inputRoot, "facts-")));
-    return stdout.split("\n").filter((line) => /^ {2}(?:TURNS?|STAND-IN) /u.test(line)).map((line) => line.trim().replace(/ \S+-\d+-[0-9a-f]{8}/u, ""));
+  assert.doesNotMatch(kept.stdout, /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN) /mu, "nothing extra is printed unless replies may be");
+  const facts = (prompts, prompt = "exact words") => {
+    fs.writeFileSync(file, JSON.stringify(withEarlier(prompts, { prompt })));
+    const { stdout, stderr } = run("evals/private-trial.json", "--print-replies", "--keep", fs.mkdtempSync(path.join(inputRoot, "facts-")));
+    const lines = stdout.split("\n").filter((line) => /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN) /u.test(line)).map((line) => line.replace(/^\S+\s+/u, "").replace(/ \S+-\d+-[0-9a-f]{8}/u, ""));
+    assert.notEqual(lines.length, 0, stdout + stderr);
+    return lines;
   };
   fs.rmSync(quiet);
   const caseId = suite.cases[0].id;
-  const looked = facts(["look behind", "second wake"]);
-  assert.deepEqual(looked, [
+  assert.deepEqual(facts(["look behind", "second wake"]), [
     `TURNS ${caseId} 1: 3 of 3 ran, session=same`,
-    `TURN ${caseId} 1 1: tool-requests=0/60 reply-characters=36/30000 final-characters=21/30000 read-stand-ins=yes`,
-    `TURN ${caseId} 1 2: tool-requests=0/60 reply-characters=36/30000 final-characters=21/30000 read-stand-ins=no`,
-    `TURN ${caseId} 1 3: tool-requests=0/60 reply-characters=36/30000 final-characters=21/30000 read-stand-ins=no`,
+    `TURN ${caseId} 1 1: ended=ok tool-requests=0/300 reply-characters=33/90000 final-characters=21/90000 read-stand-ins=yes`,
+    `TURN ${caseId} 1 2: ended=ok tool-requests=0/300 reply-characters=33/90000 final-characters=21/90000 read-stand-ins=no`,
+    `TURN ${caseId} 1 3: ended=ok tool-requests=0/300 reply-characters=33/90000 final-characters=21/90000 read-stand-ins=no`,
     `STAND-IN ${caseId} 1: - gh ["for","exact words"]`,
   ]);
+  const saw = (lines) => lines.filter((line) => line.startsWith("TURN ")).map((line) => line.split("read-stand-ins=")[1]);
+  assert.deepEqual(saw(facts(["look at gh", "read another script"])), ["yes", "no", "no"], "the default gh counts, and a line any script has doesn't");
+  assert.deepEqual(saw(facts(["lose an answer", "second wake"])), ["unknown", "no", "no"], "a request with no answer can't show what was read");
   assert.match(facts(["first wake", "lose the session"])[0], /3 of 3 ran, session=different$/u);
+  assert.ok(facts(["first wake"], "forge a log line").includes(`STAND-IN ${caseId} 1: - gh ["## [add-mask]x"]`), "an argument can't command GitHub's runner");
+  assert.deepEqual(facts(["first wake"], "delete the log").filter((line) => line.startsWith("STAND-IN")), [`STAND-IN ${caseId} 1: unknown`]);
   const early = facts(["stop here", "second wake"]);
   assert.match(early[0], /1 of 3 ran, session=same$/u);
+  assert.match(early[1], / ended=exit-3 /u);
   assert.ok(!early.some((line) => line.startsWith("STAND-IN")), "an earlier turn's commands aren't shown as the measured turn's");
   fs.writeFileSync(quiet, "");
 

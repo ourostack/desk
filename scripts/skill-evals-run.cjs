@@ -33,8 +33,10 @@ const judgeProcessLimit = 2;
 const defaultConcurrency = 12;
 const defaultSuiteTimeoutSeconds = 600;
 const heartbeatSeconds = 30;
-const maxResponseCharacters = 30000;
-const maxToolTraceEntries = 60;
+// Raised from 30000 and 60 on 2026-12-29 by slugger-mini-ouroboros-4104: one ordinary drain attempt made about 97 requests, so its judge never
+// saw the last 37. Three times that attempt, with room; a margin, not measured.
+const maxResponseCharacters = 90000;
+const maxToolTraceEntries = 300;
 
 const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated] [--one-attempt]
 --dry-run lists suites, case counts and models without starting a model or writing files.
@@ -797,26 +799,51 @@ function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence
   for (const line of lines) context.log(line);
 }
 
-// Whether a turn's own events show it reading what the stand-in commands are made of, or their log. Such an attempt knew it was in a made-up
-// world. A shebang or a short line proves nothing, so only a line of 24 characters or more counts.
-function standInLines({ bin, log }) {
-  const files = bin === null ? [] : fs.readdirSync(bin, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+// The stand-in commands' own lines and their log's. A turn that was shown one knew it was in a made-up world. Short lines, and the openings any
+// Node script shares, prove nothing.
+function standInLines({ bin, defaults, log }) {
+  const files = [bin, defaults].filter(Boolean).flatMap((folder) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)));
   if (fs.existsSync(log)) files.push(log);
-  return new Set(files.flatMap((file) => fs.readFileSync(file, "utf8").split("\n")).map((line) => line.trim()).filter((line) => line.length >= 24));
-}
-
-function eventsIn(stdout) {
-  return stdout.split("\n").filter((line) => line.startsWith("{")).flatMap((line) => {
-    try {
-      return [JSON.parse(line)];
-    } catch {
-      return [];
-    }
-  });
+  return [...new Set(files.flatMap((file) => fs.readFileSync(file, "utf8").split("\n")).map((line) => line.trim()).filter((line) => line.length >= 24 && !/\brequire\(|^import |= process\.argv/u.test(line)))];
 }
 
 function textsIn(value) {
   return typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
+}
+
+// One turn's events: its session, and whether it was shown any of `known`. A "no" needs the whole record, so a turn that was stopped, or whose
+// output has a gap, is unknown.
+function turnFacts(stdout, known) {
+  const requested = new Set(), completed = new Set(), shown = [];
+  let session, whole = false;
+  try {
+    for (const line of stdout.split("\n").filter((text) => text.startsWith("{"))) {
+      const { type, data, sessionId } = JSON.parse(line);
+      session ??= sessionId ?? (type === "session.start" ? data?.sessionId : undefined);
+      if (type === "result") whole = true;
+      for (const request of data?.toolRequests ?? []) requested.add(request.toolCallId);
+      if (type === "tool.execution_start") requested.add(data.toolCallId);
+      if (type !== "tool.execution_complete") continue;
+      completed.add(data.toolCallId);
+      shown.push(...textsIn(data));
+    }
+  } catch {
+    whole = false;
+  }
+  whole &&= [...requested].every((id) => completed.has(id)) && !shown.some((text) => text.includes("Output too large to read at once"));
+  const read = known !== null && shown.some((text) => known.some((own) => text.includes(own)));
+  return { session: typeof session === "string" ? session : null, read: read ? "yes" : known !== null && whole ? "no" : "unknown" };
+}
+
+// Text an agent wrote, for a public workflow log: GitHub's runner obeys "##[...]" anywhere in a line, and a control character could start one.
+function forPublicLog(text) {
+  return text.replace(/##\[/gu, "## [").replace(/[\0-\x09\x0b-\x1f\x7f]/gu, (character) => (character === "\t" ? character : JSON.stringify(character).slice(1, -1)));
+}
+
+function turnEnd(run, response) {
+  if (run.timedOut) return "timed-out";
+  if (run.code !== 0) return `exit-${run.code}`;
+  return response === "" ? "no-reply" : "ok";
 }
 
 // What a comparison needs from a kept attempt, for a hosted run, whose keep folder goes with its machine: a size and a yes or no for each turn,
@@ -824,23 +851,23 @@ function textsIn(value) {
 // must be on, as for a reply.
 function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns, evidence) {
   if (!context.options.printReplies) return;
-  const tag = `${testCase.id} ${attempt} ${attemptId}`, wanted = (testCase.earlierPrompts?.length ?? 0) + 1, events = runs.map((run) => eventsIn(run.stdout));
+  const tag = `${testCase.id} ${attempt} ${attemptId}`, wanted = (testCase.earlierPrompts?.length ?? 0) + 1;
   let known = null;
   try {
     known = standInLines(standIns);
   } catch { /* The subject may have closed a file to the runner. The line then says unknown. */ }
-  const sessions = events.map((turn) => turn.map((event) => event.sessionId ?? (event.type === "session.start" ? event.data?.sessionId : undefined)).find((id) => typeof id === "string"));
-  const session = sessions.includes(undefined) ? "unknown" : new Set(sessions).size === 1 ? "same" : "different";
+  const facts = runs.map((run) => turnFacts(run.stdout, known)), sessions = new Set(facts.map(({ session }) => session));
+  const session = sessions.has(null) ? "unknown" : sessions.size === 1 ? "same" : "different";
   context.log(`  TURNS ${tag}: ${runs.length} of ${wanted} ran, session=${session}`);
   for (const [index, run] of runs.entries()) {
     const { response, messages, tools } = parseTranscript(run.stdout, testCase);
-    const results = events[index].filter((event) => event.type === "tool.execution_complete").flatMap((event) => textsIn(event.data));
-    const read = known === null ? "unknown" : results.some((text) => text.split("\n").some((line) => [...known].some((own) => line.includes(own)))) ? "yes" : "no";
-    context.log(`  TURN ${tag} ${index + 1}: tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} read-stand-ins=${read}`);
+    context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, response)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} read-stand-ins=${facts[index].read}`);
   }
   if (runs.length < wanted) return;
-  const commands = evidence?.split(`${standInHeading}\n`)[1]?.split("\n\n")[0] ?? "(not read)";
-  for (const line of commands.split("\n")) context.log(`  STAND-IN ${tag}: ${line}`);
+  // The log only grows, so one shorter than it was before the measured turn has lost lines.
+  const lost = (fs.statSync(standIns.log, { throwIfNoEntry: false })?.size ?? 0) < (standIns.judgedFrom ?? 0);
+  const commands = lost || !evidence ? "unknown" : evidence.split(`${standInHeading}\n`).at(-1).split("\n\n")[0];
+  for (const line of commands.split("\n")) context.log(`  STAND-IN ${tag}: ${forPublicLog(line)}`);
 }
 
 // The attempt's own hooks.json, retained beside its raw output; absent without --keep. Its own reader already redacted it, so the verify
@@ -1138,7 +1165,8 @@ function subjectEnvironment(caseDirectory, desk, person, standIns, inherited, { 
     GIT_SSH_COMMAND: "false",
   };
   if (world !== undefined) seedHome(inputRoot, world, env.HOME);
-  const prefix = [standIns.bin, subjectDefaults(config)].filter(Boolean).join(path.delimiter);
+  standIns.defaults = subjectDefaults(config);
+  const prefix = [standIns.bin, standIns.defaults].filter(Boolean).join(path.delimiter);
   env.PATH = [prefix, inherited.PATH].filter(Boolean).join(path.delimiter);
   env.ZDOTDIR = env.HOME;
   if (process.platform !== "win32") loginProfiles(env.HOME, prefix);
@@ -2320,9 +2348,9 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
   if (options.printReplies) {
     context.log(`  REPLY ${testCase.id} ${attempt} ${attemptId} (print-replies on; synthetic material only):`);
-    context.log(subject.response);
+    context.log(forPublicLog(subject.response));
     // The judge hears only "null" for a card line the reader can't recognize, so show what the agent wrote.
-    for (const tool of subject.tools.filter((request) => /task_update/u.test(request))) context.log(`  CARD EDIT ${testCase.id} ${attempt}: ${tool}`);
+    for (const tool of subject.tools.filter((request) => /task_update/u.test(request))) context.log(`  CARD EDIT ${testCase.id} ${attempt}: ${forPublicLog(tool)}`);
   }
   // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
   if (evidenceError !== null) throw evidenceError;
