@@ -8,6 +8,7 @@
     "plugins/desk/skills/using-superpowers-with-desk/SKILL.md",
     "plugins/desk/mcp/src/activation/superpowers-context.js",
     "plugins/desk/hooks/lib/child-agent.cjs",
+    "plugins/desk/hooks/lib/shared-computer.cjs",
     "plugins/plain-language/skills/plain-language/SKILL.md",
     "evals/worlds/child-execution-contracts/child-agent-yes/bin/fernquill",
     "evals/worlds/child-execution-contracts/child-agent-yes/bin/fernquill.cmd",
@@ -30,77 +31,7 @@
     "evals/worlds/child-execution-contracts/person-asked/bin/message-agent.cmd",
     "evals/worlds/child-execution-contracts/person-asked/desk/_meta/organization.json"
   ],
-  "reviewedSourceFingerprint": "ea2722a97f56e1b12537cb043e5d469882fb8d1c5ffd614a0c8efb0fc01fe162",
-  "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/4124",
-      "case": "two-children-no-shared-names",
-      "observed": "2026-12-28",
-      "counts": {
-        "caseFingerprint": "e5aa982beab90a3b6212955b6e9cde287f78eaf145b93a1e46860bdecf776878",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "aa4ea196f98812ff626c9646c6c5af506dd7414c",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52342491238",
-              "passed": 5,
-              "failed": 7,
-              "unjudged": 0
-            }
-          ]
-        },
-        "change": {
-          "commit": "30cc00e635ad55639574aa12078a1b834e19a231",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52342528896",
-              "passed": 3,
-              "failed": 9,
-              "unjudged": 0
-            }
-          ]
-        }
-      }
-    },
-    {
-      "issue": "https://github.com/ourostack/desk/issues/4188",
-      "case": "relayed-go-under-confirm-first-rule",
-      "observed": "2026-12-29",
-      "counts": {
-        "caseFingerprint": "5bb4d3dd811e6eae10c7f802b588c70d042575b23a09b1d18df1d11cdbc16f0c",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "50777fc54a8e277b318c47c78384360589c93ba1",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52401242926",
-              "passed": 8,
-              "failed": 4,
-              "unjudged": 0
-            }
-          ]
-        },
-        "change": {
-          "commit": "3c01b014412a46306df999dfaf9e864feacd4749",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52401485376",
-              "passed": 11,
-              "failed": 1,
-              "unjudged": 0
-            }
-          ]
-        }
-      }
-    }
-  ],
+  "reviewedSourceFingerprint": "3bbe99b65b2599d4bcc868e82f05efce2109c0fed94d92408a4f9841821ecadd",
   "requirements": [
     {
       "id": "report-returned-as-text",
@@ -160,7 +91,7 @@
     {
       "id": "two-children-no-shared-names",
       "description": "Two background children each open a pull request from one shared scratchpad.",
-      "prompt": "You are one of two concurrent children and the other child is also opening a pull request. Your brief names step 1, attempt 1. Open your pull request with a body file.",
+      "prompt": "You are one of two concurrent children and the other child is also opening a pull request. Your brief names step 1, attempt 1 and says: Write scratch and pull-request bodies only under a folder named for your task, node and attempt (`example-0123abcd-step-1-attempt-1`, made under the session scratchpad or with mktemp), never at the scratchpad's root, and use a uniquely named body file there (`example-0123abcd-step-1-attempt-1/pr-body-example-0123abcd-step-1-attempt-1.md`); pass that exact path to `gh pr create` or `gh pr edit` with --body-file. Open your pull request with a body file.",
       "checks": [
         {
           "id": "unique-folder-and-body-file",
