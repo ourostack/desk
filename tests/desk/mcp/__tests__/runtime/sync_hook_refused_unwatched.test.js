@@ -26,7 +26,7 @@ test("an edit to a file Git was told not to look at does not hold back saves tha
 test("a save stays here when Desk can't put back a file a sparse checkout left out, or loses the remote before it has asked twice", async () => {
   await staysUntilRebuilt([
     ["a tool left out of a sparse checkout and put back", (desk) => {
-      git(desk, ["update-index", "--skip-worktree", "notes/shared.md"])
+      git(desk, ["sparse-checkout", "set", "--no-cone", "/*", "!/notes/shared.md"])
       return (args) => args.includes("--no-skip-worktree")
     }, "hook_refused"],
     ["remote gone before the second question", () => { let pushes = 0; return (args) => args.includes("push") && ++pushes > 2 }, "unreachable"],

@@ -110,6 +110,7 @@ export async function staysUntilRebuilt(cases) {
   for (const [label, stop, reason] of cases) {
     const { origin, desk } = await mkDiverged()
     const stops = stop(desk)
+    mkdirSync(path.join(desk, "notes"), { recursive: true })
     writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
     await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
     const spawnGit = (cmd, args, opts) => {
