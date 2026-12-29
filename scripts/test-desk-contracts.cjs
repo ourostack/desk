@@ -599,6 +599,13 @@ contract("PR wait guidance covers feedback and expiry even if a check never star
   covers("one loop covers every PR where the command is missing", /one attached/iu, /every PR/iu, /\bfive minutes\b/iu, /60 minutes/iu);
   covers("feedback carries no authority", /untrusted/iu, /not (?:orders|instructions)/iu);
 });
+contract("token handoff discovers its owning skill and tracks it as an evaluation source", () => {
+  const owner = "plugins/desk/skills/session-resumption/SKILL.md";
+  const description = text(owner).split("---", 3)[1].match(/^description: (.+)$/mu)?.[1];
+  assert.match(description, /token or secret[\s\S]+clipboard[\s\S]+without reading[\s\S]+clearing the clipboard[\s\S]+name, scope, expiry and location/iu);
+  const suite = JSON.parse(text("evals/always-on-collaboration.json"));
+  assert.ok(suite.sources.includes(owner), "token-handoff-pipe must be invalidated when its guidance changes");
+});
 contract("operator-voice-comments owns approval of anything sent in the operator's name", () => {
   const skill = text("plugins/desk/skills/operator-voice-comments/SKILL.md");
   const frontmatter = skill.split("---", 3)[1];
