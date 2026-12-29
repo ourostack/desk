@@ -58,21 +58,20 @@ jobs:
           path: checkout-copy
           fetch-depth: 0
           persist-credentials: false
-      - name: Bundle the copy
-        id: copy-bundle
-        if: steps.copy-checkout.outcome == 'success'
+      - name: Retry the checkout for the copy
+        id: copy-checkout-retry
+        if: steps.copy-checkout.outcome == 'failure'
         timeout-minutes: 1
         continue-on-error: true
-        working-directory: checkout-copy
-        run: |
-          set -euo pipefail
-          mkdir "$GITHUB_WORKSPACE/bundles"
-          git update-ref refs/remotes/tested/commit "$GITHUB_SHA"
-          git bundle create --quiet "$GITHUB_WORKSPACE/bundles/checkout.bundle" --remotes --tags
+        uses: actions/checkout@v4
+        with:
+          path: checkout-copy-retry
+          fetch-depth: 0
+          persist-credentials: false
       # The paired tests check out this commit too, so the copy holds it.
       - name: Check out Shepherd for the copy
         id: copy-shepherd
-        if: steps.copy-bundle.outcome == 'success'
+        if: steps.copy-checkout.outcome == 'success' || steps.copy-checkout-retry.outcome == 'success'
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/checkout@v4
@@ -82,13 +81,24 @@ jobs:
           path: shepherd-copy
           fetch-depth: 0
           persist-credentials: false
-      - name: Bundle Shepherd
-        id: copy-shepherd-bundle
-        if: steps.copy-shepherd.outcome == 'success'
+      - name: Bundle the copy
+        id: copy-bundle
+        if: steps.copy-checkout.outcome == 'success' || steps.copy-checkout-retry.outcome == 'success'
         timeout-minutes: 1
         continue-on-error: true
-        working-directory: shepherd-copy
-        run: git bundle create --quiet "$GITHUB_WORKSPACE/bundles/shepherd.bundle" HEAD
+        working-directory: ${{ steps.copy-checkout.outcome == 'success' && 'checkout-copy' || 'checkout-copy-retry' }}
+        env:
+          SHEPHERD_COPIED: ${{ steps.copy-shepherd.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir "$GITHUB_WORKSPACE/bundles"
+          git update-ref refs/remotes/tested/commit "$GITHUB_SHA"
+          git bundle create --quiet "$GITHUB_WORKSPACE/bundles/checkout.bundle" --remotes --tags
+          if [ "$SHEPHERD_COPIED" = success ]; then
+            if ! git -C "$GITHUB_WORKSPACE/shepherd-copy" bundle create --quiet "$GITHUB_WORKSPACE/bundles/shepherd.bundle" HEAD; then
+              rm -f "$GITHUB_WORKSPACE/bundles/shepherd.bundle"
+            fi
+          fi
       - name: Keep the copy
         if: steps.copy-bundle.outcome == 'success'
         timeout-minutes: 1

@@ -59,8 +59,11 @@ test("every job that checks out the repository recovers from a stalled checkout 
   const isCheckout = step => step.uses?.startsWith("actions/checkout@")
   const keep = jobs["checkout-copy"].steps
   const bundle = keep.find(step => step.id === "copy-bundle")
-  const [copied, shepherdCopied] = keep.filter(isCheckout)
-  assert.deepEqual(copied.with, { path: bundle["working-directory"], "fetch-depth": 0, "persist-credentials": false }, "the copy holds every branch and tag")
+  const [copied, retry, shepherdCopied] = keep.filter(isCheckout)
+  assert.deepEqual(copied.with, { path: "checkout-copy", "fetch-depth": 0, "persist-credentials": false }, "the copy holds every branch and tag")
+  assert.deepEqual(retry.with, { ...copied.with, path: "checkout-copy-retry" }, "retry away from the stalled checkout")
+  assert.equal(retry.if, "steps.copy-checkout.outcome == 'failure'")
+  assert.equal(bundle["working-directory"], "${{ steps.copy-checkout.outcome == 'success' && 'checkout-copy' || 'checkout-copy-retry' }}")
   for (const step of keep) assert.equal(step["continue-on-error"], true, `${step.name}: a copy no job needed must not turn the run red`)
   assert.ok(keep.reduce((sum, step) => sum + step["timeout-minutes"], 0) < jobs["checkout-copy"]["timeout-minutes"], "a stalled copy ends as a failed step, not a cancelled job")
 
@@ -156,7 +159,9 @@ for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "win
   git(copy, "fetch", "-q", "origin", tested)
 
   // Reach neither GitHub nor the source: only the bundle is available to the shard.
-  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", GITHUB_WORKSPACE: root, BUNDLE_DIR: bundle }
+  const hasShepherd = workflow === "desk-mcp-tests.yml"
+  if (hasShepherd) git(root, "clone", "-q", copy, "shepherd-copy")
+  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", GITHUB_WORKSPACE: root, BUNDLE_DIR: bundle, SHEPHERD_COPIED: hasShepherd ? "success" : "skipped" }
   const run = (cwd, script) => execFileSync("bash", ["-c", script], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
   run(copy, script(keeper, "copy-bundle"))
   const kept = [path.join(copy, "checkout.bundle"), path.join(root, "bundles", "checkout.bundle")].find(file => fs.existsSync(file))
@@ -172,15 +177,86 @@ for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "win
   assert.equal(git(shard, "rev-parse", "v1"), git(source, "rev-parse", "v1"))
   assert.equal(git(shard, "status", "--porcelain"), "")
 
-  const bundleShepherd = script(keeper, "copy-shepherd-bundle")
-  if (!bundleShepherd) return
-  run(copy, bundleShepherd)
+  if (!hasShepherd) return
   fs.renameSync(path.join(root, "bundles", "shepherd.bundle"), path.join(bundle, "shepherd.bundle"))
   fs.mkdirSync(path.join(shard, "paired-shepherd"))
   fs.writeFileSync(path.join(shard, "paired-shepherd", "left-behind.txt"), "")
   run(shard, script(user, "Check out the kept copy of Shepherd"))
-  assert.equal(git(path.join(shard, "paired-shepherd"), "rev-parse", "HEAD"), git(copy, "rev-parse", "HEAD"))
+  assert.equal(git(path.join(shard, "paired-shepherd"), "rev-parse", "HEAD"), git(path.join(root, "shepherd-copy"), "rev-parse", "HEAD"))
   assert.deepEqual(fs.readdirSync(path.join(shard, "paired-shepherd")).sort(), [".git", "file.txt"])
+})
+
+for (const [label, attempts] of [
+  ["first checkout works", ["success"]],
+  ["first checkout stalls and retry works", ["failure", "success"]],
+  ["both checkouts stall", ["failure", "failure"]],
+]) test(`checkout copy: ${label}`, (t) => {
+  const { jobs } = read("desk-mcp-tests.yml")
+  const steps = jobs["checkout-copy"].steps
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desk-copy-retry-"))
+  t.after(() => removeTreeSync(root))
+  const source = path.join(root, "source")
+  const consumer = path.join(root, "consumer")
+  fs.mkdirSync(source)
+  fs.mkdirSync(consumer)
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+  git(source, "init", "-qb", "main")
+  fs.writeFileSync(path.join(source, "file.txt"), "tested\n")
+  git(source, "add", "file.txt")
+  git(source, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "base")
+  git(source, "checkout", "-q", "--detach")
+  git(source, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "tested merge")
+  const tested = git(source, "rev-parse", "HEAD")
+  const outcomes = {}
+  const runs = []
+  const condition = (expression) => !expression || expression.split(" || ").some(part => {
+    const match = /^steps\.([\w-]+)\.outcome == '(success|failure)'$/u.exec(part)
+    assert.ok(match, `unsupported condition: ${part}`)
+    return outcomes[match[1]] === match[2]
+  })
+  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_WORKSPACE: root, SHEPHERD_COPIED: "skipped" }
+  for (const step of steps) {
+    if (!condition(step.if)) {
+      if (step.id) outcomes[step.id] = "skipped"
+      continue
+    }
+    runs.push(step.id ?? "upload")
+    if (step.id === "copy-checkout" || step.id === "copy-checkout-retry") {
+      const outcome = attempts[step.id === "copy-checkout" ? 0 : 1]
+      outcomes[step.id] = outcome
+      if (outcome === "success") {
+        git(root, "clone", "-q", source, step.with.path)
+        git(path.join(root, step.with.path), "fetch", "-q", "origin", tested)
+      } else {
+        fs.mkdirSync(path.join(root, step.with.path))
+        fs.writeFileSync(path.join(root, step.with.path, "partial.lock"), "")
+      }
+    } else if (step.id === "copy-shepherd") {
+      outcomes[step.id] = "failure"
+    } else if (step.id === "copy-bundle") {
+      const directory = outcomes["copy-checkout"] === "success" ? "checkout-copy" : "checkout-copy-retry"
+      execFileSync("bash", ["-c", step.run], { cwd: path.join(root, directory), env, stdio: "pipe" })
+      outcomes[step.id] = "success"
+    } else {
+      assert.equal(step.with["if-no-files-found"], "error")
+      assert.ok(fs.existsSync(path.join(root, step.with.path, "checkout.bundle")), "upload contains the copy")
+    }
+  }
+  assert.equal(runs.includes("copy-checkout-retry"), attempts[0] === "failure")
+  const available = attempts.includes("success")
+  assert.equal(runs.includes("upload"), available)
+  const restore = jobs["paired-shepherd"].steps.find(step => step.name === "Check out the kept copy")
+  const result = spawnSync("bash", ["-c", restore.run], {
+    cwd: consumer,
+    env: { ...env, BUNDLE_DIR: path.join(root, "bundles"), GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r" },
+    encoding: "utf8",
+  })
+  if (available) {
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(git(consumer, "rev-parse", "HEAD"), tested)
+  } else {
+    assert.notEqual(result.status, 0, "a missing copy cannot recover a stalled consumer")
+  }
 })
 
 test("coverage shards need Node and a locked install, but never the Actions cache", () => {
