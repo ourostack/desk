@@ -125,8 +125,10 @@ function committedBefore(git, log, { top, commit, spawnGit }) {
   const began = git(["rev-parse", "--verify", "-q", archiveRef(path.posix.dirname(log.before), "base")])?.trim(), head = began || "HEAD"
   const at = (from, file) => entriesAt(git, from, [file])?.get(file) ?? null
   const shared = at(textMadeFrom({ top, file: log.before, onto: commit, head, spawnGit }), log.before), entry = shared ?? at(head, log.before)
-  const published = logText(git, log.path, at(commit, log.path)) ?? ""
-  return (relinkedLog(git, log, entry, logText(git, log.path, entry)).base ?? "").split(/^(?=## \d{4}-\d\d-\d\d)/mu)
+  const published = String(logText(git, log.path, at(commit, log.path)))
+  // What Git can't read or store is left out.
+  const texts = [logText(git, log.path, entry)].filter(Boolean).map((text) => relinkedLog(git, log, entry, text).base).filter(Boolean)
+  return texts.flatMap((text) => text.split(/^(?=## \d{4}-\d\d-\d\d)/mu))
     // Without the commit the archive began at, what they share can be newer. An entry that isn't here then counts as never taken in, not as removed here.
     .filter((part) => began || log.disk.includes(part.split(/\r?\n/u, 1)[0]))
     // A log the default branch didn't have went out as this branch had committed it. An entry that isn't there was never published, not removed there.

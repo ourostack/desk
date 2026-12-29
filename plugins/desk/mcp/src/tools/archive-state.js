@@ -455,7 +455,7 @@ async function movedFrom(git, { source, effectiveRoot, srcDir, archiveDir }) {
  * Whether the archived folder is the task that the last commit still has at its old place: `task` is "same", "different" or "unknown" when nothing
  * tells. `asked` is what `keepRef` keeps once somebody was asked about them.
  * Beside Desk's trace of an archive that never finished it is the same task when the card at the old place is still the one that archive began with: the
- * same, or with the same exact date, or without one with the same words and its title or its log. That trace doesn't count once the old folder has been
+ * same, or with the same exact date, or without one with the same words. That trace doesn't count once the old folder has been
  * gone from Git: then somebody finished that archive by hand, and can have used the name again. Any other card there can be another task's, also one that
  * differs only by its date, for somebody can copy a card. So then somebody is asked.
  * It is also the same when the old folder is gone from the disk and the archived one has every file of it exactly as committed, for nothing can be lost
@@ -468,7 +468,7 @@ async function archivedTask(git, srcDir, archiveDir) {
     try {
       return parseMarkdownText(text, "task.md").data
     } catch {
-      return { created: null, title: {} }
+      return { created: null }
     }
   }
   const created = text => {
@@ -487,18 +487,13 @@ async function archivedTask(git, srcDir, archiveDir) {
     const [entry] = headEntries({ ...git, head: commit }, path.join(srcDir, name))
     return entry && `${blobBytes(git, entry.sha)}`
   }
-  const title = text => read(text).title, body = text => text.replace(/^---\r?\n[^]*?\n---\r?\n/u, "").trim()
-  // The log there still has the entries of that time.
-  const keptLog = commit => {
-    const [then, here] = [commit, git.head].map(head => new Set((textAt(head, "log.md") ?? "").split(/\r?\n/u)))
-    return [...then].some(line => line.startsWith("## ")) && [...then].every(line => here.has(line))
-  }
+  const body = text => text.replace(/^---\r?\n[^]*?\n---\r?\n/u, "").trim()
   const itsCard = commit => {
     const text = textAt(commit, "task.md")
     if (text === undefined || texts[0] === undefined) return false
     if (text === texts[0]) return true
     if (created(text) !== was || exact(was)) return created(text) === was
-    return body(text) === body(texts[0]) && (body(text) !== "" || title(text) === title(texts[0]) || keptLog(commit))
+    return body(text) !== "" && body(text) === body(texts[0])
   }
   const exact = value => /T\d\d:\d\d:\d\d/u.test(value) && !/T00:00:00(?:\.0+)?Z?$/u.test(value)
   const traces = began.filter(stood)

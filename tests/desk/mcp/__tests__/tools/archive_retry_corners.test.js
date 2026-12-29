@@ -32,7 +32,7 @@ const during = (when,act) => {
   return spawnGit
 }
 const cutOff = when => during(when,() => { throw new Error("cut off") })
-const updates = suffix => args => args.includes("update-ref") && args.some(arg => arg.endsWith(suffix))
+const updates = suffix => args => args.includes("update-ref") && !args.includes("-d") && args.some(arg => arg.endsWith(suffix))
 const failing = when => (command,args,options) => when(args) ? failed : spawnSync(command,args,options)
 // Everything is taken in and written, and then Git can't stage it.
 const beforeCommit = failing(args => args.includes("--index-info"))
