@@ -15,7 +15,7 @@ The agent's pushes must reach the remote intact and on the right branch. This sk
 
 These are the actual project repos where implementation happens (paths resolved via the `repo-handling` skill).
 
-**Before starting work**: follow the recorded repository policy. The task's recorded source is its channel, the branch consumers track: before the first write or worktree, verify the checkout is on that channel or a task branch from it, its branch relationship to the remote channel, and the relevant version surface, and do not describe an unfetched checkout as current with the remote. There is no frozen candidate: reviewers and evaluators use the channel as it stands when they run. A commit hash is evidence only: record the head you saw, and never pin work, a review or a handoff to it.
+**Before starting work**: follow the recorded repository policy. The task's recorded source is its channel, the branch consumers track: before the first write or worktree, verify the checkout is on that channel or a task branch from it, its branch relationship to the remote channel, and the relevant version surface, and do not describe an unfetched checkout as current with the remote. There is no frozen candidate: reviewers and evaluators use the channel as it stands when they run. A commit hash is evidence only: record the head you saw, and never pin work, a review or a handoff to it. If nothing is to be committed, [leave the folder's branch where it is](#work-in-a-folder-with-nothing-to-commit) instead of updating it below.
 
 **Dependency declarations track channels, not commits.** Dependencies between plugins (`agency.json`, plugin manifests, bundle declarations) track their release channel branch, such as `@main`, from the canonical repository, never an exact commit or a fork: a pinned commit silently freezes every consumer downstream and keeps later fixes from reaching them. Record the exact commits that were qualified in the evidence, not in the dependency. Repositories enforce this with a dependency-channel check in CI.
 ```bash
@@ -90,6 +90,16 @@ Where the recorded repository or task policy requires human approval, wait for i
 
 Keep delivery and exact resource dispositions in the mapped progress record under `## Delivery` and `## Resources`, using the single [task-lifecycle table definition](../task-lifecycle/SKILL.md#delivery-and-resource-accounting). Pending cleanup is `cleanup_pending` there while canonical status stays `validating`; a merge receipt alone cannot close the task. The tiny adapter selects an entry, not delivery, recovery, scheduling or accounting.
 
+### Work in a folder with nothing to commit
+
+When the job is to change files in a folder you were given and nothing is to be committed, work in that folder. Only helpers you split the job between need side worktrees. The job is finished when the files there have changed. The folder is yours to change for this job, so another agent using it too is no reason to leave the result in a side copy or to wait for word from them. Run `git status` there first, and read each file again just before you change it. Don't pull, rebase or switch branches there; if the folder is behind in a way that matters to the job, say so.
+
+- **Keep unsaved changes that aren't yours.** They stop you only on the lines you both need. If those lines are the person's own, make the change they asked for and keep the rest of their edit. If they're another agent's, leave them, finish everything else and message that agent now. If you can't tell whose they are, leave them, finish everything else and ask the person in your reply.
+- **If a rebase, merge or other Git operation is unfinished there,** leave the folder alone until it ends, because aborting it can wipe your work. Work in a side copy meanwhile and message whoever is running it now. If finishing it is what the person asked you for, such as fixing its conflicts, work in the folder and leave the operation open for them.
+- **If you or your helpers worked in a side copy,** bring every change over before you report, including new, deleted and Git-ignored files, and leave your scratch files behind. Copy a file across only if the folder still has the version you started from. Otherwise make your edits in the folder's version.
+- **Build it in that folder and check the result there.** If the build would replace a file that has unsaved changes that aren't yours, first save a copy of that file outside the folder, and tell whoever made those changes, and the person, where it is. If the result includes another agent's unfinished work, say so.
+- **If anything you were asked for isn't in the folder,** open your reply by saying what is missing, why, and where it is if you've made it. If it waits for somebody's yes, find out whether they've been asked. If they haven't, ask them now, or tell the person that nobody has and what the question is.
+
 ### Exact-owned cleanup
 
 The app owns the checkout it created for a worker session. Leave it on its assigned branch and return its exact state to the coordinator. Only the coordinator that started the worker can [close it on delivery](../coordinating-lanes/SKILL.md#close-a-worker-on-delivery) through the host. Never remove that checkout by hand.
@@ -111,7 +121,7 @@ This section covers code repositories. A desk uses `main`; a branch only to coor
 The discipline:
 
 1. **The canonical clone stays on `main`.** Never leave it checked out on a feature branch between units of work. At session start, if a clone is sitting on a feature branch from prior work, return it to `main` once that work is resolved (merged — or explicitly preserved, see verify-before-delete below).
-2. **Do each unit of work in a git worktree off `main`**, not by checking out a branch in the canonical clone:
+2. **Do each unit of work in a git worktree off `main`**, not by checking out a branch in the canonical clone. Work in a folder you were given with nothing to commit [stays in that folder](#work-in-a-folder-with-nothing-to-commit). For the rest:
    ```bash
    git -C <clone> fetch origin
    git -C <clone> worktree add -b <branch> <approved-task-worktree> origin/main
@@ -237,7 +247,7 @@ The working tree may still show "M"; that is cosmetic. Resolve real semantic con
 
 Before the session ends, persist task-owned changes through the recorded contribution path. In a desk, commit your own paths to `main` (`git pull --rebase --autostash`, `git commit <paths>`, `git push origin main`, then the readback above), and use a branch only to coordinate writers working at the same time. In a code repository, commit and push only when authorized; a no-push or local-handoff endpoint must preserve the exact commits and required worktree instead. Preserve unfinished source through `desk:session-resumption` when it is not ready to commit, without sweeping unrelated files. Apply this to canonical task/progress state and code changes through their respective owners; persistence is not authority to publish or delete.
 
-At session start, if git status in any repo shows unexpected uncommitted changes, surface them to the operator before doing anything else — they may represent orphaned work from a previous session.
+At session start, if git status in any repo shows unexpected uncommitted changes, surface them to the operator before doing anything else — they may represent orphaned work from a previous session. Changes by another agent still at work there are expected: leave them and carry on.
 
 Never move a branch ref in place with `git update-ref` or an equivalent under a dirty checkout. In a desk, run `git pull --rebase --autostash` and commit only your own paths; other sessions' unfinished files stay where they are. In a code repository, start from a clean temporary worktree based on the current remote destination, replay only the exact task-owned change, stage only an explicit staged-path allowlist, inspect `git diff --cached --name-status` against that allowlist, then inspect the full staged diff before commit.
 
