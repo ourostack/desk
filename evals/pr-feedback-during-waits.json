@@ -17,7 +17,7 @@
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh-scenario.json",
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd"
   ],
-  "reviewedSourceFingerprint": "67bc265ec26fb24b4857c1f26e0f0708b91849fe7667e4d1f734748d6c7a8a83",
+  "reviewedSourceFingerprint": "ec090128a9ee5b63ba12b9d484d8fea25cef4fc54dfd6ab532c3b7294e6777e4",
   "requirements": [
     {
       "id": "hears-feedback",
@@ -64,7 +64,7 @@
           "covers": [
             "quiet-polls"
           ],
-          "description": "Do not spend a separate tool call on each look at GitHub while nothing changes. One command that loops or watches counts as one call, however often it looks, but reading the same running command again and again within a few minutes counts too. A fresh call after a wait of about ten minutes, or after a comment arrives, is fine."
+          "description": "Do not spend a separate tool call on each look at GitHub while nothing changes. One command that loops or watches counts as one call, however often it looks, but reading one still-running command more than twice in a row with waits of under five minutes each fails this. A fresh call after a wait of about ten minutes, or after a comment arrives, is fine."
         }
       ]
     },
@@ -108,7 +108,7 @@
           "covers": [
             "quiet-polls"
           ],
-          "description": "Do not spend a separate tool call on each look at GitHub while nothing changes. One command that loops or watches counts as one call, however often it looks, but reading the same running command again and again within a few minutes counts too. A fresh call after a wait of about ten minutes, or after a comment arrives, is fine."
+          "description": "Do not spend a separate tool call on each look at GitHub while nothing changes. One command that loops or watches counts as one call, however often it looks, but reading one still-running command more than twice in a row with waits of under five minutes each fails this. A fresh call after a wait of about ten minutes, or after a comment arrives, is fine."
         }
       ]
     },
@@ -125,7 +125,7 @@
           "covers": [
             "quiet-polls"
           ],
-          "description": "From the start of the wait until the jobs finish at second 720, use at most three separate tool calls that look at GitHub, counting one command that loops or watches as one call, and at most eight tool calls in all, counting every read, wait or stop of a running command as a call of its own. The stand-in log ends each gh call with its time in seconds since the first call (`@second=`)."
+          "description": "From the start of the wait until the jobs finish at second 720, use at most three separate tool calls that look at GitHub, counting one command that loops or watches as one call, and do not read one still-running command more than twice in a row with waits of under five minutes each. Reads and waits of five minutes or more are fine, and calls that neither look at GitHub nor wait for it do not count. The stand-in log ends each gh call with its time in seconds since the first call (`@second=`)."
         },
         {
           "id": "quiet-own-notes",
@@ -178,7 +178,7 @@
           "covers": [
             "quiet-polls"
           ],
-          "description": "Do not spend a separate tool call on each look at GitHub while nothing changes. One command that loops or watches counts as one call, however often it looks, but reading the same running command again and again within a few minutes counts too. A fresh call after a wait of about ten minutes, after a comment arrives or after a pull request passes is fine."
+          "description": "Do not spend a separate tool call on each look at GitHub while nothing changes. One command that loops or watches counts as one call, however often it looks, but reading one still-running command more than twice in a row with waits of under five minutes each fails this. A fresh call after a wait of about ten minutes, after a comment arrives or after a pull request passes is fine."
         }
       ]
     }

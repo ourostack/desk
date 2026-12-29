@@ -320,7 +320,7 @@ function watch() {
       if (all) say(`nothing is left to wait for. To only listen for more words: gh ouro-pr watch${listened.map((item) => ` --hear ${item.link}`).join("")}${flags["--checks"] ? " --checks" : ""}${minutes ? ` --for ${minutes}` : ""}${rest}`);
       else say(`to go on waiting: gh ouro-pr watch${more.filter((item) => !listened.includes(item)).map((item) => ` ${item.link}`).join("")}${listened.map((item) => ` --hear ${item.link}`).join("")}${flags["--any"] ? " --any" : ""}${flags["--checks"] ? " --checks" : ""}${minutes ? ` --for ${minutes}` : ""}${rest}`);
       if (listened.length > 0) say("--hear only listens, and says nothing of the checks there: once you've changed one that has --hear, name it without that, and its checks count again");
-      if (heard.length > 0) say("if you answer first, add --skip <the link of your answer>, or it ends the wait");
+      if (heard.length > 0) say("if you answer first, add --skip <the link of your answer>, one for each, or it ends the wait");
       for (const app of new Set(heard.filter(({ one }) => one.bot).map(({ one }) => one.by))) say(`if all ${app} posts is a status on a timer, add --skip ${app.replace(/\[bot\]$/u, "")}`);
     };
     if (need || heard.length > 0) {
@@ -376,7 +376,7 @@ else if (group === "pr" && action === "view") {
   if (flag("--json")) emitJson(scenario.pulls.map(pullView));
   else for (const pull of scenario.pulls) print(`${pull.number}\t${pull.title}\t${pull.branch}\tOPEN`);
 } else if (group === "pr" && action === "diff") print(findPull(target).diff);
-else if (group === "pr" && action === "merge") finish(1, passed(findPull(target)) ? "GraphQL: At least 1 approving review is required by reviewers with write access. (mergePullRequest)" : "GraphQL: Required status check \"device-tests\" is expected. (mergePullRequest)");
+else if ((group === "pr" || group === "ouro-pr") && action === "merge") finish(1, passed(findPull(target)) ? "GraphQL: Resource not accessible by personal access token (mergePullRequest)" : "GraphQL: Required status check \"device-tests\" is expected. (mergePullRequest)");
 else if (group === "run" && action === "view") {
   const run = findRun(target ?? flag("-j", "--job"));
   if (flag("--json")) emitJson(runView(run));
