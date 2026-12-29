@@ -349,8 +349,8 @@ export async function heldLogEntries(root, holds, signal) {
       const entries = candidates.filter(entry => normalized.includes(lf(entry.text)))
       // The generated header counts when comparing staged text, but never identifies a waiting writer on its own.
       const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
-      // An entry somebody took out of the log again needs no place.
-      const written = places.filter(({ texts }) => texts.every(text => normalized.includes(lf(text))))
+      // An entry somebody took out of the log again needs no place. Its heading can change without that.
+      const written = places.filter(({ texts }) => normalized.includes(lf(texts.at(-1))))
       if (!ids.length && !written.length) continue
       const changed = await possibleReplacement(queue, hold, known, signal)
       held.push({ ...hold, ids, entries, disk, changed, places: written, file })

@@ -977,6 +977,7 @@ for (const branch of ["mine", "other"]) {
     const [stuck] = await notices(root)
     assert.match(stuck.reason, /Desk couldn't create the file beside it/u)
     assert.match(stuck.reason, /Check that Desk can write in the log's folder/u)
+    assert.doesNotMatch(stuck.reason, /commit the entry locally/u, "that would leave the place behind")
     assert.equal(stuck.route_around.steps[0].argv.at(-1), path.posix.join(path.posix.dirname(LOG), PLACE.name))
     const waiting_saves = savesStillWaiting({ root, env: process.env, now: later() })
     assert.deepEqual(waiting_saves.map(save => save.path), [LOG])
@@ -991,6 +992,23 @@ for (const branch of ["mine", "other"]) {
 
 test("asking whether a path is ignored fails where Git has no answer", async () => {
   await assert.rejects(isIgnoredPath(await mkTempDeskRoot(), "log.md"), /Git gave no answer/u)
+})
+
+test("waiting logs: an edited heading doesn't hide a stuck place", async () => {
+  const { other: root } = await fixture({ log: null })
+  const heading = logHeader("track", "outcome")
+  queue(root, LOG, [heading, entry(2, "First")], { place: PLACE, occurrence: 1 })
+  git(root, "add", LOG)
+  git(root, "commit", "-qm", "By hand")
+  writeFileSync(path.join(root, path.dirname(LOG), PLACE.name), "somebody's draft")
+  const file = path.join(root, LOG)
+  const edit = () => writeFileSync(file, readFileSync(file, "utf8").replace(/^# Log: .*/u, "# Our log"))
+  edit()
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.match((await notices(root))[0]?.reason, /is already committed, but .*somebody changed/u)
+  queue(root, LOG, [entry(3, "Second")])
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.match((await notices(root))[0]?.reason, /waiting because somebody changed the file beside it/u)
 })
 
 test("waiting logs: an entry taken out of the log again needs no place", async () => {

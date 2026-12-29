@@ -161,7 +161,7 @@ function notice(root, { path: file, cause, place, committed, target, ids, refres
   const check = ["git", "-C", root, ...args, "--", shown]
   const summary = committed ? `The entry in ${file} is already committed, but ${shown} is not: ${why}.` : `Desk left ${file} waiting because ${why}.`
   const ownership = ids.length || committed ? "" : " Desk cannot tell which writer owns the waiting entry."
-  const next = committed ? `${action} Then start Desk again and it commits that file. Don't save or change the log for this.` : `${action} If you commit the entry locally, publish it with the branch and verify it on the default branch. Otherwise start Desk again to retry the waiting entry. Don't append it again.`
+  const next = committed ? `${action} Then start Desk again and it commits that file. Don't save or change the log for this.` : `${action} ${place ? "Then" : "If you commit the entry locally, publish it with the branch and verify it on the default branch. Otherwise"} start Desk again to retry the waiting entry. Don't append it again.`
   return [{
     path: file, status: "waiting", reason: `${summary}${comparison}${ownership} Check with git -C ${commandArgument(root)} ${args.join(" ")} -- ${commandArgument(shown)}. ${next}`,
     route_around: {
