@@ -41,6 +41,8 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 
 **For a feature idea, first answer with today's product.** Trace what each person does and sees. If they ask how to tell whether something happened, show where to look, what triggers that record and what it proves. The question alone doesn't show that the record is wrong.
 
+When suggesting clearer wording for the same event and audience, name the existing message or status and say what replaces it. Don't add a second one. Propose tracking a different event only if the person's decision depends on telling the two apart. Name both events, the evidence that distinguishes them and the decision it changes. Otherwise explain the limit without proposing another signal.
+
 **Before recommending a confirmation, compare the evidence.** What did the person ask to know? What would the new record actually establish? Could it say yes when the event never happened? Could it say no when it did?
 
 If the product already has better evidence for that question, point to it and explain its limits. Skip the extra confirmation and any status based on it. Check whether people can find the existing answer.

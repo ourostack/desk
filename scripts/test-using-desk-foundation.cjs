@@ -407,6 +407,8 @@ function main() {
   // #3376: a second signal can be redundant, but rejecting every acknowledgment can leave no record at all.
   const recommendations = section(owned("evidence-discipline"), "Primary sources before recommendations");
   assert.match(recommendations, /For a feature idea, first answer with today's product\./u);
+  assert.match(recommendations, /same event and audience, name the existing message or status and say what replaces it\. Don't add a second one\./u);
+  assert.match(recommendations, /Propose tracking a different event only if the person's decision depends on telling the two apart\. Name both events, the evidence that distinguishes them and the decision it changes\./u);
   assert.match(recommendations, /What did the person ask to know\? What would the new record actually establish\?/u);
   assert.match(recommendations, /Could it say yes when the event never happened\? Could it say no when it did\?/u);
   assert.match(recommendations, /If the product already has better evidence for that question, point to it.*Skip the extra confirmation and any status based on it\./u);
