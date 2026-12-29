@@ -15,7 +15,7 @@ const P = { none: base, n16: process.env.N16 + J + base, n22: process.env.N22 + 
 const OLD = { none: bare, n16: `${process.env.N16}:${bare}`, n22: `${process.env.N22}:${bare}` }
 let port = 9100
 async function run(name, { node, script, plugins, extra = [], keep = false, prep }) {
-  const d = path.join(T, "case", name), work = path.join(d, "work"), home = path.join(d, "home")
+  const d = path.join(T, "case", name.split(",")[0]), work = path.join(d, "work"), home = path.join(d, "home")
   if (!keep) { fs.mkdirSync(work, { recursive: true }); fs.mkdirSync(home, { recursive: true }); fs.writeFileSync(path.join(work, "README.md"), "hi\n"); execFileSync("git", ["-C", work, "init", "-q"]) }
   const mine = path.join(d, "desk"); if (!keep) fs.cpSync(SRC, mine, { recursive: true })
   prep?.(d, mine)
@@ -51,7 +51,7 @@ async function run(name, { node, script, plugins, extra = [], keep = false, prep
 const tools = (first) => (d, work, mine) => [...(first ? [[SH, { command: first(d, work, mine), description: "setup" }]] : []), [SH, { command: WIN ? "Get-Date" : "date", description: "d" }], ["view", { path: path.join(d, "keep.md") }], ["sql", { description: "q", query: "select 1" }], ["create", { path: path.join(d, "new.md"), file_text: "x" }], ["list_agents", {}], ["task_complete", { summary: "done" }]]
 const keep = (d) => fs.writeFileSync(path.join(d, "keep.md"), "hi\n")
 await run("no-node", { node: "none", script: tools(), prep: keep })
-await run("no-node", { node: "none", script: tools(), keep: true, extra: ["--continue"], prep: (d) => fs.rmSync(path.join(d, "new.md"), { force: true }) })
+await run("no-node, second wake", { node: "none", script: tools(), keep: true, extra: ["--continue"], prep: (d) => fs.rmSync(path.join(d, "new.md"), { force: true }) })
 await run("node-16", { node: "n16", script: tools(), prep: keep })
 await run("node-22", { node: "n22", script: tools(), prep: keep })
 await run("plugin-copy-removed", { node: "n22", script: tools((d, w, mine) => WIN ? `Remove-Item -Recurse -Force '${mine}'` : `rm -rf '${mine}'`), prep: keep })
