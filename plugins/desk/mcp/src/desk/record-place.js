@@ -68,7 +68,8 @@ export async function chatPlace(env, deskRoot, scope = "desk") {
 const LOG_ID = /^\n?## \d{4}-\d\d-\d\d \d\d:\d\d\n\n<!-- desk-log-id: ([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}) -->\n/u
 const LOG_MARKER = /^<!-- desk-log-id:.*$/gmu
 
-function logIdentity(part) {
+/** An entry's identity, undefined for legacy text, or null for a damaged or ambiguous marker. */
+export function logEntryId(part) {
   const text = part.replaceAll("\r\n", "\n")
   const markers = text.match(LOG_MARKER) ?? []
   if (markers.length === 0) return undefined
@@ -79,7 +80,7 @@ function recordAddress(file, kind, part, occurrence) {
   const base = path.basename(file)
   const name = kind === "task" && base === "merged-task.md" ? "task.md" : base
   if (kind === "log") {
-    const id = logIdentity(part)
+    const id = logEntryId(part)
     if (id === null) return null
     if (id !== undefined) return createHash("sha256").update(JSON.stringify([kind, name, "id", id])).digest("hex")
   }
@@ -152,7 +153,7 @@ export function readPlace(file, kind, part = "", occurrence = 1) {
   const folder = path.dirname(file)
   try {
     if (record === null) return UNKNOWN
-    const id = kind === "log" ? logIdentity(part) : undefined
+    const id = kind === "log" ? logEntryId(part) : undefined
     if (id !== undefined) {
       const marker = `<!-- desk-log-id: ${id} -->`
       if (readFileSync(file, "utf8").replaceAll("\r\n", "\n").split("\n").filter(line => line === marker).length !== 1) return UNKNOWN

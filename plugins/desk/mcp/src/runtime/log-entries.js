@@ -9,7 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import { randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, promises as fs, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { ensurePlace } from "../desk/record-place.js"
+import { ensurePlace, logEntryId } from "../desk/record-place.js"
 import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { textMadeFrom } from "../util/newer-text.js"
@@ -452,6 +452,12 @@ function placesOf(text, part) {
 
 const placePath = (record) => path.posix.join(path.posix.dirname(record.path), record.place.name)
 
+function entryCopies(text, record) {
+  const entry = lf(record.texts.at(-1))
+  const id = logEntryId(entry)
+  return id === null ? 0 : placesOf(lf(text), id === undefined ? entry : `\n<!-- desk-log-id: ${id} -->\n`).length
+}
+
 /**
  * The records of one log whose entry is on `disk` as their writer left it, so its place can be saved with it. A writer that stopped before its
  * entry was in the file leaves a record that a later identical entry would fit. Of two records of the same copy, only one whose writer got as far
@@ -459,7 +465,7 @@ const placePath = (record) => path.posix.join(path.posix.dirname(record.path), r
  */
 function recordsWithPlace(records, disk, placed) {
   const copy = (record) => JSON.stringify([record.occurrence, lf(record.texts.at(-1))])
-  return records.filter((record) => record.place && (!record.placeWritten || placed(record)) && placesOf(lf(disk), lf(record.texts.at(-1))).length >= record.occurrence &&
+  return records.filter((record) => record.place && (!record.placeWritten || placed(record)) && entryCopies(disk, record) >= record.occurrence &&
     (placed(record) || records.filter((other) => copy(other) === copy(record)).length === 1))
 }
 
@@ -711,7 +717,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     const bases = [base, had, committed]
     const compared = compareLog(bases, disk, own.flatMap((record) => record.texts))
     const unsaved = recordsWithPlace(own, disk, (record) => existsSync(path.join(checkout.top, placePath(record)))).filter((record) => !published.has(placePath(record)))
-    const places = unsaved.filter((record) => record.texts.every((text) => compared.missing.includes(text) || lf(base).includes(lf(text))))
+    const places = unsaved.filter((record) => compared.missing.includes(record.texts.at(-1)) || entryCopies(base, record) >= record.occurrence)
       .map((record) => ({ path: placePath(record), place: record.place, ignored: ignored.has(placePath(record)), id: path.basename(record.file), record: record.file }))
     for (const record of own) {
       const age = Date.now() - record.at
