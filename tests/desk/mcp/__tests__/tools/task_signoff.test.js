@@ -202,6 +202,18 @@ test("a task that is not done cannot be signed and the message names its status"
   await assert.rejects(sign(root, "still-going", { outcome: "accepted" }), { message: "task_signoff: Finish the task and move it to done with task_update first: only a delivered task can be signed; this one is at no recognised status. Nothing was recorded. It is not delivered yet, so do not ask the person to accept it: tell them what is left, finish it, move the task to done with task_update, and ask \"Accept or send back?\" in that delivery." })
 })
 
+test("a refusal reopens the task and reports a non-UTF-8 track row it left alone", async () => {
+  const root = await mkTempDeskRoot()
+  const file = await delivered(root, "send-back")
+  const track = path.join(root, "t", "track.md")
+  await fs.appendFile(track, Buffer.from([0xff]))
+  const before = await fs.readFile(track)
+  const result = await sign(root, "send-back", { outcome: "refused", reason: "defect", return_reason: "agent_error" })
+  assert.equal((await readFront(file)).data.status, "processing")
+  assert.deepEqual(await fs.readFile(track), before)
+  assert.match(result.track_row_note, /row.*track\.md.*not .*UTF-8/iu)
+})
+
 test("a refusal puts the task back to processing and the answer says it is not done", async () => {
   const root = await mkTempDeskRoot()
   const file = await delivered(root, "send-back")

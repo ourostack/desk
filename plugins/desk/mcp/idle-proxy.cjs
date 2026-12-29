@@ -2,7 +2,7 @@
 //
 // A Desk server holds about 200 MB once it has loaded its runtime, its tools and its search index, and a host keeps one per hosted session for days. This proxy is the process the host talks to: it holds none of that. It starts the real server (index.js) as a child, passes the MCP stream through line by line, and when nothing has crossed it for DESK_MCP_IDLE_MS (3 minutes by default) and no call is waiting for an answer, it ends the child, which gives all of that memory back. The next message from the host starts a new child first: the proxy replays the `initialize` handshake the host already sent (the child's answer to that replay is dropped, so the host never sees a second handshake) and then delivers the message.
 //
-// Before the first server is up the proxy answers `initialize`, `ping` and `tools/list` itself (options.front), so a busy machine has only this small file to load before the host is answered: a host gives up on a server that takes longer than its limit, 60 seconds in Copilot. The first server is then started like any later one, by replaying that handshake.
+// Before the first server is up the proxy answers `initialize`, `ping`, `tools/list` and `server/discover` itself (options.front), so a busy machine has only this small file to load before the host is answered: a host gives up on a server that takes longer than its limit, 60 seconds in Copilot. The first server is then started like any later one, by replaying that handshake.
 //
 // A new child runs the newest compatible installed Desk, not the copy this proxy was installed with (bootstrap.cjs newestDesk), so an idle session follows Desk releases without a restart, and a session whose copy a host removed keeps working on the next call.
 //
@@ -676,6 +676,11 @@ function createIdleProxy(options) {
     if (!notUpYet() || message === null) return false;
     function reply(result) {
       toClient(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: result }));
+      return true;
+    }
+    if (message.method === "server/discover" && hasId(message)) {
+      // Copilot opens with this and sends `initialize` once it is refused, both within its 60 seconds. The refusal is index.js's own.
+      toClient(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found: server/discover" } }));
       return true;
     }
     if (message.method === "initialize" && hasId(message) && initRequest === null && child === null) {
