@@ -7,6 +7,7 @@ import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { deskPushNote, readSyncStatus, runPushWorker, runSyncPushCli, stillHeldBackAsync } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { recentOldCopies } from "../../../../../plugins/desk/mcp/src/runtime/checkout-words.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 
 const env = process.env
@@ -74,6 +75,38 @@ test("#3908: a conflict and an uncommitted file in the way are both named, and t
   assert.equal(await fs.readFile(path.join(desk, "notes/shared.md"), "utf8"), "another session is mid-edit\n")
   assert.equal(git(desk, ["diff", "--cached", "--name-only"]).trim(), "notes/shared.md")
   assert.equal(bare(origin, ["show", `main:${script}`]), version(4))
+})
+
+test("#3908: a new session whose own pull is stopped by an uncommitted file has it named in compact status", async () => {
+  const { desk, elsewhere } = await movedOn()
+  git(desk, ["pull", "-q", "--ff-only"])
+  const card = "ops/harbor/task.md"
+  await commit(elsewhere, card, "from the peer\n", "card")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await write(desk, card, "staged\n")
+  git(desk, ["add", "--", card])
+  await write(desk, card, "still typing\n")
+  await commit(desk, script, version("local"), "local edit")
+  await commit(elsewhere, script, version("peer"), "peer edit")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await syncCommand(desk)
+  assert.equal(readSyncStatus({ root: desk, env }).reason, "conflict")
+
+  await commit(elsewhere, script, version("local"), "peer takes the local edit")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  for (const look of ["settled", "again"]) {
+    await syncCommand(desk)
+    // Each new session pulls as it starts, which records the failure the sync above had cleared.
+    assert.equal((await syncWorkspace({ root: desk, env, scheduleDelivery: () => "skipped" })).cause, "local_changes")
+    const status = compactStatus({ status: "ok", state: "ready", ...await desk_status({ deskRoot: desk, env }) })
+    assert.equal(status.state, "degraded", look)
+    assert.equal(status.sync, `last pull failed (local_changes): not known to be in sync; uncommitted changes to ${card} kept this checkout from updating`, look)
+    assert.match(status.fix, /^Review local edits/u, "a retry alone can't get past the file")
+    const crew = compactStatus({ status: "ok", state: "ready", sync: { last_pull: readSyncStatus({ root: desk, env }).last_pull } })
+    assert.match(crew.fix, /^Review local edits/u, "a Crew checkout doesn't record which file it was")
+  }
+  assert.equal(git(desk, ["show", `:${card}`]), "staged\n")
+  assert.equal(await fs.readFile(path.join(desk, card), "utf8"), "still typing\n")
 })
 
 test("#3908: a save holding an old copy of a file is settled with the remote's version, and the save's own copy is named", async () => {

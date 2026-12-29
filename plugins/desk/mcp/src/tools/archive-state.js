@@ -11,7 +11,7 @@ import { clearDeadLock, copyIndex, lockIndex } from "../util/index-lock.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
-import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, yieldsGitLock } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, withLocksNamed, yieldsGitLock } from "../util/git-stage.js"
 import { checkoutOf } from "../runtime/log-entries.js"
 import { clearOldFolder } from "../runtime/append-lane.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
@@ -22,11 +22,13 @@ import { archiveCaptureRecord, archiveCaptureRecords, removeCaptureRecord, noteT
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { archivedText, archivedTrackTexts, planRetryTrackLinks, recoverLinkedFiles, retryLinkState, utf8Text } from "./archive-links.js"
+import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args, options.input, options.env) : null
-  return fast ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000, maxBuffer: GIT_MAX_OUTPUT, ...options })
+  const call = (argv, env) => spawnGit("git", ["-C", root, ...argv], { windowsHide: true, encoding: "utf8", timeout: 10000, maxBuffer: GIT_MAX_OUTPUT, ...options, ...(env ? { env } : {}) })
+  return fast ?? (readsWorktreeNames(args) ? changedNames(args, call) : call(args))
 }
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex")
@@ -315,7 +317,7 @@ async function publishExpected(git, files, expected, message, move, before) {
     { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
   const updated = await stageLocked(git, before, expected, update, Boolean(firstMove)).catch(error => ({ status: 1, stderr: error.message }))
   if (!updated) return withNext({ status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) })
-  if (updated.status !== 0 || updated.error || updated.signal) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
+  if (updated.status !== 0 || updated.error || updated.signal) return { status: "failed", reason: withLocksNamed(git.root, updated.stderr, git.spawnGit) || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
   git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
   const entries = indexEntries(git.root, paths, git.spawnGit)
@@ -847,7 +849,7 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
       return [...new Set([...`${log.stdout}`.matchAll(/^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [AMT]/gmu)].map(([, sha]) => sha))]
         .map(sha => runGit(git.root, ["cat-file", "blob", sha], spawnGit).stdout)
     },
-    drafts: () => `${runGit(git.physicalRoot, ["diff", "--relative", "--name-only", "-z", "HEAD"], spawnGit).stdout}`.split("\0")
+    drafts: () => `${runGit(git.physicalRoot, ["diff", "--name-only", "--relative", "-z", "HEAD", "--", "."], spawnGit).stdout}`.split("\0")
       .filter(key => /\.(?:md|json)$/u.test(key)).map(key => path.join(effectiveRoot, key)),
     ignored: file => runGit(git.root, ["check-ignore", "-q", "--", gitPath(git, file)], spawnGit).status === 0,
     updated(file, ...texts) {

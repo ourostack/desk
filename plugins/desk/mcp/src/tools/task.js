@@ -65,6 +65,7 @@ import { applyStep, readSteps, readyOf, setDerived } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
 import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
+import { unpushedAnswer, unpushedWork } from "../desk/unpushed-work.js"
 import { tableNotes } from "../desk/table-notes.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
 import { onlyDispositions, recordArchivedDisposition } from "./task-archived-resource.js"
@@ -706,7 +707,7 @@ function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null,
   const paths = [path.basename(filePath), ...alsoRelative]
   worktreePublication()?.beforeStage(paths.map((file) => path.resolve(dir, file)))
   const staged = stagePaths(dir, paths, spawnGit)
-  if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) }) }
+  if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { keepNewer: paths.filter((file) => file === "task.md") })
   return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
     : { commit: commitFailure({ root: dir, paths, message, committed, card, deskRoot }) }
@@ -1281,6 +1282,34 @@ const LOOKS_BODY_READ = /^(?:next|block|wait)/u
 
 const BLOCKER_NOTE = "Use `body_append` with a `Blocker: <what>` line to show the blocker at boot and in lists: Desk reads a blocker from the card's body, and this frontmatter key is kept but not read."
 
+// The answer to an update waits this long at most, and a check that took all of it isn't tried again for a while.
+const UNPUSHED_BUDGET_MS = 5_000
+const UNPUSHED_REST_MS = 10 * 60_000
+const unpushedRest = new Map()
+
+async function unpushedOn(card, { env, file, root, everyDesk }) {
+  const started = Date.now()
+  if (started < (unpushedRest.get(file) ?? 0)) return {}
+  const answer = unpushedAnswer(await unpushedWork([card], { env, budgetMs: UNPUSHED_BUDGET_MS, others: () => otherOpenCards(root, file, everyDesk) }))
+  // A timer can end a moment early.
+  if (Date.now() - started >= UNPUSHED_BUDGET_MS - 100) unpushedRest.set(file, Date.now() + UNPUSHED_REST_MS)
+  return answer
+}
+
+/** The other open cards session start would read, because one of them can say not to push a worktree this card lists too. */
+async function otherOpenCards(root, own, everyDesk) {
+  const folders = async (dir) => (await fs.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isDirectory() && !/^[._]/u.test(entry.name)).map(({ name }) => path.join(dir, name))
+  const desks = [root, ...(everyDesk ? await folders(path.join(root, "desks")) : [])]
+  const tracks = (await Promise.all(desks.map(folders))).flat().filter((dir) => dir !== path.join(root, "desks"))
+  const cards = await Promise.all((await Promise.all(tracks.map(folders))).flat().map(async (dir) => {
+    const file = path.join(dir, "task.md")
+    const body = file === own ? null : await fs.readFile(file, "utf8").catch(() => null)
+    const status = body?.match(/^status:\s*["']?([\w-]+)/mu)?.[1]
+    return body === null || TERMINAL_STATUSES.has(status) ? [] : [{ name: `${path.basename(path.dirname(dir))}/${path.basename(dir)}`, slug: path.basename(dir), body }]
+  }))
+  return cards.flat()
+}
+
 export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
@@ -1690,6 +1719,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const due = dueResources(newBody, { status: merged.status })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   if (finishes || due.some((item) => !dueBefore.includes(item.identity))) Object.assign(result, cleanupAnswer(due))
+  // Said on each update for as long as it is true. Cancelled work isn't wanted, so nothing asks for it to be pushed.
+  if (merged.status !== "cancelled") {
+    Object.assign(result, await unpushedOn({ name: `${track}/${slug}`, slug, body: serializeMarkdown(merged, newBody) }, { env, file: filePath, root: personPrefix(deskRoot, person), everyDesk: personPrefix(deskRoot, person) === deskRoot }))
+  }
   if (returnReason !== undefined) {
     const line = parseReturn(merged.returns.at(-1))
     result.return_recorded = `${line.from} to ${line.to}, ${line.reason}, caught ${line.caught}`

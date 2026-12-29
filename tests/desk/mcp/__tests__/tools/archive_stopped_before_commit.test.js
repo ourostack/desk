@@ -704,7 +704,11 @@ test("#4056: when Git can't read what an earlier run staged, a retry changes not
 },{start:archiveWhileBranchHeld}))
 
 const notItsOwn = {
-  "when Git can't compare it":async () => ({spawnGit:refusing(args => args.includes("diff") && args.includes("HEAD"))}),
+  // The first `status` asks whether the move has landed. The second compares the card with the last commit.
+  "when Git can't compare it":async () => {
+    let reads = 0
+    return {spawnGit:refusing(args => args.includes("status") && args.at(-1) === destination && ++reads === 2)}
+  },
   "from a checkout on no branch":async f => { git(f.root,"checkout","-q","--detach") },
   "beside another writer's new file":async f => { await fs.writeFile(path.join(f.destination,"new.md"),"Another writer\n") },
   "when another writer removed it from the branch":async f => {

@@ -177,6 +177,7 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
+ * replaceStalled (`{ afterMs, ask() }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to; otherwise null),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
@@ -1140,6 +1141,15 @@ export function createDeskSession(deps) {
     }, true)
   }
 
+  // Where the start is. A reply that finds it stuck asks the proxy for a new server, which comes once this reply is sent.
+  function startupPhase() {
+    const phase = { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
+    if (!deps.replaceStalled) return phase
+    const restarting = Date.now() - Date.parse(phase.phase_since) >= deps.replaceStalled.afterMs
+    if (restarting) deps.replaceStalled.ask()
+    return { ...phase, restarting }
+  }
+
   function pendingRefusal(name) {
     const { state } = admission.snapshot()
     if (state === "ready") {
@@ -1149,11 +1159,8 @@ export function createDeskSession(deps) {
         fix: `Send the same ${name} call again. Nothing was done, and there is nothing to repair.`,
       }, true)
     }
-    const phase = {
-      phase: context.phase?.name ?? null,
-      phase_since: context.phase?.since ?? null,
-    }
     if (!disposed && state === "admitting") {
+      const phase = startupPhase()
       const startup = startingStatus(phase)
       return jsonResult({
         status: "degraded", state, tool: name, code: "admitting",
@@ -1508,10 +1515,8 @@ export function createDeskSession(deps) {
   function withAdmission(payload, snapshot) {
     const ready = snapshot.state === "ready"
     const starting = !disposed && snapshot.state === "admitting" && admission.snapshot().state === "admitting"
-    const startup = starting ? startingStatus({
-      phase: context.phase?.name,
-      phase_since: context.phase?.since,
-    }) : null
+    const phase = starting ? startupPhase() : { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
+    const startup = starting ? startingStatus(phase) : null
     return {
       ...payload,
       status: ready ? payload.status ?? "ok" : STATUS_BY_STATE[snapshot.code] ?? (snapshot.state === "admitting" ? "admitting" : "degraded"),
@@ -1531,8 +1536,7 @@ export function createDeskSession(deps) {
         failures: snapshot.failures,
         since: snapshot.since,
         next_retry_at: snapshot.next_retry_at,
-        phase: context.phase?.name ?? null,
-        phase_since: context.phase?.since ?? null,
+        ...phase,
         state_branch: branchSummary(context.stateBranch),
         search: context.search ? "started" : "not_started",
         writes: !disposed && !admission.running && requirementMet("write", context) ? "available" : "refused",
