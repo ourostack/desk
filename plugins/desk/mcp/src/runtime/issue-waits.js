@@ -1,8 +1,10 @@
-import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
 
 export const REVIEW = "look-again time passed"
-export const LOCAL_REVIEW = "Local review only. Do not publish."
+const NO_PUBLICATION = "Do not publish."
+const LOCAL_REVIEW = `Local review only. ${NO_PUBLICATION}`
+// Earlier notes could leave only the scope of a live wait. These cues can narrow a wake, never authorize work.
+const publicationWait = /\b(?:paused publication|publication (?:is |remains )?(?:paused|blocked|on hold)|whether .+ permits? publication)\b/iu
 const HOLD_REVIEW = "hold ended"
 export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
@@ -23,26 +25,16 @@ const validTime = text => {
   return Number.isFinite(at) && new Date(at).toISOString() === text.replace("Z", ":00.000Z")
 }
 
-// Renewal changes the time. Match the hold key or the reminder's description, never storing the prose.
-function waitIdentity(id, key, lines, index) {
-  if (validHoldKey(key)) return `${id}:${key}`
-  const before = lines[index - 1] === LOCAL_REVIEW ? lines[index - 2] : lines[index - 1]
-  const reason = lines[index + 1]?.trim() || before?.trim()
-  return `${id}:${reason ? createHash("sha256").update(reason).digest("hex") : "plain"}`
-}
-
 // A marker is live until it is removed. A later comment does not cancel a different hold.
 export function issueWaits(issue, comments, login, previous) {
   const times = new Set()
   const holds = new Map()
   const waits = {}
-  const priorLocal = previous?.localWaits ?? []
   const read = (body, reply) => {
-    if (!body?.includes("Look again by:")) return
+    if (!body?.includes("Look again by:") && !body?.includes(NO_PUBLICATION)) return
     const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
     const hidden = []
     const lines = visible.split("\n")
-    const restricted = Number.isSafeInteger(reply?.id) && lines.includes(LOCAL_REVIEW)
     for (const [index, line] of lines.entries()) {
       for (const tag of line.matchAll(/<(\/?)(pre|code|blockquote)\b[^>]*>/giu)) {
         const name = tag[2].toLowerCase()
@@ -50,6 +42,9 @@ export function issueWaits(issue, comments, login, previous) {
         else if (hidden.at(-1) === name) hidden.pop()
       }
       if (hidden.length) continue
+      // Permission is independent of which note holds the clock, or whether the claim can be offered.
+      if (reply && line.trimEnd() === LOCAL_REVIEW) (waits.localReviews ??= []).push(reply.id)
+      if (reply && line.trimEnd() === NO_PUBLICATION) waits.publicationHeld = true
       const match = /^ {0,3}Look again by:[ \t]*(.*)$/u.exec(line)
       if (!match) continue
       if (reply) waits.replies = true
@@ -59,19 +54,17 @@ export function issueWaits(issue, comments, login, previous) {
         continue
       }
       // Only a single scoped reminder can coexist with an active review, even when two times match.
-      if (!times.size && restricted && lines[index - 1] === LOCAL_REVIEW) waits.localReviewComment = reply.id
-      else delete waits.localReviewComment
+      if (!times.size && reply && lines[index - 1]?.trimEnd() === LOCAL_REVIEW) waits.localReviewTime = reply.id
+      else delete waits.localReviewTime
       times.add(time)
       const hold = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])
       const key = hold?.[1].trimEnd()
       if (hold && !validHoldKey(key)) waits.invalidHold = true
       else if (hold) holds.set(`${key} ${time}`, { key, time })
-      if (Number.isSafeInteger(reply?.id) && (restricted || priorLocal.length)) {
-        const identity = waitIdentity(reply.id, key, lines, index)
-        // A bare time can gain a description when the reviewer removes the local-only line.
-        const described = !hold && previous?.localReviewComment === reply.id && previous.times?.includes(time) &&
-          priorLocal.includes(`${reply.id}:plain`)
-        if (restricted || described || priorLocal.includes(identity)) (waits.localWaits ??= []).push(identity)
+      if (reply) {
+        const reason = lines[index + (hold ? 2 : 1)]?.trim() || lines[index - 1]?.trim()
+        if ((validHoldKey(key) && key.endsWith(":publish")) ||
+            (reason && !reason.startsWith(">") && publicationWait.test(reason))) waits.publicationHeld = true
       }
     }
   }

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
-import { hasReview, LOCAL_REVIEW, remainingReview } from "./issue-waits.js"
+import { hasReview, remainingReview } from "./issue-waits.js"
 
 export const CARRY = "carry on"
 // `marker.pull` is the last answer about the claim's pull requests: the merged ones' names once none is open, or true when a wake
@@ -110,12 +110,13 @@ export function readClaim(drain, issue, everyComment, waits) {
   if (waits.problem && !waiting) return assigned
   // Keep a pointer to older work even when it cannot prove a handoff. Never copy comment prose or arbitrary URLs.
   const claim = { id: latest.id, at: latest.updated_at }
-  const local = text.split("\n").includes(LOCAL_REVIEW)
-  if (waits.times && (!local || waiting || waits.localReviewComment !== comment.id)) return assigned
+  const local = waits.localReviews?.includes(comment.id)
+  if (!local && (waits.localReviews?.length || waits.publicationHeld)) return assigned
+  if (waits.times && (!local || waiting || waits.localReviewTime !== comment.id)) return assigned
   if (local) {
     if (!text.endsWith(DRAIN_STATUS_MARKER) || waits.invalidHold || accepted.test(text) || /^Ready for review:/mu.test(text)) return assigned
     claim.localReview = true
-    if (waits.times) claim.publicationHeld = true
+    if (waits.times || waits.publicationHeld) claim.publicationHeld = true
   }
   if (waiting) claim.waiting = true
   else if (accepted.test(body)) claim.accepted = true
@@ -355,7 +356,7 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
   // A PR or release can suppress the claim. Its restrictions still apply to news between reminders.
   for (const [number, event] of pending) {
     const marker = state.seen[number]
-    if (marker.lookAgain?.localWaits?.length || marker.claim?.localReview) event.localOnly = true
+    if (marker.lookAgain?.localReviews?.length || marker.lookAgain?.publicationHeld) event.localOnly = true
     else delete event.localOnly
   }
   offers.sort((a, b) => Number(Boolean(b.carryOn.handoff)) - Number(Boolean(a.carryOn.handoff)) || Date.parse(a.carryOn.at) - Date.parse(b.carryOn.at))

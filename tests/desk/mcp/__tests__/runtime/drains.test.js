@@ -2817,6 +2817,111 @@ const publicationTime = "2026-11-13T06:01Z"
 const publicationWait = `Look again by: ${publicationTime}\nHold: h7:publish`
 const endPublicationHold = w => writeFileSync(w.paths.config, JSON.stringify({ drains: [owner], endedHolds: ["h7:publish"] }))
 
+for (const where of ["issue body", "claim", "separate comment"]) {
+  test(`an independent reminder in the ${where} cannot lift an untimed local review's restriction`, async () => {
+    const w = await acceptedWorld({ 7: claim(71, `${localOnly}\n${publicationWait}`) })
+    const other = `Look again by: ${publicationTime}\nCheck the index owner.`
+    const note = claim(71, `The publication hold ended.\n${localOnly}\nReview continues.${where === "claim" ? `\n${other}` : ""}`, T(1))
+    const notes = [note]
+    if (where === "issue body") w.issues[0].body = other
+    if (where === "separate comment") notes.push({ ...statusComment(72, T(1)), body: `${other}\n${DRAIN_STATUS_MARKER}` })
+    w.notes[7] = notes
+    Object.assign(w.issues[0], { comments: notes.length, updated_at: T(1) })
+    await w.poll(NOW + 5_000)
+    notes.push({ ...statusComment(73, T(2), "reader"), body: "Can you post it now?" })
+    Object.assign(w.issues[0], { comments: notes.length, updated_at: T(2) })
+    const early = await w.wake(NOW + 10_000)
+    const [ordinary, limited] = early.message.split("Local waits:")
+    assert.match(ordinary, /#100 .*gh ouro-pr claim/u)
+    assert.doesNotMatch(ordinary, /#7\b/u)
+    assert.match(limited, /#7 .*comment 73 by reader.*do not publish/iu)
+    assert.doesNotMatch(limited, /gh ouro-pr|push the work|hand the issue on|look-again time passed/iu)
+    assert.equal(w.state().seen[7].claimed, true)
+    w.refuse = "not delivered"
+    const [due] = (await w.poll(NOW + MINUTE)).wakes
+    assert.deepEqual(due.events.map(e => [e.number, e.lookAgain, e.carryOn]), [[7, [publicationTime], undefined]])
+    assert.match(due.message, /do not publish/iu)
+    assert.doesNotMatch(due.message, /gh ouro-pr|push the work|hand the issue on/iu)
+    assert.deepEqual((await w.poll(NOW + 2 * MINUTE)).wakes, [due])
+    w.notes[7] = claim(71, localOnly, T(3))
+    Object.assign(w.issues[0], { body: "body", comments: 1, updated_at: T(3) })
+    const resumed = await w.wake(NOW + 3 * MINUTE)
+    assert.equal(resumed.events.find(e => e.number === 7).carryOn.localReview, true)
+  })
+}
+
+for (const keyed of [false, true]) {
+  test(`a ${keyed ? "keyed" : "plain"} publication hold survives a review entirely between polls`, async () => {
+    const wait = time => `Look again by: ${time}\n${keyed ? "Hold: h7:release-a\n" : ""}Finch checks whether licensing cleared.`
+    const finished = time => `Review finished.\nDo not publish.\n${wait(time)}`
+    const traces = []
+    for (const sawReview of [false, true]) {
+      const w = await acceptedWorld({ 7: claim(71, sawReview ? `${localOnly}\n${wait(publicationTime)}` : "Checking the index.") })
+      w.edit(7, finished(publicationTime), 1)
+      const trace = []
+      for (const minute of [1, 3]) {
+        if (minute === 3) w.edit(7, finished("2026-11-13T06:03Z"), 2)
+        const [due] = (await w.poll(NOW + minute * MINUTE)).wakes
+        assert.equal(w.state().seen[7].claimed, true)
+        assert.equal(due.events[0].carryOn, undefined)
+        assert.match(due.message, /do not publish/iu)
+        assert.doesNotMatch(due.message, /gh ouro-pr|push the work|hand the issue on|local review only/iu)
+        trace.push({ id: due.id, events: due.events, message: due.message })
+      }
+      w.edit(7, "Look again by: 2026-11-13T06:04Z\nCheck a different decision.", 4)
+      const [other] = (await w.poll(NOW + 4 * MINUTE)).wakes
+      assert.doesNotMatch(other.message, /do not publish/iu)
+      assert.match(other.message, /hand the issue on/iu)
+      traces.push(trace)
+    }
+    assert.deepEqual(traces[0], traces[1])
+  })
+}
+
+test("publication waits in the earlier note format are just as restricted on the first read", async () => {
+  const w = await acceptedWorld({
+    7: claim(71, `Review finished.\n${publicationWait}`),
+    8: claim(81, `Sam paused publication until licensing clears.\nLook again by: ${publicationTime}`),
+    9: claim(91, `Look again by: ${publicationTime}\nFinch checks whether licensing permits publication.`),
+    10: claim(101, `Sam paused publication until licensing clears.\nLook again by: ${publicationTime}\nHold: h7:release-a`),
+  })
+  const [due] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(due.events.map(e => [e.number, e.localOnly, e.carryOn]), [[7, true, undefined], [8, true, undefined], [9, true, undefined], [10, true, undefined]])
+  assert.doesNotMatch(due.message, /gh ouro-pr|push the work|hand the issue on/iu)
+})
+
+test("a separate publication restriction suppresses ordinary claim offers without disclosing its reason", async () => {
+  const w = await acceptedWorld({ 7: claim(71, "Working."), 8: claim(81, "Working.") })
+  w.notes[7] = [w.notes[7], { ...statusComment(72, T(1)), body: "Private reason: Paper Kestrel.\nDo not publish." }]
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(1) })
+  const mixed = await w.wake(NOW)
+  assert.deepEqual(mixed.events.filter(e => e.carryOn).map(e => e.number), [8])
+  assert.equal(w.state().seen[7].claimed, true)
+  assert.match(mixed.message, /Local waits: #7 .*do not publish/iu)
+  assert.doesNotMatch(JSON.stringify(w.state()) + mixed.message, /Paper Kestrel/u)
+  w.notes[7] = [w.notes[7][0], { ...statusComment(72, T(2)), body: "Cleared." }]
+  w.issues[0].updated_at = T(2)
+  assert.deepEqual(await w.carried(NOW + MINUTE), [7, 8])
+})
+
+test("a replaced wait, quoted instruction or reader comment cannot impose a publication restriction", async () => {
+  const w = await acceptedWorld({
+    7: claim(71, `${localOnly}\n${publicationWait}`),
+    8: claim(81, "Reviewing the index."),
+    9: claim(91, "Working."),
+    10: claim(101, "Look again by: 2026-11-13T06:02Z\nCheck the journal's publication date."),
+    11: claim(111, "The publication hold ended.\nLook again by: 2026-11-13T06:02Z"),
+  })
+  w.edit(7, "The publication hold ended.\nLook again by: 2026-11-13T06:02Z\nFinch will check a different decision.", 1)
+  w.edit(8, "Example:\n<blockquote>\nLocal review only. Do not publish.\n</blockquote>\n> Do not publish.", 1)
+  w.notes[9] = [w.notes[9], { ...statusComment(92, T(1), "reader"), body: "Do not publish." }]
+  Object.assign(w.issues[2], { comments: 2, updated_at: T(1) })
+  const [batch] = (await w.poll(NOW + 2 * MINUTE)).wakes
+  assert.deepEqual(batch.events.filter(e => e.carryOn).map(e => e.number).sort(), [8, 9])
+  assert.doesNotMatch(batch.message, /Local waits:|Local reviews:|do not publish/iu)
+  assert.match(batch.message, /#7 .*look-again time passed.*hand the issue on/iu)
+})
+
 test("a refused publication reminder keeps its limits when a linked PR takes over the claim", async () => {
   const w = await pullWorld({ 7: claim(71, `${localOnly}\n${publicationWait}`) })
   await w.at(0)

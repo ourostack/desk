@@ -334,14 +334,14 @@ export function wakeMessage(repo, events, claimAs) {
   const limited = local.length ? [
     `Local reviews: ${local.map(describeClaim).join(", ")}. Check the current instructions, owner and reviewer even after a claim lapses.`,
     local.some(hasReview) && checkHold,
-    "Keep the claim while a review is active or an independent hold remains. Keep the local-only line through follow-up. Renew only if the authorized review is still active.",
+    "Keep the claim while a review is active or an independent hold remains. If review finishes first, replace the local-only line with `Do not publish.` until the hold ends. If the hold ends first, keep the local-only line through follow-up. Renew only if the authorized review is still active.",
     claims.length ? "Use only the `--renew` command above." : RENEW_CLAIM,
     local.some(e => !e.carryOn.publicationHeld) && "If nobody continues ready work and no independent hold remains, verify that an authorized successor can retrieve the saved work, record the next step, then release only your own claim.",
     "Keep the claim if you or the reviewer hold the only copy or you cannot verify the transfer. Do not reclaim a released issue, push or open a pull request.",
   ].filter(Boolean).join(" ") : ""
   const waits = restricted.length ? [
     `Local waits: ${restricted.map(e => e.carryOn ? describeClaim(e) : describe(e, ` ${oneLine(e.title)}`)).join(", ")}.`,
-    "For these issues, do not publish, claim, renew or release work. Check the current owner and restrictions before answering new comments.",
+    "For these issues, do not publish, claim, renew or release work. Check the current owner and restrictions before answering new comments. Keep `Do not publish.` on the note while publication is held. Remove it only after confirming that hold ended and local review is over.",
     restricted.some(hasReview) && checkHold,
     restricted.some(e => e.carryOn?.waiting) && "If still blocked, set a valid UTC time to check again.",
   ].filter(Boolean).join(" ") : ""
