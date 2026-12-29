@@ -10,8 +10,8 @@ import { removeTreeSync } from "../_remove_tree.js"
 
 const script = fileURLToPath(new URL("../../../../../scripts/eval-transcripts.cjs", import.meta.url))
 const windows = process.platform === "win32"
-const run = (args, TRANSCRIPTS_KEY) => spawnSync(process.execPath, [script, ...args], {
-  encoding: "utf8", env: { ...process.env, ...(TRANSCRIPTS_KEY === undefined ? {} : { TRANSCRIPTS_KEY }) },
+const run = (args, TRANSCRIPTS_KEY, env = {}) => spawnSync(process.execPath, [script, ...args], {
+  encoding: "utf8", env: { ...process.env, ...env, ...(TRANSCRIPTS_KEY === undefined ? {} : { TRANSCRIPTS_KEY }) },
 })
 const der = (bits, half) => generateKeyPairSync("rsa", {
   modulusLength: bits, publicKeyEncoding: { type: "spki", format: "der" }, privateKeyEncoding: { type: "pkcs8", format: "der" },
@@ -73,6 +73,7 @@ test("a private, weak, wrong or missing key stops the run before it starts, and 
     ["a weak key", der(2048, "publicKey"), /isn't a public key from/u],
     ["words", "hello", /isn't a public key from/u],
     ["nothing", "", /isn't a public key from/u],
+    ["no key at all", undefined, /isn't a public key from/u],
   ]) {
     const refused = run(["check"], pasted)
     assert.equal(refused.status, 1, name)
@@ -100,4 +101,15 @@ test("a folder that can't be read whole ends red, names no file inside it, and d
   assert.match(seal.stderr, /not encrypted whole: keep-r2-def\./u)
   assert.doesNotMatch(seal.stdout + seal.stderr, /case-name/u)
   assert.equal(run(["open", at("key.pem"), at("opened"), at("sealed", "keep-r1-abc.sealed")]).status, 0)
+})
+
+test("an archive that was cut short still opens as far as it goes and says so, and a machine without tar is named as the reason", { skip: windows ? "the stand-in tar is a shell script" : false }, t => {
+  const { at, key, sealed } = kept(t)
+  mkdirSync(at("bin"))
+  assert.match(run(["seal", at("temp"), at("sealed")], key, { PATH: at("bin") }).stderr, /not encrypted whole: keep-r1-abc \(ENOENT\)/u)
+  writeFileSync(at("bin", "tar"), "#!/bin/sh\nprintf cut\nexit 1\n", { mode: 0o755 })
+  assert.match(run(["seal", at("temp"), at("sealed")], key, { PATH: at("bin") }).stderr, /not encrypted whole: keep-r1-abc\./u)
+  assert.match(run(["open", at("key.pem"), at("opened"), sealed]).stderr, /tar could not unpack it whole, so .*keep-r1-abc may lack files: \S/u)
+  mkdirSync(at("nothing"))
+  assert.match(run(["open", at("key.pem"), at("opened"), sealed], undefined, { PATH: at("nothing") }).stderr, /may lack files: .*ENOENT/u)
 })

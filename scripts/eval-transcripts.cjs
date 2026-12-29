@@ -80,10 +80,11 @@ function seal(from, to, key) {
     // tar's own messages could name what is inside, so they stay out of the public log.
     const tar = spawnSync("tar", ["-czf", "-", "-C", from, name], { maxBuffer: biggestFolder, stdio: ["ignore", "pipe", "ignore"] });
     try {
-      if (tar.stdout?.length > 0) fs.writeFileSync(path.join(to, `${name}.sealed`), encrypt(publicKey, tar.stdout));
+      if (!tar.stdout) throw tar.error;
+      fs.writeFileSync(path.join(to, `${name}.sealed`), encrypt(publicKey, tar.stdout));
       if (tar.status !== 0) failed.push(name);
     } catch (error) {
-      failed.push(`${name} (${error.code ?? "could not be written"})`);
+      failed.push(`${name} (${error.code})`);
     }
   }
   console.log(folders.length === 0 ? "No round started, so there are no transcripts to keep." : `Encrypted ${folders.length - failed.length} of ${folders.length} round folders.`);
@@ -100,7 +101,7 @@ function open(keyFile, to, files) {
       if (fs.existsSync(folder)) throw new Error(`${folder} is already there. Open into a new folder`);
       const plain = decrypt(privateKey, fs.readFileSync(file));
       const tar = spawnSync("tar", ["-xzf", "-", "-C", to], { input: plain, encoding: "utf8" });
-      if (tar.status !== 0) throw new Error(`decrypted, but its archive is incomplete, so ${folder} may lack files: ${tar.stderr?.trim()}`);
+      if (tar.status !== 0) throw new Error(`decrypted, but tar could not unpack it whole, so ${folder} may lack files: ${tar.stderr?.trim() || tar.error.message}`);
       console.log(folder);
     } catch (error) {
       failed.push(`${file}: ${error.message}`);
