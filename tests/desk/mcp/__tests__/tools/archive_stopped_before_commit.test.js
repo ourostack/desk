@@ -557,7 +557,7 @@ test(`#4056: a done card that isn't UTF-8 and says why it has no report is archi
 }))
 
 // The card's text once, in the encoding its author used, and once saved as UTF-8.
-const latinCard = Buffer.from("---\nschema_version: 1\ntitle: Proof\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\ncaf\u00e9\n","latin1")
+const latinCard = Buffer.from("---\nschema_version: 1\ntitle: Proof\nstatus: processing\ncreated: '2026-01-01T09:00:00Z'\nupdated: '2026-01-01T09:00:00Z'\n---\n\ncaf\u00e9\n","latin1")
 const utf8Card = Buffer.from(latinCard.toString("latin1"),"utf8")
 async function movedLatinCard() {
   const f = await taskWithLog()
