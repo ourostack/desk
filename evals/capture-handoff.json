@@ -9,7 +9,7 @@
     "evals/worlds/capture-handoff/routes-b/desk/_meta/captures/routes.png",
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "4c22306b27b353bd404f1aafd1eeb50e6ffc00320d3f10283e7cf8163620c9a5",
+  "reviewedSourceFingerprint": "addbb92d0a2deda1a18133a62c17e4fce5a50e276402d4eba60d1ba0549c4f89",
   "requirements": [
     {
       "id": "review-supplied-capture",

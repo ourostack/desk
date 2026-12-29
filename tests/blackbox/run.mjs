@@ -1041,7 +1041,7 @@ function parityChecks(shared, hosts) {
   }
   // Every hook event a plugin registers for Claude Code should have its Copilot counterpart registered too.
   const counterpart = { SessionStart: "sessionStart", SessionEnd: "sessionEnd", Stop: "agentStop", UserPromptSubmit: "userPromptSubmitted", PreToolUse: "preToolUse", PostToolUse: "postToolUse", SubagentStart: "subagentStart", SubagentStop: "subagentStop" }
-  // Copilot runs `userPromptSubmitted` for a child agent's first prompt, and Desk's hook there gives the child its line (startup_boot.test.js checks both hosts' text).
+  // Copilot runs `userPromptSubmitted` for a child agent's first prompt, and Desk's hook there gives the child its line, so Desk needs no `subagentStart` hook.
   const carriedBy = { desk: { SubagentStart: "userPromptSubmitted" } }
   for (const plugin of ["desk", "superpowers", "plain-language"]) {
     const dir = path.join(shared.pluginsSource, plugin, "hooks")
