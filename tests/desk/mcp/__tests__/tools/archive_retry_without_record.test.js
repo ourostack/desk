@@ -1,7 +1,7 @@
 // A stopped archive is finished even when Desk's own record of it is lost (#4239).
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { git, retry } from "./_archive_state_helpers.js"
@@ -127,11 +127,35 @@ test(`#4239: cards that ${what} can't show one task, so both ways on are given a
   elsewhere(entry("other machine"))
   writeFileSync(at(f,`${source}/unsaved.txt`),"unsaved\n")
   await assert.rejects(retry(f,CANCEL),/save "t\/mode-proof" with desk_save, delete that folder from the disk, then run it again/u)
-  assert.equal((await save(f,source)).status,"committed")
-  await removeTree(f.source)
+  // Run again as told, the unsaved file is named before anything is joined.
+  await assert.rejects(retry(f,CANCEL),/Move "t\/mode-proof\/unsaved\.txt" to "t\/_archive\/mode-proof\/unsaved\.txt"/u)
+  renameSync(at(f,`${source}/unsaved.txt`),at(f,`${destination}/unsaved.txt`))
   assertFinished(f,await follow(f))
   assert.equal(count(committed(f,log),"other machine"),1)
+  assert.equal(count(committed(f,log),"old entry"),1)
+  assert.equal(committed(f,companion),"companion\n")
   assert.equal(committed(f,`${destination}/unsaved.txt`),"unsaved\n")
+})
+
+for (const mode of ["main","feature"]) for (const since of [false,true])
+test(`#4239: a pull that brings back one file of the folder costs the task nothing once the step is followed${since ? ", with a Desk entry since" : ""} (${mode})`,async () => {
+  const f = await withFiles({"list.md":"one\ntwo\n"})
+  stamp(f,`${source}/task.md`,"2026-01-01")
+  git(f.root,"commit","-qam","older card")
+  const elsewhere = await elsewhereOn(f,mode)
+  if (since) await update(f,{log:"since"})
+  elsewhere(edits("task.md",text => `${text}\nOne more thing to know.\n`))
+  if (mode === "feature") git(f.root,"pull","-q","--no-rebase","--no-edit","origin","main")
+  assert.deepEqual(readdirSync(f.source),["task.md"])
+  await assert.rejects(retry(f,CANCEL),/leave both folders as they are and run it again, and they are joined/u)
+  assert.equal((await follow(f)).status,"archived")
+  const there = name => onMain(f,`${destination}/${name}`).stdout
+  assert.equal(there("list.md"),"one\ntwo\n")
+  assert.equal(there("companion.txt"),"companion\n")
+  assert.equal(count(there("log.md"),"old entry"),1)
+  assert.equal(count(there("log.md"),"since"),since ? 1 : 0)
+  assert.equal(count(there("task.md"),"One more thing to know."),1)
+  assert.equal(existsSync(f.source),false)
 })
 
 test("#4239: a card nobody can read says nothing about which task it is",async () => {

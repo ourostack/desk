@@ -7,6 +7,7 @@ import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { git, retry } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { prepareArchiveState } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
 import { CANCEL, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
 
@@ -375,6 +376,18 @@ test(`#4143: ${what} committed on the branch by hand is still there after a Desk
   const text = onMain(f,log).stdout
   assert.deepEqual(text.match(/^(?:old entr.|other \d|since)$/gmu),[...once,"since"],text)
   assert.equal(read(f,log),text)
+})
+
+test("#4143: a log put back to this branch's version after a Desk entry went out keeps what the default branch has",async () => {
+  const f = await openTask({log:true})
+  const elsewhere = await onBranch(f,{own:true,stop:async () => {}})
+  elsewhere(logs(1))
+  await update(f,{log:"since"})
+  assert.equal(commitWaitingLogs(f.root),"committed")
+  git(f.root,"checkout","HEAD","--",`${source}/log.md`)
+  assert.equal((await follow(f)).status,"archived")
+  const text = onMain(f,log).stdout
+  assert.deepEqual(text.match(/^(?:old entry|other \d|since)$/gmu).sort(),["old entry","other 1","since"],text)
 })
 
 for (const lost of [false,true])

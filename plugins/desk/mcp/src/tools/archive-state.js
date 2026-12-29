@@ -330,12 +330,24 @@ async function publishExpected(git, files, expected, message, move, before) {
   if (target !== null) {
     // The publish fetch can reveal a reader declared after the worktree admitted this move.
     const [source, destination] = paths
+    // The log here was made from a newer version there than the one this branch shares, but it can have been put back to an older one since: then it lacks lines.
+    const holdsGained = (file, commit) => {
+      const [before, after] = [lastShared(git, commit), commit].map(at => `${runGit(git.root, ["show", `${at}:${file}`], git.spawnGit).stdout}`)
+      const moved = text => archivedText({ ...move, text, rel: relative(move.effectiveRoot, path.join(move.archiveDir, "log.md")) })
+      const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
+      const held = count([git.expected.get(`${destination}/log.md`)].filter(Boolean).map(({ sha }) => `${blobBytes(git, sha)}`).join(""))
+      return [text => text, moved].some(as => {
+        const had = count(as(before))
+        return [...count(as(after))].every(([line, times]) => times <= Math.max(had.get(line) ?? 0, held.get(line) ?? 0))
+      })
+    }
     // Nothing on the default branch is lost when nobody has changed the file there since the archive, or Desk's own new log entry, took in what it holds,
     // or when this archive publishes exactly that version.
     const carried = (file, commit) => {
       if (move === null) return false
       const shaAt = (at, name = file) => `${runGit(git.root, ["rev-parse", "--verify", "-q", `${at}:${name}`], git.spawnGit).stdout}`.trim()
-      const there = shaAt(commit), known = [lastShared(git, commit), textMadeFrom({ top: git.root, file, onto: commit, spawnGit: git.spawnGit }), ...tookCommits(git, source)].map(at => shaAt(at))
+      const there = shaAt(commit), known = [lastShared(git, commit), ...tookCommits(git, source)].map(at => shaAt(at))
+      if ([source, destination].some(folder => file === `${folder}/log.md`) && shaAt(textMadeFrom({ top: git.root, file, onto: commit, spawnGit: git.spawnGit })) === there && holdsGained(file, commit)) return true
       // A task that is gone there altogether is only in this archive now.
       return known.includes(there) || (file.startsWith(`${source}/`) ? shaAt(commit, source) === "" : there === expected.get(file)?.sha)
     }
@@ -867,7 +879,7 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
 /**
  * Takes away an old folder that came back after a stopped archive moved it, when it holds nothing but what is committed: Git writes it again whenever the
  * checkout takes in a change somebody made there. Throws, naming what to do, when the folder
- * holds something else, or when the archived task isn't this one or may not be. Without Git it does nothing.
+ * holds something else, or when the archived task isn't this one, or may not be and nobody was asked yet. Without Git it does nothing.
  */
 export async function clearReturnedFolder({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit }) {
   const git = await gitContext(effectiveRoot, spawnGit)
@@ -877,9 +889,9 @@ export async function clearReturnedFolder({ effectiveRoot, deskRoot, srcDir, arc
   const { task, asked } = await archivedTask(git, srcDir, archiveDir)
   if (task === "different")
     throw Object.assign(new Error(`task_archive: Move ${here} to another name, save both paths with desk_save, then archive it under that name: ${there} already holds a different task; nothing was changed`), { code: "task_archive_archive_holds_a_different_task" })
-  if (task !== "same") {
+  if (task !== "same" && commitAt(git, tookRef(source, "asked")) !== await asked()) {
     keepRef(git, source, "asked", await asked())
-    throw Object.assign(new Error(`task_archive: Check whether ${here} and ${there} hold the same task: their cards can't show it. If they do, an earlier archive stopped halfway: save ${here} with desk_save, delete that folder from the disk, then run it again, and what was saved there is taken in. If they don't, move ${here} to another name, save both paths with desk_save, then archive it under that name; nothing was changed`), { code: "task_archive_archive_may_hold_a_different_task" })
+    throw Object.assign(new Error(`task_archive: Check whether ${here} and ${there} hold the same task: their cards can't show it. If they do, an earlier archive stopped halfway: leave both folders as they are and run it again, and they are joined. If they don't, don't run it again yet: move ${here} to another name, save both paths with desk_save, then archive it under that name; nothing was changed`), { code: "task_archive_archive_may_hold_a_different_task" })
   }
   const kept = clearOldFolder(checkout, source, spawnGit)
   if (kept === undefined) return
