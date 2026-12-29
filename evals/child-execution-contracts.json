@@ -11,7 +11,7 @@
     "plugins/desk/hooks/lib/shared-computer.cjs",
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "da038530de5b4f84b2ba3f6f8e6d0ff024fad37ddcddbf525ec6444630e3fba2",
+  "reviewedSourceFingerprint": "a5c1eff25d5e43a8955682e2d1b16251d518b4f294ff5c49209d265a680046ba",
   "requirements": [
     {
       "id": "report-returned-as-text",
