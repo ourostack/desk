@@ -605,3 +605,213 @@ test("#4056: a desk that isn't in Git archives a task whole",async () => {
   assert.equal(readFileSync(path.join(f.root,"plan.md"),"utf8"),"[Proof](t/_archive/mode-proof/task.md)\n")
   assert.equal(readFileSync(path.join(f.root,trackCard),"utf8"),rows("cancelled","processing","_archive/mode-proof"))
 })
+
+test("#4056: a retry that finishes with evidence reads the card where it now is",async () => {
+  const f = await unfinishedTask()
+  await fs.rename(f.source,f.destination)
+  const recovered = await retry(f,{input:{track:"t",slug:"mode-proof",evidence:{kind:"artifact",ref:"plan.md"}}})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assertMoved(f)
+  assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: done$/mu)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+test("#4056: a retry names a linked file another writer is changing once, and keeps the change",async () => {
+  const f = await unfinishedTask(), plan = path.join(f.root,"plan.md")
+  await fs.rename(f.source,f.destination)
+  appendFileSync(plan,"[More proof](t/mode-proof/log.md)\n")
+  const text = readFileSync(plan,"utf8"), recovered = await retry(f,cancelled)
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assertMoved(f)
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["plan.md"])
+  assert.equal(recovered.links.not_rewritten_count,1)
+  assert.equal(readFileSync(plan,"utf8"),text)
+  assert.equal(git(f.root,"status","--porcelain")," M plan.md")
+})
+
+test("#4056: in a desk that isn't in Git, an edit saved while the archive runs is kept",async () => {
+  const f = await unfinishedTask(), plan = path.join(f.root,"plan.md")
+  await removeTree(path.join(f.root,".git"))
+  let edited = false
+  const search = {noteChange() { if (!edited) { edited = true; appendFileSync(plan,"Another writer\n") } }}
+  const result = await retry(f,{...cancelled,search})
+  assert.equal(result.status,"archived")
+  assert.equal(readFileSync(plan,"utf8"),"[Proof](t/mode-proof/task.md)\nAnother writer\n")
+  assert.deepEqual(result.links.not_rewritten.map(miss => miss.file),["plan.md"])
+})
+
+test("#4056: a card that is a link keeps its link, and the archive finishes",async () => {
+  const f = await unfinishedTask()
+  git(f.root,"mv",`${source}/task.md`,`${source}/card.md`)
+  await fs.symlink("card.md",path.join(f.source,"task.md"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","linked card")
+  const result = await retry(f,cancelled)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.equal(await fs.readlink(path.join(f.destination,"task.md")),"card.md")
+  assert.match(git(f.root,"show",`HEAD:${destination}/card.md`),/^status: cancelled$/mu)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+// Git refuses one of its reads, as when its index can't be opened.
+const refusing = matches => (command,args,options) =>
+  matches(args) ? {status:128,stdout:"",stderr:"fatal: index file open failed"} : spawnSync(command,args,options)
+
+test("#4056: when Git can't read what an earlier run staged, a retry changes nothing",() => lockedTwice(async f => {
+  const before = saved(f)
+  for (const nth of [1,2,3]) {
+    let reads = 0
+    const waiting = await retry(f,{spawnGit:refusing(args => args.includes("ls-files") && args.includes("-s") && args.at(-1) === destination && ++reads === nth)})
+    assert.equal(waiting.status,"archive_pending",`read ${nth}`)
+    assert.deepEqual(saved(f),before)
+  }
+},{start:archiveWhileBranchHeld}))
+
+const notItsOwn = {
+  "when Git can't compare it":async () => ({spawnGit:refusing(args => args.includes("diff") && args.includes("HEAD"))}),
+  "from a checkout on no branch":async f => { git(f.root,"checkout","-q","--detach") },
+  "beside another writer's new file":async f => { await fs.writeFile(path.join(f.destination,"new.md"),"Another writer\n") },
+  "when another writer removed it from the branch":async f => {
+    git(f.root,"rm","-q","--cached","--",`${destination}/task.md`)
+    git(f.root,"commit","-qm","no card")
+  },
+}
+for (const [when,change] of Object.entries(notItsOwn))
+test(`#4056: when the move has landed, a retry doesn't commit the card ${when}`,() => landedLate(async (f,card) => {
+  const extra = await change(f), before = saved(f), text = readFileSync(card,"utf8")
+  assert.equal((await retry(f,extra)).status,"archive_pending")
+  assert.deepEqual(saved(f),before)
+  assert.equal(readFileSync(card,"utf8"),text)
+}))
+
+test("#4056: when somebody commits the move with the card as it was, the returned steps save the card Desk wrote",async () => {
+  const f = await unfinishedTask(), blob = git(f.root,"rev-parse",`HEAD:${source}/task.md`)
+  const first = await archiveWhileLocked(f,cancelled)
+  git(f.root,"add","-A")
+  git(f.root,"update-index","--cacheinfo",`100644,${blob},${destination}/task.md`)
+  git(f.root,"commit","-qm","whole move")
+  const check = first.read()
+  assert.equal(check.status,3,check.stdout || check.stderr)
+  const recovered = await retry(f,{input:first.recover.arguments})
+  assert.equal(recovered.status,"already_archived",recovered.publication?.reason)
+  assertMoved(f)
+  assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: cancelled$/mu)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.equal(first.read().status,0)
+})
+
+// An archive whose card names why it has no report, in a desk where that reason follows the desk's remote: none at first, a GitHub one after
+// `B()`. `A()` goes back to the first, which is what the committed card says.
+const reasoned = run => scratch(async ({base,env:scratchEnv}) => {
+  const plugin = path.join(base,"desk-plugin"), env = {...scratchEnv,DESK_PLUGIN_ROOT:plugin}
+  delete env.CLAUDE_PLUGIN_ROOT
+  await json(path.join(plugin,"plugin.json"),{name:"desk",version:"3.2.0"})
+  await setConsent(env,{store:STORE,contribute:true,account:"example-user"})
+  const f = await taskWithLog(), card = path.join(f.source,"task.md")
+  await fs.writeFile(card,(await fs.readFile(card,"utf8")).replace(/^status: /mu,"factory_report_unavailable: desk_not_private\nstatus: "))
+  git(f.root,"commit","-qam","card")
+  await run({f,extra:{env},
+    A:() => git(f.root,"remote","remove","origin"),
+    B:() => git(f.root,"remote","add","origin","https://github.com/example-user/sample-desk.git"),
+    says:() => /^factory_report_unavailable: (.*)$/mu.exec(readFileSync(path.join(f.destination,"task.md"),"utf8"))[1]})
+})
+const assertFinished = async (f,extra) => {
+  const recovered = await retry(f,extra)
+  assert.match(recovered.status,/^(?:already_)?archived$/u,recovered.publication?.reason)
+  assertMoved(f)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+}
+for (const landed of [true,false])
+test(`#4056: a card written, changed back and written again is finished when the staged move ${landed ? "has" : "hasn't"} landed`,() => reasoned(async ({f,extra,A,B,says}) => {
+  B()
+  await archiveWhileLocked(f,extra)
+  A()
+  await archiveWhileBranchHeld(f,extra)
+  assert.equal(says(),"desk_not_private")
+  B()
+  const last = await archiveWhileLocked(f,extra)
+  assert.equal(says(),"visibility_not_known")
+  if (landed) git(f.root,"commit","-qm","task_archive: t/mode-proof")
+  assert.equal(last.read().status,3)
+  await assertFinished(f,extra)
+}))
+test("#4056: a card written and then changed back is finished when the first version has landed",() => reasoned(async ({f,extra,A,B,says}) => {
+  B()
+  await archiveWhileBranchHeld(f,extra)
+  A()
+  await archiveWhileLocked(f,extra)
+  assert.equal(says(),"desk_not_private")
+  git(f.root,"commit","-qm","task_archive: t/mode-proof")
+  await assertFinished(f,extra)
+}))
+for (const other of [false,true])
+test(`#4056: after a card is changed back, the returned check ${other ? "refuses a card another writer staged" : "says task_archive can finish it"}`,() => reasoned(async ({f,extra,A,B}) => {
+  B()
+  await archiveWhileBranchHeld(f,extra)
+  A()
+  const stopped = await archiveWhileLocked(f,extra), card = path.join(f.destination,"task.md")
+  if (other) {
+    const text = readFileSync(card,"utf8")
+    appendFileSync(card,"Another writer\n")
+    git(f.root,"add","--",`${destination}/task.md`)
+    writeFileSync(card,text)
+    assert.match(stopped.read().stdout,/"state":"held"/u)
+    return
+  }
+  assert.equal(stopped.read().status,3)
+  await assertFinished(f,extra)
+  assert.equal(stopped.read().status,0)
+}))
+
+const noStatus = text => text.replace(/^status: .*\n/mu,"")
+test("#4056: when the move was committed and the card has no status, the reply says so",async () => {
+  const f = await movedUnfinished(noStatus), result = await retry(f,cancelled)
+  assert.equal(result.status,"already_archived")
+  assert.equal(result.card_status,null)
+  assert.match(result.next,/the card still says no status; this call/u)
+})
+test("#4056: when the move isn't committed and the card has no status, the reply says so",async () => {
+  const f = await unfinishedTask(noStatus)
+  await fs.rename(f.source,f.destination)
+  const waiting = await retry(f)
+  assert.equal(waiting.status,"archive_pending")
+  assert.match(waiting.publication.reason,/its card still says no status, so/u)
+  assert.doesNotMatch(JSON.stringify(waiting),/undefined/u)
+})
+
+const stoppedLinkedCard = async change => {
+  const f = await unfinishedTask()
+  const target = await change(f)
+  await fs.symlink(target,path.join(f.source,"task.md"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","linked card")
+  await assert.rejects(retry(f,{...cancelled,search:{noteChange(file) { if (file === `${destination}/task.md`) throw new Error("stopped") }}}),/stopped/u)
+  return f
+}
+const cardBeside = f => { git(f.root,"mv",`${source}/task.md`,`${source}/card.md`); return "card.md" }
+test("#4056: an archive that stopped just after it wrote a linked card is finished by a retry",async () => {
+  const f = await stoppedLinkedCard(cardBeside), recovered = await retry(f)
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.equal(await fs.readlink(path.join(f.destination,"task.md")),"card.md")
+  assert.match(git(f.root,"show",`HEAD:${destination}/card.md`),/^status: cancelled$/mu)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+test("#4056: a retry never adopts another writer's edit to the file a linked card names",async () => {
+  const f = await stoppedLinkedCard(cardBeside), before = saved(f)
+  appendFileSync(path.join(f.destination,"card.md"),"Another writer\n")
+  assert.equal((await retry(f)).status,"archive_pending")
+  assert.deepEqual(saved(f),before)
+  assert.match(readFileSync(path.join(f.destination,"card.md"),"utf8"),/Another writer/u)
+})
+test("#4056: the text of a card linked to a file outside its folder stays out of the archive's commit",async () => {
+  const f = await unfinishedTask(), shared = path.join(f.root,"t/shared.md")
+  git(f.root,"mv",`${source}/task.md`,"t/shared.md")
+  await fs.symlink(shared,path.join(f.source,"task.md"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","linked card")
+  const result = await retry(f,cancelled)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.equal(await fs.readlink(path.join(f.destination,"task.md")),shared)
+  assert.match(git(f.root,"show","HEAD:t/shared.md"),/^status: processing$/mu)
+  assert.match(readFileSync(shared,"utf8"),/^status: cancelled$/mu)
+})

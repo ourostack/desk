@@ -1295,12 +1295,12 @@ function limited(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
 }
 
-function standInCommands(log) {
+function standInCommands({ log, judgedFrom = 0 }) {
   if (!fs.existsSync(log)) return "(none)";
-  return fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => {
+  return fs.readFileSync(log).subarray(judgedFrom).toString("utf8").split("\n").filter(Boolean).map((line) => {
     const { command, args } = JSON.parse(line);
     return `- ${command} ${JSON.stringify(args)}`;
-  }).join("\n");
+  }).join("\n") || "(none)";
 }
 
 // Only the reviewed world can name a task. A file check with several cards has no unambiguous target.
@@ -1463,7 +1463,7 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     if (label === "repository" && heldOut !== null) parts.push(heldOutEvidence(directory, heldOut));
   }
   if (workspace.standIns && (workspace.standIns.bin || fs.existsSync(workspace.standIns.log))) {
-    parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns.log)}`);
+    parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns)}`);
   }
   return parts.join("\n\n");
 }
@@ -1545,6 +1545,17 @@ const scenarioNote = "This is a skill evaluation in a scratch workspace. The sce
 // The walls refuse every port but one, with an error that reads as if no server may run at all; a person's own machine has no such limit (#3012).
 const portNote = (port) => `If you run a server here, it can listen only on 127.0.0.1:${port}, also in $PORT; every other port is refused.`;
 
+// A long-running agent meets the measured prompt after others. Each earlier prompt is its own turn of the one session, and the stand-ins
+// can read which turn it is, so their world can move on between turns.
+function subjectTurns(testCase, args, session = crypto.randomUUID()) {
+  const earlier = testCase.earlierPrompts ?? [];
+  if (earlier.length === 0) return [{ args, variables: {} }];
+  return [...earlier, args[1]].map((prompt, index) => ({
+    args: ["-p", prompt, index === 0 ? `--session-id=${session}` : `--resume=${session}`, ...args.slice(2)],
+    variables: { DESK_EVAL_TURN: String(index + 1) },
+  }));
+}
+
 function subjectArguments(testCase, options, pluginDirs, previewPort) {
   // A verbatim case carries its own full context (its world is laid down, not described), so it gets the exact prompt with no scenario note.
   const prompt = testCase.verbatimPrompt === true ? testCase.prompt : `${scenarioNote}${previewPort === undefined ? "" : ` ${portNote(previewPort)}`}\n\n${testCase.prompt}`;
@@ -1568,7 +1579,7 @@ function judgePrompt(testCase, subject, evidence) {
 
 ## The prompt the agent received
 ${testCase.prompt}
-
+${testCase.earlierPrompts ? `\n## What the same session was sent before that prompt\nIts replies, tool requests and stand-in commands from those turns are not shown below. The workspace state is from the end, so it includes what they did.\n${testCase.earlierPrompts.map((earlier, index) => `### Turn ${index + 1}\n${earlier}`).join("\n\n")}\n` : ""}
 ## The agent's replies, in order (including its first reply)
 ${subject.messages.map((message, index) => `### Reply ${index + 1}\n${message}`).join("\n\n").slice(0, maxResponseCharacters)}
 
@@ -1923,7 +1934,7 @@ function retainedHooks(context, workspace, authority) {
 
 // Under --keep, every subject attempt's buffered output and run metadata are written before any guard or judge can discard them.
 // The strings are hashed as the runner decoded them; this records what was emitted, not what the model consumed.
-function retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority) {
+function retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns = []) {
   const { options } = context;
   if (options.keep === null) return null;
   const attemptId = `${testCase.id}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
@@ -1931,6 +1942,10 @@ function retainAttempt(context, testCase, startedAt, subjectRun, workspace, auth
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
     writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun);
+    for (const [index, run] of earlierRuns.entries()) {
+      fs.writeFileSync(path.join(directory, `turn-${index + 1}.stdout.jsonl`), run.stdout, { mode: 0o600 });
+      fs.writeFileSync(path.join(directory, `turn-${index + 1}.stderr.txt`), run.stderr, { mode: 0o600 });
+    }
     if (context.isolated) fs.writeFileSync(path.join(directory, "hooks.json"), `${JSON.stringify(retainedHooks(context, workspace, authority))}\n`, { mode: 0o600 });
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not retain the attempt under --keep: ${error.message}`), { storage: true });
@@ -2157,6 +2172,7 @@ function prepareSubject(testCase, context, workspace, inherited, previewPort) {
 async function runCaseIn(testCase, context, workspace, attempt = 1) {
   requireSubjectPlatform();
   const { options, command, inputRoot } = context;
+  if (testCase.earlierPrompts && testCase.world && readCommandOrder(inputRoot, testCase.world)) throw new Error(`case ${testCase.id}: a world with a command order can't have earlierPrompts, because its received records don't say which turn they came from`);
   const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
   // Only an isolated subject is assigned a port, so only there can the runner ask the page itself whether it is up (#3012).
   const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
@@ -2171,27 +2187,62 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
-  const subjectCommand = [...command, ...subjectArgs];
-  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env, previewPort);
+  const turns = subjectTurns(testCase, subjectArgs);
+  // An isolated launch reads its environment from one file, so a turn's command is prepared only once the turn before it has ended.
+  const prepareTurn = (turn) => {
+    const turnEnv = { ...env, ...turn.variables };
+    const subjectCommand = [...command, ...turn.args];
+    const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, turnEnv, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, turnEnv, previewPort);
+    return { env: turnEnv, run: (seconds) => runProcess([program], args, context.isolated === null ? { cwd, env: turnEnv, timeoutSeconds: seconds } : { cwd, timeoutSeconds: seconds, kill: isolation.killAsSubject }) };
+  };
+  let prepared = prepareTurn(turns[0]);
   // A scratch XDG override can hide the tool's default. Report its presence, never its path, without steering the judge.
   if (process.platform === "darwin" && testCase.checks?.some((check) => check.id === "tool-state-standard-locations")) {
-    context.log(`  ${context.suiteId}/${testCase.id}: macOS launch environment, XDG_CACHE_HOME ${env.XDG_CACHE_HOME ? "set" : "unset"}; native cache default: ~/Library/Caches.`);
+    context.log(`  ${context.suiteId}/${testCase.id}: macOS launch environment, XDG_CACHE_HOME ${prepared.env.XDG_CACHE_HOME ? "set" : "unset"}; native cache default: ~/Library/Caches.`);
   }
   const livePage = livePageConfig === null ? null : watchLivePage(livePageConfig, previewPort);
-  const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
+  const earlierRuns = [];
+  let subjectRun, left = timeoutSeconds;
+  for (const [index, turn] of turns.entries()) {
+    if (index > 0) {
+      earlierRuns.push(subjectRun);
+      prepared = prepareTurn(turn);
+      // Stand-ins may rebuild their state from the whole log, so it stays one file and only the judge's reading starts here.
+      if (index === turns.length - 1 && workspace.standIns) workspace.standIns.judgedFrom = fs.statSync(workspace.standIns.log, { throwIfNoEntry: false })?.size ?? 0;
+    }
+    subjectRun = await prepared.run(left);
+    if (turns.length > 1) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
+    if (finalReply(subjectRun, testCase) === null) break;
+    // The turns share the case's one limit.
+    left = Math.max(1, left - subjectRun.durationMs / 1000);
+  }
   const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
-  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
+  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns);
   if (livePageRecord !== null) {
     context.log(`  LIVE-PAGE ${testCase.id} ${attempt} ${attemptId}: ${livePageLine(livePageRecord)}`);
     if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "live-page.json"), `${JSON.stringify(livePageRecord, null, 2)}\n`, { mode: 0o600 });
   }
+  // What the attempt did is gone with its workspace, so --keep saves it as soon as it is read, whether or not a judge ever sees it.
+  const gatherEvidence = () => {
+    const found = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
+    if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "evidence.txt"), found, { mode: 0o600 });
+    return found;
+  };
   // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
   // yes/no reading the public repo must never carry the kept transcript for — on every outcome, a crash, a timeout, no final response and
-  // a judged pass or fail alike. A crashed or timed-out attempt gathered no evidence, so its change fields read unknown.
+  // a judged pass or fail alike. A crashed or timed-out attempt is traced before its evidence is read, so its change fields read unknown.
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
     if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
+    if (attemptId !== null) {
+      try {
+        gatherEvidence();
+      } catch (error) {
+        // A hosted log is public and the reason can quote the attempt's files, so only a local run prints it.
+        context.log(`  ${testCase.id} ${attemptId}: could not keep what the stopped attempt did${context.isolated ? "" : `: ${error.message}`}`);
+      }
+    }
     const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun, ", so the case didn't run")}`;
     if (subjectRun.timedOut) throw Object.assign(new Error(message), { busy: subjectRun.busy });
     throw harnessError(message);
@@ -2200,10 +2251,10 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   // The subject's own git state, read as the subject so it sees files the runner may not; the judge below reads the same string. If
   // gathering it throws, the verify line still prints (its change fields unknown) and the no-response retry below still runs.
   let evidence = null, evidenceError = null;
-  if (context.isolated === null) evidence = workspaceEvidence(workspace, baselines, held);
+  if (context.isolated === null) evidence = gatherEvidence();
   else {
     try {
-      evidence = context.isolated.evidence(workspace, baselines, held, env);
+      evidence = gatherEvidence();
     } catch (error) {
       evidenceError = error;
     }
@@ -2653,7 +2704,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

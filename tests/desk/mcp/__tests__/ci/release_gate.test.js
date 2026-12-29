@@ -13,11 +13,13 @@ const SHA = "a".repeat(40)
 const parent = "c".repeat(40)
 const prHead = "b".repeat(40)
 const run = (conclusion, extra = {}) => ({ event: "push", head_branch: "main", head_sha: SHA, status: "completed", conclusion, created_at: "2026-11-14T02:00:00Z", ...extra })
-const prRun = (base) => run("success", { event: "pull_request", head_sha: prHead, run_started_at: "2026-11-14T01:00:05Z",
+const prRun = (base) => run("success", { id: 70, event: "pull_request", head_sha: prHead, run_started_at: "2026-11-14T01:00:05Z",
   pull_requests: [{ number: 7, base: { ref: "main", sha: base }, head: { sha: prHead } }] })
 
+const windowsJob = (conclusion) => ({ name: "Windows suite", conclusion })
+
 // Return a clean timestamp window even if a queued run names an older base.
-function fakeApi({ prs, prRuns = [prRun(parent)], windows = prRuns, mainRuns = {}, compare = {} }) {
+function fakeApi({ prs, prRuns = [prRun(parent)], jobs = [windowsJob("success")], mainRuns = {}, compare = {} }) {
   return (route) => {
     if (route.includes("/compare/")) {
       const status = compare[route.split("/compare/")[1].split("...")[0]]
@@ -25,7 +27,8 @@ function fakeApi({ prs, prRuns = [prRun(parent)], windows = prRuns, mainRuns = {
       return { status }
     }
     if (route.includes("/pulls")) return prs
-    if (route.includes("event=pull_request")) return { workflow_runs: route.includes("windows") ? windows : prRuns }
+    if (route.includes("event=pull_request")) return { workflow_runs: route.includes("/desk-mcp-tests.yml/") ? prRuns : [] }
+    if (route.includes("/actions/runs/70/jobs?")) return { jobs: jobs.slice(100 * (Number(/&page=(\d+)/u.exec(route)[1]) - 1)).slice(0, 100) }
     if (route.endsWith(`/commits/${SHA}`)) return { sha: SHA, parents: [{ sha: parent }] }
     if (route.includes("/commits?")) return []
     const workflow = /workflows\/([^/]+)\/runs/u.exec(route)[1]
@@ -43,11 +46,20 @@ test("a merge whose pull request was tested against the main it landed on is rel
 
 test("when another change landed on main while the pull request's checks ran, the release holds until main's own runs passed", () => {
   const queued = prRun("d".repeat(40))
-  for (const proof of [{ prRuns: [queued] }, { windows: [queued] }, { windows: [] }, { prRuns: [{ ...prRun(parent), pull_requests: [] }] }]) {
+  for (const proof of [{ prRuns: [queued] }, { prRuns: [{ ...prRun(parent), pull_requests: [] }] }]) {
     assert.equal(decide({ api: fakeApi({ prs: mergedPr, ...proof }) }).release, false, "a clean timestamp window cannot prove which base the PR tested")
   }
   assert.equal(decide({ api: fakeApi({ prs: mergedPr, prRuns: [queued], mainRuns: green }) }).release, true, "main's own runs passed on the combination")
   assert.equal(decide({ api: fakeApi({ prs: mergedPr, mainRuns: { ...green, "desk-windows-suite.yml": [run("failure")] } }) }).release, false)
+})
+
+test("a pull request run counts only when its Windows suite passed, so a draft's run releases nothing", () => {
+  const judge = (jobs) => decide({ api: fakeApi({ prs: mergedPr, jobs }) }).release
+  const others = Array.from({ length: 130 }, (_, index) => ({ name: `Windows / shard ${index}`, conclusion: "success" }))
+  assert.equal(judge([...others, windowsJob("success")]), true, "a full run has more than one page of jobs")
+  assert.equal(judge([...others, { name: "Windows suite starts when this is ready", conclusion: "success" }]), false)
+  for (const conclusion of ["failure", "cancelled", "skipped", null]) assert.equal(judge([windowsJob(conclusion)]), false, String(conclusion))
+  assert.equal(judge([]), false)
 })
 
 test("a commit no pull request's passing checks cover is released only after main's runs passed on it", () => {

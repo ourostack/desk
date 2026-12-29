@@ -1,7 +1,7 @@
 name: Main tests
 
 # Runs both full suites on main, at most once every 30 minutes, always both on the same commit (docs/ci.md, "Main test runs").
-# Each suite's own file still runs it on pull requests and by hand; this workflow is the only one that starts them for a push to main.
+# On a pull request desk-mcp-tests.yml runs both, and each file still runs by hand; this workflow is the only one that starts them for a push to main.
 #
 # Every push starts a run here, and `turn` decides whether it goes on to the suites. One run at a time holds the turn and only the newest
 # waits behind it: GitHub cancels the one it replaces, and the newer commit carries the replaced one's changes. A run that got its turn never
