@@ -3,11 +3,17 @@ import { document, escapeHtml, PAGE_HEADERS } from "../../src/auth/pages.js";
 
 export { escapeHtml };
 
+// In a new tab, because going back to a page in the middle of signing in starts that again.
+const policy = (at, label) => `<a href="${at}" target="_blank" rel="noopener">${label}</a>`;
+const FOOT = `<footer class="ouro-site-foot"><nav class="ouro-page" aria-label="Policies">${policy("/privacy", "Privacy")}${policy("/terms", "Terms")}</nav></footer>`;
+/** What someone reads beside the button that makes their desk. */
+export const AGREE = `<p>By making a desk, you agree to ${policy("/terms", "the terms")}.</p>`;
+
 // An invitation's address never goes to another site as a referrer. "no-referrer" does that too, but then browsers don't say which site a button
 // was pressed on either, and people.js needs that.
 export const show = (title, body, { status = 200, headers = new Headers() } = {}) => {
   for (const [name, value] of Object.entries({ ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "referrer-policy": "same-origin" })) headers.set(name, value);
-  return new Response(document(title, body), { status, headers });
+  return new Response(document(title, body, FOOT), { status, headers });
 };
 export const go = (to, headers = new Headers()) => {
   headers.set("location", to);
