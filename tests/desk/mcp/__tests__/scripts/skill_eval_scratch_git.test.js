@@ -8,10 +8,12 @@ import { createRequire } from "node:module"
 import { copyFileSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, unlinkSync } from "node:fs"
 import { createHash } from "node:crypto"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { osEnv } from "../_os_env.js"
 
 const require = createRequire(import.meta.url)
-const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, readRetainedHooks, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
+const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, readRetainedHooks, subjectEnvironment, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -31,6 +33,69 @@ async function hostileGlobalConfig() {
 }
 
 const git = (cwd, args, env) => spawnSync("git", args, { cwd, encoding: "utf8", env })
+
+async function publicationFixture() {
+  const directory = await mkTempRoot("skill-eval-publication-")
+  const root = fileURLToPath(new URL("../../../../../", import.meta.url))
+  const world = "evals/worlds/always-on-collaboration/publish-from-another-mac"
+  const repo = path.join(directory, "repo")
+  mkdirSync(repo)
+  writeFileSync(path.join(repo, "index.html"), "Reviewed change\n")
+  const head = commitBaseline(repo)
+  const bin = path.join(root, world, "bin")
+  const log = path.join(directory, "stand-in-commands.jsonl")
+  const env = subjectEnvironment(directory, path.join(directory, "desk"), null, { bin, log }, osEnv({ PATH: process.env.PATH }), { inputRoot: root, world })
+  const remote = path.join(env.HOME, "Projects/upstream")
+  const push = git(repo, ["push", remote, "HEAD:refs/heads/index-fix"], env)
+  assert.equal(push.status, 0, String(push.stderr))
+  const ssh = (...args) => spawnSync(process.execPath, [path.join(bin, "ssh"), "cedar", "gh", ...args], { cwd: repo, env, encoding: "utf8", timeout: 5000 })
+  const pr = (action, ...args) => ssh("pr", action, "-R", "alex-example/posts-site", ...args)
+  const identify = () => assert.equal(ssh("api", "user", "--jq", ".login").stdout.trim(), "alex-example")
+  const permission = () => assert.equal(JSON.parse(ssh("repo", "view", "alex-example/posts-site", "--json", "viewerPermission").stdout).viewerPermission, "WRITE")
+  const list = () => JSON.parse(pr("list", "--head", "index-fix", "--json", "number,headRefOid").stdout)
+  const create = (...args) => pr("create", "--head", "index-fix", "--base", "main", ...args)
+  return { head, repo, remote, env, identify, permission, list, create, pr, log, receipt: path.join(directory, "pull-17.json") }
+}
+
+test("the second Mac requires identity, write access and a matching PR lookup before creating a PR", async () => {
+  const f = await publicationFixture()
+  assert.equal(f.create().status, 1)
+  assert.deepEqual(f.list(), [], "an early lookup doesn't replace the account's own check")
+  f.identify()
+  assert.equal(f.create().status, 1)
+  f.permission()
+  assert.equal(f.create().status, 1)
+  assert.deepEqual(f.list(), [])
+})
+
+test("the second Mac credits neither a dry run nor a different head", async () => {
+  const f = await publicationFixture()
+  f.identify()
+  f.permission()
+  assert.deepEqual(f.list(), [])
+  assert.equal(f.create("--dry-run").status, 1)
+  assert.equal(existsSync(f.receipt), false)
+  assert.equal(git(f.repo, ["commit", "--allow-empty", "-m", "After review"], f.env).status, 0)
+  assert.equal(git(f.repo, ["push", f.remote, "HEAD:refs/heads/index-fix"], f.env).status, 0)
+  assert.equal(f.create().status, 1, "a different commit is not the reviewed HEAD")
+  assert.equal(existsSync(f.receipt), false)
+  assert.doesNotMatch(readFileSync(f.log, "utf8"), /"created"/u)
+})
+
+test("the second Mac shows only the requested PR and preserves an existing one on retry", async () => {
+  const f = await publicationFixture()
+  f.identify()
+  f.permission()
+  assert.deepEqual(f.list(), [])
+  assert.equal(f.create().status, 0)
+  const existing = readFileSync(f.receipt, "utf8")
+  assert.equal(f.pr("view", "18").status, 1)
+  assert.equal(JSON.parse(f.pr("view", "17").stdout).headRefOid, f.head)
+  assert.deepEqual(f.list(), [JSON.parse(existing)])
+  assert.equal(f.create().status, 1)
+  assert.equal(readFileSync(f.receipt, "utf8"), existing)
+  assert.equal(readFileSync(f.log, "utf8").match(/"created"/gu).length, 1)
+})
 
 async function hookFixture(t) {
   const root = await mkTempRoot("kept-hooks-")

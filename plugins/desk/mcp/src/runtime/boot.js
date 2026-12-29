@@ -73,7 +73,7 @@ import { readRemotes } from "../util/git-config-file.js"
 import { startupChangesNothing } from "../factory/headless-flag.js"
 import { isNoninteractive } from "../factory/session-kind.js"
 import { improvementPerson } from "../desk/improvement-person.js"
-import { ghConfigDir, MAX_HOSTS_BYTES } from "../desk/gh-logins.js"
+import { ghConfigDir, githubUsesKeychain, MAX_HOSTS_BYTES } from "../desk/gh-logins.js"
 import { memberMessage, resolveMember } from "../desk/crew-member.js"
 import { personAgentsCap } from "./agents-md.js"
 import { shelfIndex } from "./lessons-shelf.js"
@@ -89,7 +89,7 @@ import { staleCheckoutWarning } from "./sync-worker.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
-import { NEW_WORK_INSTRUCTION, NEW_WORK_INSTRUCTION_UNATTENDED, NO_TASK_INSTRUCTION, NO_TASK_INSTRUCTION_TEXT, ROUTE_CHECKED, UNMATCHED_TASK_INSTRUCTION, UNMATCHED_TASK_INSTRUCTION_TEXT, formatBootText, lastSyncedAt, notesInstruction, pushRoute, readAgentsMd, shownRepoPath, syncSummary } from "./boot-text.js"
+import { NEW_WORK_INSTRUCTION, NEW_WORK_INSTRUCTION_UNATTENDED, NO_TASK_INSTRUCTION, NO_TASK_INSTRUCTION_TEXT, ROUTE_CHECKED, UNMATCHED_TASK_INSTRUCTION, UNMATCHED_TASK_INSTRUCTION_TEXT, formatBootText, lastSyncedAt, notesInstruction, pushCheckSummary, pushRoute, readAgentsMd, shownRepoPath, syncSummary } from "./boot-text.js"
 import { checkStaleDesk } from "./stale-desk.js"
 import { healReleaseCopies } from "./newest-release.js"
 import { checkPluginUpdate } from "./plugin-update.js"
@@ -312,11 +312,10 @@ function evaluateAuth(result) {
   if (result.spawnError) return { ok: false, reason: "gh_missing", detail: "the `gh` binary was not found on PATH" }
   const text = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
   if (AUTH_UNCERTAIN.test(text) && !result.timedOut && !RATE_LIMITED.test(text)) return { ok: false, reason: "auth_unverified", soft: true, why: "gh could not confirm a usable token" }
-  if (LOGGED_OUT.test(text) && !result.timedOut && !RATE_LIMITED.test(text) && !NETWORK_ERROR.test(text)) return { ok: false, reason: "auth_stale", detail: redactCredentialLikeText(trimmed(text, 500)) }
+  if (LOGGED_OUT.test(text) && !result.timedOut && !RATE_LIMITED.test(text) && !NETWORK_ERROR.test(text)) return { ok: false, reason: "auth_stale", detail: "gh reports no signed-in account" }
   if (result.code === 0 && result.timedOut !== true) return { ok: true }
   // Anything else (a timeout, the network, a rate limit, an exit gh gave no reason for) is a failure to check, not a failure to sign in.
-  const why = authTransientWhy(result)
-  return { ok: false, reason: "auth_unverified", soft: true, detail: `${why}${trimmed(text, 300) === "" ? "" : `: ${redactCredentialLikeText(trimmed(text, 300))}`}`, why }
+  return { ok: false, reason: "auth_unverified", soft: true, why: authTransientWhy(result) }
 }
 
 // Only gh's normal github.com profile with no alternative token source points to the login keychain.
@@ -330,8 +329,7 @@ async function loginKeychainFault({ platform, homeDir, env, security }, timeoutM
   } catch {
     return false
   }
-  const github = profile.split(/^(?=[^\s#])/mu).find((block) => /^github\.com:[ \t]*$/mu.test(block))
-  if (!github || !/^[ \t]+user:[ \t]+[\w-]+[ \t]*$/mu.test(github) || /oauth_token/iu.test(github)) return false
+  if (!githubUsesKeychain(profile)) return false
   const info = security ?? commandRunner("/usr/bin/security", { env, maxOutput: 0 })
   const result = await info(["show-keychain-info", path.join(homeDir, "Library", "Keychains", "login.keychain-db")], { timeoutMs: Math.min(timeoutMs, 1000) })
   return result.timedOut === true || (typeof result.code === "number" && result.code !== 0)
@@ -801,7 +799,11 @@ export async function resolvePushAccounts({
   const resolved = new Map(stores.map((store, index) => [store, answers[index]]))
   for (const entry of entries) results.push({ ...entry.label, store: entry.store, ...resolved.get(entry.store) })
   // An account gh could not read has not been checked for push access.
-  for (const entry of results) if (entry.result === "no_account_can_deliver" && entry.accounts.every((item) => item.reason === "auth_failed")) entry.result = "no_account_found"
+  for (const entry of results) {
+    if (entry.result !== "no_account_can_deliver") continue
+    if (entry.accounts.length === 0) entry.result = "no_account_found"
+    else if (entry.accounts.some((item) => item.reason === "auth_failed")) entry.result = "token_unavailable"
+  }
   return results
 }
 
@@ -1179,7 +1181,7 @@ function prereqAction(name, check) {
     return "Install jq: `brew install jq`, `winget install jqlang.jq`, or `sudo apt install jq`."
   }
   if (name === "auth" && check.reason === "auth_stale") {
-    return `Re-authenticate: run \`gh auth login --hostname github.com\` (gh said: ${check.detail.replace(/\s+/gu, " ")}).`
+    return `Re-authenticate: run \`gh auth login --hostname github.com\` (${check.detail}).`
   }
   return `Repair ${name} (${[check.reason, check.detail.replace(/\s+/gu, " ")].filter(Boolean).join(": ")}).`
 }
@@ -1306,7 +1308,7 @@ function pushInstruction(entry, where) {
     return null
   }
   if (entry.result === "pending" || entry.result === "not_a_github_repo") return null
-  return `Push access for ${store} (${where}) is unknown (${entry.result}). Only if you come to push there, call task_focus again: it checks every account.`
+  return `Push access for ${store} (${where}) is unknown (${pushCheckSummary(entry)}). Only if you come to push there, call task_focus again: it checks every account.`
 }
 
 // One line per store and outcome: boot checks push routes only for the task the operator named, so every line is that task's.

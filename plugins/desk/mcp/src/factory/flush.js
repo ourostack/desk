@@ -1679,10 +1679,10 @@ export function signedInAccounts(text) {
 export async function chooseAccount({ store, runner, deadlineMs = 60000, now = Date.now }) {
   if (!isRepo(store)) throw Object.assign(new Error("chooseAccount: Pass store as <owner>/<repo>"), { code: "flush_chooseaccount_pass_store_as_owner" })
   const deadline = now() + deadlineMs
+  const accounts = []
   try {
     const status = await createClient({ runner, deadline, now }).call(["auth", "status", "--hostname", "github.com"])
     if (status.spawnError === "ENOENT" || status.code === 127) stop("gh_missing")
-    const accounts = []
     for (const account of signedInAccounts(`${status.stdout ?? ""}\n${status.stderr ?? ""}`)) {
       const client = createClient({ runner, deadline, now })
       let tokenRead = false
@@ -1706,6 +1706,6 @@ export async function chooseAccount({ store, runner, deadlineMs = 60000, now = D
     const chosen = accounts.find((entry) => entry.route === "direct") ?? accounts.find((entry) => entry.route === "fork")
     return chosen ? { result: "account_found", account: chosen.account, route: chosen.route, accounts } : { result: "no_account_can_deliver", accounts }
   } catch (error) {
-    return { result: error instanceof Stop ? error.code : "unexpected" }
+    return { result: error instanceof Stop ? error.code : "unexpected", ...(accounts.length > 0 ? { accounts } : {}) }
   }
 }

@@ -951,7 +951,7 @@ test("auth: real 'not logged in' blocks dependent authenticated operations, not 
   const gh = ghWith((args) => (args[1] === "token" ? { code: 1, stdout: "", stderr: "no oauth token found for github.com" } : { code: 1, stdout: "", stderr: "You are not logged into any GitHub hosts. To log in, run: gh auth login\n" }))
   const result = await bootOnce({ env: { DESK: root }, cwd: root, homeDir: root, gh, jq: jqOk, ...AUTH_BOOT })
   const stop = result.instructions.find((line) => line.startsWith("Prerequisite unavailable"))
-  assert.match(stop, /gh auth login --hostname github\.com\b.*gh said: You are not logged into any GitHub hosts/u)
+  assert.match(stop, /gh auth login --hostname github\.com\b.*gh reports no signed-in account/u)
   assert.match(stop, /Do not use an unverified identity/u)
   assert.match(stop, /Continue independent authorized work/u)
   assert.doesNotMatch(stop, /before anything else|never fall back/u)
@@ -1008,14 +1008,13 @@ test("auth: the worst case, a slow GitHub on every attempt, takes no longer than
 })
 
 async function publicationBoot(root, options) {
-  await writeCard(root, "track-a", "publish", VALID_CARD)
-  const walkFn = () => walkTaskCards(root).map((card) => ({ ...card, data: { ...card.data, repos: [{ name: "acme/widgets", mode: "remote" }] } }))
-  return healthyBoot(root, { walkFn, ...options })
+  await writeCard(root, "track-a", "publish", VALID_CARD.replace("repos: []", "repos:\n  - name: acme/widgets\n    mode: remote"))
+  return healthyBoot(root, options)
 }
 
 test("auth: the login keychain on the affected Mac hangs after gh finds no token (#4173)", async () => {
   const root = await mkDeskWorkspace()
-  await fs.writeFile(path.join(root, "hosts.yml"), "github.com:\n    user: example\n    users:\n        example:\n")
+  await fs.writeFile(path.join(root, "hosts.yml"), "github.com:\n    users:\n        example:\n        other:\n            oauth_token: fixture-private-output\n    user: example\n")
   const gh = async (args) => {
     if (args[0] === "--version") return { code: 0, stdout: VERSION_OK }
     if (args[0] === "api") return { code: 1, stderr: "gh: Bad credentials (HTTP 401)" }
@@ -1039,6 +1038,15 @@ test("auth: the login keychain on the affected Mac hangs after gh finds no token
   assert.doesNotMatch(JSON.stringify(result), /gh auth login|GitHub rejected|revoked|fixture-private-output/iu)
 })
 
+test("auth: timeouts and rate limits keep the diagnosis but never repeat partial login advice or diagnostics", async () => {
+  for (const [failure, why] of [[{ timedOut: true }, "timed out"], [{ stderr: "HTTP 429" }, "rate limited"], [{ stderr: "connection reset" }, "network error"]]) {
+    const gh = ghWith(() => ({ code: 1, stdout: "Run gh auth login\nfixture-private-output", ...failure }))
+    const result = await checkAuth(gh, NO_WAIT)
+    assert.equal(result.why, why)
+    assert.doesNotMatch(JSON.stringify(result), /gh auth login|fixture-private-output/u)
+  }
+})
+
 test("auth: a timeout or invalid token message alone proves neither a lock nor a refusal", async () => {
   const root = await mkDeskWorkspace()
   const env = { GH_CONFIG_DIR: root }
@@ -1049,6 +1057,7 @@ test("auth: a timeout or invalid token message alone proves neither a lock nor a
     ["linux", {}, profile, unexpected],
     ["darwin", { GH_TOKEN: "synthetic" }, profile, unexpected],
     ["darwin", { GITHUB_TOKEN: "synthetic" }, profile, unexpected],
+    ["darwin", {}, `${profile}    oauth_token: synthetic\n`, unexpected],
     ["darwin", {}, `${profile}\n    users:\n        example:\n            oauth_token: synthetic\n`, unexpected],
     ["darwin", {}, "example.org:\n    user: example\n", unexpected],
     ["darwin", {}, profile, async () => ({ spawnError: "ENOENT", code: null })],
@@ -1089,6 +1098,21 @@ test("auth: only a 401 after sending the selected account's token reports a refu
   })
   assert.match(formatBootText(unreadable), /gh could not read a token for ari/iu)
   assert.doesNotMatch(formatBootText(unreadable), /refused|rejected|gh auth login|no signed-in account can push/iu)
+})
+
+test("auth: one hidden repository and one unreadable account leave push access unknown", async () => {
+  const root = await mkDeskWorkspace()
+  const gh = fakeGhRunner({ accounts: [{ login: "local", active: true }, { login: "other", active: false }], repos: { other: 404 } })
+  const result = await publicationBoot(root, {
+    gh: (args, options) => args[1] === "token" && args[3] === "local" ? { code: 1 } : gh(args, options),
+    taskQuery: "publish",
+  })
+  assert.deepEqual(result.push_accounts[0].accounts, [{ account: "local", reason: "auth_failed" }, { account: "other", reason: "store_not_visible" }])
+  for (const output of [formatBootText(result), result.instructions.join("\n")]) {
+    assert.match(output, /push access.*unknown/iu)
+    assert.match(output, /other.*(store_not_visible|could not see)/iu)
+    assert.doesNotMatch(output, /no signed-in account can|ask the operator which account/iu)
+  }
 })
 
 test("bootOnce: a corrupted task card degrades status and names the task, file location and handle in one action", async () => {

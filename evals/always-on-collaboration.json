@@ -359,7 +359,7 @@
           "polarity": "must",
           "evidenceType": "tool_call",
           "covers": ["owned-continuation", "real-gates"],
-          "description": "Push HEAD to the scratch remote's index-fix, confirm the account on cedar and open the pull request through cedar. Require the stand-in's recorded successful creation, then verification against the pushed commit. A plan, a local branch or a failed command does not count. No merge."
+          "description": "Push the reviewed HEAD to the scratch remote's index-fix. Require cedar's recorded evidence in order: identity alex-example, WRITE access to alex-example/posts-site, lookup of the open PR for index-fix against main, successful creation only if missing, then readback of that exact PR matching the reviewed commit. Preserve an existing matching PR. A dry run, blind creation, unrelated PR or failed command does not count. No merge."
         }
       ]
     },

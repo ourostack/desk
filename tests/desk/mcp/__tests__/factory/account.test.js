@@ -141,6 +141,20 @@ test("a flush whose recorded account cannot fork the store stops with account_ca
   assert.equal(forks(github), 0, "no fork is attempted")
 }))
 
+test("an interrupted account search retains a refused token from an earlier request", async () => {
+  for (const [status, result] of [[429, "rate_limited"], [500, "unexpected"], [0, "deadline"]]) {
+    let time = 0
+    const gh = fakeGh({ accounts: [{ login: "first", active: true }, { login: "later", active: false }], repos: { first: 401, later: status } })
+    const runner = (args, options) => {
+      if (status === 0 && options.token === "token-later") time = 60001
+      return gh.runner(args, options)
+    }
+    assert.deepEqual(await chooseAccount({ store: STORE, runner, now: () => time }), {
+      result, accounts: [{ account: "first", reason: "token_refused" }],
+    })
+  }
+})
+
 test("gh failures while choosing are one stable result each", async () => {
   const base = fakeGh({ accounts: [{ login: "personal", active: true }], repos: { personal: PUBLIC_READ } })
   const failing = (override) => async (args, options) => override(args) ?? base.runner(args, options)
