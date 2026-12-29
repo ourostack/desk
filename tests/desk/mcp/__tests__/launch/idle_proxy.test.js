@@ -2113,6 +2113,11 @@ test("the proxy answers the handshake and the tool list itself, then starts the 
   await quiet.host(INIT)
   await quiet.advance(10000)
   assert.equal(quiet.children.length, 1, "a host that asks for nothing still gets its server")
+  quiet.last().say(RESUMED)
+  await quiet.flush()
+  quiet.last().say(LISTED([{ name: "a_newer_tool" }]))
+  await quiet.flush()
+  assert.deepEqual(quiet.sees().map((message) => message.id), [1], "a host that has not finished its handshake is sent no notification")
 
   const late = harness({ front: FRONT })
   late.proxy.begin()
