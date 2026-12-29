@@ -11,6 +11,10 @@ const ancestryStates = new Set(["identical", "ahead", "behind", "diverged"]);
 // SHA-256 of the Gauntlet LICENSE (Apache-2.0) reviewed for the evaluation leaves exception.
 const APPROVED_GAUNTLET_LICENSE_SHA256 = "bab74adbfbcdc79e08e43573584ef6e0bc067354e8306aa4128c245967ee549f";
 
+// Ouro Current opens the pull requests that move these pins, in two windows a day.
+const OURO_CURRENT_REPOSITORY = "ourostack/ouro-ui";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 function sha256(content) {
   return crypto.createHash("sha256").update(content).digest("hex");
 }
@@ -46,7 +50,7 @@ function createGitHubClient(run = spawnSync) {
     return get(`repos/${repository}`);
   }
 
-  function latestRelease(repository) {
+  function publishedReleases(repository) {
     const releases = get(`repos/${repository}/releases?per_page=100`);
     if (!Array.isArray(releases)) {
       throw new Error(`${repository} releases endpoint did not return an array`);
@@ -59,7 +63,11 @@ function createGitHubClient(run = spawnSync) {
         throw new Error(`${repository} releases endpoint returned malformed release metadata`);
       }
     }
-    const published = releases.find((release) => !release.draft && !release.prerelease) ?? null;
+    return releases.filter((release) => !release.draft && !release.prerelease);
+  }
+
+  function latestRelease(repository) {
+    const published = publishedReleases(repository)[0] ?? null;
     if (
       published &&
       (typeof published.tag_name !== "string" || typeof published.html_url !== "string")
@@ -103,12 +111,14 @@ function createGitHubClient(run = spawnSync) {
     return new Map(response.tree.filter((entry) => entry.type !== "tree").map((entry) => [entry.path, entry]));
   }
 
-  return { repository, latestRelease, commit, compare, file, topLevel, tree };
+  return { repository, publishedReleases, latestRelease, commit, compare, file, topLevel, tree };
 }
 
 // Apache-2.0 section 4(d) makes a NOTICE file's contents part of what a redistributor must carry, and a COPYING file can
 // add terms, so one that the lock does not vendor needs a person's review even when LICENSE itself is unchanged.
 const LICENSE_NOTICE = /^(?:NOTICE|COPYING)(?:\.|$)/iu;
+const LICENSE_FILE = /(?:^|[-_. ])(?:(?:un)?licen[cs]es?|notices?|copying|copyright|patents?)(?:[-_. ]|$)/iu;
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|css|json|ya?ml|sh|py)$/iu;
 
 function compareChecked(github, repository, base, head) {
   const comparison = github.compare(repository, base, head);
@@ -151,7 +161,36 @@ function candidateAncestry(github, source, head) {
   return releaseLineAncestry(github, source, comparison);
 }
 
-function inspectSource(source, github) {
+// Whether every release newer than the locked one is under a day old, so Ouro Current still has time to move the pin.
+// The newest release's age alone would hide a stopped updater, because Ouro UI releases more than once a day.
+function updateIsScheduled(source, github, now) {
+  if (source.repository !== OURO_CURRENT_REPOSITORY) return false;
+  const publishedAt = (release) => Date.parse(release.published_at) || Infinity;
+  const newestFirst = [...github.publishedReleases(source.repository)].sort((a, b) => (publishedAt(a) < publishedAt(b) ? 1 : -1));
+  for (const release of newestFirst) {
+    if (github.commit(source.repository, release.tag_name).sha === source.commit) return true;
+    if (publishedAt(release) === Infinity || now - publishedAt(release) >= DAY_MS) return false;
+  }
+  return false;
+}
+
+// License files that can cover the vendored files and differ between the locked commit and the candidate, vendored or not:
+// those at the top of the repository, in its licenses folder, or in a folder above a vendored file. Ouro Current would
+// take new terms along with an update, so a person reads them first.
+function changedLicenseFiles(source, github, candidateCommit) {
+  const folders = new Set(["."]);
+  for (const file of source.files) {
+    for (let folder = path.posix.dirname(file.sourcePath); folder !== "."; folder = path.posix.dirname(folder)) folders.add(folder);
+  }
+  const covers = (name) => /^licen[cs]es\//iu.test(name)
+    || (folders.has(path.posix.dirname(name)) && LICENSE_FILE.test(path.posix.basename(name)) && !CODE_FILE.test(name));
+  const [before, after] = [source.commit, candidateCommit].map((commit) => github.tree(source.repository, commit));
+  return [...new Set([...before.keys(), ...after.keys()])]
+    .filter((name) => covers(name) && before.get(name)?.sha !== after.get(name)?.sha)
+    .sort();
+}
+
+function inspectSource(source, github, now = Date.now()) {
   if (!/^[^/]+\/[^/]+$/u.test(source.repository)) {
     throw new Error(`invalid repository identity: ${source.repository}`);
   }
@@ -253,9 +292,19 @@ function inspectSource(source, github) {
   } else if (changedPaths.length === 0) {
     classification = "candidate-no-selected-payload-change";
     reason = "repository advanced without changing selected payload";
+  } else if (candidateRefType === "latest-release" && updateIsScheduled(source, github, now)) {
+    classification = "update-scheduled";
+    reason = "forward candidate changes selected payload; Ouro Current moves this pin within a day of a release";
   } else {
     classification = "needs-human-approval";
     reason = "forward candidate changes selected payload";
+  }
+  if (source.repository === OURO_CURRENT_REPOSITORY && classification !== "blocked" && classification !== "current") {
+    const licenseFiles = changedLicenseFiles(source, github, candidateCommit);
+    if (licenseFiles.length > 0) {
+      classification = "needs-human-approval";
+      reason = `forward candidate changes upstream license files (${licenseFiles.join(", ")}); review their terms`;
+    }
   }
   if (classification !== "blocked" && unvendoredNotices.length > 0) {
     classification = "needs-human-approval";
@@ -290,13 +339,13 @@ function inspectSource(source, github) {
   };
 }
 
-function inspectSources(lock, github) {
+function inspectSources(lock, github, now = Date.now()) {
   if (lock.schemaVersion !== 1 || !Array.isArray(lock.sources) || lock.sources.length === 0) {
     throw new Error("upstream source lock must use schemaVersion 1 with a non-empty sources array");
   }
   return lock.sources.map((source) => {
     try {
-      return inspectSource(source, github);
+      return inspectSource(source, github, now);
     } catch (error) {
       return {
         id: source?.id ?? null,
@@ -610,14 +659,15 @@ function main(
   }
   const { lockPath } = options;
   const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
-  const sources = inspectSources(lock, github);
+  const checkedAt = now();
+  const sources = inspectSources(lock, github, Date.parse(checkedAt));
   const summary = sources.reduce((counts, source) => {
     counts[source.classification] = (counts[source.classification] ?? 0) + 1;
     return counts;
   }, {});
   const report = {
     schema_version: 1,
-    checked_at: now(),
+    checked_at: checkedAt,
     lock_path: path.relative(repoRoot, lockPath),
     summary,
     sources,
