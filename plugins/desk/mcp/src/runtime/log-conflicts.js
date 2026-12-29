@@ -66,14 +66,17 @@ async function comparison(root, stages, signal) {
   return ""
 }
 
-// The places that Git ignores or that are no longer as Desk wrote them. The worker leaves the whole log until they can go with it.
-async function blockedPlaces(root, { file, places }, signal) {
+// The places that Git ignores or that are no longer as Desk wrote them. The worker leaves the whole log until they can go with it, or somebody has committed them.
+async function blockedPlaces(root, { file, places }, tree, signal) {
   const blocked = []
   for (const place of places.filter(({ made }) => isLogPlace(made.name))) {
     const target = path.join(path.dirname(file), place.made.name)
     const ignored = await isIgnoredPath(root, target, signal)
     if (ignored === null) return null
-    if (ignored || placeOnDisk(file, place.made) === "changed") blocked.push({ ...place, ignored })
+    if (!ignored && placeOnDisk(file, place.made) !== "changed") continue
+    const committed = await tree(target)
+    if (committed === null) return null
+    if (!committed) blocked.push({ ...place, ignored })
   }
   return blocked
 }
@@ -86,10 +89,11 @@ async function current(root, record, excerpts, signal) {
   if (record.unavailable) return record
   const { path: file, target } = record
   // Workers can finish out of order. Their reason is not evidence of what blocks this path now.
-  const tree = ref => readLogGit(root, ["ls-tree", "-z", ref, "--", file], signal)
+  const tree = (ref, at = file) => readLogGit(root, ["ls-tree", "-z", ref, "--", at], signal)
+  const main = target && `refs/remotes/origin/${target}`
   const [listed, remote, local] = await Promise.all([
     readLogGit(root, ["ls-files", "-s", "-z", "--", file], signal),
-    target && tree(`refs/remotes/origin/${target}`), tree("HEAD"),
+    main && tree(main), tree("HEAD"),
   ])
   if (listed === null || local === null || remote === null) return unavailable(record)
   const stages = listed.split("\0").filter(Boolean).map(line => line.slice(0, line.indexOf("\t")).split(" "))
@@ -97,7 +101,7 @@ async function current(root, record, excerpts, signal) {
   const indexType = stages.length && !stages[0][0].startsWith("100")
   const remoteType = remote && !remote.startsWith("100")
   const headType = !target && local && !local.startsWith("100")
-  const blocked = await blockedPlaces(root, record, signal)
+  const blocked = await blockedPlaces(root, record, at => tree(main || "HEAD", at), signal)
   if (blocked === null) return unavailable(record)
   const waitsOnGit = headType || unmerged || indexType || remoteType || !(local || remote || !listed)
   if (!waitsOnGit && !blocked.length) return null

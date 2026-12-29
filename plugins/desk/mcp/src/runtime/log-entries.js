@@ -320,7 +320,8 @@ export async function heldLogEntries(root, holds, signal) {
       const receipts = new Set(hold.ids)
       if (hold.headerId) receipts.add(hold.headerId)
       // An entry that is already committed holds the log back too while its place can't go out.
-      for (const id of new Set([...receipts, ...hold.placeIds ?? []])) {
+      const known = new Set([...receipts, ...hold.placeIds ?? []])
+      for (const id of known) {
         const receipt = path.join(checkout.dir, FOLDER, id)
         const bytes = await readForNotice(receipt, budget, signal)
         if (bytes === null) continue
@@ -349,7 +350,7 @@ export async function heldLogEntries(root, holds, signal) {
       // The generated header counts when comparing staged text, but never identifies a waiting writer on its own.
       const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
       if (!ids.length) continue
-      const changed = await possibleReplacement(queue, hold, receipts, signal)
+      const changed = await possibleReplacement(queue, hold, known, signal)
       held.push({ ...hold, ids, entries, disk, changed, places, file })
     } catch {
       held.push({ ...hold, unavailable: true })
