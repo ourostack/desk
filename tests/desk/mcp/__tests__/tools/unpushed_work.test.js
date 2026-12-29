@@ -41,6 +41,12 @@ function commit(dir, name) {
   git(dir, "add", "-A")
   git(dir, "commit", "-q", "-m", name)
 }
+/** A Git that answers as the real one does, except where `fails` says it can't. */
+const gitExcept = (fails) => (cwd, args, timeout, { input = "" } = {}) => fails(cwd, args) ? Promise.resolve(null) : new Promise((resolve) => {
+  const child = execFile("git", ["-C", cwd, ...args], (error, stdout) => resolve(error ? null : stdout.trim()))
+  child.stdin.on("error", () => {})
+  child.stdin.end(input)
+})
 const COLUMNS = "| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |"
 const body = (dirs, { note = "", terminal = "" } = {}) => [note, "", "## Resources", "", COLUMNS, "|---|---|---|---|---|---|", ...dirs.map((dir) => `| worktree:${dir} | t | — | remove | — | ${terminal} |`), ""].join("\n")
 const look = (dirs, options) => unpushedWork([{ name: "t/fix", slug: "fix", body: body([dirs].flat(), options) }], BUDGET)
@@ -451,6 +457,74 @@ test("commits another card may hold back are not pushed under a branch cut from 
   commit(free, "unrelated")
   const found = await unpushedWork([{ name: "t/a", slug: "a", body: body([dir], { note: "Do not push." }) }, { name: "t/b", slug: "b", body: body([stacked]) }, { name: "t/c", slug: "c", body: body([free]) }], BUDGET)
   assert.deepEqual(found.map((entry) => [entry.card, entry.read_first?.cards, entry.push_command !== undefined]), [["t/a", ["t/a"], false], ["t/b", ["t/a"], false], ["t/c", undefined, true]])
+})
+
+test("a branch cut from held work is held where Desk has no command for it either", async () => {
+  const noCommand = {
+    unsettled: ({ dir }) => git(dir, "remote", "add", "fork", "../remote.git"),
+    tracks: ({ dir, stacked }) => {
+      git(dir, "push", "-q", "origin", "main:refs/heads/mate/x")
+      git(dir, "fetch", "-q")
+      git(stacked, "branch", "-q", "--set-upstream-to", "origin/mate/x")
+    },
+  }
+  for (const [field, change] of Object.entries(noCommand)) {
+    for (const [base, options, cards] of [["work", {}, ["t/a"]], ["work", { fails: true }, ["t/a"]], ["main", {}, undefined]]) {
+      const { dir } = clone()
+      const stacked = path.join(path.dirname(dir), "stacked")
+      git(dir, "worktree", "add", "-q", "-b", "stacked", stacked, base)
+      commit(stacked, "on top")
+      change({ dir, stacked })
+      const run = options.fails ? { git: gitExcept((cwd) => cwd === dir) } : {}
+      const found = await unpushedWork([{ name: "t/a", slug: "a", body: body([dir], { note: "Do not push." }) }, { name: "t/b", slug: "b", body: body([stacked]) }], { ...BUDGET, ...run })
+      const entry = found.find(({ card }) => card === "t/b")
+      assert.deepEqual([entry.read_first?.cards, entry[field] !== undefined, entry.push_command], [cards, true, undefined], `${field} from ${base}`)
+    }
+  }
+})
+
+test("a clone that keeps its Git folder elsewhere still holds a branch cut from held work", async () => {
+  const { remote, dir } = clone()
+  const base = path.dirname(dir)
+  const main = path.join(base, "apart")
+  execFileSync("git", ["clone", "-q", "--separate-git-dir", path.join(base, "apart.git"), remote, main], { stdio: "ignore" })
+  git(main, "checkout", "-q", "-b", "work")
+  commit(main, "held")
+  const stacked = path.join(base, "stacked")
+  git(main, "worktree", "add", "-q", "-b", "stacked", stacked, "work")
+  const found = await unpushedWork([{ name: "t/a", slug: "a", body: body([main], { note: "Do not push." }) }, { name: "t/b", slug: "b", body: body([stacked]) }], BUDGET)
+  assert.deepEqual(found.map(({ read_first }) => read_first?.cards), [["t/a"], ["t/a"]])
+})
+
+test("many held folders are read a few at a time, and a line names only a few of their cards", async () => {
+  const { dir } = clone()
+  const held = Array.from({ length: 12 }, (_, index) => path.join(path.dirname(dir), `held-${index}`))
+  for (const [index, place] of held.entries()) git(dir, "worktree", "add", "-q", "-b", `held-${index}`, place, "main")
+  let running = 0
+  let most = 0
+  const real = gitExcept(() => false)
+  const counting = async (cwd, ...rest) => {
+    if (!cwd.includes("held-")) return real(cwd, ...rest)
+    running += 1
+    most = Math.max(most, running)
+    const answer = await real(cwd, ...rest)
+    running -= 1
+    return answer
+  }
+  // Handed-over rows, so these folders are read only for what they hold.
+  const cards = [...held.map((place, index) => ({ name: `t/h${index}`, slug: `h${index}`, body: body([place], { note: "Do not push.", terminal: "named transfer: t/x" }) })), { name: "t/b", slug: "b", body: body([dir]) }]
+  const [free] = await unpushedWork(cards, { ...BUDGET, git: counting })
+  assert.match(free.push_command, /push -u origin HEAD$/u)
+  assert.ok(most > 0 && most <= 8, `${most} at once`)
+  const [unread] = await unpushedWork(cards, { ...BUDGET, git: gitExcept((cwd) => cwd.includes("held-")) })
+  assert.equal(unread.read_first.cards.length, 12)
+  assert.match(unpushedLines([unread]).join("\n"), /read what t\/h0, t\/h1, t\/h2 and 9 more cards say about it/u)
+})
+
+test("no command when the current branch can't be read", async () => {
+  const { dir } = clone()
+  const [entry] = await unpushedWork([{ name: "t/fix", slug: "fix", body: body([dir]) }], { ...BUDGET, git: gitExcept((_cwd, args) => args.includes("--symbolic-full-name")) })
+  assert.deepEqual([entry.branch, entry.unsettled, entry.push_command], ["a branch Desk couldn't read", true, undefined])
 })
 
 test("quiet when a remote may hold the commits under a tip this clone hasn't fetched", async () => {

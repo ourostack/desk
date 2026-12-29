@@ -7,7 +7,7 @@
 // GitHub's `refs/pull/<n>/head`, which outlives a branch that was squash-merged and deleted.
 
 import { execFile } from "node:child_process"
-import { readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import * as path from "node:path"
 import { shellQuote } from "../util/shell-quote.js"
@@ -88,15 +88,16 @@ async function lookAt(dir, { git, slug, read, readRemote }) {
   const [prefix, local] = await Promise.all([git(dir, ["rev-parse", "--show-prefix"], LOCAL_MS), git(dir, ["rev-list", "HEAD", "--not", "--remotes"], LOCAL_MS)])
   // Only the top of a checkout: a folder inside another clone would answer for that clone.
   if (prefix !== "" || local === null || local === "") return null
-  const [remoteNames, head] = await Promise.all([git(dir, ["remote"], LOCAL_MS), git(dir, ["symbolic-ref", "--quiet", "HEAD"], LOCAL_MS)])
+  const [remoteNames, head] = await Promise.all([git(dir, ["remote"], LOCAL_MS), git(dir, ["rev-parse", "--symbolic-full-name", "HEAD"], LOCAL_MS)])
   if (!remoteNames) return null
   // Not Git's short form, which is `heads/<name>` where a tag has the same name.
-  const branch = head === null ? null : head.replace(/^refs\/heads\//u, "")
+  const branch = head === null || head === "HEAD" ? null : head.replace(/^refs\/heads\//u, "")
   const remotes = listed(remoteNames)
   // Empty when it isn't set, null when it can't be read.
   const config = (name) => git(dir, ["config", "--default", "", "--get", name], LOCAL_MS)
   const settings = await Promise.all([
-    ...(branch === null ? ["", "", ""] : [config(`branch.${branch}.remote`), config(`branch.${branch}.merge`), config(`branch.${branch}.pushRemote`)]),
+    // A branch that couldn't be read isn't the same as none: its settings are unknown.
+    ...(head === null ? [null, null, null] : branch === null ? ["", "", ""] : [config(`branch.${branch}.remote`), config(`branch.${branch}.merge`), config(`branch.${branch}.pushRemote`)]),
     config("remote.pushDefault"),
   ])
   const [tracked, trackedRef, pushRemote, pushDefault] = settings.map((value) => value || null)
@@ -155,7 +156,7 @@ async function lookAt(dir, { git, slug, read, readRemote }) {
     if (pulls ? !known : !compared) return null
   }
 
-  const seen = { worktree: dir, branch: branch ?? "no branch", commits: listed(left).length, shas: listed(left) }
+  const seen = { worktree: dir, branch: branch ?? (head === null ? "a branch Desk couldn't read" : "no branch"), commits: listed(left).length, shas: listed(left) }
   if (remote === null) return { ...seen, unsettled: true }
   // Commits there by someone who wrote none of these make it look like a teammate's.
   const theirs = async () => {
@@ -182,7 +183,9 @@ function cloneOf(place) {
     const own = path.join(place, ".git")
     if (statSync(own).isDirectory()) return realpathSync.native(own)
     const kept = path.resolve(place, readFileSync(own, "utf8").replace(/^gitdir:\s*/u, "").trim())
-    return realpathSync.native(path.resolve(kept, readFileSync(path.join(kept, "commondir"), "utf8").trim()))
+    // Only an added worktree has this file. A main checkout can keep its Git folder elsewhere too, and so does a submodule.
+    const common = path.join(kept, "commondir")
+    return realpathSync.native(existsSync(common) ? path.resolve(kept, readFileSync(common, "utf8").trim()) : kept)
   } catch {
     return null
   }
@@ -247,10 +250,15 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
   }
   // Every commit such a folder has had checked out: its branch can have been amended or left since another was cut from it. Null when it can't be read.
   const hadReads = new Map()
+  // A few at a time, because one clone can have dozens of held folders.
+  const lanes = Array.from({ length: AT_ONCE }, () => Promise.resolve())
   const had = (place) => {
     if (!hadReads.has(place)) {
-      hadReads.set(place, Promise.all([git(place, ["rev-list", "HEAD", "--not", "--remotes"], LOCAL_MS), git(place, ["log", "--walk-reflogs", "--format=%H", "HEAD"], LOCAL_MS)])
-        .then((answers) => answers.includes(null) ? null : new Set(answers.flatMap(listed))))
+      const lane = hadReads.size % AT_ONCE
+      lanes[lane] = lanes[lane]
+        .then(() => Promise.all([git(place, ["rev-list", "HEAD", "--not", "--remotes"], LOCAL_MS), git(place, ["log", "--walk-reflogs", "--format=%H", "HEAD"], LOCAL_MS)]))
+        .then((answers) => answers.includes(null) ? null : new Set(answers.flatMap(listed)))
+      hadReads.set(place, lanes[lane])
     }
     return hadReads.get(place)
   }
@@ -295,7 +303,7 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
       const [place, job] = next
       const seen = await lookAt(job.dir, { git, slug: job.slug, read, readRemote })
       if (seen === null) continue
-      const holders = seen.push_command === undefined ? [] : (heldIn.get(cloneOf(place)) ?? []).filter((other) => other.place !== place)
+      const holders = (heldIn.get(cloneOf(place)) ?? []).filter((other) => other.place !== place)
       // Until each is read, any of them may hold these commits.
       found.set(place, { job, seen, under: holders })
       const shares = await Promise.all(holders.map(async (other) => {
@@ -331,12 +339,16 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
 
 const count = (commits) => `${commits} commit${commits === 1 ? "" : "s"}`
 
+const CARDS_NAMED = 3
+
 function nextFor({ read_first: first, tracks, unsettled, push_command: command }) {
   if (command !== undefined) return `Push: \`${command}\``
   const where = unsettled ? "to the repository its pull request will come from, which Desk can't tell"
     : tracks === undefined ? "to a branch of its own" : `to ${tracks} if this task made that branch, otherwise to a new one`
   if (first === undefined) return `Push ${where}.`
-  return `Before you push, read what ${first.cards.join(" and ")} ${first.cards.length === 1 ? "says" : "say"} about it (${first.lines} ${first.lines === 1 ? "line mentions" : "lines mention"} pushing, publishing or where the work may be). Unless that says not to, push ${where}.`
+  const more = first.cards.length - CARDS_NAMED
+  const names = more > 0 ? `${first.cards.slice(0, CARDS_NAMED).join(", ")} and ${more} more ${more === 1 ? "card" : "cards"}` : first.cards.join(" and ")
+  return `Before you push, read what ${names} ${first.cards.length === 1 ? "says" : "say"} about it (${first.lines} ${first.lines === 1 ? "line mentions" : "lines mention"} pushing, publishing or where the work may be). Unless that says not to, push ${where}.`
 }
 
 /** `task_update`'s part of the answer: nothing when every commit is on a remote. */
