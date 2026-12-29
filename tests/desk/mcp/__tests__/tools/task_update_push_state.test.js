@@ -100,7 +100,9 @@ test("#3731: a stale checkout and an overdue outgoing save retain separate ages 
   const head = git(root, ["rev-parse", "HEAD"])
   recordWaitingSaves({ root, env, commits: [head], head, branch: "main" })
   updateSyncStatus(root, env, { checkout: { state: "behind", reason: "local_changes", paths: ["notes.txt"], since } })
-  const reply = await update(root, { note: "More progress." })
+  // The reply gives Git 1.5 seconds before it says "unknown". This test is about the age, so it waits for a slow Git.
+  const spawnGit = (cmd, args, options) => spawnSync(cmd, args, { ...options, timeout: 120_000 })
+  const reply = await update(root, { note: "More progress." }, { spawnGit })
   const full = await desk_status({ deskRoot: root, env })
   const compact = compactStatus(full)
   assert.ok(reply.desk_oldest_unpublished.age_minutes >= 45)

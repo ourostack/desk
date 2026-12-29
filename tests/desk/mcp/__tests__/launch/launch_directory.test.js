@@ -567,6 +567,29 @@ test("a server whose input has just closed still answers the idle proxy's questi
   assert.equal(sent.find((message) => message.op === "snapshot-result")?.id, 7)
 })
 
+test("a server stuck in its first step asks the idle proxy for a new one, after the longer limit a second replacement gets (#4199)", async (t) => {
+  const fixture = await makeGitDesk("desk-stalled-start-")
+  const sent = []
+  const step = Promise.withResolvers()
+  const session = await startInProcess({
+    argv: [], cwd: fixture.desk,
+    env: isolatedEnv(fixture, { DESK: fixture.desk, DESK_NEWEST_RELEASE: "0", DESK_MCP_LAUNCH_CWD: fixture.desk, DESK_FOCUS_HANDOFF_TOKEN: "test", DESK_MCP_STALLS: "1" }),
+    offload: () => step.promise,
+    handoffChannel: Object.assign(new EventEmitter(), { send(message, done) { sent.push(message); done() } }),
+  })
+  t.after(() => { step.reject(new Error("the test is over")); return session.close() })
+  const asked = () => sent.filter((message) => message.op === "stalled")
+  await session.statusUntil((status) => status.phase_since || status.admission?.phase_since)
+  const now = Date.now
+  let ahead = 90_000
+  t.mock.method(Date, "now", () => now() + ahead)
+  await session.call("desk_status")
+  assert.deepEqual(asked(), [])
+  ahead = 121_000
+  await session.call("desk_status")
+  assert.deepEqual(asked(), [{ desk: "focus-handoff", v: 1, token: "test", op: "stalled" }])
+})
+
 for (const entry of [indexPath, bootstrapPath]) {
   const idle = entry === bootstrapPath
   test(`${idle ? "the idle proxy" : "the running server"} closes a task after the launch folder is removed`, async (t) => {
