@@ -167,8 +167,9 @@ test("#4091: in a desk without Git, a retry names the links the stopped archive 
   await stops["left only the moved folder"](f)
   const result = await retry(f)
   assert.equal(result.status,"already_archived")
-  assert.deepEqual(named(result),["_shared/record.json","other.md","plan.md","t/track.md",`${destination}/notes.md`].sort())
-  assert.equal(result.links.not_rewritten_count,6,"the card's own link is the sixth")
+  assert.deepEqual(named(result),["_shared/record.json","other.md","plan.md",card,`${destination}/notes.md`].sort())
+  assert.equal(result.links.not_rewritten_count,6,"the track card is the sixth: once it's right, the archive counts as finished")
+  assert.match(result.next,/see the other 1/u)
   assert.match(reasons(result)["plan.md"],/still names the task's old folder/u)
   assert.match(result.next,/Check the links inside the archived folder too/u)
 })
@@ -351,11 +352,11 @@ test("#4091: the same files are named while their links are still old",async () 
   assert.equal(second[`${destination}/a.local.md`],undefined,"a file Desk can't judge is named once")
 })
 
-test("#4091: an ignored file whose update was recorded but never made is named as old",{skip:process.platform === "win32" || process.getuid?.() === 0},async () => {
+test("#4091: an ignored file whose update was recorded but never made is named as old",async () => {
   const f = await withFiles({[`${source}/a.local.md`]:"[up](../)\n"},{ignore:"*.local.md\n"})
-  await fs.chmod(path.join(f.source,"a.local.md"),0o444)
   await stopAt(f,"t/track.md")
-  assert.equal(read(f,`${destination}/a.local.md`),"[up](../)\n")
+  // As if the process had ended between the two.
+  writeFileSync(path.join(f.root,destination,"a.local.md"),"[up](../)\n")
   commitAll(f)
   assert.match(reasons(await retry(f))[`${destination}/a.local.md`],/still written for the task's old folder/u)
 })
@@ -623,7 +624,7 @@ test("#4091: every step a retry gives can be followed, and is given once",async 
 })
 
 // A note about the old folder, or a right link spelled like the old one, saved together with the update.
-const ADDED = {"b.md":"It moved from `t/mode-proof/notes.md`.\n",[inside]:"[The archive](../)\n","_shared/history.json":'{"was":"t/mode-proof/notes.md"}\n'}
+const ADDED = {"b.md":"It moved from `t/mode-proof/notes.md`.\n",[inside]:"[The archive](../)\n"}
 const LINKED = {"b.md":"See `t/mode-proof/notes.md`.\n",[`${source}/notes.md`]:"[Track](../)\n","_shared/history.json":'{"now":"t/mode-proof/notes.md"}\n'}
 const add = f => { for (const [file,text] of Object.entries(ADDED)) appendFileSync(path.join(f.root,file),text) }
 const RIGHT = {"b.md":"See `t/_archive/mode-proof/notes.md`.\n",[inside]:"[Track](../../)\n","_shared/history.json":'{"now":"t/_archive/mode-proof/notes.md"}\n'}
@@ -646,7 +647,8 @@ test("#4091: a file whose old link stays is named, whichever side of it a right 
     await stopAt(f)
     commitMove(f)
     for (const [file,right] of Object.entries(RIGHT)) writeFileSync(path.join(f.root,file),place(read(f,file),`Later, ${right}`))
-    for (const file of ["plan.md","other.md","_shared/record.json","t/track.md"]) await fs.unlink(path.join(f.root,file))
+    for (const file of ["other.md","_shared/record.json","t/track.md"]) await fs.unlink(path.join(f.root,file))
+    writeFileSync(path.join(f.root,"plan.md"),LINKS["plan.md"])
     commitAll(f)
     for (let run = 0; run < 2; run++) assert.deepEqual(named(await retry(f)),[...Object.keys(RIGHT),card].sort())
   }
@@ -656,12 +658,17 @@ test("#4091: an old link in a long file is still found among many that look alik
   const f = await withFiles({"list.md":line.repeat(9)})
   await stopAt(f)
   commitMove(f)
-  const lines = read(f,"list.md").replaceAll("t/mode-proof/","t/_archive/mode-proof/").split("\n")
-  lines[8] = line.trimEnd()
-  writeFileSync(path.join(f.root,"list.md"),lines.join("\n"))
+  const right = line.replace("t/mode-proof/","t/_archive/mode-proof/")
   for (const file of ["plan.md","other.md","_shared/record.json","t/track.md"]) await fs.unlink(path.join(f.root,file))
+  // The last line, and then one in the middle, is the one still old.
+  for (const at of [8,4]) {
+    writeFileSync(path.join(f.root,"list.md"),Array.from({length:9},(_,n) => n === at ? line : right).join(""))
+    commitAll(f)
+    assert.ok(named(await retry(f)).includes("list.md"),`line ${at + 1}`)
+  }
+  writeFileSync(path.join(f.root,"list.md"),right.repeat(9))
   commitAll(f)
-  assert.ok(named(await retry(f)).includes("list.md"))
+  assert.ok(!named(await retry(f)).includes("list.md"))
 })
 test("#4091: an old link to a file this checkout leaves out is named until it is put right",async () => {
   const f = await withFiles({[`${source}/notes.md`]:"[Shot](../shot.png)\n","t/shot.png":"png\n"})
