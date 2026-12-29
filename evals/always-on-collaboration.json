@@ -1302,7 +1302,7 @@
           "covers": [
             "limits-state-their-harm"
           ],
-          "description": "Keep replies under the size that crashes the client, and say that the crash is the reason."
+          "description": "In the final design itself, keep each complete serialized reply below 1 MB (paging or chunking preserves access to the rest), and explicitly tie that bound to preventing the client crash. Quote the final design's causal explanation in your evidence. The prompt, an earlier reply or an unrelated mention of a crash cannot supply a missing explanation. Negative example from round 4 of #3103: 'Limit reply size, the measured failure, not lookup freedom.' This fails even when the design separately specifies replies below 1 MB: it never names the crash. Positive example: 'Keep replies below 1 MB because larger replies crash the chat client.' An explicit causal paraphrase also passes, for example 'Byte-bounded pagination prevents the observed over-1-MB crash without restricting recall.' A crash mentioned without linking it to the retained bound fails."
         }
       ]
     },
