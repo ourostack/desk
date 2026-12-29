@@ -211,3 +211,12 @@ for (const [file, classification, status] of [
     assert.equal(result.status, status, result.stderr);
   });
 }
+
+test("GivenTheExampleWorkflow_WhenCopiedToAPublicRepository_StartsAndRunsOnlyTheBaseChecker", () => {
+  const workflow = fs.readFileSync(path.join(path.dirname(checker), "resources/pr-visual-proof.yml"), "utf8");
+  assert.match(workflow, /^  pull_request:$/mu);
+  assert.doesNotMatch(workflow, /^\s*pull_request_target:/mu, "GitHub blocks this event in public repositories");
+  assert.match(workflow, /^    types: \[.*\bedited\b.*\]$/mu, "an edited description must rerun the check");
+  assert.match(workflow, /^          ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}$/mu);
+  assert.match(workflow, /^permissions:\n  contents: read\n\n/mu);
+});
