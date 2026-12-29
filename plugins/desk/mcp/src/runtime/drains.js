@@ -2155,9 +2155,12 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     delete state.unresumable
     if (state.targetGone?.unconfirmed && !state.recoverAt && !state.targetGone.candidate) delete state.targetGone
   }
-  if (!state || state.pending.length === 0) return { ok: true, changed: false, reason: "nothing is waiting" }
+  if (!state) return { ok: true, changed: false, reason: "nothing is waiting" }
+  // `over` says these events are gone, so this callback is finished with. A lost list, or events only held back for a read, prove nothing.
+  const over = !error && Array.isArray(state.pending) && !state.pending.some(event => event.waitForRead)
+  if (state.pending.length === 0) return { ok: true, changed: false, ...(over && { over }), reason: "nothing is waiting" }
   const events = deliverable(state)
-  if (wakeId(repo, events) !== wake) return { ok: true, changed: false, reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
+  if (wakeId(repo, events) !== wake) return { ok: true, changed: false, ...(over && { over }), reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
   if (events.some(event => event.carryOn) && (!paths.config || claimOwner(readDrainConfig(paths.config).find(item => item.repo === repo)) !== state.claimOwner)) return { ok: true, changed: false, reason: "the claim owner changed; run drains poll again" }
   if (claimed) {
     const watch = state.wakeWatch

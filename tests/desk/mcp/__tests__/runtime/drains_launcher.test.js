@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { offerRecord } from "./_remote_offer.js"
-import { installLauncher } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
+import { ackWake, installLauncher, wakeId } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { launch, makeGit, withCallbackReceipt } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 
 const SPEC = (channel) => `copilot:github:ourostack/desk:plugins/desk@${channel}`
@@ -995,6 +995,163 @@ test("a local receipt cannot override a remote reporting hold or a changed manif
   writeFileSync(file, JSON.stringify({ ...slot, reporting: randomUUID() }))
   assert.match(refresh().err.join(""), /prune-held/u)
   assert.ok(existsSync(script(first)))
+})
+
+// Desk's own acknowledgement against made-up waiting events. `wake` prints what a poll in that release would.
+async function issueCopies() {
+  const fixture = await copies()
+  const { dir, refresh, script } = fixture
+  const repo = "owner/repo", session = "11111111-2222-4333-8444-555555555555"
+  const paths = { state: path.join(dir, "state.json"), config: path.join(dir, "drains.json") }
+  const waiting = number => [{ number, kind: "new", title: "made up" }]
+  const owe = events => {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(paths.config, JSON.stringify({ drains: [{ repo, session, account: "made-up", relevance: { mode: "all" } }] }))
+    writeFileSync(paths.state, JSON.stringify({ [repo]: { seen: Object.fromEntries(events.map(({ number }) => [number, {}])), pending: events } }))
+  }
+  const wake = (release, events, extra = {}) => {
+    const id = wakeId(repo, events)
+    return { id, repo, session, message: "changes", events, ...extra, done: ["/node", script(release), "ack", "--repo", repo, "--wake", id, `--session=${session}`] }
+  }
+  const print = (...wakes) => refresh({ output: JSON.stringify({ wakes }) })
+  const answer = ({ id, done }) => withCallbackReceipt(done, async () => ackWake({ paths, repo, session, wake: id, now: Date.parse("2026-12-01T12:00:00Z") }))
+  const kept = releases => releases.filter(release => existsSync(script(release)))
+  const dayLater = () => refresh({ now: () => new Date(Date.now() + 24 * 60 * 60_000 + 1000) })
+  return { ...fixture, paths, repo, waiting, owe, wake, print, answer, kept, dayLater }
+}
+
+test("one delivery settles the same issue wake printed by every release a day later, and nothing else they still owe", async () => {
+  const { commit, refresh, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1), other = waiting(2)
+  owe(batch)
+  const first = commit("1")
+  print(wake(first, batch))
+  const second = commit("2")
+  print(wake(second, batch), wake(second, other))
+  const third = commit("3")
+  const last = wake(third, batch)
+  print(last)
+  assert.equal((await answer(last)).changed, true)
+  const active = commit("4")
+  refresh()
+  assert.deepEqual(kept([first, second, third, active]), [first, second, active], "a runner may still be using what they printed")
+  const held = dayLater()
+  assert.deepEqual(kept([first, second, third, active]), [second, active])
+  assert.match(held.err.join(""), /prune-held: kept 22222222: no matching/u)
+  assert.doesNotMatch(held.err.join(""), /owner\/repo|made up|--wake/u)
+  owe(other)
+  assert.equal((await answer(wake(second, other))).changed, true)
+  commit("5")
+  assert.deepEqual(dayLater().err, [])
+  assert.deepEqual(kept([second]), [])
+})
+
+test("a reprint that differs only in what it says about the last read is the same wake", async () => {
+  const { commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const batch = waiting(1)
+  const read = (lastCompleteAt, freshness = "fresh") => ({ causeState: { freshness, lastCompleteAt } })
+  owe(batch)
+  const first = commit("1")
+  const offer = wake(first, batch, read("2026-12-01T10:00:00Z"))
+  print(offer)
+  print(wake(first, batch, read("2026-12-01T11:00:00Z", "partial")))
+  await answer(offer)
+  commit("2")
+  assert.deepEqual(refresh().err, [])
+  assert.deepEqual(kept([first]), [])
+})
+
+test("another release's wake stays held when its message or session differs", async () => {
+  const { commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  owe(batch)
+  const first = commit("1")
+  print(wake(first, batch, { message: "changes, and check who already saw them" }))
+  const second = commit("2")
+  const moved = wake(second, batch)
+  print({ ...moved, done: moved.done.with(-1, "--session=another") })
+  const third = commit("3")
+  print(wake(third, batch))
+  await answer(wake(third, batch))
+  commit("4")
+  dayLater()
+  assert.deepEqual(kept([first, second, third]), [first, second])
+})
+
+test("a late answer for events that have since changed or landed frees only the callback that ran", async () => {
+  const { paths, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  const first = commit("1")
+  print(wake(first, batch))
+  const second = commit("2")
+  print(wake(second, batch))
+  const third = commit("3")
+  print(wake(third, batch))
+  owe([...batch, ...waiting(2)])
+  const owed = readFileSync(paths.state, "utf8")
+  assert.equal((await answer(wake(third, batch))).changed, false)
+  assert.equal(readFileSync(paths.state, "utf8"), owed)
+  owe([])
+  assert.equal((await answer(wake(second, batch))).changed, false)
+  writeFileSync(paths.state, "{}")
+  assert.equal((await answer(wake(first, batch))).changed, false)
+  commit("4")
+  dayLater()
+  assert.deepEqual(kept([first, second, third]), [first])
+})
+
+test("an answer keeps its copy while its events are held back for a read or the list is damaged", async () => {
+  const { paths, repo, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  const first = commit("1")
+  print(wake(first, batch))
+  owe([{ ...batch[0], waitForRead: true }])
+  assert.equal((await answer(wake(first, batch))).changed, false)
+  writeFileSync(paths.state, JSON.stringify({ [repo]: { seen: {}, pending: "" } }))
+  assert.equal((await answer(wake(first, batch))).changed, false)
+  commit("2")
+  dayLater()
+  assert.deepEqual(kept([first]), [first])
+})
+
+test("a failed delivery and a damaged marker keep their copies", async () => {
+  const { dir, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  owe(batch)
+  const first = commit("1")
+  print(wake(first, batch))
+  const failed = wake(first, batch)
+  await withCallbackReceipt([...failed.done, "--error", "app closed"], async () => ({ ok: true, changed: true }))
+  const second = commit("2")
+  print(wake(second, batch))
+  const history = path.join(dir, "releases", second, ".drains-callbacks")
+  writeFileSync(path.join(history, readdirSync(history)[0]), "cut short")
+  await answer(wake(second, batch))
+  commit("3")
+  dayLater()
+  assert.deepEqual(kept([first, second]), [first, second])
+})
+
+test("a marker from before this format settles only with an identical wake", async () => {
+  const { dir, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  owe(batch)
+  const blank = release => {
+    const history = path.join(dir, "releases", release, ".drains-callbacks")
+    for (const name of readdirSync(history)) writeFileSync(path.join(history, name), "")
+  }
+  const first = commit("1")
+  print(wake(first, batch))
+  blank(first)
+  const second = commit("2")
+  print(wake(second, batch, { message: "older words" }))
+  blank(second)
+  const third = commit("3")
+  print(wake(third, batch))
+  await answer(wake(third, batch))
+  commit("4")
+  dayLater()
+  assert.deepEqual(kept([first, second, third]), [second])
 })
 
 test("a later publication survives an in-flight producer receipt for the same argv", async () => {
