@@ -113,6 +113,7 @@ test("a save stays here when Desk can't rebuild the checkout the hook refused it
   for (const [label, stop, reason] of [
     ["unlisted files", () => (args) => args.includes("ls-files") && args.includes("--directory"), "hook_refused"],
     ["no Git folder", () => (args) => args.includes("--path-format=absolute") && args.at(-1) === "--absolute-git-dir", "hook_refused"],
+    ["a copy that is the desk itself", () => (args, desk) => args.includes("--path-format=absolute") && args.at(-1) === "--show-toplevel" && { status: 0, stdout: `${desk}\n`, stderr: "" }, "hook_refused"],
     ["the checkout's own files", () => (args) => args.includes("checkout-index") && args.includes("--all"), "hook_refused"],
     ["unlisted edits", () => (args) => args.includes("diff") && args.includes("--ignore-submodules") && !args.includes("--diff-filter=A"), "hook_refused"],
     ["every second copy", () => { let copies = 0; return (args) => args.includes("config") && args.includes("core.fsmonitor") && ++copies % 2 === 0 }, "hook_refused"],
@@ -123,9 +124,11 @@ test("a save stays here when Desk can't rebuild the checkout the hook refused it
     const stops = stop()
     writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
     await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
-    const spawnGit = (cmd, args, opts) => stops(args)
-      ? { status: 128, stdout: "", stderr: "fatal: unable to access 'x': Could not resolve host: x\n" }
-      : spawnSync(cmd, args, opts)
+    const spawnGit = (cmd, args, opts) => {
+      const stopped = stops(args, desk)
+      if (typeof stopped === "object") return stopped
+      return stopped ? { status: 128, stdout: "", stderr: "fatal: unable to access 'x': Could not resolve host: x\n" } : spawnSync(cmd, args, opts)
+    }
     await work(desk, { spawnGit })
     assert.equal(status(desk).reason, reason, label)
     assert.equal(subjectsOnOrigin(origin).includes("desk: local change"), false, label)

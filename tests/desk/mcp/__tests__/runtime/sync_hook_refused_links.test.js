@@ -43,7 +43,7 @@ test("a Git folder made of links to another repository keeps its branches, setti
     assert.equal(subjectsOnOrigin(origin).includes("mine"), lands, end)
     if (!lands) assert.equal(status(desk).reason, "hook_refused")
     if (!lands) assert.equal(held(desk), before)
-    assert.equal(git(desk, ["stash", "list"]).split("\n").length, 1, end)
+    assert.equal(git(desk, ["stash", "list"]).trim().split("\n").length, 1, end)
     assert.equal(git(desk, ["status", "--porcelain"]), "", end)
     assert.equal(git(desk, ["for-each-ref", "refs/heads/by-hook", "refs/tags/by-hook"]), "", end)
     assert.equal(readFileSync(path.join(outside, "config"), "utf8"), settings, end)

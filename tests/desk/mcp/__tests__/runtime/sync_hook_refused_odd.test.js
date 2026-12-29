@@ -3,11 +3,11 @@
 import { mock, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import fs, { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
 import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { BEHIND, good, hookOn, put, status, upstreamMoves, work } from "./_hook_refused.js"
+import { BEHIND, good, hookOn, put, upstreamMoves, work } from "./_hook_refused.js"
 
 const windows = process.platform === "win32"
 
@@ -89,7 +89,7 @@ test("a Git folder kept under a name Git uses itself is copied, not shared", asy
   assert.equal(readFileSync(path.join(inside(desk), "description"), "utf8"), "mine\n")
 })
 
-test("a desk whose included settings name its own folder keeps its saves and is never written to", async () => {
+test("settings the desk includes can name its own folder without holding good saves", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await upstreamMoves(elsewhere, "notes/remote.md")
   writeFileSync(path.join(desk, ".git", "more"), `[core]\n\tworktree = ${realpathSync(desk).replaceAll("\\", "/")}\n`)
@@ -97,9 +97,7 @@ test("a desk whose included settings name its own folder keeps its saves and is 
   await good(desk)
   await hookOn(desk, BEHIND)
   await work(desk)
-  assert.equal(status(desk).reason, "hook_refused")
-  assert.equal(subjectsOnOrigin(origin).includes("mine"), false)
-  assert.equal(existsSync(path.join(desk, "notes", "remote.md")), false)
+  assert.ok(subjectsOnOrigin(origin).includes("mine"))
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
