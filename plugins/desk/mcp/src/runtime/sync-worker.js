@@ -55,7 +55,6 @@ import { clearCheckout, crewCountSource, recordedPublication, settleSaves, settl
 import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
 import { LONGEST_WAIT_S, TURN_WAIT_S, debounceTarget, handoffTarget, pushInTurn, syncStatusPath } from "./push-order.js"
 import { processLives } from "./push-turn.js"
-import { readOwnProcessStart, readProcessStart } from "../readiness/process-start.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -712,12 +711,12 @@ export function caughtUpStatus(current, checkout, observed) {
   const refused = checkout.followed && !checkout.backup && current?.crew_delivery?.head === checkout.followed && verifiedRefusal(current)
   const setAside = checkout.unpublished && current?.crew_delivery && current.reason === "conflict"
   // These say only that an attempt had no usable answer, so following every save answers them. A checkout never follows past held-back files.
-  const answered = checkout.followed && !checkout.backup && RETRYABLE.has(current?.reason)
+  const answered = checkout.followed && !checkout.backup && (RETRYABLE.has(current?.reason) || current?.reason === "replay_failed")
   const resolved = setAside || refused || answered || current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
   return {
     delivered: [], checkout, crew_delivery: undefined, ...(settled ? { publication: null } : {}),
     ...(setAside ? { paths: [], blocking: [] } : {}),
-    ...(resolved ? { blocked: false, reason: null, ...blockedCount(0), error: null, error_detail: null, replay_attempts: undefined, last_replay_attempt: undefined, replay_attempt_at: undefined, replay_safe_error: undefined } : {}),
+    ...(resolved ? { blocked: false, reason: null, ...blockedCount(0), error: null, error_detail: null } : {}),
   }
 }
 
@@ -1031,7 +1030,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           (current.reason === "publication_blocked" || current.reason === "auth_failed")) return {}
       return {
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
-        ...blockedCount(0), error: null, error_detail: null, pending_read_retry: undefined, replay_attempts: undefined, last_replay_attempt: undefined, replay_attempt_at: undefined, replay_safe_error: undefined,
+        ...blockedCount(0), error: null, error_detail: null, pending_read_retry: undefined,
         last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(checkout.state === "caught_up" ? caughtUpStatus(current, checkout, observed) : {}),
         ...(behind ? { checkout, delivered: deliveredWith(current, published) } : {}),
@@ -1291,19 +1290,17 @@ function recordBlocked({
     : queue?.waiting ?? queue?.pending?.length ?? localPendingCount(root, env, spawnGit)
   let changed
   const after = updateSyncStatus(root, env, (current) => {
-    changed = (observedDelivery && !sameDeliveryRecord(current, observedDelivery)) ||
+    changed = (observedDelivery && !isDeepStrictEqual(current, observedDelivery)) ||
       (checkpoint?.preserveBlock && current.blocked && changedBlock(current, checkpoint.before))
     if (changed) return {}
-    const at = new Date().toISOString()
     const failure = {
-      blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at,
-      ...(reason === "replay_failed" ? { last_replay_attempt: "unknown", replay_attempt_at: at, replay_safe_error: error }
-        : { replay_attempts: undefined, last_replay_attempt: undefined, replay_attempt_at: undefined, replay_safe_error: undefined }),
+      blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at: new Date().toISOString(),
+      replay_safe_error: reason === "replay_failed" ? error : undefined,
       pending_read_retry: retryPendingRead || undefined,
       ...blockedRef(root),
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
-    if (checkpoint && !sameDeliveryRecord(current, checkpoint.before)) return failure
+    if (checkpoint && !isDeepStrictEqual(current, checkpoint.before)) return failure
     return {
       ...failure,
       ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
@@ -1323,15 +1320,6 @@ function recordBlocked({
     fileProblem({ root, env, reason: problemReason, host: hostFromEnv(env), fixAttempt })
   }
   return { result: "blocked", reason, unpushed: count, ...(queue?.pending ? { recover: queue.recovery.token } : {}) }
-}
-
-function sameDeliveryRecord(a, b) {
-  const withoutAttempts = value => {
-    if (!value) return value
-    const { replay_attempts, last_replay_attempt, replay_attempt_at, ...rest } = value
-    return rest
-  }
-  return isDeepStrictEqual(withoutAttempts(a), withoutAttempts(b))
 }
 
 function defaultFindNewerSyncPushScript({ env }) {
@@ -1376,67 +1364,60 @@ function handOffToNewerRelease({ root, env, delivery, findNewerScript, spawnImpl
   }
 }
 
-async function boundedProcessStart(read) {
-  let timer
+const replayRetriesPath = ({ root, env }) => path.join(path.dirname(syncStatusPath({ root, env })), `${lastStartRootKey(root)}.replays.json`)
+
+// Kept apart from the sync record, which workers compare whole to notice each other's deliveries. A worker that was killed
+// cannot take its own entry out, so every change also drops the entries of processes that have ended.
+function noteReplayRetry({ root, env }, running) {
+  const file = replayRetriesPath({ root, env })
   try {
-    return await Promise.race([
-      read().catch(() => null),
-      new Promise(resolve => { timer = setTimeout(() => resolve(null), 80); timer.unref() }),
-    ])
-  } finally {
-    clearTimeout(timer)
+    assertNotRealStateUnderTest(path.dirname(file), { env })
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    updateFileSync(file, (text) => {
+      const retries = jsonObject(text)?.retries
+      const others = (Array.isArray(retries) ? retries : []).filter(retry => retry?.pid !== process.pid && processLives(retry?.pid))
+      return `${JSON.stringify({ retries: running ? [...others, { pid: process.pid, at: new Date().toISOString() }] : others })}\n`
+    }, { newestWins: true })
+  } catch {
+    // Only the wording of a status depends on this file, so a worker delivers without it.
   }
 }
 
-export async function replayRetryState(recorded) {
-  if (typeof recorded?.at !== "string" || recorded.replay_attempt_at !== recorded.at) return "unknown"
-  if (!Array.isArray(recorded?.replay_attempts)) return "unknown"
-  if (recorded.replay_attempts.length === 0) return recorded.last_replay_attempt === "finished" ? "stopped" : "unknown"
-  const attempts = recorded.replay_attempts.filter(attempt => Number.isSafeInteger(attempt?.pid) && typeof attempt.start === "string")
-  const starts = await Promise.all(attempts.map(attempt => boundedProcessStart(() => readProcessStart(attempt.pid))))
-  return attempts.some((attempt, index) => starts[index] === attempt.start) ? "trying" : "unknown"
+/** Whether a worker is retrying a failed replay: `trying`, `stopped`, or `unknown` when nothing was recorded or a process number may have been reused. */
+export function replayRetryState({ root, env, now = Date.now() }) {
+  const retries = readJsonIfPresent(replayRetriesPath({ root, env }))?.retries
+  if (!Array.isArray(retries)) return "unknown"
+  const live = retries.filter(retry => processLives(retry?.pid))
+  if (live.length === 0) return "stopped"
+  return live.some(retry => now - Date.parse(retry.at) < LONGEST_WAIT_S * 1000) ? "trying" : "unknown"
 }
 
 /**
- * Runs the whole worker cycle for `root`: debounce, commit quiet task logs, and deliver until nothing remains.
- * `clock`, `spawnGit`, `fileProblem`, `stderr`, `quietMs` and `maxWaitMs` are test seams.
+ * Runs the whole worker cycle for `root`: debounce, commit the task logs waiting for a commit once they
+ * are quiet (`runtime/append-lane.js`), skip the push when there is no remote
+ * or no upstream (never an error — controller ruling 2), otherwise deliver in a loop
+ * that keeps re-checking what is undelivered until nothing is, so a worker
+ * never ends while a commit is left unpushed.
+ * Never throws — including when the state folder is refused under a node:test run
+ * (`result: "test_isolation_refused"`, logged to `stderr` rather than left
+ * silent), which `runSyncPushCli`/`sync-push.js` still resolve to exit code
+ * 0 for, the same as `"skipped"`. `clock`, `spawnGit`,
+ * `fileProblem`, `stderr`, `quietMs` and `maxWaitMs` are test seams.
  */
 export async function runPushWorker(options) {
-  const env = options.env ?? process.env
-  const root = options.root
-  const id = randomUUID()
-  let tracked = false
-  const track = async () => {
-    if (tracked) return
-    const start = await boundedProcessStart(() => readOwnProcessStart())
-    try {
-      updateSyncStatus(root, env, current => {
-        if (!current.blocked || current.reason !== "replay_failed") return {}
-        tracked = true
-        const attempts = current.replay_attempt_at === current.at && Array.isArray(current.replay_attempts) ? current.replay_attempts : []
-        return { replay_attempt_at: current.at, last_replay_attempt: "unknown", replay_attempts: [...attempts, { id, pid: process.pid, start }] }
-      })
-    } catch { tracked = false }
-  }
-  if (readSyncStatus({ root, env })?.reason === "replay_failed") await track()
+  const desk = { root: options.root, env: options.env ?? process.env }
+  const retrying = readSyncStatus(desk)?.reason === "replay_failed"
+  if (retrying) noteReplayRetry(desk, true)
   let result
   try {
-    result = await runPushWorkerLoop(options, track)
+    result = await runPushWorkerLoop(options)
     return result
   } finally {
-    if (tracked || (result?.result === "blocked" && result.reason === "replay_failed")) {
-      try {
-        updateSyncStatus(root, env, current => {
-          const attempts = (Array.isArray(current.replay_attempts) ? current.replay_attempts : []).filter(attempt => attempt.id !== id)
-          if (!current.blocked || current.reason !== "replay_failed") return {}
-          return { replay_attempts: attempts, last_replay_attempt: result ? "finished" : "unknown" }
-        })
-      } catch {}
-    }
+    if (retrying || result?.reason === "replay_failed") noteReplayRetry(desk, false)
   }
 }
 
-async function runPushWorkerLoop(options, trackReplay) {
+async function runPushWorkerLoop(options) {
   const env = options.env ?? process.env
   const delays = options.retryDelaysMs ?? RETRY_DELAYS_MS
   const sleep = (options.clock ?? REAL_CLOCK).sleep
@@ -1446,7 +1427,6 @@ async function runPushWorkerLoop(options, trackReplay) {
   for (let attempt = 0; ; attempt += 1) {
     const unsaved = {}
     const result = await pushRounds({ ...options, unsaved, retryPendingRead: attempt < delays.length }, delivery)
-    if (result?.result === "blocked" && result.reason === "replay_failed") await trackReplay()
     if (result?.result === "blocked" && !["pending_unreadable", "deadline"].includes(result.reason)) delivery.ageAfterBlock()
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
     // What a busy machine cut off is saved again here, so it does not wait for the next write. A log that cannot be staged usually waits for somebody else's text, so it gets one more look.

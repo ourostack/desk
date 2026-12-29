@@ -55,11 +55,20 @@ const GIT_QUOTED_OP_PATH = /(\b(?:unable to (?:open|read|write|create|lock|stat|
 const GIT_QUOTED_REV = /(\b(?:ambiguous argument|bad revision|unknown revision|bad object)\s+['"`])(?!<upstream>(?:\.\.\.HEAD)?['"])(?!HEAD['"])[^'"]+(['"])/giu
 const GIT_QUOTED_OTHER = /(^|[\s(:=,])[`'](?!<upstream>(?:\.\.\.HEAD)?'|HEAD'|--'|<redacted(?: [^>]+)?>'|<oid>')[^']+'(?=$|[\s),:;.?])/gu
 const GIT_OID = /\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/giu
-const REPLAY_DIAGNOSTIC = /no space left on device|unable to write file|permission denied|read-only file system|disk quota exceeded|too many open files|not a git repository|bad object|missing or incomplete path list|pick refused|cannot abort/iu
+// Git ends a failure with the system's own words for its cause, after the last colon.
+const REPLAY_CAUSE = /^(?:no space left on device|permission denied|read-only file system|disk quota exceeded|too many open files|file exists|input\/output error|cannot allocate memory|operation not permitted|device or resource busy)(?![\w-])/iu
+const REPLAY_STEP = /(?:^|: )(unable to write file|not a git repository|(?:author|committer) identity unknown|missing or incomplete path list)(?![\w-])/iu
 
+/** The fixed phrase in Git's `text` that says why a replay step failed, or null. The rest of the text can quote private content. */
 export function replayDiagnostic(text) {
-  if (typeof text === "string" && /^fatal: bad object [0-9a-f]{40}(?:[0-9a-f]{24})?(?:\s|$)/imu.test(text)) return "fatal: bad object <oid>"
-  return REPLAY_DIAGNOSTIC.exec(typeof text === "string" ? text : "")?.[0] ?? null
+  // "could not apply" ends with the subject of a commit, which can say anything.
+  const lines = (typeof text === "string" ? text : "").split(/\r?\n/u).map(line => line.trim()).filter(line => !/could not apply/iu.test(line))
+  if (lines.some(line => /^fatal: bad object [0-9a-f]{40}(?:[0-9a-f]{24})?(?:\s|$)/iu.test(line))) return "fatal: bad object <oid>"
+  for (const line of lines) {
+    const cause = REPLAY_CAUSE.exec(line.slice(line.lastIndexOf(": ") + 1).trim())
+    if (cause) return cause[0]
+  }
+  return lines.map(line => REPLAY_STEP.exec(line)?.[1]).find(Boolean) ?? null
 }
 
 /** Credentials and absolute machine paths redacted; desk-relative paths and line breaks kept. */

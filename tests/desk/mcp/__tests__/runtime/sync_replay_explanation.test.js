@@ -1,11 +1,11 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFile, spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { promisify } from "node:util"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { replayDiagnostic } from "../../../../../plugins/desk/mcp/src/runtime/argv-safe-reason.js"
-import { readSyncStatus, runPushWorker, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { caughtUpStatus, readSyncStatus, replayRetryState, runPushWorker, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { instantClock, mkDiverged } from "./_sync_delivery.js"
 
 async function newSessionStatus(root) {
@@ -47,15 +47,12 @@ test("a silent replay failure is explained to a later session and cleared by a s
   release()
   await retry
   assert.match(record.error, /git worktree add exited 128.*no stderr/u)
-  assert.equal(record.last_replay_attempt, "finished")
-  assert.deepEqual(record.replay_attempts, [])
   assert.equal(status.sync.reason, "replay_failed", JSON.stringify(status.sync))
   assert.match(status.sync.error, /git worktree add exited 128/u)
   assert.equal(status.sync.retry_state, "stopped")
-  assert.equal(retryRecord.replay_attempts.length, 1)
-  assert.ok(["trying", ...(process.platform === "linux" ? [] : ["unknown"])].includes(retryStatus.sync.retry_state))
+  assert.equal(retryStatus.sync.retry_state, "trying")
   assert.match(JSON.stringify(status.compact), /git worktree add exited 128/u)
-  assert.match(JSON.stringify(retryStatus.compact), retryStatus.sync.retry_state === "trying" ? /recorded retry is still running/u : /attempt is running is unknown/u)
+  assert.match(JSON.stringify(retryStatus.compact), /recorded retry is still running/u)
   const stopped = await newSessionStatus(desk)
   const stoppedRecord = readSyncStatus({ root: desk, env: process.env })
   assert.equal(stopped.sync.retry_state, "stopped")
@@ -67,7 +64,7 @@ test("a silent replay failure is explained to a later session and cleared by a s
   assert.equal(recovered.sync.blocked, false)
   assert.doesNotMatch(JSON.stringify(recovered.compact), /replay_failed|worktree add exited/u)
   const facts = (saved, seen) => ({
-    record: { blocked: saved.blocked, reason: saved.reason, error: saved.error, attempts: saved.replay_attempts?.length ?? null, last_attempt: saved.last_replay_attempt ?? null },
+    record: { blocked: saved.blocked, reason: saved.reason, error: saved.error },
     status: { blocked: seen.sync.blocked, reason: seen.sync.reason ?? null, error: seen.sync.error ?? null, retry_state: seen.sync.retry_state ?? null },
   })
   t.diagnostic(`retry: ${JSON.stringify(facts(retryRecord, retryStatus))}`)
@@ -110,7 +107,7 @@ test("a silent interrupted replay reports only its known timeout and signal", as
   for (const error of [record.error, status.sync.error]) assert.match(error, /git worktree add failed \(ETIMEDOUT, signal SIGTERM\)/u)
 })
 
-test("old replay records and interrupted attempts do not claim a known retry state", async (t) => {
+test("an old replay record claims neither a retry state nor private text", async (t) => {
   const { desk } = await mkDiverged()
   updateSyncStatus(desk, process.env, { blocked: true, reason: "replay_failed", error: "", error_detail: null, paths: [], unpushed: 1 })
   let status = await newSessionStatus(desk)
@@ -122,24 +119,56 @@ test("old replay records and interrupted attempts do not claim a known retry sta
   status = await desk_status({ deskRoot: desk })
   assert.equal(status.sync.error, "no space left on device")
   assert.doesNotMatch(JSON.stringify(status.sync), /private file contents/u)
-  const at = "2026-01-01T00:00:00.000Z"
-  updateSyncStatus(desk, process.env, { at, replay_attempt_at: at, replay_attempts: [{ id: "interrupted", pid: process.pid, start: "not-the-process-start" }] })
+  updateSyncStatus(desk, process.env, { error: "private file contents", replay_safe_error: "git worktree add exited 128" })
   status = await desk_status({ deskRoot: desk })
-  assert.equal(status.sync.retry_state, "unknown")
-  updateSyncStatus(desk, process.env, {
-    at: "2026-01-02T00:00:00.000Z", replay_attempts: [], last_replay_attempt: "finished",
-    error: "private file contents", replay_safe_error: "git worktree add exited 128",
-  })
-  status = await desk_status({ deskRoot: desk })
-  assert.equal(status.sync.retry_state, "unknown")
   assert.equal(status.sync.error, undefined)
 })
 
-test("recognized replay diagnostics discard surrounding private text", () => {
+test("the retry state follows the processes that are really retrying", async () => {
+  const { desk } = await mkDiverged()
+  const state = { root: desk, env: process.env }
+  const file = syncStatusPath(state).replace(/\.status\.json$/u, ".replays.json")
+  const noTree = (cmd, args, opts) => args.includes("worktree") && args.includes("add")
+    ? { status: 128, stdout: "", stderr: "" }
+    : spawnSync(cmd, args, opts)
+  const run = clock => runPushWorker({ root: desk, clock, spawnGit: noTree, fileProblem() {} })
+  const at = new Date().toISOString()
+  const ended = spawnSync(process.execPath, ["--eval", ""]).pid
+  assert.equal((await run(instantClock)).reason, "replay_failed")
+
+  // A killed worker leaves its entry behind.
+  writeFileSync(file, JSON.stringify({ retries: [{ pid: ended, at }] }))
+  assert.equal(replayRetryState(state), "stopped")
+
+  // Another worker is still retrying when this one ends.
+  writeFileSync(file, JSON.stringify({ retries: [{ pid: ended, at }, { pid: process.ppid, at }] }))
+  assert.equal((await run(instantClock)).reason, "replay_failed")
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).retries, [{ pid: process.ppid, at }])
+  assert.equal(replayRetryState(state), "trying")
+  assert.equal(replayRetryState({ ...state, now: Date.parse(at) + 3_600_000 }), "unknown")
+
+  // A record nobody can use never stops a delivery.
+  writeFileSync(file, JSON.stringify({ retries: "damaged" }))
+  assert.equal(replayRetryState(state), "unknown")
+  assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, fileProblem() {} }), { result: "ok" })
+})
+
+test("a checkout that has every save clears a failed replay", () => {
+  const blocked = { blocked: true, reason: "replay_failed", unpushed: 1, error: "git worktree add exited 128" }
+  assert.equal(caughtUpStatus(blocked, { state: "caught_up", followed: "a".repeat(40) }, blocked).blocked, false)
+  assert.equal(caughtUpStatus(blocked, { state: "caught_up" }, blocked).blocked, undefined)
+})
+
+test("a replay diagnostic gives Git's cause and nothing around it", () => {
   for (const [input, expected] of [
     [`fatal: bad object ${"a".repeat(40)} private file contents`, "fatal: bad object <oid>"],
-    ["pick refused private file contents", "pick refused"],
-    ["error: cannot abort private file contents", "cannot abort"],
-    ["error: unable to write file /private/example: Permission denied", "unable to write file"],
+    ["error: unable to write file /private/example: Permission denied", "Permission denied"],
+    ["error: file write error: No space left on device\nfatal: unable to write file /private/example", "No space left on device"],
+    ["fatal: Unable to create '/private/example/index.lock': File exists.\n\nAnother git process seems to be running", "File exists"],
+    ["Author identity unknown\n\n*** Please tell me who you are.", "Author identity unknown"],
+    ["error: unable to write file private.md", "unable to write file"],
+    [`error: could not apply ${"a".repeat(8)}... door: Permission denied for visitors`, null],
+    ["private notes about permission denied errors", null],
+    [undefined, null],
   ]) assert.equal(replayDiagnostic(input), expected)
 })
