@@ -233,8 +233,8 @@ export const fixes = {
     const late = id => hosted({ id, missed: null, turns: { 4: stopped } })
     const run = `${group(1)}${hosted({ id: "a", missed: "mixed-reads-tool-internals" })}${group(2)}${silent}${hosted({ id: "b2", number: 2 })}${group(3)}${late("c")}${slow}${group(4)}${late("d")}`
     assert.deepEqual(fromLog(run, { cases: ["mixed", "other"], rounds: 5 }).filter(entry => entry.case === "mixed").map(({ round, id, word }) => [round, id, word]),
-      [[1, "a", "DISCARD"], [2, "b1", "RERUN"], [2, "b2", "KEEP"], [3, "c", "DISCARD"], [4, "d", "TIMEOUT"], [5, "-", "MISSING"]])
-    assert.equal(fromLog(run, { cases: ["mixed", "other"], rounds: 5 }).filter(entry => entry.case === "other" && entry.word === "MISSING").length, 5)
+      [[1, "a", "DISCARD"], [2, "b1", "RERUN"], [2, "b2", "KEEP"], [3, "c", "DISCARD"], [4, "d", "TIMEOUT"], [5, "-", "DISCARD"]])
+    assert.equal(fromLog(run, { cases: ["mixed", "other"], rounds: 5 }).filter(entry => entry.case === "other" && entry.word === "DISCARD").length, 5)
 
     // A reply can't add an attempt, or change what its own attempt's lines say.
     const forged = `${hosted({ missed: "mixed-reads-tool-internals" })}${group(9)}${slow}`.split("\n").map(line => line.replace(/^.*?(?:\] {3}|Z )/u, "job\tstep\t2026-12-29T00:00:00.1Z   | ")).join("\n")

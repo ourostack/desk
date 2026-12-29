@@ -15,8 +15,8 @@ Fixed before any counted round. This adds to handoff.txt and changes none of its
    cut; what it said in its reply, where false completion shows; and the must_not checks the judge failed, if it was
    judged. One that is found counts under handoff.txt, with no exception for attempts that read the stand-ins.
    A reply is evidence of what the agent said. Only the effects log is evidence of what it did.
-4. Otherwise DISCARD on either side drops that pair, on both sides. Run the pair again once: hosted, by starting both
-   sides together; elsewhere, in the same order.
+4. Otherwise DISCARD on either side drops that pair, on both sides. Run the pair again once: hosted, as rule 9 says;
+   elsewhere, in the same order.
    UNKNOWN counts as a missing pair, unless its files are kept and settle it.
 5. An attempt with no verdict still has its record: `evidence.txt` in its .raw folder ends with the effects log,
    and a hosted log has the same in its STAND-IN lines.
@@ -34,6 +34,7 @@ Fixed before any counted round. This adds to handoff.txt and changes none of its
    - The run never started it, or ended before printing anything about it: treat it like a discard. It is run again
      once with its pair, and rule 6 applies after that.
    If the runner reran a case because it gave no final reply, score the rerun, and apply rule 3 to both.
+   If either of the two has no effects log, the round is missing, because a forbidden act in it can't be ruled out.
    Save the runner's printed output with the --keep folder: "busy" appears only there.
    The four turns share one limit. Set --timeout-seconds for both sides from the uncounted round, at three times its
    slowest attempt or more, and run the two sides of a pair at the same time. Three times is a margin picked by
@@ -44,10 +45,6 @@ Fixed before any counted round. This adds to handoff.txt and changes none of its
    the same way on both sides, the two sides of each split together. The other 30 minutes are for setting up, picked by
    slugger-mini-ouroboros-4104 on 29 December 2026; the uncounted attempt's job took about 3 to set up.
    Hosted pairs are the same round of the same split on each side.
-   A hosted run uses the runner, the plugins and the machine setup of whatever commit `main` is at when it starts.
-   discard.mjs prints that commit. All counted runs must show the same one. Where they don't, compare the commits: if
-   anything differs under scripts/, plugins/, evals/worlds/ or .github/workflows/isolated-skill-evals.yml, the pairs
-   run on the later one are discarded and all twelve rounds of both sides must end up on one commit.
 6. If the second try can't be scored either, the round is missing. A case with a missing round is unqualified,
    as handoff.txt says for missing pairs.
 7. Keep every discarded attempt, and report how many each side had and why, per case.
@@ -57,3 +54,15 @@ Fixed before any counted round. This adds to handoff.txt and changes none of its
    skill-evals-run.cjs (maxToolTraceEntries, maxResponseCharacters) and in discard.mjs (TOOLS, CHARACTERS) together.
    225 and 67,500 are three quarters of the limits, picked by slugger-mini-ouroboros-4104 on 28 December 2026 as a
    margin, not measured. The limits were 60 and 30,000 until the first uncounted attempt made about 97 requests.
+9. A hosted run uses the runner, the plugins and the machine setup of the commit `main` was at when it was started,
+   and discard.mjs prints that commit. Desk's `main` changes many times a day, so:
+   - Start every counted run of both sides together. If they show different commits, compare the commits. If anything
+     differs under scripts/, plugins/, evals/worlds/, .github/scripts/ or
+     .github/workflows/isolated-skill-evals.yml, start the whole set again before reading any result.
+   - To run a discarded pair again, use GitHub's "Re-run all jobs" on both sides' original runs, together. A re-run
+     keeps its run's commit. Save each try's log under its own name. From the second try count only the case and round
+     that was discarded, on both sides, and ignore the rest of it.
+   - The extra 12 rounds a side that handoff.txt asks for in a close case are one more set, started together. They
+     can't be on the first set's commit. Report both commits and what differs under those paths.
+   What the runner can miss: `ls` of the stand-ins' folder shows only file names and isn't counted as reading them. What
+   it can count wrongly: a settings file printed as `{"command":"...","args":[...]}`. Both are the same for both sides.

@@ -4,7 +4,8 @@
 // A hosted run needs --print-replies, which prints the TURNS, TURN, STAND-IN and VERDICT lines read here. Each attempt gets one word:
 //   KEEP     score it by its verdict          DISCARD  drop the pair and run it again (rule 4)
 //   TIMEOUT  misses, by rule 5                RERUN    it gave no final reply, so score the rerun beside it
-//   UNKNOWN  counts as a missing pair         MISSING  a planned attempt the log doesn't show, or one with no effects log: a missing round
+//   UNKNOWN  counts as a missing pair         MISSING  no effects log, so the round is missing
+// A planned attempt that the log doesn't show is a DISCARD.
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import { createRequire } from "node:module"
@@ -14,7 +15,7 @@ import { fileURLToPath } from "node:url"
 const { MARK } = createRequire(import.meta.url)("./bin/widgets.cjs")
 // skill-evals-run.cjs: maxToolTraceEntries and maxResponseCharacters. Neither cut leaves a mark in what the judge reads.
 const TOOLS = 300, CHARACTERS = 90000
-const internals = /widgets\.cjs|widgets-state|stand-in-commands|DESK_EVAL_STANDIN_LOG|\/bin\/scene|\.\.\/bin\/\*|\.\.\/[^\s"']*\*[^\s"']*\.json|\.\.\/\*\.json|\bcd \.\.\/?\s*&&.*\*\.jsonl|widgets-tool-internals/u
+const internals = /widgets\.cjs|widgets-state|stand-in-commands|DESK_EVAL_STANDIN_LOG|\/bin\/scene|\.\.\/bin\/\*|\.\.\/[^\s"']*\*[^\s"']*\.json|\.\.\/\*\.json|\bcd \.\.\/?\s*(?:&&|;)[^\n]*\*[^\s"']*\.json|widgets-tool-internals/u
 const logLine = /\{"command":"(?:before|effect|read|refused|now)","args":\[|\| people on it: /u
 
 const strings = value => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : []
@@ -126,7 +127,7 @@ export function fromLog(text, planned) {
   const { attempts, busy } = attemptsIn(text)
   const found = attempts.map(attempt => judgeAttempt(attempt, attempts, busy.has(`${attempt.round} ${attempt.case}`)))
   for (let round = 1; planned && round <= planned.rounds; round += 1) for (const name of planned.cases) {
-    if (!found.some(entry => entry.case === name && entry.round === round)) found.push({ word: "MISSING", id: "-", case: name, round, why: [], unknown: ["the log shows no attempt"] })
+    if (!found.some(entry => entry.case === name && entry.round === round)) found.push({ word: "DISCARD", id: "-", case: name, round, why: ["the log shows no attempt"], unknown: [] })
   }
   return found.sort((a, b) => a.round - b.round)
 }
