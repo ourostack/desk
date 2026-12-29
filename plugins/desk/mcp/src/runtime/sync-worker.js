@@ -7,9 +7,9 @@
 // "the push worker outliving its parent", pinned by this module's own
 // tests).
 //
-// Saves from one server share a detached worker for as long as it has not started to look at the desk: through its
-// debounce, and while it waits for the worker before it to end. So one server has one worker at work per desk. Other
-// processes remain independent: the same commits on the same base always build the same commit, branch and pull request.
+// Saves from one server share a detached worker through its debounce. Then workers take turns, whichever server started them: one pushes,
+// one waits, and any other ends (push-order.js). On Windows only one server's workers take turns, and its saves share the one that waits.
+// Two that still overlap do no harm: the same commits on the same base always build the same commit, branch and pull request.
 //
 // A worker holds about 120 MB, so while it only waits it is a small shell (`WAIT_THEN_PUSH`), which becomes the worker
 // when its turn comes. On Windows it is a Node that has loaded nothing yet (`sync-push-turn.js`). Either is
@@ -42,7 +42,7 @@
 // `node:child_process`'s `spawnSync`, for tests only; real callers never
 // pass it.
 
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
@@ -53,7 +53,7 @@ import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { formatDeskProblem } from "./index-drift.js"
 import { clearCheckout, crewCountSource, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
-import { LONGEST_WAIT_S, TURN_WAIT_S, debounceTarget, pushInTurn, syncStatusPath } from "./push-order.js"
+import { LONGEST_WAIT_S, TURN_WAIT_S, debounceTarget, handoffTarget, pushInTurn, syncStatusPath } from "./push-order.js"
 import { processLives } from "./push-turn.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -908,11 +908,6 @@ function postDeliverPendingUnreadableFixAttempt(outcome) {
 }
 
 const AGE_EVERY_MS = 60_000
-
-// The replacement must verify the same refs, not take branch names or Git arguments from its environment.
-function handoffTarget({ branch, remote, merge, tracking }) {
-  return createHash("sha256").update(JSON.stringify([branch, remote, merge, tracking])).digest("hex")
-}
 
 // Keep the refs, not their tips: new commits can arrive while a rebase temporarily detaches HEAD.
 // Neither another delivery nor a checkout update may follow a different branch.

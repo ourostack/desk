@@ -8,7 +8,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { bare, commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { inBackground, leaveToTurn, pushInTurn } from "../../../../../plugins/desk/mcp/src/runtime/push-order.js"
+import { handoffTarget, inBackground, leaveToTurn, pushInTurn, syncStatusPath } from "../../../../../plugins/desk/mcp/src/runtime/push-order.js"
 
 const posix = { skip: process.platform === "win32" }
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -17,16 +17,17 @@ const until = async (found, ms, what) => {
   assert.fail(`${what} did not happen within ${ms / 1000} seconds`)
 }
 
-// This desk's push workers, from the process list: `waits` for the ones in a shell and `pushes` for the ones that are Node.
+// This desk's push workers, from the process list: `waits` for the ones in a shell and `pushes` for the ones that are Node. A sync-push.js started without its
+// turn has no --branch. It ends as soon as it has started a shell, so one that is still there after 8 seconds is pushing.
 function workers(root) {
-  const listed = spawnSync("ps", ["-axww", "-o", "pid=", "-o", "pgid=", "-o", "command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: "C.UTF-8" } }).stdout
-  const all = listed.split("\n").filter((line) => line.includes(`/sync-push.js --root ${root} `)).map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line))
-    .map(([, pid, group, command]) => ({ pid: Number(pid), group: Number(group), command }))
+  const listed = spawnSync("ps", ["-axww", "-o", "pid=", "-o", "pgid=", "-o", "etime=", "-o", "command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: "C.UTF-8" } }).stdout
+  const all = listed.split("\n").filter((line) => line.includes(`/sync-push.js --root ${root} `)).map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/u.exec(line))
+    .map(([, pid, group, age, command]) => ({ pid: Number(pid), group: Number(group), old: !/^00:0[0-7]$/u.test(age), command }))
     .filter(({ pid, group }) => pid === group)
   return {
     looks: all.filter(({ command }) => command.startsWith("/bin/sh -c : desk-push-look;")),
     waits: all.filter(({ command }) => command.startsWith("/bin/sh -c PATH=")),
-    pushes: all.filter(({ command }) => !command.startsWith("/bin/sh ") && command.includes(" --branch ")),
+    pushes: all.filter(({ command, old }) => !command.startsWith("/bin/sh ") && (old || command.includes(" --branch "))),
   }
 }
 const none = ({ looks, waits, pushes }) => looks.length + waits.length + pushes.length === 0
@@ -78,16 +79,60 @@ test("a worker waits for one that an older Desk version started, and leaves its 
   assert.deepEqual(lines(), [`start ${older.pid}`, `end ${older.pid}`, `start ${waiting.pid}`, `end ${waiting.pid}`])
 })
 
+test("a save isn't left to a waiting worker that is suspended", posix, async () => {
+  const { root, start, lines } = await standIn("desk-push-order-stop-", 5000)
+  const pushing = start()
+  await until(() => lines().length === 1, 30_000, "the first push")
+  const stopped = start()
+  await until(() => workers(root).waits.length === 1, 30_000, "the wait")
+  process.kill(stopped.pid, "SIGSTOP")
+  try {
+    const saved = start()
+    await Promise.all([pushing.ended, saved.ended])
+    assert.ok(lines().includes(`end ${saved.pid}`), "it pushed the save itself")
+  } finally {
+    process.kill(stopped.pid, "SIGCONT")
+  }
+  await stopped.ended
+})
+
+test("a worker goes past one that waits for a pull request's checks, but never past two", posix, async () => {
+  const { root, script, start, lines } = await standIn("desk-push-order-checks-", 100)
+  const env = { ...process.env, XDG_STATE_HOME: path.dirname(script) }
+  mkdirSync(path.dirname(syncStatusPath({ root, env })), { recursive: true })
+  writeFileSync(syncStatusPath({ root, env }), JSON.stringify({ publication: { pending_checks: true } }))
+  const pusher = () => spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" })
+  const checks = [pusher(), pusher()]
+  try {
+    const [command, args] = pushInTurn({ root, env, branch: "main", debounceMs: 0, script })
+    // Two seconds of patience instead of thirty.
+    const wait = (pids) => spawn(command, ["-c", args[5], "desk-push", "0", pids, "2", ...args.slice(9)], { detached: true, stdio: "ignore", env })
+    const past = wait(String(checks[0].pid))
+    await new Promise((resolve) => past.once("exit", resolve))
+    assert.deepEqual(lines(), [`start ${past.pid}`, `end ${past.pid}`])
+    const third = wait(checks.map(({ pid }) => pid).join(" "))
+    await pause(6000)
+    assert.equal(lines().length, 2, "it still waits")
+    checks[0].kill("SIGKILL")
+    await new Promise((resolve) => third.once("exit", resolve))
+    assert.equal(lines().length, 4)
+  } finally {
+    for (const one of checks) one.kill("SIGKILL")
+  }
+})
+
 test("a worker isn't left waiting by a process that only quotes the command, nor by one for another desk", posix, async () => {
   const { root, script, start, lines } = await standIn("desk-push-order-quote-", 100)
   const quotes = ["--", "--prompt", `run ${process.execPath} ${script} --root ${root}`]
-  const others = [["-e", "setTimeout(() => {}, 60000)", ...quotes], ["-e", "setTimeout(() => {}, 60000)", `${script} --root ${root}-2 --branch main --debounce-ms 0`]]
+  const agent = path.join(path.dirname(script), "agent.js")
+  writeFileSync(agent, "setTimeout(() => {}, 60000)\n")
+  const others = [[agent, "exec", quotes[2]], ["-e", "setTimeout(() => {}, 60000)", ...quotes], ["-e", "setTimeout(() => {}, 60000)", `${script} --root ${root}-2 --branch main --debounce-ms 0`]]
     .map((args) => spawn(process.execPath, args, { detached: true, stdio: "ignore" }))
   try {
     const { pid, ended } = start()
     await ended
     assert.deepEqual(lines(), [`start ${pid}`, `end ${pid}`])
-    assert.deepEqual(others.map(({ exitCode }) => exitCode), [null, null])
+    assert.deepEqual(others.map(({ exitCode }) => exitCode), [null, null, null])
   } finally {
     for (const other of others) other.kill("SIGKILL")
   }
@@ -96,8 +141,8 @@ test("a worker isn't left waiting by a process that only quotes the command, nor
 test("sync-push.js leaves its push to a turn only when it was started in the background and hasn't had one", async () => {
   const { desk } = await mkShared()
   const started = []
-  const spawnImpl = (command, args) => { started.push([command, args]); return Object.assign(new EventEmitter(), { pid: 1000, unref() {} }) }
-  const leave = (argv, options = {}) => leaveToTurn({ argv, env: {}, script: "/desk/scripts/sync-push.js", background: true, platform: "linux", spawnImpl, ...options })
+  const spawnImpl = (command, args, options) => { started.push([command, args, options]); return Object.assign(new EventEmitter(), { pid: 1000, unref() {} }) }
+  const leave = (argv, options = {}) => leaveToTurn({ argv, env: {}, script: "/desk/scripts/sync-push.js", background: () => true, platform: "linux", spawnImpl, ...options })
   assert.equal(leave(["--root", desk, "--debounce-ms", "2000"]), true)
   assert.equal(leave(["--root", desk, "--debounce-ms", "0"]), true, "a session's sync and a worker that hands off start it like this")
   assert.equal(started[0][0], "/bin/sh")
@@ -107,15 +152,36 @@ test("sync-push.js leaves its push to a turn only when it was started in the bac
     [["--root", desk, "--branch", "main", "--debounce-ms", "0"]],
     [["--root", desk]],
     [["--root", desk, "--recover-crew", "0"]],
-    [["--root", desk, "--debounce-ms", "2000"], { background: false }],
+    [["--root", desk, "--debounce-ms", "2000"], { background: () => false }],
     [["--root", desk, "--debounce-ms", "2000"], { platform: "win32" }],
     [["--root", desk, "--debounce-ms", "2000"], { env: { GIT_DIR: "/elsewhere" } }],
+    [["--root", desk, "--debounce-ms", "2000"], { env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url.elsewhere.insteadOf", GIT_CONFIG_VALUE_0: "x" } }],
+    [["--root", desk, "--debounce-ms", "2000"], { env: { GIT_CONFIG_COUNT: "many" } }],
+    [["--root", desk, "--debounce-ms", "0"], { env: { DESK_SYNC_HANDOFF_TARGET: "another upstream" } }],
     [["--root", path.join(desk, "missing"), "--debounce-ms", "2000"]],
   ]) assert.equal(leave(argv, options), false, JSON.stringify([argv, options]))
   assert.equal(started.length, 2)
+  // What hosts set for every server they start, and what a worker that hands off sets: the same refs as this checkout's.
+  const refs = handoffTarget({ branch: "main", remote: "origin", merge: "refs/heads/main", tracking: "refs/remotes/origin/main" })
+  assert.equal(leave(["--root", desk, "--debounce-ms", "0"], { env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.bareRepository", GIT_CONFIG_VALUE_0: "explicit", DESK_SYNC_HANDOFF_TARGET: refs } }), true)
+  assert.equal(started[2][2].env.DESK_SYNC_HANDOFF_TARGET, undefined, "it was checked before the wait")
   assert.equal(leave(["--root", desk, "--debounce-ms", "0"], { spawnImpl: () => { throw new Error("EAGAIN") } }), false, "it pushes itself when no shell starts")
   assert.equal(inBackground({ devNull: path.join(desk, "missing") }), false, "without a null device to compare with, somebody may be reading")
   assert.equal(leave(["--root", desk, "--debounce-ms", "0"], { spawnImpl: () => Object.assign(new EventEmitter(), { unref() {} }) }), false)
+})
+
+test("a sync-push.js that leads its own group with nobody reading it is in the background, and one an agent waits for isn't", posix, async () => {
+  const dir = await mkTempRoot("desk-push-order-background-")
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/push-order.js", import.meta.url).href
+  const answer = async (name, options) => {
+    const file = path.join(dir, name)
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `import { writeFileSync } from "node:fs"; import { inBackground } from ${JSON.stringify(module)}; writeFileSync(${JSON.stringify(file)}, String(inBackground()))`], options)
+    await new Promise((resolve) => child.once("exit", resolve))
+    return readFileSync(file, "utf8")
+  }
+  assert.equal(await answer("worker", { detached: true, stdio: "ignore" }), "true")
+  assert.equal(await answer("silenced", { stdio: "ignore" }), "false")
+  assert.equal(await answer("read", { detached: true, stdio: ["ignore", "pipe", "ignore"] }), "false")
 })
 
 test("a sync-push.js whose answer somebody reads pushes before it ends", posix, async () => {
@@ -134,7 +200,7 @@ test("30 saves from separate processes all reach a remote that keeps moving, wit
   const slow = await mkTempRoot("desk-push-order-git-")
   const real = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
   writeFileSync(path.join(slow, "git"), `#!/bin/sh\nsleep 0.05\nexec '${real}' "$@"\n`, { mode: 0o755 })
-  const env = { ...process.env, PATH: `${slow}:${process.env.PATH}` }
+  const env = { ...process.env, PATH: `${slow}:${process.env.PATH}`, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.bareRepository", GIT_CONFIG_VALUE_0: "explicit" }
   const module = new URL("../../../../../plugins/desk/mcp/src/runtime/sync-worker.js", import.meta.url).href
   const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/sync-push.js", import.meta.url))
   const most = { waits: 0, pushes: 0 }
