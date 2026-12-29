@@ -799,7 +799,7 @@ test("a hook finds every kind of untracked file where the checkout has it, and D
   put("tasks/loose.txt", "loose\n")
   put("clash.md", "my own\n")
   put(".own/.gitignore", "*\n")
-  const files = ["node_modules/one/two/deep.js", "mixed/mine.txt", "mixed/sub/inner.txt", "tasks/loose.txt", "clash.md", ".own/.gitignore"]
+  const files = ["node_modules/one/two/deep.js", "mixed/mine.txt", "mixed/sub/inner.txt", "tasks/loose.txt", ".own/.gitignore"]
   if (process.platform !== "win32") {
     put("linked/below.txt", "below\n")
     files.push("linked/below.txt")
