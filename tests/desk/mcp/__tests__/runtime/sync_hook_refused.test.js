@@ -167,7 +167,6 @@ test("a save is held when the hook refused it with a tool the clean copy lacks, 
 test("an unsaved edit of any kind to a tracked file does not hold back saves that are fine without it", async () => {
   const kinds = {
     changed: [(desk) => writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n"), "grep -q half-written notes/shared.md && exit 1\nexit 0"],
-    staged: [(desk) => { writeFileSync(path.join(desk, "new.md"), "half-written\n"); git(desk, ["add", "new.md"]) }, "[ -e new.md ] && exit 1\nexit 0"],
     deleted: [(desk) => rmSync(path.join(desk, "notes", "shared.md")), "[ -e notes/shared.md ] || exit 1\nexit 0"],
     ...(process.platform === "win32" ? {} : {
       linked: [(desk) => { rmSync(path.join(desk, "notes", "shared.md")); symlinkSync("gone.md", path.join(desk, "notes", "shared.md")) }, "[ -L notes/shared.md ] && exit 1\nexit 0"],
@@ -198,6 +197,25 @@ test("an unsaved edit of any kind to a tracked file does not hold back saves tha
         else assert.equal(status(desk).reason, "hook_refused", label)
       }
     }
+  }
+})
+
+// It could as well be a tool the hook needs, and Desk can't tell which, so the saves stay and the person is told what decided it.
+test("a new file no commit holds that upsets the hook keeps the saves here, and Desk says such a file decided it", async () => {
+  for (const [label, stage] of [["untracked", () => {}], ["staged", (desk) => git(desk, ["add", "new.md"])]]) {
+    const { origin, desk } = await mkShared()
+    await commit(desk, "tasks/whole.md", "whole\n", "whole")
+    writeFileSync(path.join(desk, "new.md"), "half-written\n")
+    stage(desk)
+    await hookOn(desk, "[ ! -e new.md ]")
+    await work(desk)
+    assert.equal(status(desk).reason, "hook_refused", label)
+    assert.equal(subjectsOnOrigin(origin).includes("whole"), false, label)
+    assert.match(await show(desk), /no commit holds, untracked or only staged/u, label)
+    git(desk, ["rm", "-q", "--cached", "--ignore-unmatch", "new.md"])
+    rmSync(path.join(desk, "new.md"))
+    await work(desk)
+    assert.ok(subjectsOnOrigin(origin).includes("whole"), label)
   }
 })
 
@@ -887,6 +905,8 @@ test("a hook that depends on the branch, the upstream or the Git folder still ho
     ["a submodule", tool("sub/check"), async (desk) => {
       const from = await mkTempRoot("desk-submodule-")
       git(from, ["init", "-q", "-b", "main"])
+      git(from, ["config", "user.email", "test@example.com"])
+      git(from, ["config", "user.name", "Test"])
       await commit(from, "check", TOOL, "tool")
       chmodSync(path.join(from, "check"), 0o755)
       git(from, ["commit", "-q", "--allow-empty", "-am", "it runs"])
