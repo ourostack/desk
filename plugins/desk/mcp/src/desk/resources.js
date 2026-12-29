@@ -1,11 +1,11 @@
-// The worktrees and branches a task's agents create, recorded as rows of the card's `## Resources` table, and the
+// The worktrees and branches a task's agents create, and the folders they set aside for later, recorded as rows of the card's `## Resources` table, and the
 // reminder that a row is due for cleanup (`unpushed-work.js` reads the same rows for commits no remote has). Desk checks
 // local paths only. It never removes anything or calls the network.
 //
 // The table is the six-column contract in the task-lifecycle skill (ms-desk's recovery guard parses its columns, so
 // their names and order are never changed here). This slice writes it on task.md; an iteration's doing.md is not written.
-// A row is keyed by its identity. Desk reminds about `worktree:<absolute path>` and `branch:<owner/repo>#<name>`; a row with any
-// other identity (a host resource, a process) is recorded in the caller's words and never reminded about.
+// A row is keyed by its identity. Desk reminds about `worktree:<absolute path>`, `branch:<owner/repo>#<name>` and
+// `folder:<machine>:<absolute path>`, whose machine makes the same path on two machines two rows; a row with any other identity (a host resource, a process) is recorded in the caller's words and never reminded about.
 //
 // Due: a row whose terminal-disposition cell is empty is due when the step that owns it (`step <id>` in the owning
 // column) is delivered or dropped, or when the card is done or cancelled. Desk's step states carry no pull request
@@ -40,17 +40,35 @@ const COLUMNS = [
 const [IDENTITY, OWNER, WRITERS, INTENDED, POINTER, TERMINAL] = COLUMNS.map((_, index) => index)
 // `owner/repo`, or an Azure DevOps `org/project/repo`.
 const BRANCH = /^branch:([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){1,2})#(\S+)$/u
+// One letter is a Windows drive whose machine was left out, so it is no machine.
+const FOLDER = /^folder:([^\s:/\\]{2,}):(.+)$/u
+const KINDS = "`worktree:<absolute path>`, `branch:<owner/repo>#<name>` and `folder:<machine>:<absolute path>`"
+// Home networks add these to a machine's own name, sometimes two (`nas.home.lan`). All come off at once, so a name read back from a row stays the same. Any other domain stays, because it can be all that tells two machines apart.
+const machineName = (name) => name.toLowerCase().replace(/(?:\.(?:local|lan|home))+$/u, "")
+const firstLabel = (name) => /^[\d.]+$/u.test(name) ? name : name.split(".")[0]
 const EMPTY = /^(?:—|-)?$/u
 const STEP_OWNER = /^step ([a-z0-9]+(?:-[a-z0-9]+)*)$/u
 const oneLine = (value) => value.replace(/\s*\r?\n\s*/gu, " ").trim()
 
-/** The identity as Desk keeps it, or null when it is neither typed form: a worktree's absolute path (trailing separators dropped) or a branch of `owner/repo`. */
+// An absolute path without its trailing separators, or null for anything else.
+function absolutePath(text) {
+  const where = text.replace(/[\\/]+$/u, "")
+  return where !== "" && (path.isAbsolute(where) || path.win32.isAbsolute(where)) ? where : null
+}
+
+/** The identity as Desk keeps it, or null when it is no typed form: a worktree's absolute path (trailing separators dropped), a branch of `owner/repo`, or a machine's folder. */
 export function canonicalIdentity(identity) {
   if (typeof identity !== "string") return null
   const text = oneLine(identity)
   if (text.startsWith("worktree:")) {
-    const where = text.slice("worktree:".length).replace(/[\\/]+$/u, "")
-    return where !== "" && (path.isAbsolute(where) || path.win32.isAbsolute(where)) ? `worktree:${where}` : null
+    const where = absolutePath(text.slice("worktree:".length))
+    return where === null ? null : `worktree:${where}`
+  }
+  const folder = FOLDER.exec(text)
+  if (folder !== null) {
+    const where = absolutePath(folder[2])
+    const machine = machineName(folder[1])
+    return where === null || machine.length < 2 ? null : `folder:${machine}:${where}`
   }
   return BRANCH.test(text) ? text : null
 }
@@ -203,6 +221,16 @@ function terminalOf(cell, disposition, details) {
   return oldDisposition === disposition ? old : disposition
 }
 
+// Another open row for the same folder on a machine whose name starts the same, such as `mac` and `mac.example.com`: perhaps one machine, perhaps two.
+function openAlike(rows, identity) {
+  const [, machine, where] = FOLDER.exec(canonicalIdentity(identity) ?? "") ?? []
+  if (machine === undefined) return undefined
+  return rows.filter((row) => EMPTY.test(row.terminal)).map((row) => canonicalIdentity(row.identity)).find((other) => {
+    const folder = FOLDER.exec(other ?? "")
+    return folder !== null && folder[2] === where && firstLabel(folder[1]) === firstLabel(machine)
+  })
+}
+
 /**
  * The body with one resource row added or updated, and what it now says: `{ body, row, notes }`, where `notes` say what Desk won't do
  * for this row or what its readers will miss. `taskRef` (`<track>/<slug>`) names the owner of a new row that has no `step`. Refuses,
@@ -213,7 +241,7 @@ export function applyResource(body, input, tool, taskRef) {
   const unknown = Object.keys(input).filter((key) => !RESOURCE_FIELDS.includes(key))
   if (unknown.length > 0) refuse(`Remove the unknown field${unknown.length === 1 ? "" : "s"} ${unknown.map((key) => `\`${key}\``).join(", ")}; it takes ${RESOURCE_FIELDS.map((key) => `\`${key}\``).join(", ")}`, { code: "resources_remove_the_unknown_field_unknown" })
   const identity = rowKey(input.identity)
-  if (EMPTY.test(identity)) refuse("Pass `identity`, what the resource is: `worktree:<absolute path>`, `branch:<owner/repo>#<name>`, or any other name for something else", { code: "resources_pass_an_identity" })
+  if (EMPTY.test(identity)) refuse("Pass `identity`, what the resource is: `worktree:<absolute path>`, `branch:<owner/repo>#<name>`, `folder:<machine>:<absolute path>`, or any other name for something else", { code: "resources_pass_an_identity" })
   const text = (field) => (input[field] === undefined ? undefined : typeof input[field] === "string" ? oneLine(input[field]) : refuse(`Pass \`${field}\` as text`, { code: "resources_pass_as_text" }))
   const [step, intended, evidence, disposition, details, reviewOn, triggerStep, checkoutHost] = ["step", "intended", "evidence", "disposition", "details", "review_on", "trigger_step", "checkout_host"].map(text)
   if (evidence !== undefined && EMPTY.test(evidence)) refuse("Give `resource.evidence` a proof location, or omit it to keep the existing pointer", { code: "resources_empty_evidence" })
@@ -230,7 +258,9 @@ export function applyResource(body, input, tool, taskRef) {
   const terminal = terminalOf(existing?.terminal ?? "", disposition, details)
   const notes = []
   const reminded = canonicalIdentity(identity) !== null
-  if (!reminded && existing === undefined) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about \`worktree:<absolute path>\` and \`branch:<owner/repo>#<name>\`. It is recorded as you named it.`)
+  if (!reminded && existing === undefined) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about ${KINDS} (this machine is \`${machineName(localHostname())}\`). It is recorded as you named it.`)
+  const alike = existing === undefined ? openAlike(read.rows ?? [], identity) : undefined
+  if (alike !== undefined) notes.push(`Use ${alike} instead if it is the same machine as in ${identity}: both rows are now on this card, and each is due until it has its own disposition. Desk can't tell from the names.`)
   if (disposition && terminal === disposition) notes.push(`Add \`details\` for ${identity}: how you checked it is gone, who took it over, or why it stays and what ends that. The row only says ${JSON.stringify(terminal)}.`)
   if (step !== undefined && reminded && !(readSteps(body).rows ?? []).some((row) => row.id === step)) notes.push(`Name a step on this card in \`step\` if one owns ${identity}: ${JSON.stringify(step)} isn't one, so its cleanup comes due only when the task ends.`)
   // A disposition may be the only permitted edit to an archived row. Keep the original identity and untouched cells.
@@ -287,6 +317,8 @@ const ACTIONS = {
 }
 const REVIEW = "Check the recorded trigger, owner, evidence and active users. If it must stay, renew retained-with-trigger with a review_on date. A reminder does not authorize removal."
 const STALE = (where, evidence) => `stale row: ${where} is not on this machine. Check the path and Git registration on the owning host. Local evidence file: ${evidence}. Check other copies and record what survived or is missing in details. Use removed-and-absent only after confirming absence there. If confirmed elsewhere, renew retained-with-trigger with checkout_host and review_on.`
+const FOLDER_ACTION = (where, machine) => `on ${machine}: if ${shellQuote(where)} holds no unsaved work and nothing is using it, remove it; then record resource disposition removed-and-absent with the readback as details. If it must stay, record named transfer or retained-with-trigger instead`
+const FOLDER_STALE = (where) => `stale row: ${where} is gone from this machine, where it was recorded. Record resource disposition removed-and-absent with how you checked as details. If somebody moved it, record the new place as its own row first`
 
 const needsFollowUp = (row) => EMPTY.test(row.terminal) || row.terminal.startsWith(PENDING) || RETAINED.test(row.terminal)
 
@@ -366,18 +398,21 @@ export function dueResources(body, { status, archived = false, truncated = false
     const why = retained ? reviewReasons(date, id, steps, today, ended, settled)
       : [...(settled ? [`step ${step.id} is ${step.state}`] : []), ...(ended ? [archived ? "the card is archived" : `the task is ${status}`] : [])]
     const branch = BRANCH.exec(identity)
-    const where = branch === null ? identity.slice("worktree:".length) : branch[2]
-    const elsewhere = host && host.toLowerCase() !== (hostname ?? localHostname()).toLowerCase()
+    const folder = FOLDER.exec(identity)
+    const where = branch?.[2] ?? folder?.[2] ?? identity.slice("worktree:".length)
+    const here = hostname ?? localHostname()
+    // Only a folder's own machine can say that it is gone.
+    const elsewhere = folder !== null ? folder[1] !== machineName(here) : host && host.toLowerCase() !== here.toLowerCase()
     const present = branch !== null ? true : elsewhere ? null : exists(where)
     const stale = present === false
-    if (stale && !why.length) why.push("the checkout is missing here")
+    if (stale && !why.length) why.push(`the ${folder === null ? "checkout" : "folder"} is missing here`)
     if (!why.length) continue
     const evidence = stale ? evidenceStatus(row.evidence, cardDir, where) : undefined
     let action
-    if (stale) action = STALE(where, evidence)
-    else if (present === null) action = "Desk cannot verify this checkout here. Check the path, registration and evidence on the owning host before recording a disposition."
+    if (stale) action = folder === null ? STALE(where, evidence) : FOLDER_STALE(where)
+    else if (present === null && (folder === null || !elsewhere)) action = `Desk cannot verify this ${folder === null ? "checkout" : "folder"} here. Check the path, registration and evidence on the owning host before recording a disposition.`
     else if (retained || row.terminal.startsWith(PENDING)) action = REVIEW
-    else action = branch === null ? ACTIONS.worktree(where) : ACTIONS.branch(where, branch[1])
+    else action = branch !== null ? ACTIONS.branch(where, branch[1]) : folder !== null ? FOLDER_ACTION(where, folder[1]) : ACTIONS.worktree(where)
     due.push({ identity, why: why.join(" and "), action, stale, ...(stale && { evidence_status: evidence }), ...(retained && { retained: true }) })
   }
   return due
