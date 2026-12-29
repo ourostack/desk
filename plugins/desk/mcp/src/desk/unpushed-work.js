@@ -7,8 +7,9 @@
 // GitHub's `refs/pull/<n>/head`, which outlives a branch that was squash-merged and deleted.
 
 import { execFile } from "node:child_process"
-import { realpathSync } from "node:fs"
-import { scan } from "../tools/task-body.js"
+import { readFileSync, realpathSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import * as path from "node:path"
 import { shellQuote } from "../util/shell-quote.js"
 import { canonicalIdentity, readResources } from "./resources.js"
 
@@ -17,77 +18,40 @@ const LOCAL_MS = 10_000
 const REMOTE_MS = 10_000
 const BUDGET_MS = 15_000
 const AT_ONCE = 4
-const MAX_QUOTE = 200
 const LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
 
-// A sentence that speaks of pushing and also refuses, waits or sets a condition is a hold. Which push it means isn't worked out: a line
-// read wrongly costs a command and is quoted for the agent to judge, while one missed sends the agent against its instructions.
-// "Pushed" alone reports what happened, and "push access" or a branch called `no-push` isn't the act.
-const THING = String.raw`(?:access|accounts?|alerts?|events?|invites?|messages?|notifications?|refusals?|runs?|services?|tokens?|topics?|workers?)\b`
-const PUSH = new RegExp(String.raw`(?<![-/\w]|force )(?:push(?:ing)?|(?:be|gets?|getting) pushed)\b(?![-/]\w)(?!\s+${THING})`, "giu")
-// "Pushes" says what something does, so it takes a refusal in front: "nobody pushes", "no commits, pushes or comments".
-const NO_PUSHES = /\b(?:not|never|no|nor|nothing|nobody|none|without)\b[^.;:]*(?<![-/\w]|force )(?:pushes|push\/\w+|\w+\/push(?:es)?)\b/iu
-const BEFORE = /\b(?:not|cannot|\w+n['’]t|never|no|nor|nothing|nobody|none|without|avoid|stop|pause|wait|refrain|hold|holding|forbidden|banned|blocked|frozen)\b/iu
-const AFTER = /\b(?:not (?:yet|now|allowed|permitted|until|before|without)|(?:do|does|must|should|may|can|is|are) not|\w+n['’]t|cannot|never|nor|waits?|waiting|hold|forbidden|banned|blocked|frozen|paused|after(?! (?:each|every))|until|once|when|unless|only|if|later)\b/iu
-const ASK_FIRST = /\b(?:ask|check with|tell|confirm|approv\w*)\b.*\bbefore\b.*\bpush/iu
-// What tells the agent to go ahead, for all its "not".
-const GO_AHEAD = /\b(?:do not|don['’]t|never) (?:wait|forget|hesitate) to push\b|\b(?:not|\w+n['’]t) (?:hold up|block|delay|stop) (?:the|a|your) push\b/giu
-// What only limits how or where to push: by force, or to the default or a protected branch, which no command here goes to. It has to be
-// all that follows "push", because one more branch or a condition ("or to `work`", "until Thursday") can cover this push too.
-const FORCE = String.raw`(?:(?:with|by|using)\s+)?(?:(?:--)?force(?:-with-lease|-push(?:ing)?)?|-f)`
-const SHARED = String.raw`(?:(?:the|a|any|every)\s+)?(?:other\s+)?(?:origin\/)?(?:main|master|default|protected)(?:\s+branch(?:es)?)?`
-const TO_SHARED = String.raw`(?:(?:straight|directly|anything|it|this)\s+)*(?:in)?to\s+${SHARED}(?:\s+directly)?`
-const REASON = String.raw`(?:\s+without an? (?:pull request|PR)|\s*[,:(]\s*(?:(?:use|open|create|make) an? (?:new )?(?:branch|pull request|PR)|it(?:['’]s| is) protected|it deploys on merge))?`
-const NARROW = new RegExp(String.raw`^\W*(?:${FORCE}|${TO_SHARED})(?:\W+(?:(?:or|and|nor)\s+)?(?:${FORCE}|${TO_SHARED}|${SHARED}))*${REASON}\W*$`, "iu")
-const LOCAL = [
-  /\b(?:keep|stay|stays|leave|hold)\b.*\blocal(?:ly)?(?=\W*$|\s*[,:)]|\s+until\b|\s+for now\b)/iu,
-  /\blocal[- ]only\b/iu,
-  /\blocal (?:handoff|commits? only)\b/iu,
-]
-function holds(sentence) {
-  if (LOCAL.some((pattern) => pattern.test(sentence))) return true
-  const text = sentence.replace(GO_AHEAD, "")
-  if (NO_PUSHES.test(text) || ASK_FIRST.test(text)) return true
-  return [...text.matchAll(PUSH)].some((push) => {
-    const rest = text.slice(push.index + push[0].length)
-    return (BEFORE.test(text.slice(0, push.index)) || AFTER.test(rest)) && !NARROW.test(rest)
-  })
-}
+// Whether a sentence forbids this push isn't worked out here: people say it in too many ways, and a miss sends the agent against its
+// instructions. A card that mentions the subject at all gets no command, and its agent is told to read those lines first. No list of
+// words is complete either, so the line above the commands says to look at the card too.
+const NEAR = String.raw`\b(?:[^\n]|\n(?!\s*\n)){0,80}?`
+const KEEP = String.raw`(?:keep|kept|stay|leav|left|hold|held|remain)\w*`
+const NOT = String.raw`(?:not|never|nothing|nobody|no|none|without|\w+n['’]t)`
+const MENTIONS = new RegExp([
+  "push", "publish", "upload",
+  String.raw`\blocal[\s-]+(?:only|work only|branch|commits?|handoff)\b`,
+  String.raw`\b(?:${KEEP}|commit)${NEAR}\blocal(?:ly)?\b`,
+  String.raw`\b(?:must|is|are|be)${NEAR}\blocal(?:ly)?\b(?=\s*(?:$|[^\w\s]|and|but|until|till?|while|pending|for now|because|only))`,
+  String.raw`\b(?:${KEEP}|${NOT})${NEAR}\b(?:this|one|my|your) (?:machine|mac|computer|laptop)\b`,
+  String.raw`\b(?:${KEEP}|${NOT})${NEAR}\b(?:to|on|onto|off|from|reach\w*) (?:the )?(?:github|remote|origin)\b`,
+].join("|"), "gimu")
 
-// Paragraphs, with a sentence wrapped over several lines put back together. A list item, a table row and a heading each start their own.
-function paragraphs(body) {
-  const found = []
-  let open = false
-  for (const line of scan(body).lines) {
-    const text = line.trim()
-    if (open && text !== "" && !/^(?:[-*+>|#]|\d+[.)]\s)/u.test(text)) found.push(`${found.pop()} ${text}`)
-    else if (text !== "") found.push(text)
-    open = text !== "" && !/^[|#]/u.test(text)
+/** How many of the text's lines mention pushing, publishing or where the work may be. */
+export function pushMentions(text) {
+  // Emphasis and code marks can stand between any two of the words.
+  const plain = text.replace(/[*_`~]/gu, "")
+  let lines = 0
+  let lineEnd = -1
+  for (const { index } of plain.matchAll(MENTIONS)) {
+    if (index <= lineEnd) continue
+    lines += 1
+    lineEnd = plain.indexOf("\n", index)
+    if (lineEnd === -1) break
   }
-  return found
+  return lines
 }
 
-// A sentence, a table cell, what follows a semicolon unless that carries on the refusal ("; nor to `work`"), or a "but" that turns to pushing.
-const SENTENCES = /[.!?](?=\s|$)|\||;(?!\s+(?:n?or|and)\b)|\bbut\s+(?=(?:do |please )?push\b)/iu
-// A resource that is gone or handed over says nothing about this worktree.
-const SETTLED = /\b(?:removed-and-absent|named transfer)\b/iu
-
-/** The card's last paragraph that says not to push, or the sentence in it when that is long, or null. */
-export function pushHold(body) {
-  for (const text of paragraphs(body).reverse()) {
-    if (SETTLED.test(text)) continue
-    const sentence = text.replace(/[`*_~]/gu, "").split(SENTENCES).find(holds)?.trim()
-    if (sentence === undefined) continue
-    if (text.length <= MAX_QUOTE) return text
-    if (sentence.length <= MAX_QUOTE) return sentence
-    const start = Math.max(0, Math.min(sentence.search(/push/iu) - MAX_QUOTE / 2, sentence.length - MAX_QUOTE + 1))
-    return start === 0 ? `${sentence.slice(0, MAX_QUOTE - 1)}…` : `…${sentence.slice(start)}`.slice(0, MAX_QUOTE)
-  }
-  return null
-}
-
-// Names that branches several people share go by. A command never goes to one, whatever the card says.
-const SHARED_BRANCH = /^refs\/heads\/(?:main|master|trunk|develop|development|dev|staging|stable|prod|production|gh-pages|releases?(?:[-/].*)?|v?\d+(?:\.(?:\d+|x))+)$/iu
+// Names that branches several people share go by. A command never goes to one.
+const SHARED_BRANCH = /^refs\/heads\/(?:main|master|trunk|next|devel|develop|development|dev|qa|uat|nightly|pre-?prod|pre-?production|test|testing|integration|alpha|beta|canary|preview|staging|stable|prod|production|gh-pages|(?:releases?|stable|hotfix|support|maint(?:enance)?)(?:[-/].*)?|v?\d+(?:\.(?:\d+|x))*|REL_?\d.*)$/iu
 
 function gitRunner(env, signal) {
   const childEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" }
@@ -108,7 +72,10 @@ function remoteRefs(text) {
   const refs = new Map()
   for (const line of listed(text)) {
     const [value, name] = line.split("\t")
-    if (value.startsWith("ref: ")) refs.set("default", value.slice("ref: ".length))
+    if (value.startsWith("ref: ")) {
+      // Another name on the remote can be an alias too.
+      if (name === "HEAD") refs.set("default", value.slice("ref: ".length))
+    }
     else refs.set(name, value)
   }
   return refs
@@ -126,14 +93,16 @@ async function lookAt(dir, { git, slug, read, readRemote }) {
   // Not Git's short form, which is `heads/<name>` where a tag has the same name.
   const branch = head === null ? null : head.replace(/^refs\/heads\//u, "")
   const remotes = listed(remoteNames)
-  const config = (name) => git(dir, ["config", "--get", name], LOCAL_MS)
-  const [tracked, trackedRef, pushRemote, pushDefault] = await Promise.all([
-    ...(branch === null ? [null, null, null] : [config(`branch.${branch}.remote`), config(`branch.${branch}.merge`), config(`branch.${branch}.pushRemote`)]),
+  // Empty when it isn't set, null when it can't be read.
+  const config = (name) => git(dir, ["config", "--default", "", "--get", name], LOCAL_MS)
+  const settings = await Promise.all([
+    ...(branch === null ? ["", "", ""] : [config(`branch.${branch}.remote`), config(`branch.${branch}.merge`), config(`branch.${branch}.pushRemote`)]),
     config("remote.pushDefault"),
   ])
+  const [tracked, trackedRef, pushRemote, pushDefault] = settings.map((value) => value || null)
   // A pull request from a fork can be set up by the fork's address, with no named remote. What is there counts, and no command can name it.
   const addresses = [...new Set([tracked, pushRemote ?? pushDefault])].filter((name) => name && name !== "." && !remotes.includes(name))
-  const elsewhere = await Promise.all(addresses.map((address) => read(dir, address, address)))
+  const elsewhere = await Promise.all(addresses.map((address) => read(dir, address, address, dir)))
   if (elsewhere.includes(null)) return null
   const answers = await Promise.all(remotes.map(async (name) => [name, await readRemote(dir, name)]))
   if (answers.some(([, answer]) => answer === null)) return null
@@ -141,23 +110,30 @@ async function lookAt(dir, { git, slug, read, readRemote }) {
   // A remote can push somewhere other than where it fetches, and to several places at once.
   const pushRefsOf = new Map(answers.map(([name, { push }]) => [name, push]))
 
+  const everywhere = [...refsOf.values(), ...elsewhere, ...[...pushRefsOf.values()].flat().filter((refs) => refs !== UNCHECKED)]
   // Through standard input, because a remote can list more refs than a command line holds. A tip this clone doesn't have is passed over.
-  const tips = new Set([...refsOf.values(), ...elsewhere, ...[...pushRefsOf.values()].flat().filter((refs) => refs !== UNCHECKED)].flatMap((refs) => [...refs].filter(([name]) => name !== "default").map(([, sha]) => sha)))
+  const tips = new Set(everywhere.flatMap((refs) => [...refs].filter(([name]) => name !== "default").map(([, sha]) => sha)))
   const left = await git(dir, ["rev-list", "--ignore-missing", "--stdin", "HEAD", "--not", "--remotes"], LOCAL_MS, { input: [...tips].map((sha) => `^${sha}\n`).join("") })
   if (left === null || left === "") return null
 
   const isShared = (refs, ref) => refs?.get("default") === ref || SHARED_BRANCH.test(ref)
   // A branch cut from a shared branch tracks it, which says where it pulls from and not where it goes. So does one that tracks a pull request.
   const ownRef = remotes.includes(tracked) && trackedRef?.startsWith("refs/heads/") && !isShared(refsOf.get(tracked), trackedRef) ? trackedRef : null
-  // Null when several remotes could take it and nothing says which, or the one that does pushes to several places or to one that can't be checked.
-  const chosen = [pushRemote, pushDefault, ownRef === null ? null : tracked].find((name) => remotes.includes(name)) ?? (remotes.length === 1 && addresses.length === 0 ? remotes[0] : null)
-  const remote = pushRefsOf.get(chosen)?.length === 1 && pushRefsOf.get(chosen)[0] !== UNCHECKED ? chosen : null
+  // Git's own order. Null when the setting is an address, or when several remotes could take it and nothing says which.
+  const chosen = remotes.find((name) => name === (pushRemote ?? pushDefault ?? (ownRef === null ? null : tracked)))
+    ?? (remotes.length === 1 && !pushRemote && !pushDefault && addresses.length === 0 ? remotes[0] : null)
+  // Nor when it pushes to several places or to one that can't be checked, or when a setting that decides it couldn't be read.
+  const remote = !settings.includes(null) && pushRefsOf.get(chosen)?.length === 1 && pushRefsOf.get(chosen)[0] !== UNCHECKED ? chosen : null
   const refs = pushRefsOf.get(remote)?.[0]
   const has = async (sha) => await git(dir, ["cat-file", "-e", `${sha}^{commit}`], LOCAL_MS) !== null
   const goesTo = branch === null ? null : ownRef !== null && remote === tracked ? ownRef : `refs/heads/${branch}`
+  // Another name on the remote is this task's own branch or the one it was cut from, a teammate's perhaps. Git can't tell which.
+  const otherName = goesTo !== null && goesTo !== `refs/heads/${branch}`
   const same = goesTo === null ? undefined : refs?.get(goesTo)
-  // The branch moved on the remote and this clone hasn't fetched it, so whether it holds these commits can't be told.
-  if (same !== undefined && !await has(same)) return null
+  // The branch moved on a remote and this clone hasn't fetched it, so whether it holds these commits can't be told.
+  const places = new Set([...everywhere.map((answer) => branch === null ? undefined : answer.get(`refs/heads/${branch}`)), ownRef === null ? undefined : refsOf.get(tracked).get(ownRef)])
+  places.delete(undefined)
+  if ((await Promise.all([...places].map(has))).includes(false)) return null
 
   // A squash merge leaves the same content under another commit. Where the host keeps no pull request refs, compare the content.
   // Commits that undo each other are quiet too: the remote has all the content there is to lose.
@@ -171,35 +147,68 @@ async function lookAt(dir, { git, slug, read, readRemote }) {
     if (merged === null) compared = false
     else if (merged === tree) return null
   }
-  // It was pushed once, its branch is gone from the remote and the content can't be compared: probably merged.
-  const home = refsOf.get(tracked)
-  if (!compared && ownRef !== null && !home.has(ownRef) && ![...home.keys()].some((name) => name.startsWith("refs/pull/"))) return null
+  // It was pushed once and its branch is gone from the remote: probably merged. Someone can have added to it there first, so its pull
+  // request can hold these commits under a tip this clone never fetched. Silent unless something shows which part of it was pushed.
+  if (ownRef !== null && !refsOf.get(tracked).has(ownRef)) {
+    const pulls = [...refsOf.get(tracked).keys()].some((name) => name.startsWith("refs/pull/"))
+    const known = listed(left).length < listed(local).length || await git(dir, ["rev-parse", "--verify", "--quiet", "@{upstream}"], LOCAL_MS) !== null
+    if (pulls ? !known : !compared) return null
+  }
 
-  const seen = { worktree: dir, branch: branch ?? "no branch", commits: listed(left).length }
-  if (remote === null) return seen
+  const seen = { worktree: dir, branch: branch ?? "no branch", commits: listed(left).length, shas: listed(left) }
+  if (remote === null) return { ...seen, unsettled: true }
+  // Commits there by someone who wrote none of these make it look like a teammate's.
+  const theirs = async () => {
+    const main = refs.get("default")?.slice("refs/heads/".length)
+    const [there, here] = await Promise.all([
+      git(dir, ["log", "--ignore-missing", "--format=%ae", same, "--not", refs.get("HEAD") ?? same, ...(main === undefined ? [] : [`refs/remotes/${remote}/${main}`])], LOCAL_MS),
+      git(dir, ["log", "--no-walk", "--stdin", "--format=%ae"], LOCAL_MS, { input: `${left}\n` }),
+    ])
+    return there === null || here === null || listed(there).some((author) => !listed(here).includes(author))
+  }
+  if (otherName || (same !== undefined && !isShared(refs, goesTo) && await theirs())) return { ...seen, tracks: `${remote}/${goesTo.slice("refs/heads/".length)}` }
   const tip = listed(left)[0].slice(0, 8)
   const shared = goesTo !== null && isShared(refs, goesTo)
   const refused = same !== undefined && await git(dir, ["merge-base", "--is-ancestor", same, "HEAD"], LOCAL_MS) === null
   // A new name where the branch's own can't take the push: no branch, a shared branch, or a remote branch with other commits.
-  const target = branch === null || shared ? `${slug}-${tip}` : refused ? `${branch}-${tip}` : goesTo === `refs/heads/${branch}` ? null : goesTo.slice("refs/heads/".length)
+  const target = branch === null || shared ? `${slug}-${tip}` : refused ? `${branch}-${tip}` : null
   const push = target === null ? `push -u ${shellQuote(remote)} HEAD` : `push ${shellQuote(remote)} ${shellQuote(`HEAD:refs/heads/${target}`)}`
   return { ...seen, push_command: `git -C ${shellQuote(dir)} ${push}` }
 }
 
+// The folder Git keeps a worktree's clone in, or null when it isn't a checkout. Read without Git, so a slow worktree can still be told apart.
+function cloneOf(place) {
+  try {
+    const own = path.join(place, ".git")
+    if (statSync(own).isDirectory()) return realpathSync.native(own)
+    const kept = path.resolve(place, readFileSync(own, "utf8").replace(/^gitdir:\s*/u, "").trim())
+    return realpathSync.native(path.resolve(kept, readFileSync(path.join(kept, "commondir"), "utf8").trim()))
+  } catch {
+    return null
+  }
+}
+
 /**
  * The commits no remote has, over `cards` (`{ name, slug, body, says? }`, `says` being what else the card holds): `[{ card, worktree, branch, commits, push_command }]`,
- * with `held` (the card's own line) in place of `push_command` when a card that lists the worktree says not to push. Never throws. What isn't known by `budgetMs`, or when `stop` aborts, is left out.
+ * with `read_first` (`{ cards, lines }`) in place of `push_command` when the cards that list the worktree mention pushing, `tracks` when it goes to a branch that may be a teammate's, and `unsettled` when Desk can't tell which repository takes it.
+ * `others` gives more cards that have a say but aren't looked at themselves.
+ * Never throws. What isn't known by `budgetMs`, or when `stop` aborts, is left out.
  */
-export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET_MS, stop, git: givenGit } = {}) {
+export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET_MS, stop, git: givenGit, others } = {}) {
   const ended = new AbortController()
   const git = givenGit ?? gitRunner(env, ended.signal)
   const jobs = new Map()
-  for (const { name, slug, body, says = "" } of cards) {
+  const texts = []
+  const take = ({ name, slug, body, says = "" }, looked) => {
     const { rows = [] } = readResources(body)
-    let held
+    const places = new Set()
+    const names = []
     for (const row of rows) {
-      const dir = canonicalIdentity(row.identity)?.match(/^worktree:(.+)$/u)?.[1]
-      if (dir === undefined || /^(?:removed-and-absent|named transfer)\b/iu.test(row.terminal)) continue
+      const identity = canonicalIdentity(row.identity)
+      if (identity === null) continue
+      names.push(row.identity)
+      const dir = identity.match(/^worktree:(.+)$/u)?.[1]
+      if (dir === undefined) continue
       // Two cards can spell one folder differently, in letter case too on Windows and macOS.
       let place
       try {
@@ -207,12 +216,44 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
       } catch {
         continue
       }
-      if (held === undefined) held = pushHold(says) ?? pushHold(body)
-      // Another card's hold on the same worktree counts too, and is the one to name.
-      if (!jobs.has(place) || (held !== null && jobs.get(place).held === null)) jobs.set(place, { card: name, slug, dir, held })
+      places.add(place)
+      if (looked && !/^(?:removed-and-absent|named transfer)\b/iu.test(row.terminal) && !jobs.has(place)) jobs.set(place, { card: name, slug, dir })
     }
+    texts.push({ name, body, says, places, names })
   }
+  for (const card of cards) take(card, true)
   if (jobs.size === 0) return []
+  if (others !== undefined) {
+    // Read only when something may be unpushed, because a desk can hold a thousand cards.
+    const local = await Promise.all([...jobs.values()].map(({ dir }) => git(dir, ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"], Math.min(LOCAL_MS, budgetMs))))
+    if (!local.some(Boolean)) return []
+    for (const card of await others()) take(card, false)
+  }
+  // Every card that names the worktree has a say, in a row it handed over or a table Desk can't read too. A folder or branch named
+  // after pushing says nothing about this push.
+  const folders = [...jobs].flatMap(([place, { dir }]) => [place, dir])
+  const mentioning = texts.map(({ body, says, names, ...card }) => ({ ...card, body, lines: pushMentions(says) + pushMentions([...names, ...folders].reduce((text, own) => text.replaceAll(own, ""), body)) })).filter(({ lines }) => lines > 0)
+  const home = env.HOME || homedir()
+  const spellings = (dir) => dir.startsWith(`${home}${path.sep}`) ? [dir, `~${dir.slice(home.length)}`] : [dir]
+  const namesFolder = (body, dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:[\w-]|\.\w)/u.test(rest))
+  for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || [place, job.dir].flatMap(spellings).some((dir) => namesFolder(body, dir)))
+
+  // Folders whose work a card may hold back, by clone. A row that was handed over still counts.
+  const heldIn = new Map()
+  for (const place of new Set([...mentioning.flatMap(({ places }) => [...places]), ...[...jobs].filter(([, { first }]) => first.length > 0).map(([at]) => at)])) {
+    const clone = cloneOf(place)
+    const cards = jobs.get(place)?.first ?? mentioning.filter(({ places }) => places.has(place))
+    if (clone !== null) heldIn.set(clone, [...(heldIn.get(clone) ?? []), { place, cards }])
+  }
+  // Every commit such a folder has had checked out: its branch can have been amended or left since another was cut from it. Null when it can't be read.
+  const hadReads = new Map()
+  const had = (place) => {
+    if (!hadReads.has(place)) {
+      hadReads.set(place, Promise.all([git(place, ["rev-list", "HEAD", "--not", "--remotes"], LOCAL_MS), git(place, ["log", "--walk-reflogs", "--format=%H", "HEAD"], LOCAL_MS)])
+        .then((answers) => answers.includes(null) ? null : new Set(answers.flatMap(listed))))
+    }
+    return hadReads.get(place)
+  }
 
   // Worktrees of one clone share its remotes, so each address is read once. A relative one means another place from each worktree.
   const reads = new Map()
@@ -225,9 +266,10 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
     }
     return sshFor.get(dir)
   }
-  const read = async (dir, url, place) => {
+  // `scope` is the worktree where its settings could lead the address somewhere else.
+  const read = async (dir, url, place, scope = /^(?:[/\\]|[^/\\]+:)/u.test(url) ? "" : dir) => {
     const command = await ssh(dir)
-    const key = [/^(?:[/\\]|[^/\\]+:)/u.test(url) ? "" : dir, url, command].join("\n")
+    const key = [scope, url, command].join("\n")
     if (!reads.has(key)) {
       reads.set(key, git(dir, ["ls-remote", "--symref", place, "HEAD", "refs/heads/*", "refs/pull/*/head"], REMOTE_MS, { ssh: command })
         .then((text) => text === null ? null : remoteRefs(text)))
@@ -253,8 +295,14 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
       const [place, job] = next
       const seen = await lookAt(job.dir, { git, slug: job.slug, read, readRemote })
       if (seen === null) continue
-      const { push_command: command, ...rest } = seen
-      found.set(place, { card: job.card, ...rest, ...(job.held !== null ? { held: job.held } : command === undefined ? {} : { push_command: command }) })
+      const holders = seen.push_command === undefined ? [] : (heldIn.get(cloneOf(place)) ?? []).filter((other) => other.place !== place)
+      // Until each is read, any of them may hold these commits.
+      found.set(place, { job, seen, under: holders })
+      const shares = await Promise.all(holders.map(async (other) => {
+        const commits = await had(other.place)
+        return commits === null || seen.shas.some((sha) => commits.has(sha))
+      }))
+      if (open) found.set(place, { job, seen, under: holders.filter((_, index) => shares[index]) })
     }
   }
   let timer
@@ -272,31 +320,32 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
     clearTimeout(timer)
     ended.abort()
   }
-  return [...jobs.keys()].filter((place) => found.has(place)).map((place) => found.get(place))
+  return [...jobs.keys()].filter((place) => found.has(place)).map((place) => {
+    const { job, seen: { shas, push_command: command, ...rest }, under } = found.get(place)
+    // A branch cut from work that another card may hold back would publish that work too.
+    const first = [...new Set([...job.first, ...under.flatMap(({ cards }) => cards)])]
+    if (first.length > 0) return { card: job.card, ...rest, read_first: { cards: first.map(({ name }) => name), lines: first.reduce((sum, { lines }) => sum + lines, 0) } }
+    return { card: job.card, ...rest, ...(command === undefined ? {} : { push_command: command }) }
+  })
 }
 
 const count = (commits) => `${commits} commit${commits === 1 ? "" : "s"}`
 
+function nextFor({ read_first: first, tracks, unsettled, push_command: command }) {
+  if (command !== undefined) return `Push: \`${command}\``
+  const where = unsettled ? "to the repository its pull request will come from, which Desk can't tell"
+    : tracks === undefined ? "to a branch of its own" : `to ${tracks} if this task made that branch, otherwise to a new one`
+  if (first === undefined) return `Push ${where}.`
+  return `Before you push, read what ${first.cards.join(" and ")} ${first.cards.length === 1 ? "says" : "say"} about it (${first.lines} ${first.lines === 1 ? "line mentions" : "lines mention"} pushing, publishing or where the work may be). Unless that says not to, push ${where}.`
+}
+
 /** `task_update`'s part of the answer: nothing when every commit is on a remote. */
 export function unpushedAnswer(found) {
   if (found.length === 0) return {}
-  const free = found.some((entry) => entry.push_command !== undefined)
-  const held = found.some((entry) => entry.held !== undefined)
-  const open = found.some((entry) => entry.held === undefined && entry.push_command === undefined)
   return {
-    unpushed_commits: found.map(({ card, ...entry }) => entry),
-    unpushed_note: [
-      "These commits are on this machine only.",
-      ...(free ? ["Run each `push_command` now. A pull request that has to wait doesn't hold up the push."] : []),
-      ...(held ? ["Where `held` quotes the card, leave those here if that line says not to push."] : []),
-      ...(open ? ["Where there is no command, Desk can't tell which repository takes the branch: push to the one its pull request will come from."] : []),
-    ].join(" "),
+    unpushed_commits: found.map((entry) => ({ worktree: entry.worktree, branch: entry.branch, commits: entry.commits, next: nextFor(entry) })),
+    unpushed_note: "These commits are on this machine only. Unless the card says to keep the work here, do each `next` now: a pull request that has to wait doesn't hold up the push.",
   }
-}
-
-function nextFor({ held, push_command: command }) {
-  if (held !== undefined) return `Leave it here if this line of the card says not to push: "${held}"`
-  return command === undefined ? "Desk can't tell which repository takes it: push to the one its pull request will come from." : `Push: \`${command}\``
 }
 
 /** Session start's lines, at most `shown` worktrees; none when every commit is on a remote. */
@@ -305,7 +354,7 @@ export function unpushedLines(found, { shown = 5 } = {}) {
   const more = found.length - shown
   return [
     "",
-    `Commits on this machine only${found.some((entry) => entry.push_command !== undefined) ? " (run each push command now; a pull request that has to wait doesn't hold up the push)" : ""}:`,
+    `Commits on this machine only${found.some((entry) => entry.push_command !== undefined) ? " (run each push command now, unless its card says to keep the work here; a pull request that has to wait doesn't hold up the push)" : ""}:`,
     ...found.slice(0, shown).map((entry) => `- ${entry.card}: ${count(entry.commits)} on ${entry.branch} in ${entry.worktree}. ${nextFor(entry)}`),
     ...(more > 0 ? [`- and ${more} more ${more === 1 ? "worktree" : "worktrees"}`] : []),
   ]

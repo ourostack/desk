@@ -1191,6 +1191,21 @@ const LOOKS_BODY_READ = /^(?:next|block|wait)/u
 
 const BLOCKER_NOTE = "Use `body_append` with a `Blocker: <what>` line to show the blocker at boot and in lists: Desk reads a blocker from the card's body, and this frontmatter key is kept but not read."
 
+// A remote is asked only while commits are missing from this clone's own record of it. The answer to an update doesn't wait longer than this.
+const UNPUSHED_BUDGET_MS = 5_000
+
+/** The other open cards on the desk, because one of them can say not to push a worktree this card lists too. A card that can't be read has no say. */
+async function otherOpenCards(root, own) {
+  const folders = async (dir) => (await fs.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isDirectory() && !/^[._]/u.test(entry.name)).map(({ name }) => name)
+  const cards = await Promise.all((await folders(root)).map(async (track) => Promise.all((await folders(path.join(root, track))).map(async (slug) => {
+    const file = path.join(root, track, slug, "task.md")
+    const body = file === own ? null : await fs.readFile(file, "utf8").catch(() => null)
+    const status = body?.match(/^status:\s*["']?([\w-]+)/mu)?.[1]
+    return body === null || TERMINAL_STATUSES.has(status) ? [] : [{ name: `${track}/${slug}`, slug, body }]
+  }))))
+  return cards.flat(2)
+}
+
 export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
@@ -1599,7 +1614,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   if (finishes || due.some((item) => !dueBefore.includes(item.identity))) Object.assign(result, cleanupAnswer(due))
   // Said while the card is open too, on every call for as long as it is true.
-  Object.assign(result, unpushedAnswer(await unpushedWork([{ name: `${track}/${slug}`, slug, body: newBody, says: shownPauseReason(merged.pause_reason)?.operator_words }], { env })))
+  Object.assign(result, unpushedAnswer(await unpushedWork(
+    [{ name: `${track}/${slug}`, slug, body: newBody, says: shownPauseReason(merged.pause_reason)?.operator_words }],
+    { env, budgetMs: UNPUSHED_BUDGET_MS, others: () => otherOpenCards(path.dirname(path.dirname(path.dirname(filePath))), filePath) },
+  )))
   if (returnReason !== undefined) {
     const line = parseReturn(merged.returns.at(-1))
     result.return_recorded = `${line.from} to ${line.to}, ${line.reason}, caught ${line.caught}`

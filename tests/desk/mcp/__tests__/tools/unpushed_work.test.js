@@ -2,12 +2,12 @@
 
 import { test, after } from "node:test"
 import { strict as assert } from "node:assert"
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { pushHold, unpushedAnswer, unpushedLines, unpushedWork } from "../../../../../plugins/desk/mcp/src/desk/unpushed-work.js"
+import { pushMentions, unpushedLines, unpushedWork } from "../../../../../plugins/desk/mcp/src/desk/unpushed-work.js"
 import { shellQuote } from "../../../../../plugins/desk/mcp/src/desk/resources.js"
 import { bootOnce, unpushedLastWait } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
@@ -143,14 +143,16 @@ test("the command follows where the branch is set to push, and there is none whe
   git(dir, "branch", "-q", "-m", "local-name")
   git(dir, "push", "-q", "-u", "origin", "HEAD:refs/heads/user/fix")
   commit(dir, "more")
-  assert.equal(await command(), `git -C ${shellQuote(dir)} push origin HEAD:refs/heads/user/fix`)
+  const [other] = await look(dir)
+  assert.deepEqual([other.tracks, other.push_command], ["origin/user/fix", undefined])
+  assert.match(unpushedLines([other]).join("\n"), /Push to origin\/user\/fix if this task made that branch, otherwise to a new one\./u)
 
   git(dir, "checkout", "-q", "-b", "from-parent", "origin/main")
   commit(dir, "for the fork")
   git(dir, "remote", "add", "fork", `${remote}/../remote.git`)
   const [entry] = await look(dir)
   assert.deepEqual([entry.branch, entry.push_command, entry.held], ["from-parent", undefined, undefined])
-  assert.match(unpushedLines([entry]).join("\n"), /machine only:\n.*Desk can't tell which repository takes it/u)
+  assert.match(unpushedLines([entry]).join("\n"), /machine only:\n.*Push to the repository its pull request will come from, which Desk can't tell\./u)
   git(dir, "config", "remote.pushDefault", "fork")
   assert.equal(await command(), `git -C ${shellQuote(dir)} push -u fork HEAD`)
   git(dir, "config", "branch.from-parent.pushRemote", "origin")
@@ -231,36 +233,34 @@ test("commits under a newer tip on the remote are not counted", async () => {
   assert.equal((await look(dir))[0].commits, 1)
 })
 
-test("a hold counts from another card on the same worktree and from the reason for a pause", async () => {
+test("every card on the worktree has a say, and so has the reason for a pause", async () => {
   const { dir } = clone()
   const card = (name, extra) => ({ name, slug: "fix", body: body([dir]), ...extra })
-  const [shared] = await unpushedWork([card("t/one"), card("t/two", { body: body([dir], { note: "Do not push." }) })], BUDGET)
-  assert.deepEqual([shared.card, shared.held, shared.push_command], ["t/two", "Do not push.", undefined])
-  const [spelled] = await unpushedWork([card("t/one"), card("t/two", { body: body([`${path.dirname(dir)}/./${path.basename(dir)}`], { note: "Do not push." }) })], BUDGET)
-  assert.deepEqual([spelled.card, spelled.push_command], ["t/two", undefined])
+  const respelled = body([`${path.dirname(dir)}/./${path.basename(dir)}`], { note: "Do not push." })
+  const [shared] = await unpushedWork([card("t/one"), card("t/two", { body: respelled })], BUDGET)
+  assert.deepEqual([shared.card, shared.read_first, shared.push_command], ["t/one", { cards: ["t/two"], lines: 1 }, undefined])
+  const [both] = await unpushedWork([card("t/one", { body: body([dir, dir], { note: "Pushed the first half." }) }), card("t/two", { body: respelled })], BUDGET)
+  assert.deepEqual(both.read_first, { cards: ["t/one", "t/two"], lines: 2 })
+  assert.match(unpushedLines([both]).join("\n"), /read what t\/one and t\/two say about it \(2 lines mention pushing/u)
   const [paused] = await unpushedWork([card("t/one", { says: "pause this, and don't push until Thursday" })], BUDGET)
-  assert.equal(paused.held, "pause this, and don't push until Thursday")
+  assert.deepEqual(paused.read_first, { cards: ["t/one"], lines: 1 })
 })
 
-test("a card that says not to push is quoted and gets no command", async () => {
+test("a card that mentions pushing gets no command, and its agent is told to read it", async () => {
   const { dir } = clone()
-  const [entry] = await look(dir, { note: "Ari: don't push this until Thursday." })
-  assert.equal(entry.held, "Ari: don't push this until Thursday.")
+  const [entry] = await look(dir, { note: "Ari: once I've read it, push this." })
   assert.equal(entry.push_command, undefined)
-  assert.match(unpushedLines([entry]).join("\n"), /machine only:\n.*says not to push: "Ari: don't push this until Thursday\."/u)
+  assert.match(unpushedLines([entry]).join("\n"), /machine only:\n.*Before you push, read what t\/fix says about it \(1 line mentions pushing, publishing or where the work may be\)\. Unless that says not to, push to a branch of its own\.$/u)
 })
 
-test("only lines that keep the work local count as told not to push", () => {
-  for (const line of ["No push until the read is done", "Do not push.", "Commit without pushing", "Local-only for now", "Keep this branch local.", "Finish as a local handoff", "Do not commit or push", "Do not merge or push yet", "Do not open a PR or push", "Do not `git push`", "Do not **push**", "Hold the push until Thursday", "Hold off on pushing", "Wait to push until Ari reads it", "This must not be pushed", "You should not push", "We can't push", "no commits, pushes or comments", "Don't push to main or anywhere else until Ari says", "Pushing is on hold", "Do not force-push or push", "Do not push to main or to any other branch.", "Never push to main or any other protected branch until Ari says", "Never push to main or any other protected branch, or to `work`", "Don't push to main, work or release", "Never push to main and don't push `work`", "Never push to main or work",
-    "The branch is finished and reviewed and everything on it passes, but this must not go anywhere, so please don't push it", "Nothing gets pushed until Ari says so", "Nobody pushes this branch until Thursday", "Pushing is forbidden until Thursday", "Not pushing this until Ari reads it", "We won't push this until Thursday", "This isn't to be pushed", "Push is blocked until Ari approves", "Push after Ari approves", "Ask Ari before pushing", "Push: not yet", "Never push to main; nor to `work`.", "Never push to main, but not to `work` either.", "No commit, push/PR or release", "| worktree:/w | t | — | keep | — | retained-with-trigger: don't push until Ari says |"]) assert.equal(pushHold(line), line, line)
-  assert.equal(pushHold("Do not\npush this branch."), "Do not push this branch.")
-  for (const line of ["Never push to main", "Don't push straight to `main`", "Never push --force", "do not push directly to the default branch", "Not pushed yet", "Keep the local copy of the log", "Push at the first commit", "Never force-push", "Never push by force", "Never force-push or push to main", "Never push to main or any other protected branch", "Never push to main or force-push", "Never push to main, master or any protected branch", "Don't push to `main` or other protected branches", "Hold: no new pull requests until the release is out", "No pull request yet. Push the branch.", "No pull request yet, but push the branch", "A waiting pull request doesn't hold up the push", "Don't wait to push", "Never push to main directly.", "Never push to main: open a pull request.", "Never push to main (it's protected).", "Never push to main, it deploys on merge.", "Push after every commit", "Ari has push access, not Slugger", "The no-push branch is not merged", "No hooks bypass or force pushes", "It pushes local commits first, so nothing is lost", "Pushed; it can't merge yet", "| branch:o/r#x | t | — | local only | — | removed-and-absent: gone |"]) assert.equal(pushHold(line), null, line)
-})
-
-test("a long line that says not to push is shortened", () => {
-  const quoted = pushHold(`Do not push: ${"because ".repeat(40)}`)
-  assert.equal(quoted.length, 200)
-  assert.match(quoted, /^Do not push: because .*…$/u)
+test("a refusal is noticed however it is worded, wrapped or placed", () => {
+  for (const text of ["Do not push.", "Once Ari approves, push the branch.", "Push pending Ari's review.", "Leave this branch unpushed.", "Pushing is prohibited.", "Only Ari pushes this branch.", "Do not auto-push.", "Do not\n**push** this branch.", "> Do not\n> push this branch.", "Don't publish this yet.", "Local-only for now", "local\nonly", "Finish as a local handoff", "Keep this branch local because it has customer data.", "Keep all of this\nwork local.", "Staying local until Ari has read it.", "Keep the v2.0 branch local.", "This branch is local until Ari has read it.", "Must be local.", "Local work only.", "Keep it all locally.", "Keep these commits on this machine.", "Nothing leaves this Mac.", "Don't send this to GitHub yet.", "Do not upload this branch.", "Keep this work **local**.", "Keep this branch `local`.", "**Local** only.", "Keep it local and don't open a PR.", "Keep this local while Ari reviews it.", "Keep it local — Ari reads first.", "Keep this local (customer data).", "It is local pending a review.", "Just commit locally for now."]) assert.equal(pushMentions(text), 1, text)
+  assert.equal(pushMentions("Never push to main.\nTests pass locally.\nDo not push or publish."), 2)
+  assert.equal(pushMentions("Tests pass on the local simulator. Merge after the review."), 0)
+  const started = process.cpuUsage().user
+  for (const words of ["ask before ", "keep it held ", "keep ", "local "]) pushMentions(words.repeat(5000))
+  assert.equal(pushMentions("Pushed.\n".repeat(200_000)), 200_000)
+  assert.ok(process.cpuUsage().user - started < 1_000_000, "long lines are quick to read")
 })
 
 test("an empty remote and one whose main this clone hasn't fetched leave the commits named", async () => {
@@ -279,7 +279,7 @@ test("an empty remote and one whose main this clone hasn't fetched leave the com
 test("a worktree a card lists twice is named once, with the card's hold", async () => {
   const { dir } = clone()
   const found = await look([dir, dir], { note: "Do not push." })
-  assert.deepEqual(found.map(({ held }) => held), ["Do not push."])
+  assert.deepEqual(found.map(({ read_first: first }) => first), [{ cards: ["t/fix"], lines: 1 }])
 })
 
 test("quiet when a remote's address can't be read", async () => {
@@ -331,7 +331,7 @@ test("session start says it for an open card", async () => {
 
   const file = path.join(root, "t", "fix", "task.md")
   appendFileSync(file, `\n${"A long log line.\n".repeat(5000)}\nDo not push.\n`)
-  assert.match(formatBootText(await start()), /says not to push: "Do not push\."/u)
+  assert.match(formatBootText(await start()), /Before you push, read what t\/fix says about it \(1 line/u)
 
   git(dir, "push", "-q", "-u", "origin", "HEAD")
   assert.doesNotMatch(formatBootText(await start()), /Commits on this machine only/u)
@@ -339,19 +339,25 @@ test("session start says it for an open card", async () => {
 
 test("no command goes to a branch other people share", async () => {
   const { dir } = clone()
-  const target = async (options) => (await look(dir, options))[0].push_command.match(/ (HEAD\S*?)'?$/u)[1]
+  const target = async () => (await look(dir))[0].push_command.match(/ (HEAD\S*?)'?$/u)[1]
   // `work` tracks a shared branch, which says where it was cut from.
-  for (const shared of ["release/2.0", "develop", "staging"]) {
+  for (const shared of ["release/2.0", "develop", "next", "uat", "stable/5.0.x", "v2", "REL_17_STABLE"]) {
     git(dir, "push", "-q", "origin", `origin/main:refs/heads/${shared}`)
     git(dir, "fetch", "-q")
     git(dir, "branch", "-q", `--set-upstream-to=origin/${shared}`)
-    assert.equal(await target({ note: "Never push to main or any other protected branch." }), "HEAD")
+    assert.equal(await target(), "HEAD")
   }
+  // A teammate's branch can't be told from this task's own, so it is named and no command goes to it.
+  git(dir, "push", "-q", "origin", "origin/main:refs/heads/ari/other-work")
+  git(dir, "fetch", "-q")
+  git(dir, "branch", "-q", "--set-upstream-to=origin/ari/other-work")
+  const [theirs] = await look(dir)
+  assert.deepEqual([theirs.tracks, theirs.push_command], ["origin/ari/other-work", undefined])
   // `main` is shared where the default is another branch, and so is a release branch checked out here.
   git(path.join(dir, "..", "remote.git"), "symbolic-ref", "HEAD", "refs/heads/develop")
   for (const name of ["main", "release/2.0"]) {
     git(dir, "checkout", "-q", "-B", name, "work")
-    assert.match(await target({ note: "Never push to main." }), /^HEAD:refs\/heads\/fix-[0-9a-f]{8}$/u)
+    assert.match(await target(), /^HEAD:refs\/heads\/fix-[0-9a-f]{8}$/u)
   }
 })
 
@@ -395,25 +401,217 @@ test("a remote reached over SSH is read with the ssh the repository or the envir
   for (const part of ["-o BatchMode=yes", "-F own -o BatchMode=yes", "-F env -o BatchMode=yes"]) assert.ok(calls.includes(part), `${part} in ${calls}`)
 })
 
+test("no command names another repository than the address the branch is set to push to", async () => {
+  const { dir } = clone({ commits: 0 })
+  const fork = path.join(path.dirname(dir), "fork.git")
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", fork])
+  git(dir, "push", "-q", "-u", "origin", "HEAD")
+  commit(dir, "more")
+  git(dir, "config", "branch.work.pushRemote", fork)
+  const seen = async () => (await look(dir)).map((entry) => [entry.commits, entry.push_command])
+  assert.deepEqual(await seen(), [[1, undefined]])
+  git(dir, "config", "branch.work.remote", fork)
+  git(dir, "config", "remote.pushDefault", "origin")
+  assert.deepEqual(await seen(), [[1, undefined]])
+})
+
+test("one clone's address rewrite doesn't answer for another clone", async () => {
+  const a = clone()
+  const b = clone()
+  const elsewhere = path.join(path.dirname(a.dir), "elsewhere.git")
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", elsewhere])
+  git(b.dir, "push", "-q", elsewhere, "HEAD:refs/heads/work")
+  git(a.dir, "config", "branch.work.remote", b.remote)
+  git(a.dir, "config", `url.${elsewhere}.insteadOf`, b.remote)
+  for (const dirs of [[a.dir, b.dir], [b.dir, a.dir]]) assert.ok((await look(dirs)).some(({ worktree }) => worktree === b.dir))
+})
+
+test("a card that names the worktree has a say wherever it says it", async () => {
+  const { dir } = clone()
+  const plain = { name: "t/fix", slug: "fix", body: body([dir]) }
+  const holds = async (other) => (await unpushedWork([plain, { name: "t/other", slug: "other", body: other }], BUDGET))[0].read_first
+  const expected = { cards: ["t/other"], lines: 1 }
+  assert.deepEqual(await holds(body([dir], { note: "Do not push.", terminal: "named transfer: t/fix" })), expected)
+  assert.deepEqual(await holds(`Do not push.\n\n## Resources\n\n| What | State |\n|---|---|\n| ${dir} | open |\n`), expected)
+  assert.deepEqual(await holds(body([dir]).replace("| worktree:", "| the `work` commits: do not push yet | t | — | keep | — | |\n| worktree:")), expected)
+  assert.equal(await holds(`Do not push ${dir}-two.`), undefined)
+  // A name is not a mention.
+  const named = path.join(path.dirname(dir), "push-fix")
+  git(dir, "worktree", "add", "-q", "-b", "push-fix", named)
+  const rows = body([named]).replace("| worktree:", "| branch:me/site#push-fix | t | — | remove | — | |\n| worktree:")
+  assert.match((await unpushedWork([{ ...plain, body: rows }], BUDGET))[0].push_command, /push -u origin HEAD$/u)
+})
+
+test("commits another card may hold back are not pushed under a branch cut from them", async () => {
+  const { dir } = clone()
+  const [stacked, free] = ["stacked", "free"].map((name) => path.join(path.dirname(dir), name))
+  git(dir, "worktree", "add", "-q", "-b", "stacked", stacked, "work")
+  git(dir, "worktree", "add", "-q", "-b", "free", free, "main")
+  commit(stacked, "on top")
+  commit(free, "unrelated")
+  const found = await unpushedWork([{ name: "t/a", slug: "a", body: body([dir], { note: "Do not push." }) }, { name: "t/b", slug: "b", body: body([stacked]) }, { name: "t/c", slug: "c", body: body([free]) }], BUDGET)
+  assert.deepEqual(found.map((entry) => [entry.card, entry.read_first?.cards, entry.push_command !== undefined]), [["t/a", ["t/a"], false], ["t/b", ["t/a"], false], ["t/c", undefined, true]])
+})
+
+test("quiet when a remote may hold the commits under a tip this clone hasn't fetched", async () => {
+  // Someone adds to the branch on the remote, and it is merged by squash and deleted before this clone fetches that.
+  const merged = clone()
+  git(merged.dir, "push", "-q", "-u", "origin", "HEAD")
+  const other = `${merged.dir} other`
+  execFileSync("git", ["clone", "-q", "-b", "work", merged.remote, other], { stdio: "ignore" })
+  commit(other, "added there")
+  git(other, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+  git(other, "checkout", "-q", "main")
+  git(other, "merge", "-q", "--squash", "origin/work")
+  git(other, "commit", "-q", "-m", "squashed")
+  writeFileSync(path.join(other, "work-0.txt"), "changed since\n")
+  git(other, "commit", "-q", "-am", "same lines again")
+  git(other, "push", "-q", "origin", "main")
+  git(other, "push", "-q", "origin", "--delete", "work")
+  commit(merged.dir, "new since")
+  git(merged.dir, "fetch", "-q")
+  assert.equal((await look(merged.dir))[0].commits, 1, "what was pushed is still on record here, so the new commit is known to be new")
+  git(merged.dir, "reset", "-q", "--hard", "HEAD~1")
+  git(merged.dir, "fetch", "-q", "--prune")
+  assert.deepEqual(await look(merged.dir), [])
+
+  const { remote, dir } = clone()
+  const fork = path.join(path.dirname(dir), "fork.git")
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", fork])
+  const ahead = `${dir} other`
+  execFileSync("git", ["clone", "-q", dir, ahead], { stdio: "ignore" })
+  commit(ahead, "newer")
+  git(ahead, "push", "-q", remote, "HEAD:refs/heads/work")
+  git(dir, "remote", "add", "fork", fork)
+  assert.deepEqual(await look(dir), [])
+  git(dir, "config", "remote.pushDefault", "fork")
+  assert.deepEqual(await look(dir), [])
+})
+
+test("an agent is told when the repository isn't settled, whether or not the card mentions pushing", async () => {
+  const { dir } = clone()
+  git(dir, "remote", "add", "fork", "../remote.git")
+  for (const note of ["", "Pushed the first half."]) assert.match(unpushedLines(await look(dir, { note })).join("\n"), /push to the repository its pull request will come from, which Desk can't tell\.$/iu)
+})
+
+test("a teammate's branch checked out directly gets no command, and this task's own does", async () => {
+  const { dir } = clone()
+  git(dir, "commit", "-q", "--amend", "--no-edit", "--author", "Mate <mate@example.invalid>")
+  git(dir, "push", "-q", "-u", "origin", "HEAD")
+  commit(dir, "mine")
+  const [entry] = await look(dir)
+  assert.deepEqual([entry.tracks, entry.push_command], ["origin/work", undefined])
+  const own = clone()
+  git(own.dir, "push", "-q", "-u", "origin", "HEAD")
+  commit(own.dir, "more")
+  assert.match((await look(own.dir))[0].push_command, /push -u origin HEAD$/u)
+})
+
+test("an alias on the remote doesn't hide its default branch", async () => {
+  const { remote, dir } = clone({ commits: 0 })
+  git(dir, "push", "-q", "origin", "HEAD:refs/heads/mainline", "HEAD:refs/heads/side")
+  git(remote, "symbolic-ref", "HEAD", "refs/heads/mainline")
+  git(remote, "symbolic-ref", "refs/heads/zz", "refs/heads/side")
+  git(dir, "fetch", "-q")
+  git(dir, "checkout", "-q", "mainline")
+  commit(dir, "on the default")
+  assert.match((await look(dir))[0].push_command, /HEAD:refs\/heads\/fix-/u)
+})
+
+test("commits a held folder had when a branch was cut from them stay held, whatever that folder does since", async () => {
+  const commandFor = async (change, { terminal = "", git: run } = {}) => {
+    const { remote, dir } = clone()
+    const stacked = path.join(path.dirname(dir), "stacked")
+    git(dir, "worktree", "add", "-q", "-b", "stacked", stacked, "work")
+    commit(stacked, "on top")
+    change?.({ remote, dir })
+    const found = await unpushedWork([{ name: "t/a", slug: "a", body: body([dir], { note: "Do not push.", terminal }) }, { name: "t/b", slug: "b", body: body([stacked]) }], { ...BUDGET, ...run?.(dir) })
+    const entry = found.find(({ card }) => card === "t/b")
+    return [entry.read_first?.cards, entry.push_command]
+  }
+  const held = [["t/a"], undefined]
+  assert.deepEqual(await commandFor(({ dir }) => git(dir, "commit", "-q", "--amend", "-m", "reworded")), held)
+  assert.deepEqual(await commandFor(({ dir }) => git(dir, "checkout", "-q", "main")), held)
+  assert.deepEqual(await commandFor(undefined, { terminal: "named transfer: t/b" }), held)
+  assert.deepEqual(await commandFor(({ remote, dir }) => {
+    const other = `${dir} other`
+    execFileSync("git", ["clone", "-q", remote, other], { stdio: "ignore" })
+    git(other, "checkout", "-q", "-b", "work")
+    commit(other, "theirs")
+    git(other, "push", "-q", "origin", "work")
+  }), held)
+  // One that is too slow to read, and one that can't be read.
+  const answering = (slow) => (dir) => ({ budgetMs: 8_000, git: (cwd, args, timeout, { input = "" } = {}) => cwd === dir ? slow() : new Promise((resolve) => {
+    const child = execFile("git", ["-C", cwd, ...args], (error, stdout) => resolve(error ? null : stdout.trim()))
+    child.stdin.on("error", () => {})
+    child.stdin.end(input)
+  }) })
+  assert.deepEqual(await commandFor(undefined, { git: answering(() => new Promise(() => {})) }), held)
+  assert.deepEqual(await commandFor(undefined, { git: answering(async () => null) }), held)
+})
+
+test("whose branch it is depends on the authors of the unpushed commits, not of what was merged in", async () => {
+  for (const [author, tracks] of [["Mate <mate@example.invalid>", "origin/work"], ["T <t@example.invalid>", undefined]]) {
+    const { dir } = clone()
+    git(dir, "commit", "-q", "--amend", "--no-edit", "--author", author)
+    git(dir, "push", "-q", "-u", "origin", "HEAD")
+    commit(dir, "mine")
+    git(dir, "checkout", "-q", "main")
+    commit(dir, "on main")
+    git(dir, "commit", "-q", "--amend", "--no-edit", "--author", "Mate <mate@example.invalid>", "--date", "2035-01-01T00:00:00Z")
+    git(dir, "push", "-q", "origin", "main")
+    git(dir, "checkout", "-q", "work")
+    git(dir, "merge", "-q", "--no-edit", "main")
+    const [entry] = await look(dir)
+    assert.deepEqual([entry.commits, entry.tracks, entry.push_command === undefined], [2, tracks, tracks !== undefined])
+  }
+})
+
+test("no command when a setting that decides where the push goes can't be read", async () => {
+  const { dir } = clone()
+  const failing = (cwd, args, timeout, { input = "" } = {}) => new Promise((resolve) => {
+    if (args.includes("branch.work.pushRemote")) return resolve(null)
+    const child = execFile("git", ["-C", cwd, ...args], (error, stdout) => resolve(error ? null : stdout.trim()))
+    child.stdin.on("error", () => {})
+    child.stdin.end(input)
+  })
+  const [entry] = await unpushedWork([{ name: "t/fix", slug: "fix", body: body([dir]) }], { ...BUDGET, git: failing })
+  assert.deepEqual([entry.unsettled, entry.push_command], [true, undefined])
+})
+
+test("a card that writes the folder from the home folder has a say", async () => {
+  const { dir } = clone()
+  const cards = (text) => [{ name: "t/fix", slug: "fix", body: body([dir]) }, { name: "t/other", slug: "other", body: text }]
+  const env = { ...process.env, HOME: path.dirname(dir) }
+  assert.deepEqual((await unpushedWork(cards("Do not push ~/work tree yet."), { ...BUDGET, env }))[0].read_first, { cards: ["t/other"], lines: 1 })
+  assert.equal((await unpushedWork(cards("Do not push ~/work tree-two."), { ...BUDGET, env }))[0].read_first, undefined)
+})
+
+test("a held folder that isn't a checkout holds nothing, and a Git that fails outright fails no session start", async () => {
+  const { dir } = clone()
+  const plain = path.join(path.dirname(dir), "plain folder")
+  mkdirSync(plain)
+  const cards = [{ name: "t/a", slug: "a", body: body([plain], { note: "Do not push." }) }, { name: "t/b", slug: "b", body: body([dir]) }]
+  assert.match((await unpushedWork(cards, BUDGET))[0].push_command, /push -u origin HEAD$/u)
+  assert.deepEqual(await unpushedWork(cards, { ...BUDGET, git: async () => { throw new Error("no Git") } }), [])
+})
+
 test("task_update says it for an open card on every call, until the commits are on a remote", async () => {
   const { dir } = clone()
   const root = await mkTempDeskRoot()
-  await task_create({ deskRoot: root, input: { track: "t", slug: "fix", title: "Fix it", body: body([dir]), repos: [] } })
+  const create = (slug, text) => task_create({ deskRoot: root, input: { track: "t", slug, title: slug, body: text, repos: [] } })
+  await create("fix", body([dir]))
   const update = (input = {}) => task_update({ deskRoot: root, input: { track: "t", slug: "fix", note: "waiting for a read", ...input } })
   for (let call = 0; call < 2; call += 1) {
     const answer = await update()
-    assert.deepEqual(answer.unpushed_commits.map(({ worktree, commits }) => [worktree, commits]), [[dir, 1]])
-    assert.match(answer.unpushed_note, /on this machine only\. Run each `push_command` now/u)
+    assert.deepEqual(answer.unpushed_commits, [{ worktree: dir, branch: "work", commits: 1, next: `Push: \`git -C ${shellQuote(dir)} push -u origin HEAD\`` }])
+    assert.match(answer.unpushed_note, /on this machine only\./u)
   }
+  await create("other", body([dir], { note: "Do not push." }))
+  assert.match((await update()).unpushed_commits[0].next, /^Before you push, read what t\/other says about it/u)
+  await task_update({ deskRoot: root, input: { track: "t", slug: "other", status: "cancelled", note: "not needed" } })
+  assert.match((await update()).unpushed_commits[0].next, /^Push: /u)
   git(dir, "push", "-q", "origin", "HEAD")
-  assert.equal((await update()).unpushed_commits, undefined)
-})
-
-test("task_update's note fits what it found", () => {
-  const entry = { card: "t/fix", worktree: "/w", branch: "b", commits: 1 }
-  assert.deepEqual(unpushedAnswer([]), {})
-  const held = unpushedAnswer([{ ...entry, held: "Do not push." }])
-  assert.deepEqual(held.unpushed_commits, [{ worktree: "/w", branch: "b", commits: 1, held: "Do not push." }])
-  assert.match(held.unpushed_note, /leave those here if that line says not to push\.$/u)
-  assert.match(unpushedAnswer([entry]).unpushed_note, /only\. Where there is no command/u)
+  const pushed = await update()
+  assert.deepEqual([pushed.unpushed_commits, pushed.unpushed_note], [undefined, undefined])
 })
