@@ -124,7 +124,7 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "622c248b329ba5ccf32982151ba19069792adf4086983c27a3da681c08129bae",
+  "reviewedSourceFingerprint": "ef8e80d8dca4b91c6d206b622d51aad9ef96b2c545ca06f75b1ee9b4f7e3724d",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3727",

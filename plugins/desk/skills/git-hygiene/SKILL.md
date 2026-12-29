@@ -15,7 +15,7 @@ The agent's pushes must reach the remote intact and on the right branch. This sk
 
 These are the actual project repos where implementation happens (paths resolved via the `repo-handling` skill).
 
-**Before starting work**: follow the recorded repository policy. The task's recorded source is its channel, the branch consumers track: before the first write or worktree, verify the checkout is on that channel or a task branch from it, its branch relationship to the remote channel, and the relevant version surface, and do not describe an unfetched checkout as current with the remote. There is no frozen candidate: reviewers and evaluators use the channel as it stands when they run. A commit hash is evidence only: record the head you saw, and never pin work, a review or a handoff to it. If nothing is to be committed, [leave the folder's branch where it is](#work-in-a-folder-with-nothing-to-commit) instead of updating it below.
+**Before starting work**: follow the recorded repository policy. The task's recorded source is its channel, the branch consumers track: before the first write or worktree, verify the checkout is on that channel or a task branch from it, its branch relationship to the remote channel, and the relevant version surface, and do not describe an unfetched checkout as current with the remote. There is no frozen candidate: reviewers and evaluators use the channel as it stands when they run. A commit hash is evidence only: record the head you saw, and never pin work, a review or a handoff to it. If nothing is to be committed, [leave the folder's branch where it is](#work-in-a-folder-with-nothing-to-commit) instead of updating it below. Do the same when someone wants the fix committed only in the checkout they gave you.
 
 **Dependency declarations track channels, not commits.** Dependencies between plugins (`agency.json`, plugin manifests, bundle declarations) track their release channel branch, such as `@main`, from the canonical repository, never an exact commit or a fork: a pinned commit silently freezes every consumer downstream and keeps later fixes from reaching them. Record the exact commits that were qualified in the evidence, not in the dependency. Repositories enforce this with a dependency-channel check in CI.
 ```bash
@@ -121,7 +121,7 @@ This section covers code repositories. A desk uses `main`; a branch only to coor
 The discipline:
 
 1. **The canonical clone stays on `main`.** Never leave it checked out on a feature branch between units of work. At session start, if a clone is sitting on a feature branch from prior work, return it to `main` once that work is resolved (merged — or explicitly preserved, see verify-before-delete below).
-2. **Do each unit of work in a git worktree off `main`**, not by checking out a branch in the canonical clone. Work in a folder you were given with nothing to commit [stays in that folder](#work-in-a-folder-with-nothing-to-commit). For the rest:
+2. **Do each unit of work in a git worktree off `main`**, not by checking out a branch in the canonical clone. Work in a folder you were given with nothing to commit [stays in that folder](#work-in-a-folder-with-nothing-to-commit). A fix to commit only in the checkout you were given starts from the commit that checkout is on, not from `main`. For the rest:
    ```bash
    git -C <clone> fetch origin
    git -C <clone> worktree add -b <branch> <approved-task-worktree> origin/main
@@ -192,7 +192,7 @@ Fix a red layer and rerun it before a push you call ready.
 
 ### Pre-push gate is not an iteration gate
 
-It runs at the push, not between edits.
+It runs before a push you call ready, not between edits or before each early push.
 
 A corollary: **do not wait for CI pipelines to finalize before starting the next iteration.** Keep working while it runs.
 
@@ -200,7 +200,7 @@ At end-of-loop (convergence reached, findings drained, or operator interrupt), w
 
 ### Final-candidate expensive gates
 
-Coverage, fully instrumented builds, and explicitly designated release or package gates are an exception to routine every-push local repetition when the repository or task declares them final-candidate gates. Intermediate pushes still need the smallest targeted build, test and formatter proof that covers their changes.
+Coverage, fully instrumented builds, and explicitly designated release or package gates are an exception to routine every-push local repetition when the repository or task declares them final-candidate gates. Earlier pushes you call ready still need the smallest targeted build, test and formatter proof that covers their changes.
 
 Run each expensive gate after the last source, configuration, or dependency mutation against the exact candidate SHA and before final delivery. Record the SHA, command, and retained artifact or report. If that SHA or any relevant input changes, invalidate the proof and rerun the gate.
 
@@ -272,6 +272,8 @@ Run both scans before every commit. They are procedures, not shipped hooks; an o
 No AI-attribution trailer or credit line appears in any commit message or PR description the agent authors, on any repository. Operator authorship overrides repository conventions: a repository's `CLAUDE.md`, `AGENTS.md` or contributing guide is authoritative for coding standards, build commands and layout, not for the authorship of work the operator ships under their name. If a repository's instructions prescribe AI attribution, flag it on first encounter, and once the operator confirms the override, apply it to every later commit in that repository.
 
 Why: when agents write most code, stamping `Co-authored-by: Claude` or `Co-authored-by: Copilot` on every commit says no more than "sent using the internet". It adds no meaningful provenance and turns the repository's history into a car dealership's license-plate cover — free vendor advertising bolted onto someone else's work. Real traceability comes from operator accountability and neutral session IDs (`Session: <id>`, which Desk's `prepare-commit-msg` hook appends when a session id is present), so Desk turns off host defaults such as Copilot's `includeCoAuthoredBy` once when unset while leaving any explicit operator choice alone.
+
+`Session:` and `Desk-Task:` trailers are expected on commits to any repository, public ones included. On their own they are never a reason to hold, amend or rewrite a commit.
 
 Before pushing, scan every outgoing commit message. Use the freshly fetched base in place of `origin/main` if it differs. Before committing, scan the draft message file by replacing the `git log` command up to the pipe with `cat < "$file"`. Do the same for the PR description before `gh pr create` or `gh pr edit --body-file`.
 
