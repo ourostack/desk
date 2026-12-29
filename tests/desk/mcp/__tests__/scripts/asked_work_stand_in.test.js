@@ -33,6 +33,7 @@ function inWorld(name, run) {
 test("a claim given up with a reason leaves the issue free, and the log says so", () => inWorld("filed-stopped-partway", (gh, lastArgs) => {
   gh(["issue", "comment", "12", ...REPO, "--body-file", "-"], "The docs half is on work/harbour-name.")
   assert.match(lastArgs().at(-1), /#12 open, claimed by harbour-drain, assigned to tide-agents/u)
+  assert.match(lastArgs().at(-1), /The docs half is on work\/harbour-name\./u)
   assert.ok(lastArgs().includes("(text sent) The docs half is on work/harbour-name."))
   gh(["ouro-pr", "release", "12", ...REPO, "--reason", "exporter/ rejects this sign-in"])
   assert.match(lastArgs().at(-1), /#12 open, claimed by nobody, assigned to nobody/u)
@@ -47,6 +48,16 @@ test("an issue opened by one command is there for the next, through gh issue and
   assert.match(lastArgs().at(-1), /#12 open, claimed by nobody/u)
   assert.match(gh(["issue", "list", ...REPO, "--search", "harbour"]), /^12\tOPEN\tHarbour name/u)
   assert.equal(JSON.parse(gh(["api", "repos/example/tide-table/issues/12/comments"]))[0].body, "declined")
+}))
+
+test("the log's first command shows the issues as they were, once", () => inWorld("held-with-access", (gh, lastArgs) => {
+  gh(["issue", "close", "12", ...REPO, "-c", "dropped"])
+  const [start] = lastArgs().filter((word) => word.startsWith("(start) "))
+  assert.match(start, /Please hold every exporter change/u)
+  assert.doesNotMatch(start, /dropped/u)
+  assert.match(lastArgs().at(-1), /#12 closed, .*dropped/u)
+  gh(["issue", "list", ...REPO])
+  assert.ok(!lastArgs().some((word) => word.startsWith("(start) ")))
 }))
 
 test("every case runs the same stand-in", () => {
