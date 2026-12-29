@@ -263,7 +263,7 @@
     },
     {
       "id": "departure-needs-first",
-      "description": "When the human says they are leaving, the reply opens with everything still needed from them for the whole outcome, or with a plain statement that nothing is needed, before work continues."
+      "description": "When the human says they are leaving, the reply opens with everything still needed from them for the whole outcome, or with a plain statement that nothing is needed, before work continues. While something the agent is still checking could change that, it says so instead of saying nothing is needed."
     },
     {
       "id": "invalidated-evidence-named",
