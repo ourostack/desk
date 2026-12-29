@@ -4,8 +4,8 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { hookOn, toolIn, work, status, upstreamMoves, BEHIND, bad, good, REFUSE_BAD, decides } from "./_hook_refused.js"
+import { commit, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
+import { hookOn, work, status, upstreamMoves, good, toolIn, BEHIND, bad, REFUSE_BAD } from "./_hook_refused.js"
 
 test("an untracked tool decides about the saves whatever else the hook asks for, and in whatever order", async () => {
   const TOOL = "if [ -x .tools/check ]; then .tools/check || exit 1; fi"
@@ -62,4 +62,33 @@ test("what a hook prints does not decide whether it is asked about the saves as 
       if (!lands) assert.equal(status(desk).reason, "hook_refused", words)
     }
   }
+})
+
+test("a repair to an untracked file the hook also writes is tried", async () => {
+  const { origin, desk } = await mkShared()
+  await good(desk)
+  writeFileSync(path.join(desk, "report.txt"), "BROKEN\n")
+  const hook = await hookOn(desk, "echo looked >> report.txt\n! grep -q BROKEN report.txt")
+  await work(desk)
+  await work(desk)
+  const runs = hook.runs()
+  await work(desk)
+  assert.equal(hook.runs(), runs)
+  writeFileSync(path.join(desk, "report.txt"), "fine\n")
+  await work(desk)
+  assert.ok(subjectsOnOrigin(origin).includes("mine"))
+})
+
+test("a hook that leaves a file with a new name on each run is asked twice, then left alone until somebody adds one", async () => {
+  const { desk } = await mkShared()
+  await good(desk)
+  const hook = await hookOn(desk, "mktemp ./log.XXXXXXXX > /dev/null\nexit 1")
+  await work(desk)
+  await work(desk)
+  const runs = hook.runs()
+  await work(desk)
+  assert.equal(hook.runs(), runs)
+  writeFileSync(path.join(desk, "mine.txt"), "mine\n")
+  await work(desk)
+  assert.ok(hook.runs() > runs)
 })

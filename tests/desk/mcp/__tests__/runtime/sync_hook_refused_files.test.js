@@ -3,10 +3,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { chmodSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync, chmodSync, symlinkSync, readFileSync, readdirSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { hookOn, work, status, upstreamMoves, BEHIND, bad, good, put } from "./_hook_refused.js"
+import { hookOn, work, status, upstreamMoves, good, BEHIND, bad, gitRunsConfiguredHooks, put } from "./_hook_refused.js"
 import { deliveryPaths } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 
 test("a hook that changes repositories inside the desk changes them in the checkout only", async () => {
@@ -91,4 +91,47 @@ test("a folder a hook locks in the copy doesn't stop the save that landed from b
   await hookOn(desk, `${BEHIND}\nmkdir -p out/deep && touch out/deep/log && chmod 000 out/deep`)
   assert.equal((await work(desk)).result, "ok")
   assert.ok(subjectsOnOrigin(origin).includes("mine"))
+})
+
+test("wherever the hook is kept, it decides about the saves as they would land, not about a checkout that is behind", async () => {
+  const places = {
+    "the repository's own folder": (desk) => path.join(desk, ".git", "hooks"),
+    "an ignored folder": (desk) => { git(desk, ["config", "core.hooksPath", ".husky/_"]); return path.join(desk, ".husky", "_") },
+    "a folder elsewhere": (desk) => { git(desk, ["config", "core.hooksPath", `${desk}-hooks`]); return `${desk}-hooks` },
+    "a tracked folder": (desk) => { git(desk, ["config", "core.hooksPath", ".githooks"]); return path.join(desk, ".githooks") },
+    ...(gitRunsConfiguredHooks() ? { "Git's own settings": null } : {}),
+  }
+  for (const [place, folder] of Object.entries(places)) {
+    for (const [body, lands] of [["[ -f notes/remote.md ] || exit 1\nexit 0", true], ["exit 1", false]]) {
+      const { origin, desk, elsewhere } = await mkShared()
+      const script = `#!/bin/sh\n${body}\n`
+      if (folder === null) {
+        writeFileSync(`${desk}-hook.sh`, script, { mode: 0o755 })
+        git(desk, ["config", "hook.mine.event", "pre-push"])
+        git(desk, ["config", "hook.mine.command", `sh '${`${desk}-hook.sh`.replaceAll("\\", "/")}'`])
+      } else {
+        const dir = folder(desk)
+        mkdirSync(dir, { recursive: true })
+        if (place === "an ignored folder") writeFileSync(path.join(dir, ".gitignore"), "*\n")
+        writeFileSync(path.join(dir, "pre-push"), script, { mode: 0o755 })
+        if (place === "a tracked folder") { git(desk, ["add", ".githooks"]); git(desk, ["commit", "-q", "--no-verify", "-m", "hook"]) }
+      }
+      await upstreamMoves(elsewhere, "notes/remote.md")
+      await commit(desk, "tasks/mine.md", "mine\n", "mine")
+      await work(desk)
+      assert.equal(subjectsOnOrigin(origin).includes("mine"), lands, `${place}: ${body}`)
+      if (!lands) assert.equal(status(desk).reason, "hook_refused", place)
+    }
+  }
+})
+
+test("a hooks folder that is missing or isn't a folder holds nothing back", async () => {
+  for (const make of [() => {}, (place) => writeFileSync(place, "not a folder\n")]) {
+    const { origin, desk } = await mkShared()
+    git(desk, ["config", "core.hooksPath", `${desk}-hooks`])
+    make(`${desk}-hooks`)
+    await commit(desk, "tasks/mine.md", "mine\n", "mine")
+    await work(desk)
+    assert.ok(subjectsOnOrigin(origin).includes("mine"))
+  }
 })

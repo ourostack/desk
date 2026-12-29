@@ -9,7 +9,7 @@ import * as path from "node:path"
 import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commit, git, instantClock, logBacklog, mkDiverged, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { SECRET, hookOn, REFUSE, counting, work, status, show, upstreamMoves, good } from "./_hook_refused.js"
+import { SECRET, hookOn, REFUSE, counting, work, status, show, upstreamMoves } from "./_hook_refused.js"
 import { deskPushReceipt, runPushWorker, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 
@@ -205,33 +205,4 @@ test("putting back a file the hook changes each time is a repair, and a newly na
   const runs = logging.runs()
   await work(logs.desk)
   assert.equal(logging.runs(), runs)
-})
-
-test("a repair to an untracked file the hook also writes is tried", async () => {
-  const { origin, desk } = await mkShared()
-  await good(desk)
-  writeFileSync(path.join(desk, "report.txt"), "BROKEN\n")
-  const hook = await hookOn(desk, "echo looked >> report.txt\n! grep -q BROKEN report.txt")
-  await work(desk)
-  await work(desk)
-  const runs = hook.runs()
-  await work(desk)
-  assert.equal(hook.runs(), runs)
-  writeFileSync(path.join(desk, "report.txt"), "fine\n")
-  await work(desk)
-  assert.ok(subjectsOnOrigin(origin).includes("mine"))
-})
-
-test("a hook that leaves a file with a new name on each run is asked twice, then left alone until somebody adds one", async () => {
-  const { desk } = await mkShared()
-  await good(desk)
-  const hook = await hookOn(desk, "mktemp ./log.XXXXXXXX > /dev/null\nexit 1")
-  await work(desk)
-  await work(desk)
-  const runs = hook.runs()
-  await work(desk)
-  assert.equal(hook.runs(), runs)
-  writeFileSync(path.join(desk, "mine.txt"), "mine\n")
-  await work(desk)
-  assert.ok(hook.runs() > runs)
 })

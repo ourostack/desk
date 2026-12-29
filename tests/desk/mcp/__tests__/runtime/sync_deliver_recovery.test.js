@@ -337,7 +337,7 @@ test("when the full copy of the rebuilt tree cannot be made, the hook's refusal 
     const result = deliver({ root: desk, spawnGit: broken })
     assert.equal(result.reason, "hook_refused", step)
     assert.ok(seen > 0, step)
-    assert.equal(result.hook_refusal, undefined, "only the rebuilt tree's refusal is remembered")
+    assert.equal(result.hook_refusal.key, null, "kept to be shown, but the next delivery asks the hook again")
   }
 })
 
