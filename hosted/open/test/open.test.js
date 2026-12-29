@@ -521,14 +521,3 @@ test("the privacy notice and the terms open for anyone, and every page and the b
   const make = await web.press(await web.visit((await client(service)).address), "Continue");
   assert.match(make.html, /you agree to <a href="\/terms"[\s\S]*>Make my desk</);
 });
-
-test("a sign-in that never makes a desk is listed for deletion, and making one takes it off", async () => {
-  const listed = async ({ oid }) => (await service.rows(`SELECT person FROM leaving WHERE person = '${oid}'`)).length;
-  const sam = person();
-  const web = browser(service);
-  service.ouro.person = sam;
-  const make = await web.press(await web.visit((await client(service)).address), "Continue");
-  assert.equal(await listed(sam), 1);
-  await web.press(make, "Make my desk");
-  assert.equal(await listed(sam), 0);
-});

@@ -4,7 +4,7 @@ import { env as settings } from "cloudflare:workers";
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
 import { createRedirectPolicy } from "../../src/auth/redirects.js";
 import { failed, signedInFor } from "./account.js";
-import { code, count, finishedSignIn, fullToday, makeDesk, noDeskYet, openAccount, placesOpen, sentToSignIn, whoIs } from "./accounts.js";
+import { code, count, finishedSignIn, fullToday, makeDesk, openAccount, placesOpen, sentToSignIn, whoIs } from "./accounts.js";
 import { use } from "./move.js";
 import { ACCOUNT, addToClaude, AGREE, ALWAYS_ALLOW, back as goBack, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
@@ -122,7 +122,7 @@ export async function cameBack(request, env) {
     return show(`Connect this desk to ${app ?? "an app on this computer"}?`, `<p>It's the desk that ${named(person, "your Apple sign-in")} opens. The ${app ?? "app"} that sent you here can then find, add and change everything on it. ${yours}</p>${form(`/start?state=${encodeURIComponent(state)}`, [], button("Connect") + notNow)}`, { headers: sent });
   }
   const { taken, newcomer } = known;
-  await Promise.all([count(env, newcomer?.ours, "signed_in_new"), noDeskYet(env, person)]);
+  await count(env, newcomer?.ours, "signed_in_new");
   const next = await oauth.beginUpstream(wanted, { data: { newcomer, back, at: Date.now() }, headers });
   const action = `/start?state=${encodeURIComponent(next.state)}`;
   if (taken) {

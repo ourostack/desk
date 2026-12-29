@@ -18,7 +18,7 @@ export const privacy = () =>
       `<p>A private link works differently. With no sign-in, it opens part of a desk that someone else keeps on GitHub. Whoever can open that there can read all of it, and anyone with your link can read your part. To copy or delete it, ask the person who gave you the link.</p>` +
       `<h2>What we keep, and why</h2><p>Only what it takes to run Desk, fix it, protect it and answer you. Running it is our contract with you, <a href="/terms">the terms</a>. The rest is what the law calls our legitimate interest.</p>` +
       list(
-        "<strong>Signing in:</strong> your email address, or a private one from the company you sign in with, such as Apple. You can't have a desk without one. For about a week, also when you signed in, from which network address and roughly where.",
+        "<strong>Signing in:</strong> your email address, or a private one from the company you sign in with, such as Apple. You can't have a desk without one. For about a week, also when you signed in, from which network address and roughly where. And whether you use it for anything else of ours.",
         "<strong>Your desk:</strong> your notes and their history, the apps you connect, who you share with, where it's kept, how big it is, and the days you made it and last used it.",
         "<strong>Stopping abuse:</strong> your network address as a scrambled code, for about a day.",
         "<strong>Totals:</strong> how often things happen each day, such as saves and errors. They don't say who.",
