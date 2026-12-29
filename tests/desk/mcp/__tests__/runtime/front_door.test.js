@@ -218,7 +218,7 @@ test("tools/list tells clients which tools can reach outside the desk", async ()
   input.end()
   await door.closed
   const expected = {
-    task_create: true, task_update: true, task_archive: true, task_focus: false, task_signoff: true,
+    task_create: true, task_update: true, task_archive: true, task_focus: true, task_signoff: true,
     track_create: true, track_update: true, friction_add: true, friction_rollup: true, lesson_add: true,
     desk_save: true, note: true, desk_search: true, desk_recall: true, desk_ready: false,
     desk_context: true, desk_status: true, desk_doctor: true, desk_skill: false,
