@@ -758,20 +758,25 @@ async function assertArchiveSourceIsRelocationSafe({
     throw Object.assign(new Error(`task_archive: Choose an archive destination outside the source: archive destination cannot be inside source directory: ${archiveDir}`), { code: "task_archive_archive_destination_cannot_be_inside" })
   }
 
-  const sourceReferent = await fs.realpath(srcFile)
+  if (!(await linkKeepsReferent({ file: srcFile, card: path.basename(srcFile), realSrcDir, realArchiveDir }))) {
+    throw Object.assign(new Error(`task_archive: Use a real file or folder instead of the symlink: task.md symlink would change referent when archived: ${srcFile}`), { code: "task_archive_task_md_symlink_would_change" })
+  }
+}
+
+/** Whether the link `file`, at `card` in the folder `realSrcDir`, leads to the same file once that folder is at `realArchiveDir` (any new place). */
+export async function linkKeepsReferent({ file, card, realSrcDir, realArchiveDir }) {
+  const sourceReferent = await fs.realpath(file)
   const expectedReferent = isPathContained(realSrcDir, sourceReferent)
     ? path.join(realArchiveDir, path.relative(realSrcDir, sourceReferent))
     : sourceReferent
   const relocatedReferent = await realpathAfterArchive(
-    path.join(realArchiveDir, path.basename(srcFile)),
+    path.join(realArchiveDir, card),
     { realSrcDir, realArchiveDir },
   )
   // The walk above follows the link text as written; the real path is the operating system's own spelling (on Windows a
   // link written with an 8.3 short name or other letter case), so a referent that already exists is compared by that.
   const relocatedSpelling = relocatedReferent === null ? null : await realpathOrSame(relocatedReferent)
-  if (relocatedSpelling !== expectedReferent) {
-    throw Object.assign(new Error(`task_archive: Use a real file or folder instead of the symlink: task.md symlink would change referent when archived: ${srcFile}`), { code: "task_archive_task_md_symlink_would_change" })
-  }
+  return relocatedSpelling === expectedReferent
 }
 
 async function realpathOrSame(candidate) {
@@ -783,7 +788,7 @@ async function realpathOrSame(candidate) {
   }
 }
 
-async function prospectiveArchiveDir(archiveDir) {
+export async function prospectiveArchiveDir(archiveDir) {
   const archiveParent = path.dirname(archiveDir)
   const realArchiveParent = await pathExists(archiveParent)
     ? await fs.realpath(archiveParent)
@@ -795,7 +800,7 @@ async function prospectiveArchiveDir(archiveDir) {
 }
 
 async function realpathAfterArchive(candidate, { realSrcDir, realArchiveDir }) {
-  let { root, segments } = splitAbsolutePath(candidate)
+  const { root, segments } = splitAbsolutePath(candidate)
   let resolved = root
   let followedLinks = 0
 
@@ -836,16 +841,14 @@ async function realpathAfterArchive(candidate, { realSrcDir, realArchiveDir }) {
     followedLinks += 1
     if (followedLinks > 40) return null
 
-    const linkTarget = await fs.readlink(inspectionPath)
-    const nextPath = path.resolve(
-      path.dirname(virtualPath),
-      linkTarget,
-      ...segments,
-    )
-    const splitPath = splitAbsolutePath(nextPath)
-    root = splitPath.root
-    segments = splitPath.segments
-    resolved = root
+    const linkText = await fs.readlink(inspectionPath)
+    // The link's own segments are walked one by one, as POSIX systems do: collapsing `..` first would skip a folder that is
+    // missing, or is a link, at the new place. Windows does collapse `..` first, and takes `/` as a separator too.
+    /* istanbul ignore next -- the Windows suite runs the first branch; coverage is measured on Linux. */
+    const linkTarget = process.platform === "win32" ? path.normalize(linkText) : linkText
+    const targetRoot = path.parse(linkTarget).root
+    if (targetRoot !== "") resolved = path.resolve(path.dirname(virtualPath), targetRoot)
+    segments.unshift(...linkTarget.slice(targetRoot.length).split(path.sep).filter(Boolean))
   }
 
   return resolved
