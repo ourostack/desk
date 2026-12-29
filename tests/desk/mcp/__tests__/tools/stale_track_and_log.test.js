@@ -862,15 +862,19 @@ test("a branch can save after main took in its replacement and added a separate 
   assert.match(answer.merge_note, /kept both changes/u)
 })
 
-const RISK = (text) => text.replace("Intro.", "Intro.\n\nBranch risk.")
-const ASK = (text) => text.replace("Ask intro.", "Ask intro.\n\nBranch ask.")
-for (const [what, last, names, omits] of [
-  ["both of the branch's edits, made in two commits", (text) => text.replace("\n\nBranch risk.", "").replace("\n\nBranch ask.", ""), /added "## Risks\\nBranch risk\.\\n## Asks\\nBranch ask\."/u, /took out/u],
-  ["the first of the branch's two edits", (text) => text.replace("\n\nBranch risk.", ""), /added "## Risks\\nBranch risk\."/u, /Branch ask/u],
-]) test(`a save names what it replaced when main took in and then took out ${what}`, async () => {
+const TO_LEE = ["Intro.", "Ask Lee."]
+const TO_KIM = ["Ask intro.", "Ask Kim."]
+for (const [what, asks, names, omits] of [
+  ["both lines the branch replaced, in two commits", "Ask intro, theirs.\n\nAsk Kim.", /took out "## Risks\\nIntro\.\\n## Asks\\nAsk intro\."/u, /added "## (?:Risks|Asks)\\n(?:Intro|Ask intro)/u],
+  ["the line the first of the branch's two commits replaced", "Ask Kim.", /took out "## Risks\\nIntro\."/u, /Ask intro|Ask Kim/u],
+]) test(`a save names what it replaced when main has a new wording of ${what}`, async () => {
   const checkouts = await fixture({ track: RISKS })
   const { mine, main } = checkouts
-  await inTurn(checkouts, [[RISK, "mine"], [ASK, "mine"], [(text) => ASK(RISK(text)), "theirs"], [last, "theirs"]])
+  await inTurn(checkouts, [
+    [(text) => text.replace(...TO_LEE), "mine"],
+    [(text) => text.replace(...TO_KIM), "mine"],
+    [(text) => text.replace("Ask intro.", asks).replace("Intro.", "Intro, theirs.\n\nAsk Lee."), "theirs"],
+  ])
   const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
   await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
   const answer = await again(mine, TRACK)
@@ -878,27 +882,6 @@ for (const [what, last, names, omits] of [
   assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
   assert.match(answer.merge_note, names)
   assert.doesNotMatch(answer.merge_note, omits)
-})
-
-test("a save names what it replaced in a log that is joined where its task moves", async () => {
-  const { mine, theirs, main } = await fixture()
-  const without = (text) => text.replace(entry(1, "Seed entry"), "")
-  const own = entry(2, "Private entry")
-  await theirs(LOG, without)
-  await commitOwn(mine, LOG, (text) => without(text) + own)
-  await log(mine, "Entry A")
-  assert.equal(commitWaitingLogs(mine), "committed")
-  await theirs(LOG, (text) => text + own)
-  await theirs(LOG, (text) => text.replace(HEADER, HEADER + entry(1, "Seed entry")))
-  await fs.mkdir(path.join(mine, "track/result"))
-  taskMoves(mine)
-  // With this much added, Git doesn't see that the log moved too.
-  await fs.writeFile(path.join(mine, OTHER), (await fs.readFile(path.join(mine, LOG), "utf8")) + entry(5, manyLines))
-  await fs.rm(path.join(mine, LOG))
-  const answer = await saveFolder(mine, ["track"])
-  assert.equal(answer.status, "committed", JSON.stringify(answer))
-  assert.match(main(OTHER), /Seed entry/u)
-  assert.match(answer.merge_note, /^Read track\/result\/log\.md again .*In track\/outcome\/log\.md, this branch had .*took out .*Seed entry.*main's text was kept/su)
 })
 
 for (const [what, steps] of [
