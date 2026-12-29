@@ -600,7 +600,7 @@ test("#4101: a retry's look for drafts doesn't take the index lock, and names on
   await stops["left only the moved folder"](f)
   git(f.root,"add","-A")
   git(f.root,"commit","-qm","another session's save")
-  recordCapture({root:await fs.realpath(f.root),paths:[source,destination],message:"task_archive: mode-proof",capture:{before:"",branch:"none",expected:[],wrote:[]}})
+  recordCapture({root:git(f.root,"rev-parse","--show-toplevel").trim(),paths:[source,destination],message:"task_archive: mode-proof",capture:{before:"",branch:"none",expected:[],wrote:[]}})
   const drafts = async folder => {
     const { drafts: look } = await stoppedArchive({effectiveRoot:path.join(f.root,folder),srcDir:f.source,archiveDir:f.destination,spawnGit:spawnSync})
     const before = readFileSync(index), names = look()
