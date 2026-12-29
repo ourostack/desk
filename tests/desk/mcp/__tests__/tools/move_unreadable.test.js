@@ -104,16 +104,17 @@ test("#4224: a move keeps naming a record that isn't UTF-8 as one to repoint, be
   assert.equal(Object.hasOwn(result, "not_checked"), false)
 })
 
-test("#4224: a file that goes away while Desk looks for mentions isn't named", async (t) => {
-  const root = await fixture({ onGit: false }), gone = path.join(root, "note.md"), { readFile } = fs
+test("#4224: a note or record that goes away while Desk looks through the desk isn't named", async (t) => {
+  const root = await fixture({ onGit: false }), gone = [path.join(root, "note.md"), path.join(root, "_shared/cites.json")], { readFile } = fs
   t.mock.method(fs, "readFile", async (file, ...rest) => {
-    if (file === gone) await fs.rm(gone, { force: true })
+    if (gone.includes(file)) await fs.rm(file, { force: true })
     return readFile(file, ...rest)
   })
   const result = await moveTask({ deskRoot: root, input: { track: "t", slug: "job", to_track: "u" } })
   assert.equal(result.to, "u/job")
   assert.equal(result.mentions.includes("note.md"), false)
   assert.equal(Object.hasOwn(result, "not_checked"), false)
+  assert.equal(Object.hasOwn(result, "citations_not_repointed"), false)
 })
 
 // An archive on a desk without Git that stops just after moving the folder. `outside.md` stands beside the desk, and another inside it.
@@ -139,6 +140,8 @@ test("#4224: without Git, running a stopped archive again names the links that l
     "t/_archive/job/task.md ../../../gone.md",
     "t/_archive/job/task.md ../../../outside.md",
   ])
+  // Without Git nothing shows whether an outside link was already put right, so the reply mustn't call it wrong.
+  for (const { destination, reason } of result.links.not_rewritten) if (destination?.includes("outside.md")) assert.match(reason, /can't tell which it should open/u)
   assert.match(result.next, /links\.not_rewritten/u)
 })
 

@@ -448,7 +448,8 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
         const here = linkTargets(text, rel), there = linkTargets(text, `${sourcePrefix}/${name}`)
         for (const miss of rewrite(text, rel).unresolved) {
           const [now, then] = [here, there].map((targets) => targets.get(miss.destination))
-          if (miss.destination === null || !exists(now) || (now !== then && !/^(?:\.\.\/)*\.\.$/u.test(then) && exists(then))) once.push({ file: rel, ...miss })
+          if (miss.destination === null || !exists(now)) once.push({ file: rel, ...miss })
+          else if (now !== then && !/^(?:\.\.\/)*\.\.$/u.test(then) && exists(then)) once.push({ file: rel, destination: miss.destination, reason: EITHER })
         }
         for (const destination of new Set(led(text, rel).either)) once.push({ file: rel, destination, reason: EITHER })
       }
