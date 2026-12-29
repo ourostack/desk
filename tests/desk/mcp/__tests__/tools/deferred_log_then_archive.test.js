@@ -403,7 +403,7 @@ for (const [when, between] of [["still waiting", () => {}], ["already committed 
   const [head, staged, file] = [git(root, ["rev-parse", "HEAD"]), git(root, ["show", ":track/existing/log.md"]), readFileSync(log, "utf8")]
   assert.match(staged, /person's draft/u)
   assert.doesNotMatch(file, /person's draft/u)
-  await assert.rejects(rename(root, ordinaryEnv), (error) => error.code === "move_commit_or_finish_that_work" && /Put the staged change in track\/existing\/log\.md into the file, or unstage it/u.test(error.message))
+  await assert.rejects(rename(root, ordinaryEnv), (error) => error.code === "move_commit_or_finish_that_work" && /Add the staged change in track\/existing\/log\.md to the file, or unstage it/u.test(error.message))
   assert.equal(git(root, ["rev-parse", "HEAD"]), head)
   assert.equal(git(root, ["show", ":track/existing/log.md"]), staged)
   assert.equal(readFileSync(log, "utf8"), file)
@@ -430,7 +430,7 @@ for (const [what, move] of [
   git(root, ["add", "."])
   await fs.writeFile(log, "# Log\n\nseed\n")
   const staged = git(root, ["show", ":track/existing/log.md"])
-  for (const allowed of [{}, { allow_dirty: true }]) await assert.rejects(move(root, allowed), /Put the staged change in track\/existing\/log\.md into the file/u)
+  for (const allowed of [{}, { allow_dirty: true }]) await assert.rejects(move(root, allowed), /Add the staged change in track\/existing\/log\.md to the file/u)
   assert.equal(git(root, ["show", ":track/existing/log.md"]), staged)
   git(root, ["checkout", "-q", "--", "track/existing/log.md"])
   appendFileSync(log, "\nMore, not staged.\n")

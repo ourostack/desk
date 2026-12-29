@@ -321,8 +321,8 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   const apart = unstagedLogs(root, paths, spawnGit).map((rel) => ({ rel, only: stagedOnlyState(root, rel, spawnGit) })).find(({ only }) => only !== false)
   // Moving a folder stages its files as they are, so this change would be gone, whatever the caller allows.
   if (apart?.only === true) {
-    throw Object.assign(new Error(`${tool}: Put the staged change in ${shown(apart.rel)} into the file, or unstage it, then move again: Git's index holds a change to that log that the file doesn't show, and the move would drop it. ` +
-      `git diff --cached -- ${JSON.stringify(shown(apart.rel))} shows it. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
+    throw Object.assign(new Error(`${tool}: Add the staged change in ${shown(apart.rel)} to the file, or unstage it, then move again: Git's index holds a change to that log that the file doesn't show, and the move would drop it. ` +
+      "Nothing was moved"), { code: "move_commit_or_finish_that_work" })
   }
   if (allowDirty) {
     if (apart === undefined) return
