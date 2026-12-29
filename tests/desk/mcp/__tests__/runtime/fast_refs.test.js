@@ -226,6 +226,26 @@ test("a missing hook and an unset gpgSign are answered from files, any mention a
   })
 })
 
+test("Git-configured hooks are left to Git while absent hooks stay fast", async () => {
+  await quiet((home) => {
+    const { root, git } = checkout()
+    const names = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]
+    for (const name of names) {
+      const args = ["hook", "run", "--ignore-missing", name]
+      writeFileSync(path.join(git, "config"), "")
+      assert.equal(fastGitAnswer(root, args).skipped, true)
+      writeFileSync(path.join(git, "config"), `[hook "mine"]\n\tevent = ${name}\n\tcommand = refuse\n`)
+      assert.equal(fastGitAnswer(root, args), null, `${name} configured in the repository`)
+    }
+
+    writeFileSync(path.join(git, "config"), "")
+    put(path.join(home, ".gitconfig"), '[hook "mine"]\n\tevent = post-commit\n\tcommand = refuse\n')
+    assert.equal(fastGitAnswer(root, ["hook", "run", "--ignore-missing", "post-commit"]), null)
+    const env = { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "hook.mine.event", GIT_CONFIG_VALUE_0: "pre-commit" }
+    assert.equal(fastGitAnswer(root, ["hook", "run", "--ignore-missing", "pre-commit"], undefined, env), null)
+  })
+})
+
 test("stripspace trims, collapses and ends with one newline", () => {
   assert.equal(stripspace("\n\n  a \t\n\n\n b\n\n\n"), "  a\n\n b\n")
   assert.equal(stripspace("\n \n"), "")
