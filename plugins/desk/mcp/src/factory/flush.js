@@ -399,7 +399,7 @@ function createClient({ runner, deadline, now, anonymousLookup = anonymousGithub
     const match = /gh version (\d+)\.(\d+)\.(\d+)/u.exec(String(version.stdout))
     if (match === null || compareVersion(match.slice(1).map(Number), MIN_GH_VERSION) < 0) stop("gh_too_old")
     const auth = await call(["auth", "token", "--user", account])
-    const token = auth.code === 0 ? String(auth.stdout).trim() : ""
+    const token = auth.code === 0 && !auth.timedOut ? String(auth.stdout ?? "").trim() : ""
     if (token === "") stop("auth_failed")
     state.token = token
   }
@@ -1673,7 +1673,7 @@ export function signedInAccounts(text) {
  * with its own token; one with push permission is preferred, then one that can fork, the active account first among
  * equals. Returns `{ result: "account_found", account, route, accounts }`, or `{ result: "no_account_can_deliver",
  * accounts }` where each account carries its `route` or the reason it cannot deliver (`store_not_visible`,
- * `auth_failed`, `forking_disabled`, `managed_account`), or another of `ACCOUNT_RESULTS` when gh cannot be asked.
+ * `auth_failed`, `token_refused`, `forking_disabled`, `managed_account`), or another of `ACCOUNT_RESULTS` when gh cannot be asked.
  * Tokens stay in memory and reach gh only as `GH_TOKEN`.
  */
 export async function chooseAccount({ store, runner, deadlineMs = 60000, now = Date.now }) {
@@ -1685,8 +1685,10 @@ export async function chooseAccount({ store, runner, deadlineMs = 60000, now = D
     const accounts = []
     for (const account of signedInAccounts(`${status.stdout ?? ""}\n${status.stderr ?? ""}`)) {
       const client = createClient({ runner, deadline, now })
+      let tokenRead = false
       try {
         await client.session(account)
+        tokenRead = true
         const answer = await client.api("GET", `repos/${store}`)
         if (answer.status === 200 && isPlainObject(answer.json)) {
           const route = deliveryRoute(account, answer.json)
@@ -1698,7 +1700,7 @@ export async function chooseAccount({ store, runner, deadlineMs = 60000, now = D
         }
       } catch (error) {
         if (!(error instanceof Stop) || error.code !== "auth_failed") throw error
-        accounts.push({ account, reason: "auth_failed" })
+        accounts.push({ account, reason: tokenRead ? "token_refused" : "auth_failed" })
       }
     }
     const chosen = accounts.find((entry) => entry.route === "direct") ?? accounts.find((entry) => entry.route === "fork")
