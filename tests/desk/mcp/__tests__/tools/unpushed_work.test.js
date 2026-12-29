@@ -755,6 +755,16 @@ test("task_update reads the whole card and every other card session start would,
   await task_create({ deskRoot: member.root, person: "sam", input: { track: "t", slug: "theirs", title: "theirs", body: body([member.dir], { note: "Do not push." }), repos: [] } })
   assert.match(await member.next(), /^Before you push, read what t\/theirs says/u)
 
+  // A Crew member's own update reads their other cards, and a folder with no card in it stops nothing.
+  const crew = { ...clone(), root: await mkTempDeskRoot() }
+  const own = (slug, text) => task_create({ deskRoot: crew.root, person: "sam", input: { track: "t", slug, title: slug, body: text, repos: [] } })
+  await own("fix", body([crew.dir]))
+  mkdirSync(path.join(crew.root, "desks", "sam", "t", "no-card"))
+  const samUpdates = async () => (await task_update({ deskRoot: crew.root, person: "sam", input: { track: "t", slug: "fix", note: "waiting" } })).unpushed_commits?.[0].next
+  assert.match(await samUpdates(), /^Push: /u)
+  await own("other", body([crew.dir], { note: "Do not push." }))
+  assert.match(await samUpdates(), /^Before you push, read what t\/other says/u)
+
   const cancelled = await setUp()
   assert.equal(await cancelled.next({ status: "cancelled" }), undefined)
 })
