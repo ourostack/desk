@@ -6,7 +6,7 @@ const QUOTED_TEXT = /(?<![\p{L}\p{N}])"[^"]*"|“[^“”]*”|`[^`]*`|(?<!\p{L}
 const UNPAUSE_PHRASE = /\b(?:unpause|off\s+hold|no\s+longer\s+(?:paused|blocked|on\s+hold)|done\s+pausing|(?:don['’]?t|do\s+not|stop|no\s+need\s+to)\s+(?:pause|pausing|hold\s+off|holding\s+off|stop\s+working|park\s+this|put\s+(?:this|it|the\s+task)\s+on\s+hold))\b/iu;
 const JOIN = "\\b(?:and|but)\\b";
 const PLEASE = "(?:please,?\\s+)?";
-const REQUEST = `(?:^|[.!?;:,\\n]\\s*|^approved\\s+${JOIN}\\s+|\\b(?:please|let['’]?s|let\\s+us|we\\s+should|i\\s+want\\s+to|go\\s+ahead\\s+and|(?:can|could|would)\\s+you)\\s+)`;
+const REQUEST = `(?:^|[.!?;:,\\n]\\s*|^approved\\s+${JOIN}\\s+|\\b(?:please|let['’]?s|let\\s+us|(?<!\\b(?:don['’]?t|do\\s+not)\\s+(?:think|believe)\\s+(?:that\\s+)?)we\\s+should|i\\s+want\\s+to|go\\s+ahead\\s+and|(?:can|could|would)\\s+you)\\s+)`;
 // A complete directive can end or give its timing. A narrower object (“on launching”, “this video”) limits the hold to that activity.
 const END_OR_TIME = "(?=\\s*(?:$|[.!?;:,—])|\\s+(?:for|until|while|again|now|yet|please)\\b)";
 // A reason can follow the directive: "because Sam is out", "- back in March" or "(Sam is out)".
@@ -18,7 +18,9 @@ const NOT_NARROWER = "(?!" + [
   "[^).!?;,\\n]{0,80}\\bonly\\s*(?:$|[).!?;,])",
   "(?!(?:waiting|pending|something|everything|nothing|running)\\b)\\p{L}+ing\\b(?!\\s+(?:is|are|was)\\b)",
 ].join("|") + ")";
-const REASON = `\\s+(?:because|since|due\\s+to)\\b|\\s+[-–]\\s+${NOT_NARROWER}|\\s*\\(${NOT_NARROWER}[^)]{0,300}(?:$|\\)\\s*(?:$|[.!?;:,\\n—–-]|(?:until|for|and|but|because|since)\\b))`;
+// "as Sam is out" is a reason; "as soon as CI fails" is a condition.
+const REASON_WORD = "(?:because|since|due\\s+to|as(?!\\s+(?:soon|long|far|if|an?)\\b))";
+const REASON = `\\s+${REASON_WORD}\\b|\\s+[-–]\\s+${NOT_NARROWER}|\\s*\\(${NOT_NARROWER}[^)]{0,300}(?:$|\\)\\s*(?:$|[.!?;:,\\n—–-]|(?:until|for|and|but|because|since)\\b))`;
 const END_TIME_OR_REASON = `(?:${END_OR_TIME}|(?=${REASON}))`;
 const SUBJECT = "(?:this|it|(?:this|the)\\s+(?:task|card|work|reminder))";
 const WORK = "(?:execution|work(?:ing)?)";
@@ -41,11 +43,11 @@ const NARROW_LEAD = /^(?:(?:ok(?:ay)?|and|but|so|also)\b,?\s+)?(?:(?:for|on|in)\
 const NAMED_LEAD = new RegExp(`^(?!${SUBJECT}$)(?:the|this|that|my|our)\\s+\\S+$`, "iu");
 // One word before a colon is usually who said it ("Sam: …"), unless it labels a sample.
 const SPEAKER = /^@?(?!(?:example|sample|input|output|text|title|subject|label|heading|caption|sentence|string|prompt|quote|copy|message|translate|rewrite|write|say|add|type|test)$)\p{L}[\p{L}'’-]*$/iu;
-const COME_BACK = `(?:we(?:['’]ll|\\s+will)\\s+)?come\\s+back\\s+to\\s+${SUBJECT}(?:\\s+(?:in|on|after|next|when|later)\\b|${END_OR_TIME})`;
+const COME_BACK = `(?:(?:we(?:['’]ll|\\s+will)|let['’]?s|let\\s+us)\\s+)?come\\s+back\\s+to\\s+${SUBJECT}(?:\\s+(?:in|on|after|next|when|later)\\b|${END_OR_TIME})`;
 const START_DEFERRAL = new RegExp(
   DEFERRAL_OPENING + "(?:" + [
     `${DO_NOT}\\s+start(?:\\s+(?:on\\s+)?(?<object>${CURRENT_TASK}))?\\s+yet(?:${END_TIME_OR_REASON}|(?=\\s+${JOIN}))`,
-    `no\\s+need\\s+right\\s+now\\s*[,;:.—-]\\s*${COME_BACK}`,
+    `(?:no\\s+need\\s+right\\s+now|not\\s+(?:right\\s+)?now)\\s*[,;:.—-]\\s*${COME_BACK}`,
   ].join("|") + ")",
   "giu",
 );
@@ -63,8 +65,8 @@ const pausePhrase = (request, end) => new RegExp(
   "giu",
 );
 const PAUSE_PHRASES = pausePhrase(REQUEST, END_OR_TIME);
-// Holds that say why, before ("Sam is out, so …") or after. They're easier to confuse with descriptions, so givesReason checks them further.
-const REASONED_PAUSES = pausePhrase(`(?:${REQUEST}|,\\s*(?:so|but)\\s+${PLEASE})`, END_TIME_OR_REASON);
+// Holds that say why, before ("Sam is out, so …", "Sam is out — …") or after. They're easier to confuse with descriptions, so givesReason checks them further.
+const REASONED_PAUSES = pausePhrase(`(?:${REQUEST}|,\\s*(?:so|but)\\s+${PLEASE}|(?:\\s*—|\\s[–-]\\s)\\s*(?:but\\s+)?${PLEASE})`, END_TIME_OR_REASON);
 const RESUME_PHRASE = new RegExp(
   [
     "(?:^|[.!?;:,\\n—-]\\s*|\\b(?:please|ok(?:ay)?,?|now,?|let['’]?s|let\\s+us|you\\s+can|ready\\s+to|time\\s+to|go\\s+ahead\\s+and)\\s+)resume(?!\\s*[:=]|\\s+(?:field|step|button|text|line|value|param|key|logic|handler)\\b)\\b",
@@ -106,7 +108,7 @@ function opensWholeTask(lead, separator, object) {
 }
 
 // The reason between a hold and what to do meanwhile: "Don't start it yet (Sam is out). Keep going on the upload."
-const LEADING_REASON = /^(?:\s*\([^)]*\)|\s+(?:because|since|due\s+to|[-–])\s(?:[^.!?;,\s]|[^\S\n](?![-–]\s)|[.,](?=\S))*(?=[.!?;,\n]|\s[-–]\s))/iu;
+const LEADING_REASON = /^(?:\s*\([^)]*\)|\s+(?:because|since|due\s+to|as|[-–])\s(?:[^.!?;,\s]|[^\S\n](?![-–]\s)|[.,](?=\S))*(?=[.!?;,\n]|\s[-–]\s))/iu;
 
 function startIntent(text, deferrals) {
   let intent = null;
@@ -130,35 +132,49 @@ function startIntent(text, deferrals) {
   return intent;
 }
 
-// "Unpause this. If CI fails again, pause it." lifts the hold now; the later pause depends on something that hasn't happened.
-function onlyPausesLater(text) {
-  const lifted = UNPAUSE_PHRASE.exec(text);
-  if (!lifted) return false;
-  const from = lifted.index + lifted[0].length;
-  // A condition sits just before its pause, so a short look back is enough, however long the text is.
-  return [...text.matchAll(PAUSE_PHRASES)].every(({ index }) => index >= from
-    && /(?:[.!?;,(\n—]|\b(?:and|but))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\b[^.!?;\n]*$/iu.test(text.slice(Math.max(from, index - 200), index)));
-}
-
 // Whether a hold with its reason in the same sentence is a request about the task.
 // It isn't when it depends on something that hasn't happened ("if CI fails, …"), labels text, or says how something should work.
-const CONDITION = /(?:^|[.!?;:,(\n—–-]|\b(?:and|but|then))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\s+(?!(?:you\s+can(?=\s*(?:$|[.!?;,)]))|possible|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine|not\s+too\s+late))\b)[^.!?;\n]*$/iu;
+const CONDITION = /(?:^|[.!?;:,(\n—–-]|\b(?:and|but|then))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\s+(?!(?:you\s+can(?=\s*(?:$|[.!?;,)]))|possible|i\s+(?:say|tell\s+you)\s+(?:otherwise|so)|that(?:['’]?s|\s+is)\s+(?:the\s+case|true|right)|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine|not\s+too\s+late))\b)[^.!?;\n]*$/iu;
+// "Put it on hold if CI fails" hasn't happened yet either. "Stay paused unless I say so" holds now.
+const LATER_AFTER = /^\s*(?:[,—–-]\s*)?\b(?!after\s+all\b|(?:if|when(?:ever)?)\s+(?:you\s+can(?=\s*(?:$|[.!?;,)]))|possible|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine))\b)(?:if|when(?:ever)?|once|after|as\s+soon\s+as)\b/iu;
+const ALREADY_HELD = /\b(?:stay|keep|leave|remain|wait)\b|\bdo(?:n['’]?t|\s+not)\b/iu;
+// "Translate this: hold off" gives text to work on. "Quick note: hold off" is still a request.
+const TEXT_REQUEST = /^(?:(?:please|(?:can|could|would)\s+you)\s+)*(?:translate|rewrite|rephrase|reword|proofread|summari[sz]e|write|type|say|add|rename|change|reply|send|post|tell)\b|\b(?:example|sample|input|output|text|title|subject|label|heading|caption|sentence|string|prompt|quote|copy)$/iu;
 const SAMPLE_LABEL = /^(?:status|error|buttons?|tooltip|options?|menu|link|field)$/iu;
 const WHOLE_TASK = new RegExp(`\\b(?:hold(?:ing)?\\s+off|stop\\s+working|${SUBJECT})(?:\\s|$)`, "iu");
 // "Go ahead. The music starts on load, so pause it." RESUME_PHRASE misses the punctuated form, which matters only beside a reasoned hold.
 const GO_AHEAD = /(?:^|[.!?;:,\n]\s*|\b(?:please|yes|ok(?:ay)?)\s+)go\s+ahead\s*[.!,;:]/iu;
 
+// Whether a plain hold is about now, not about something that may happen later or text to work on.
+function holdsNow(text, { 0: phrase, index }) {
+  const before = text.slice(Math.max(0, index - 200), index);
+  // A condition ends with its sentence: "When CI is green unpause this; hold off until then."
+  if (!/[.!?;\n]/u.test(phrase[0]) && CONDITION.test(before)) return false;
+  if (!ALREADY_HELD.test(phrase) && LATER_AFTER.test(text.slice(index + phrase.length))) return false;
+  const lead = `${before}${phrase[0] === ":" ? ": " : ""}`.split(/[.!?;\n]/u).at(-1);
+  const colon = lead.search(/:\s/u);
+  return colon < 0 || !TEXT_REQUEST.test(lead.slice(0, colon).trim());
+}
+
+// "Approved, but don't proceed until Monday" holds the task. "Write the script, but don't execute" says what to leave out.
+const NOT_YET = new RegExp(`\\b${DO_NOT}\\s+(?:continue|proceed|resume|unpause|keep\\s+going)\\b`, "iu");
+const BARE_APPROVAL = /^(?:(?:ok(?:ay)?|yes)\b,?\s*)?(?:approved|go\s+ahead)$/iu;
+
 function givesReason(text, { 0: phrase, index }, goAhead) {
   const before = text.slice(Math.max(0, index - 200), index);
   const lead = before.split(/[.!?;\n]/u).at(-1).trim();
-  if (CONDITION.test(before) || introducesText(lead, phrase[0]) || (phrase[0] === ":" && SAMPLE_LABEL.test(lead))) return false;
-  const [, joiner] = /^,\s*(so|but)\b/iu.exec(phrase) ?? [];
+  if (!holdsNow(text, { 0: phrase, index }) || introducesText(lead, phrase[0]) || (phrase[0] === ":" && SAMPLE_LABEL.test(lead))) return false;
+  const [, joiner] = /^(?:,|\s*[—–-])\s*(so|but)\b/iu.exec(phrase) ?? [];
+  const dashed = /^\s*[—–-]/u.test(phrase);
   // "Keep going. The header scrolls, so freeze it": a go-ahead stands unless the hold answers it directly, as in "Approved, but hold off".
-  if ((goAhead || GO_AHEAD.test(text)) && joiner?.toLowerCase() !== "but") return false;
-  if (!joiner) return true;
+  if ((goAhead || GO_AHEAD.test(text)) && joiner?.toLowerCase() !== "but" && !(dashed && BARE_APPROVAL.test(lead))) return false;
+  if (!joiner && !dashed) return true;
   // "It distracts people, so pause it until they click" and "so hold off for a minute between calls" say how something should work.
   const after = text.slice(index + phrase.length);
-  if (!WHOLE_TASK.test(phrase)) return false;
+  const notYet = joiner?.toLowerCase() !== "so" && (BARE_APPROVAL.test(lead) || (NOT_YET.test(phrase) && /^\s+(?:until|yet|now|for\s+now)\b/iu.test(after)));
+  if (!WHOLE_TASK.test(phrase) && !notYet) return false;
+  // In "The video plays on load — pause it", "it" is the video.
+  if (dashed && !joiner && /\bit$/iu.test(phrase) && !BARE_APPROVAL.test(lead)) return false;
   // "…, but put it on hold if CI fails" hasn't happened yet, and "…, but keep it paused by default" describes a feature.
   if (/^\s+(?!after\s+all\b|(?:if|when(?:ever)?)\s+(?:you\s+can(?=\s*(?:$|[.!?;,)]))|possible|(?:that|it)['’]?s\s+(?:ok(?:ay)?|fine))\b)(?:if|when(?:ever)?|once|after|on|by\s+default)\b/iu.test(after)) return false;
   // In "Keep going. The header scrolls, but freeze it", "it" is what that sentence describes. "Approved. Nice work, but pause it" is about the task.
@@ -171,11 +187,14 @@ function classifyPauseIntent(content) {
   // One space or line break stands for a run of them, so long blank stretches don't slow the patterns down.
   const text = content.replace(/\s+/gu, (run) => (run.includes("\n") ? "\n" : " ")).replace(QUOTED_TEXT, "…");
   // A restart mentioned alongside a hold may be in the future. Resolve holds before standalone resume cues.
-  if (text.search(PAUSE_PHRASES) >= 0) return onlyPausesLater(text) ? "resume" : "pause";
+  const holds = [...text.matchAll(PAUSE_PHRASES)];
+  if (holds.some((match) => holdsNow(text, match))) return "pause";
   const goAhead = UNPAUSE_PHRASE.test(text) || RESUME_PHRASE.test(text);
   if ([...text.matchAll(REASONED_PAUSES)].some((match) => givesReason(text, match, goAhead))) return "pause";
   const deferrals = [...text.matchAll(START_DEFERRAL)];
   if (deferrals.length) return startIntent(text, deferrals);
+  // "If CI fails, pause it; unpause it when it's green": both are for later. "Unpause this. If CI fails, pause it." lifts the hold now.
+  if (holds.length > 0 && UNPAUSE_PHRASE.exec(text)?.index > holds[0].index) return null;
   return goAhead ? "resume" : null;
 }
 

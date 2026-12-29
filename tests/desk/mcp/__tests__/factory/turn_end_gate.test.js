@@ -1316,7 +1316,24 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Meet at 10:30, don't start yet",
     "Unpause it in March if CI is green; hold off for now",
     "When CI is green unpause this; hold off until then.",
-    "If CI fails again, pause it.",
+    "When CI fails it's Sam's job. Pause this.",
+    "If you can, pause this",
+    "If it's not too late, hold off on this",
+    "Put this on hold after all",
+    "Stay paused unless I say otherwise",
+    "Keep this on hold when CI is green, too",
+    "If CI fails, pause it. Actually, pause it now.",
+    "If that's the case, hold off on this",
+    "Unless I say otherwise, pause this",
+    "Quick note: hold off on this",
+    "Don’t start yet as Sam is out",
+    "Sam is out — hold off on this",
+    "Sam is out - hold off on this",
+    "Not now, let's come back to this in the spring",
+    "Approved, but don't proceed until Monday",
+    "Approved - but don't proceed until Monday",
+    "Looks good, but don't continue yet",
+    "Approved — hold off on this",
     'Make the bar 5" wide. Pause this task. The other is 6" tall.',
     "Fix the '26 report. Pause this task. The users' list can wait.",
     "For this task, please don’t start execution yet.",
@@ -1403,6 +1420,9 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Please unpause it now.",
     "Unpause this. If CI fails again, pause it.",
     "Unpause this. As soon as CI fails, pause it.",
+    "Approved. If CI fails, pause it.",
+    "Keep going. Put it on hold if CI fails",
+    "Go ahead and write the script, but don't execute until Monday",
     "Unpause this. After step 3, pause.",
     "Unpause this. (If CI fails, pause it.)",
     "Unpause this.\n- If CI fails, pause it.",
@@ -1516,6 +1536,17 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Hold off (launching) until Monday",
     "Hold off on this (only the upload)",
     "If CI fails, pause it because I want to look",
+    "If CI fails, pause it",
+    "If CI fails again, pause it.",
+    "Put it on hold if CI fails",
+    "If CI fails, pause it; unpause it when it's green",
+    "I don't think we should hold off",
+    "Translate this: hold off",
+    "Reply to Sam: hold off on this",
+    "Hold off — if CI fails",
+    "The video plays on load — pause it",
+    "Please translate this: thanks, hold off for now",
+    "Pause this as soon as CI fails",
     "I fixed it, so pause now works",
     "Pause this (button label) is too long",
     "Translate this: hold off because Sam is out",
@@ -1579,6 +1610,8 @@ for (const host of ["copilot", "claude"]) {
     ["hold off on this", "paused"],
     ["Don’t start execution yet. We’ll come back to this in March; remind me a month before.", "paused"],
     ["Pause this while I review", "paused"],
+    ["If CI fails, pause it", "unverified"],
+    ["Approved, but don't proceed until Monday", "paused"],
   ]) {
     test(`${host}: turn-end distinguishes a scoped hold from a timed pause: ${prompt}`, () => scratch(async ctx => {
       const transcript = await fixture(ctx, host, {
@@ -1586,6 +1619,26 @@ for (const host of ["copilot", "claude"]) {
         edit(lines) {
           if (host === "copilot") lines[1].data.content = prompt
           else lines[0].message.content = prompt
+        },
+      })
+      assert.equal((await checkTurnEnd(transcript)).status, expected)
+    }))
+  }
+
+  for (const [prompt, expected] of [
+    ["Approved, but don't proceed until Monday", "paused"],
+    ["If CI fails, pause it", "paused"],
+    ["Approved. If CI fails, pause it.", "unverified"],
+  ]) {
+    test(`${host}: "${prompt}" on a paused card ${expected === "paused" ? "keeps it paused" : "lets it carry on"} (#3923)`, () => scratch(async ctx => {
+      const transcript = await fixture(ctx, host, {
+        steps: [["task_focus", FOCUS, focused("blocked")]],
+        reply: "Paused.",
+        edit(lines) {
+          if (host === "copilot") lines[1].data.content = "Check on this card."
+          else lines[0].message.content = "Check on this card."
+          appendTurn(lines, host, ctx, { id: "h2", prompt: "Pause this task.", reply: "Paused." })
+          appendTurn(lines, host, ctx, { id: "h3", prompt, reply: "Understood." })
         },
       })
       assert.equal((await checkTurnEnd(transcript)).status, expected)
