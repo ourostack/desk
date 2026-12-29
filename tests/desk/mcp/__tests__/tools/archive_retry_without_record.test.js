@@ -202,6 +202,70 @@ test(`#4239: a second task of the name${twin ? " whose card says the same" : ""}
   }
 })
 
+test("#4239: a second task's card saved beside the first one's log is asked about",async () => {
+  const f = await stopped(await openTask({log:true})), first = read(f,companion)
+  mkdirSync(f.source)
+  writeFileSync(at(f,`${source}/task.md`),committed(f,`${source}/task.md`).replace(/^(created|updated): .*$/gmu,"$1: '2026-01-05T09:00:00Z'"))
+  writeFileSync(at(f,`${source}/companion.txt`),"the second one's\n")
+  await save(f,`${source}/task.md`,`${source}/companion.txt`)
+  await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+  assert.equal(read(f,companion),first)
+})
+
+test("#4239: a second older task with the same title is asked about when its card says something else",async () => {
+  for (const created of ["created: 2026-01-01\n",""]) {
+    const f = await openTask({log:true})
+    writeFileSync(at(f,`${source}/task.md`),read(f,`${source}/task.md`).replace(/^created: .*\n/mu,created))
+    git(f.root,"commit","-qam","older card")
+    const first = read(f,`${source}/task.md`)
+    await stopped(f)
+    mkdirSync(f.source)
+    writeFileSync(at(f,`${source}/task.md`),`${first}\nThe second one's words.\n`)
+    writeFileSync(at(f,`${source}/companion.txt`),"the second one's\n")
+    git(f.root,"add","-A","--",source); git(f.root,"commit","-qm","second task","--",source)
+    await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+    assert.equal(read(f,companion),"companion\n")
+  }
+})
+
+for (const answered of [false,true])
+test(`#4239: files a second task left when its card moved on are asked about${answered ? ", also after an answer about the card" : ""}`,async () => {
+  const f = await openTask({log:true})
+  // The first task's archive is finished, or, for the answer, only stopped.
+  await stopped(f)
+  if (!answered) { git(f.root,"add","-A"); git(f.root,"commit","-qm","finished by hand") }
+  mkdirSync(f.source)
+  writeFileSync(at(f,`${source}/task.md`),read(f,card).replace(/^title: .*$/mu,"title: Second").replace(/^created: .*$/mu,"created: 2026-01-05"))
+  for (const name of ["companion.txt","more.md"]) writeFileSync(at(f,`${source}/${name}`),"the second one's\n")
+  git(f.root,"add","-A","--",source); git(f.root,"commit","-qm","second task","--",source)
+  if (answered) await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+  mkdirSync(at(f,"t/second"))
+  git(f.root,"mv",`${source}/task.md`,"t/second/task.md"); git(f.root,"commit","-qm","moved on","--","t/second",`${source}/task.md`)
+  await removeTree(f.source)
+  await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+  assert.equal(read(f,companion),"companion\n")
+  assert.equal(existsSync(at(f,`${destination}/more.md`)),false)
+})
+
+for (const mode of ["main","feature"])
+test(`#4239: a change pulled into the old folder after its card was saved out comes in without a question (${mode})`,async () => {
+  const f = await withFiles({"list.md":"one\n"}), elsewhere = await elsewhereOn(f,mode)
+  assert.equal((await save(f,card,`${source}/task.md`)).status,"committed")
+  elsewhere(edits("list.md",text => `${text}theirs\n`))
+  if (mode === "feature") git(f.root,"pull","-q","--no-rebase","--no-edit","origin","main")
+  assert.equal((await follow(f)).status,"archived")
+  assert.equal(onMain(f,`${destination}/list.md`).stdout,"one\ntheirs\n")
+})
+
+test("#4239: an exact date written another way elsewhere is the same date",async () => {
+  const f = await openTask()
+  stamp(f,`${source}/task.md`,"'2026-01-01T10:00:00Z'")
+  git(f.root,"commit","-qam","dated")
+  const elsewhere = await elsewhereOn(f,"main")
+  elsewhere(edits("task.md",text => text.replace(/^created: .*$/mu,"created: 2026-01-01T10:00:00Z")))
+  assertFinished(f,await follow(f))
+})
+
 test("#4239: an archived folder without a card is asked about before anything is written there",async () => {
   const f = await openTask({log:true})
   mkdirSync(f.destination,{recursive:true})

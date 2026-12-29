@@ -1547,6 +1547,9 @@ for (const line of ["", "Append-only.\n\n"]) test(`joining a log again into one 
   once(joined)
   for (const same of [two, one, joined]) assert.equal(join(null, joined, same), joined)
   for (const [base, main, own] of [[null, joined, two + late], [null, joined, one + late], [null, one + late, joined], [null, two + late, joined], [one, one + late, joined]]) once(join(base, main, own), "\nlate\n")
+  // Words added under an entry stay there, whatever follows on either side.
+  const under = join(one, one + late, `${one}more on it\n\n${two}`)
+  once(under, "\nlate\n", "first\nmore on it\n")
 })
 
 test("a save publishes nothing when Git can't say whether main has the log where a task moves", async () => {

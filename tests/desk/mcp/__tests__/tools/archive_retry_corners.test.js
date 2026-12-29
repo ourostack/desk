@@ -7,7 +7,7 @@ import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { git, retry } from "./_archive_state_helpers.js"
 import { prepareArchiveState } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
-import { CANCEL, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, log, onBranch, onMain, openTask, put, read, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
+import { CANCEL, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
 
 const posix = {skip:process.platform === "win32" && "this needs symbolic links or file modes"}
 const failed = {status:128,stdout:"",stderr:"fatal: controlled failure"}
@@ -334,6 +334,8 @@ for (const mode of ["main","feature"]) for (const [what,before,after,once] of [
   ["an entry is added elsewhere first",({elsewhere}) => elsewhere(logs(1)),() => {},["old entry","other 1"]],
   ["an entry is added elsewhere last",() => {},({elsewhere}) => elsewhere(logs(1)),["old entry","other 1"]],
   ["a word was corrected here",({f}) => put(f,"log.md",text => text.replace("old entry","old entrY")),() => {},["old entrY"]],
+  ["an entry's time was corrected here",({f}) => put(f,"log.md",text => text.replace("2026-01-01 00:00","2026-01-01 00:30")),() => {},["old entry"]],
+  ["an entry was taken out here",({f}) => put(f,"log.md",text => text.replace("\n## 2026-01-01 00:00\n\nold entry\n","")),() => {},[]],
 ]) test(`#4143: a log with a link has each entry once when ${what} (${mode})`,async () => {
   const made = await linkedLog(mode), {f} = made
   before(made)
@@ -343,6 +345,29 @@ for (const mode of ["main","feature"]) for (const [what,before,after,once] of [
   const text = onMain(f,log).stdout
   assert.ok(text.includes(relinked) && !text.includes(linked),text)
   assert.deepEqual(text.match(/^(?:old entr.|other \d|since|\[Peer\].*)$/gmu).sort(),[...once,"since","[Peer](../../peer.md)"].sort(),text)
+})
+
+for (const mode of ["main","feature"])
+test(`#4143: a later entry that repeats a link as it was doesn't keep the older one from being updated (${mode})`,async () => {
+  const {f} = await linkedLog(mode)
+  await update(f,{log:`quoting${linked}`})
+  assert.equal((await follow(f)).status,"archived")
+  const text = onMain(f,log).stdout
+  for (const part of ["old entry",relinked,"quoting"]) assert.equal(text.split(part).length,2,text)
+  assert.ok(text.indexOf(relinked) < text.indexOf("quoting"),text)
+})
+
+test("#4143: without the commit an archive began at, an entry the default branch has gained isn't taken for a removed one",async () => {
+  const {f,elsewhere} = await linkedLog("feature")
+  forgetRecord(f)
+  elsewhere(logs(1))
+  git(f.root,"pull","-q","--no-rebase","--no-edit","origin","main")
+  put(f,"log.md",text => text.replace("old entry","old entrY"))
+  await update(f,{log:"since"})
+  assert.equal((await follow(f)).status,"archived")
+  const text = onMain(f,log).stdout
+  for (const part of ["old entrY","other 1","since"]) assert.equal(text.split(part).length,2,text)
+  assert.equal(text.includes("old entry"),false)
 })
 
 test("#4143: Desk's entry waits when Git can't store the log with its new links",async () => {

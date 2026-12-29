@@ -6,7 +6,7 @@
 // The record sits in the Git folder because the commit needs that folder to be writable anyway, whatever state folder a process has.
 
 import { AsyncLocalStorage } from "node:async_hooks"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, promises as fs, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { detailsAndPath } from "../util/cas-commit.js"
@@ -80,6 +80,9 @@ export function archivedFrom(top, file) {
   const [, track, task] = /^(.+)\/_archive\/([^/]+\/log\.md)$/u.exec(file) ?? []
   return track !== undefined && !existsSync(path.join(top, track, path.dirname(task))) ? `${track}/${task}` : null
 }
+
+/** The name of a ref that keeps something in this checkout about the unfinished archive of the folder `source`, a Git path. "base" is the commit it began at. */
+export const archiveRef = (source, name) => `refs/worktree/desk-archive-took/${createHash("sha1").update(source).digest("hex")}/${name}`
 
 /** The default branch as last fetched, when this checkout is on another branch and publishes there. Null when it commits to its own branch. */
 function publishesTo(top, spawnGit) {
@@ -687,9 +690,9 @@ export function logText(git, file, entry) {
  * The version `from` of an archived log at its old place, whose text is `base`, with its links as the archive updated them, as `{ from, base }`. The same
  * version when the file here still has an old one. With the old links the log would come back from the default branch with its text in it twice (#4143).
  */
-export function relinkedLog(git, { path: file, before, disk }, from, base) {
+export function relinkedLog(git, { path: file, before, disk, records }, from, base) {
   const text = rewriteForMove({ text: Buffer.from(base, "latin1").toString("utf8"), filePath: file, sourcePrefix: path.posix.dirname(before), destinationPrefix: path.posix.dirname(file) }).text
-  const moved = Buffer.from(text, "utf8").toString("latin1"), here = new Set(lf(disk).split("\n"))
+  const moved = Buffer.from(text, "utf8").toString("latin1"), here = new Set(compareLog("", disk, records.flatMap((record) => record.texts)).rest.split("\n"))
   const after = new Set(lf(moved).split("\n"))
   if (moved === base || lf(base).split("\n").some((line) => !after.has(line) && here.has(line))) return { from, base }
   const sha = git(["hash-object", "-w", "--stdin", "--path", file], moved)?.trim()

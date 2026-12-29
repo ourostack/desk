@@ -19,7 +19,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEn
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { takeInLog } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
-import { archivedFrom, checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, readLogRecords, readWaitingLogs, recordsOf, relinkedLog, writeLogBlob } from "./log-entries.js"
+import { archivedFrom, archiveRef, checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, readLogRecords, readWaitingLogs, recordsOf, relinkedLog, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -118,8 +118,16 @@ function publishedLog(git, log, commit) {
   return sha === null ? undefined : { mode: from?.mode ?? "100644", sha }
 }
 
-// What HEAD has of an archived log at its old place, with the links the archive updated: the text the file here was made from.
-const committedBefore = (git, log) => log.before === null ? undefined : relinkedLog(git, log, log.inHead, logText(git, log.path, log.inHead)).base ?? undefined
+// The text the file here was made from, for an archived log no commit has there yet: the one at its old place, with the links the archive updated.
+function committedBefore(git, log) {
+  if (log.before === null) return undefined
+  const text = (entry) => relinkedLog(git, log, entry, logText(git, log.path, entry)).base ?? ""
+  const began = git(["rev-parse", "--verify", "-q", archiveRef(path.posix.dirname(log.before), "base")])?.trim()
+  const entry = began && entriesAt(git, began, [log.before])?.get(log.before)
+  if (entry) return text(entry)
+  // Without the commit the archive began at, HEAD's can be newer. An entry that isn't here then counts as never taken in, not as removed here.
+  return text(log.inHead).split(/^(?=## \d{4}-\d\d-\d\d)/mu).filter((part) => log.disk.includes(part.split(/\r?\n/u, 1)[0])).join("")
+}
 
 // A log in conflict waits, and so does a new one somebody has staged, for example by renaming its folder: published alone, the entries would be all the new place holds.
 function waitReason(git, log, indexed) {

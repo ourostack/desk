@@ -483,7 +483,7 @@ function joinLog(sides) {
   const base = sides.base ?? ""
   const { main, mine } = sides
   if (!mine.startsWith(base)) return joinEdits({ ...sides, base: withShared(base, main, mine) })
-  const added = entriesOf(mine.slice(base.length))
+  const rest = mine.slice(base.length), added = piecesOf(rest)
   let text = main
   const isEntry = (part) => part.startsWith("## "), titles = [mine, main].map((side) => /^# Log: .*/u.exec(side)?.[0])
   // Logs of two tasks, such as a renamed one's and another at its new place, each keep their heading.
@@ -493,10 +493,10 @@ function joinLog(sides) {
     const held = linesIn(heading), whole = holdsAll(here, heading) ? here : `${bare(heading)}\n${linesOf(here).filter((line) => !held.has(line)).join("\n")}`
     text = `${bare(whole)}\n\n${theirs.join("")}`
   }
-  if (base !== "" && added.length > 0 && !isEntry(added[0]) && !TITLE.test(bare(added[0]))) {
+  if (base !== "" && added.length > 0 && !isEntry(added[0]) && !TITLE.test(added[0])) {
     // Words added under the last entry belong to that entry, not to the one main has after it.
     if (!main.startsWith(base)) return joinEdits(sides)
-    const under = base + added.shift()
+    const under = base + /^[\r\n]*/u.exec(rest)[0] + added.shift()
     if (!main.startsWith(under)) text = `${under.replace(/[\r\n]+$/u, "")}\n${main.slice(base.length)}`
   }
   // What main has gained from here already, as often as it has it, isn't added again.
@@ -507,7 +507,7 @@ function joinLog(sides) {
     return at === -1
   }
   piecesOf(base).forEach(isNew)
-  return { text: added.flatMap(piecesOf).filter(isNew).reduce((all, piece) => `${bare(all)}\n\n${piece}\n`, text) }
+  return { text: added.filter(isNew).reduce((all, piece) => `${bare(all)}\n\n${piece}\n`, text) }
 }
 
 /** Joins two edits of the file `name`, as UTF-8: `{ text }`, or `{ clash }` when both changed the same lines. A null `base` is two new files. */
@@ -759,8 +759,7 @@ export function takeInLog({ top, gitDir, file, onto, before = "", spawnGit }) {
   // What the branch committed is then an edit here, and stays.
   const start = commit === "" && own ? (left ? read(left) : { status: 0, out: "" }) : made
   if (start.status !== 0) return null
-  // An entry that isn't here was never taken in, so it isn't one that somebody removed.
-  const old = plain(start.out) || entriesOf(plain(before)).filter((entry) => mine.includes(entry.split("\n", 1)[0])).join("")
+  const old = plain(start.out) || plain(before)
   const base = withShared(old, main, mine)
   let text = mine
   if (mine !== main && base !== main) {

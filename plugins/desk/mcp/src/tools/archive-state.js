@@ -12,7 +12,7 @@ import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, withLocksNamed, yieldsGitLock } from "../util/git-stage.js"
-import { checkoutOf } from "../runtime/log-entries.js"
+import { archiveRef, checkoutOf } from "../runtime/log-entries.js"
 import { clearOldFolder } from "../runtime/append-lane.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { joinTexts } from "../util/newer-text.js"
@@ -393,8 +393,7 @@ const isAncestor = (git, old, commit) => runGit(git.root, ["merge-base", "--is-a
 // They outlive Desk's own record of the archive.
 // "base" is the commit the archive moved the folder from, or what `movedFrom` found: every file taken in makes the archived folder look more like a later
 // commit. "asked" names the two cards somebody was asked about: whether the two folders hold the same task.
-const tookRefs = source => `refs/worktree/desk-archive-took/${createHash("sha1").update(source).digest("hex")}`
-const tookRef = (source, side) => `${tookRefs(source)}/${side}`
+const tookRef = archiveRef, tookRefs = source => path.posix.dirname(tookRef(source, "base"))
 const commitAt = (git, name) => `${runGit(git.root, ["rev-parse", "--verify", "-q", name], git.spawnGit).stdout}`.trim()
 const tookCommits = (git, source) => ["main", "head"].map(side => commitAt(git, tookRef(source, side))).filter(Boolean)
 // What retries were taking in when they stopped, with the names of the files each had finished.
@@ -455,7 +454,7 @@ async function movedFrom(git, { source, effectiveRoot, srcDir, archiveDir }) {
  * Whether the archived folder is the task that the last commit still has at its old place: `task` is "same", "different" or "unknown" when nothing
  * tells. `asked` is what `keepRef` keeps once somebody was asked about them.
  * Beside Desk's trace of an archive that never finished it is the same task when the card at the old place is still the one that archive began with, by
- * its date, its title or its words, or when the log there still has that task's entries, unless the old folder has been gone from Git in between: then
+ * its exact date, or without one by its words with its title or its log, unless the old folder has been gone from Git in between: then
  * somebody finished that archive by hand, and can have used the name again. Any other card there can be a corrected one or another task's, so somebody
  * is asked.
  * It is also the same when the old folder is gone from the disk and the archived one has every file of it exactly as
@@ -472,8 +471,8 @@ async function archivedTask(git, srcDir, archiveDir) {
     }
   }
   const created = text => {
-    const value = read(text).created
-    return value instanceof Date ? value.toISOString() : value === null ? null : String(value)
+    const value = read(text).created, at = Date.parse(value)
+    return value === null ? null : Number.isNaN(at) ? String(value) : new Date(at).toISOString()
   }
   const [held] = headEntries(git, path.join(srcDir, "task.md")), file = path.join(archiveDir, "task.md"), source = gitPath(git, srcDir)
   const texts = [held && `${blobBytes(git, held.sha)}`, (await present(file))?.isFile() ? await fs.readFile(file, "utf8") : undefined]
@@ -488,7 +487,7 @@ async function archivedTask(git, srcDir, archiveDir) {
     return entry && `${blobBytes(git, entry.sha)}`
   }
   const title = text => read(text).title, body = text => text.replace(/^---\r?\n[^]*?\n---\r?\n/u, "").trim()
-  // A log that still has the entries of that time is that task's, whatever became of its card.
+  // The log there still has the entries of that time.
   const keptLog = commit => {
     const [then, here] = [commit, git.head].map(head => new Set((textAt(head, "log.md") ?? "").split(/\r?\n/u)))
     return [...then].some(line => line.startsWith("## ")) && [...then].every(line => here.has(line))
@@ -496,23 +495,30 @@ async function archivedTask(git, srcDir, archiveDir) {
   const itsCard = commit => {
     const text = textAt(commit, "task.md")
     if (text === undefined || texts[0] === undefined) return false
-    if (text === texts[0] || keptLog(commit)) return true
-    return created(text) === was && (exact(was) || title(text) === title(texts[0]) || (body(text) !== "" && body(text) === body(texts[0])))
+    if (text === texts[0]) return true
+    if (created(text) !== was || exact(was)) return created(text) === was
+    return body(text) === body(texts[0]) && (body(text) !== "" || title(text) === title(texts[0]) || keptLog(commit))
   }
   const exact = value => /T\d\d:\d\d:\d\d/u.test(value) && !/T00:00:00(?:\.0+)?Z?$/u.test(value)
   const traces = began.filter(stood)
   // The commit that last took the old card out, with the ones before it.
-  const cardGone = () => readGit(git.root, ["log", "-m", "--format=%H %P", "--full-history", "--diff-filter=D", git.head, "--", `${source}/task.md`], git.spawnGit).split("\n")[0].split(" ")
-  // The commit that saved the archived card took the old one out and left the rest of the task there as it was.
+  const cardGone = () => readGit(git.root, ["log", "--format=%H %P", "--full-history", "--diff-filter=D", git.head, "--", `${source}/task.md`], git.spawnGit).split("\n")[0].split(" ")
+  // The commit that saved the archived card took this task's old one out and left the rest of the task there as it was.
   const cardSaved = () => {
-    const [commit, ...parents] = cardGone()
-    if (!stood(commit) || headEntries({ ...git, head: commit }, file).length === 0) return false
-    const before = parents.flatMap(head => headEntries({ ...git, head }, srcDir))
-    return headEntries({ ...git, head: commit }, srcDir).every(entry => before.some(other => other.path === entry.path && same(other, entry)))
+    const [commit, parent] = cardGone()
+    if (!stood(commit)) return false
+    const [[card, earlier], left] = [[commit, parent].map(head => headEntries({ ...git, head }, file)[0]), headEntries({ ...git, head: parent }, srcDir)]
+    return Boolean(card) && !same(card, earlier) && created(`${blobBytes(git, card.sha)}`) === created(textAt(parent, "task.md")) &&
+      headEntries({ ...git, head: commit }, srcDir).every(entry => left.some(other => other.path === entry.path && same(other, entry)))
+  }
+  // Whether a card with the same date and title as the one that was there is at another place now: then it took its answer with it.
+  const cardMoved = text => {
+    const lines = text.split(/\r?\n/u).filter(line => /^(?:created|title):/u.test(line)).flatMap(line => ["-e", line])
+    return runGit(git.root, ["grep", "-q", "-F", "--all-match", ...lines, git.head, "--", ":(top,glob)**/task.md", `:(top,exclude,literal)${gitPath(git, file)}`], git.spawnGit).status !== 1
   }
   const wholeHere = async () => {
-    if (await present(srcDir)) return false
     if (!held && cardSaved()) return true
+    if (await present(srcDir)) return false
     // A lost card is asked for by name later, so it doesn't count here as long as something else shows the task.
     const entries = headEntries(git, srcDir).filter(entry => texts[1] !== undefined || entry.path !== held.path)
     for (const entry of entries) {
@@ -523,7 +529,8 @@ async function archivedTask(git, srcDir, archiveDir) {
   }
   const task = traces.some(itsCard) ? "same" : traces.length ? "unknown" : known && old !== archived ? "different" : known && exact(was) && exact(now) ? "same" : "unknown"
   return { task: task === "unknown" && await wholeHere() ? "same" : task, asked: async () => {
-    const live = path.join(srcDir, "task.md"), here = (await present(live))?.isFile() ? await fs.readFile(live, "utf8") : texts[0] ?? cardGone().slice(1).map(commit => textAt(commit, "task.md")).find(Boolean)
+    const live = path.join(srcDir, "task.md"), [, parent] = held ? [] : cardGone(), gone = parent && textAt(parent, "task.md")
+    const here = (await present(live))?.isFile() ? await fs.readFile(live, "utf8") : texts[0] ?? (gone && cardMoved(gone) ? undefined : gone)
     return readGit(git.root, ["hash-object", "-w", "--stdin"], git.spawnGit, [here, texts[1]].join("\0").replaceAll("\r\n", "\n")).trim()
   } }
 }
