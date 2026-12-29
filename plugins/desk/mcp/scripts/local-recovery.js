@@ -344,18 +344,25 @@ function archiveStands(root, env, result, before, head) {
 // As `task-body.js` puts a correction on one line.
 const oneLine = (text) => text.trim().replace(/\s*\r?\n\s*/gu, " ")
 
-// The text this call asked Desk to add to the log: the entry itself, and the lines `correctBody` writes for each correction.
+// The text this call asked Desk to add to the log: the entry itself, and the lines `correctBody` writes for each correction. A file holds no half characters.
 function requestedLogTexts({ log, correct }) {
   let corrections = correct ?? []
   if (typeof corrections === "string") try { corrections = JSON.parse(corrections) } catch { corrections = [] }
   return [log, ...[corrections].flat().map((item) => ["wrong", "right", "checked"].every((key) => typeof item?.[key] === "string")
     ? `- Was: ${oneLine(item.wrong)}\n- Now: ${oneLine(item.right)} (checked: ${oneLine(item.checked)})` : undefined)]
-    .filter((text) => typeof text === "string" && text.trim() !== "").map((text) => text.trim().replaceAll("\r\n", "\n"))
+    .filter((text) => typeof text === "string" && text.trim() !== "").map((text) => text.trim().replaceAll("\r\n", "\n").toWellFormed())
 }
 
-// Whether the log at `head` holds each requested text more often than at `before`. The working file can't show this: a clean filter can
+// How often `held` has `text` as Desk writes it: a call's `log` opens a dated entry and a correction starts a line, so another entry that quotes either doesn't count.
+const OPENS_ENTRY = /(?:^|\n)## \d{4}-\d\d-\d\d \d\d:\d\d\n\n(?:Child session: [\w.:-]+\n\n)?$/u
+function writtenByDesk(held, text, opens) {
+  const parts = held.split(text)
+  return parts.slice(1).filter((after, index) => opens.test(parts[index].slice(-200)) && /^[^\S\n]*(?:\n|$)/u.test(after)).length
+}
+
+// Whether the log at `head` holds each requested text more often than at `before`. `asWritten` is for a file that differs from `head`: this call's entry could be the part that isn't committed, so only text written as Desk writes it counts, and `log` is the call's own `log` text. The working file can't show this: a clean filter can
 // drop the entry on its way into Git, and the filtered file still matches. Each version is read as a checkout would write it, so a log that a filter encrypts is still readable.
-function entryReached(root, env, rel, texts, before, head) {
+function entryReached(root, env, rel, texts, before, head, { asWritten, log }) {
   const read = (commit) => {
     const blob = objectAt(root, env, commit, rel)
     if (blob === null) return ""
@@ -364,7 +371,8 @@ function entryReached(root, env, rel, texts, before, head) {
   }
   if (typeof rel !== "string" || texts.length === 0 || !before || !head) return false
   const [old, now] = [read(before), read(head)]
-  return old !== null && now !== null && texts.every((text) => now.split(text).length > old.split(text).length)
+  const count = (held, text) => asWritten ? writtenByDesk(held, text, text === log ? OPENS_ENTRY : /\n$/u) : held.split(text).length
+  return old !== null && now !== null && texts.every((text) => count(now, text) > count(old, text))
 }
 
 /** One mutation at most, through the ordinary MCP bootstrap and admission. */
@@ -495,15 +503,16 @@ export async function runRecovery({
     const queuedLog = result.status === "logged" && ["queued", "committed"].includes(result.commit) ? result
       : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && ["queued", "committed"].includes(result.log?.commit) ? result.log : null
     const queuedPath = queuedLog?.path ?? null
-    // Deferred publication commits Desk's own clean log entry locally (the card already commits this way); a log that was
-    // already dirty still queues for a later session. "committed" is proven from HEAD below, never trusted from the marker.
+    // Deferred publication commits Desk's own log entry locally (the card already commits this way) and leaves anyone else's
+    // text in the file. "committed" is proven from HEAD below, never trusted from the marker.
     const committedLog = queuedLog?.commit === "committed"
     report.git.headAfter = gitHead(root, env)
     const headChanged = report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter
     const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
       result.desk_pr?.head === report.git.headAfter && /^https:\/\/.+\/pull\/\d+$/u.test(result.desk_pr.url)
     const logTexts = requestedLogTexts(payload)
-    const reached = (rel) => entryReached(root, env, rel, logTexts, report.git.headBefore, report.git.headAfter)
+    const reached = (rel) => entryReached(root, env, rel, logTexts, report.git.headBefore, report.git.headAfter,
+      { asWritten: logState === "pending", log: requestedLogTexts({ log: payload.log })[0] })
     // A worktree's answer names the log without a commit marker, on its own or beside the card.
     const publishedLog = published && queuedPath === null && logTexts.length > 0 && ["logged", "updated"].includes(result.status)
     const publishedPath = result.status === "logged" ? result.path : result.log?.path
@@ -517,9 +526,9 @@ export async function runRecovery({
     const logOnly = result.status === "logged"
     if (publishedLog) report.effects.log = reached(publishedPath) ? "observed" : "unknown"
     if (queuedPath !== null) {
-      report.effects.log = committedLog
-        ? logState === "committed" && reached(queuedPath) ? "observed" : "unknown"
-        : logState === "pending" ? "queued" : logState === "committed" && reached(queuedPath) ? "observed" : "unknown"
+      // Desk leaves anyone else's text in the file out of its commit, so a committed entry's file can still differ from HEAD.
+      report.effects.log = !committedLog && logState === "pending" ? "queued"
+        : ["committed", "pending"].includes(logState) && reached(queuedPath) ? "observed" : "unknown"
       // A committed log is not waiting for anyone; only a still-pending entry records who commits it later.
       if (!committedLog) {
         const waiting = options["publication"] === "deferred" || queuedLog.committer === "next_session_start"
@@ -565,7 +574,7 @@ export async function runRecovery({
     }
     if (committedLog && report.effects.log === "observed") {
       // The log is committed locally (nothing pushed), so a later session has nothing to commit; the card may still have failed.
-      report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. Do not resend it: that would duplicate the entry. ${report.readback}`
+      report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. ${logState === "pending" ? "That file may also hold other text that is still uncommitted. " : ""}Do not resend it: that would duplicate the entry. ${report.readback}`
     }
     if (report.effects.commit === "failed" || result.commit?.status === "unknown" || ["pending", "blocked"].includes(report.effects.push) || logPending ||
         report.effects.log === "unknown" || (commitExpected && report.effects.commit !== "observed")) {
