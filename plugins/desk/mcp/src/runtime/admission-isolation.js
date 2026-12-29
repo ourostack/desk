@@ -142,9 +142,11 @@ export function blockingEntriesFor(recorded) {
 
 /** Every path a recorded block names, also when none of them belongs to a task or a desk. */
 export function blockedPathsOf(recorded) {
-  const attributed = blockingEntriesFor(recorded)
-  if (attributed.length > 0) return attributed
-  return Array.isArray(recorded?.paths) ? recorded.paths.filter((p) => typeof p === "string" && p.trim() !== "").map((p) => ({ path: p, task: null })) : []
+  const named = blockingEntriesFor(recorded)
+  const known = new Set(named.map((entry) => entry.path))
+  // A partial delivery lists its withheld files in `blocking`, and a conflict beside them only in `paths`.
+  const others = (Array.isArray(recorded?.paths) ? recorded.paths : []).filter((p) => typeof p === "string" && p.trim() !== "" && !known.has(p))
+  return [...named, ...blockingEntriesFor({ blocking: others.map((p) => ({ path: p })) })]
 }
 
 /** Formats one blocking entry with its full path (never truncated) and owning task/desk attribution. */

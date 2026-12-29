@@ -51,7 +51,9 @@ test("#3908: a conflict and an uncommitted file in the way are both named, and t
   assert.deepEqual(first.checkout.paths, ["notes/shared.md"])
   const said = /uncommitted changes to notes\/shared\.md are also in the way/u
   assert.match(printed, said)
-  assert.match(printed, /workspace publication blocked: a conflict Desk could not resolve on its own \(1 local commit\(s\) remain unpushed\) Blocking: tools\/run\.sh;.* -- .?tools\/run\.sh/u)
+  assert.match(printed, /workspace publication blocked: a conflict Desk could not resolve on its own \(1 local commit\(s\) remain unpushed\) Blocking: tools\/run\.sh;/u)
+  const compare = /git diff HEAD '@\{upstream\}' -- (['"]):\(top,literal\)tools\/run\.sh\1/u
+  assert.match(printed, compare)
   assert.match(await notes(desk), said)
   assert.match(deskPushNote({ root: desk, env, note: "Saved." }).desk_note, said)
 
@@ -59,6 +61,11 @@ test("#3908: a conflict and an uncommitted file in the way are both named, and t
   git(desk, ["checkout", "-q", "HEAD", "--", script])
   assert.match(await syncCommand(desk), /checkout is still behind: .* uncommitted changes to notes\/shared\.md/u)
   assert.match(compactStatus({ status: "ok", state: "ready", ...await desk_status({ deskRoot: desk, env }) }).sync, /behind origin; uncommitted changes to notes\/shared\.md kept this checkout from updating/u)
+  await write(desk, "notes/shared.md", "settled since\n")
+  git(desk, ["reset", "-q", "--hard", "HEAD"])
+  assert.equal(compactStatus({ status: "ok", state: "ready", ...await desk_status({ deskRoot: desk, env }) }).sync, "4 commit(s) behind origin", "a file settled since the last sync is not blamed")
+  await write(desk, "notes/shared.md", "another session is mid-edit\n")
+  git(desk, ["add", "--", "notes/shared.md"])
   const second = readSyncStatus({ root: desk, env })
   assert.deepEqual(second.checkout.paths, ["notes/shared.md"])
   assert.equal(second.checkout.since, first.checkout.since)

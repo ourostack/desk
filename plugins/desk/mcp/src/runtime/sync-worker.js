@@ -284,6 +284,15 @@ export async function aheadBehindCountsAsync({ root, signal }) {
   return result.status === 0 ? parseAheadBehind(result.stdout) : null
 }
 
+/** The recorded checkout with only the files that are still uncommitted, or `null` when none is: the record is from the last sync, and a file may have been settled since. */
+export async function stillHeldBackAsync({ root, checkout, signal }) {
+  if (!heldBackFiles(checkout)) return null
+  const result = await runAsync(root, ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", ...checkout.paths.map((file) => `:(top,literal)${file}`)], signal)
+  const changed = result.status === 0 ? result.stdout.split("\0").filter(Boolean).map((row) => row.slice(3)) : []
+  const paths = checkout.paths.filter((file) => changed.some((name) => name === file || name.startsWith(`${file}/`)))
+  return paths.length > 0 ? { ...checkout, paths } : null
+}
+
 /** True only when Git positively says this checkout has no push target (not a Git repository, no remote, or no upstream configured for its branch); a read that failed is not absence. */
 export function upstreamAbsent(root, spawnGit, remotes = run(spawnGit, root, ["remote"])) {
   if (remotes.status === 0 && remotes.stdout.trim() === "") return true
@@ -1867,13 +1876,13 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             ? `partially delivered ${deliveredWhat}, but withheld work remains blocked${countClause}:${blockingClause} ${detail}`.trim()
             : `${detail}${countClause}${blockingClause}`.trim()
           const tasks = owningTasksOf(blocking)
-          const fixTarget = tasks.length > 0 ? `the blocking path(s) in ${tasks.join(", ")}` : blocking.length > 0 ? "the blocking path(s)" : "the reported cause"
+          const fixTarget = tasks.length > 0 && blocking.every((entry) => entry.task) ? `the blocking path(s) in ${tasks.join(", ")}` : blocking.length > 0 ? "the blocking path(s)" : "the reported cause"
           const conflicts = outcome.reason === "conflict" && blocking.length > 0
           const message = redactCredentialLikeText(deskFailure({
             code: "sync_push_publication_blocked",
             thing: partial ? "sync-push.js: workspace publication partially delivered, remaining work blocked" : "sync-push.js: workspace publication blocked",
             probably,
-            look: conflicts ? `compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ${blocking.map((entry) => shellQuote(entry.path)).join(" ")}`
+            look: conflicts ? `compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ${blocking.map((entry) => shellQuote(`:(top,literal)${entry.path}`)).join(" ")}`
               : "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
             keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
             fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,

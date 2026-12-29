@@ -8,9 +8,9 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, retrySaves, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
-import { alsoHeldBackWords, heldBackFiles, recentOldCopies } from "../runtime/checkout-words.js"
+import { alsoHeldBackWords, recentOldCopies } from "../runtime/checkout-words.js"
 import { rootStatus } from "../runtime/status-root.js"
 import { savesStillWaiting } from "../runtime/waiting-saves.js"
 
@@ -87,11 +87,12 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
   // A merge receipt can arrive before the worker knows which saves it skipped.
   const verified = delivery && recorded.checkout?.state === "behind" && recorded.unpushed === 0 && countMatches(recorded.checkout.counted)
+  const heldBack = !delivery && counts?.behind > 0 ? await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal }) : null
   return {
     blocked: false,
     ...(verified ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed }
       : delivery ? { unpushed: null }
-      : counts?.behind > 0 && heldBackFiles(recorded?.checkout) ? { checkout: recorded.checkout } : {}),
+      : heldBack ? { checkout: heldBack } : {}),
     ahead: counts?.ahead ?? 0,
     behind: counts?.behind ?? 0,
     last_push_at: recorded?.last_push_at ?? null,
