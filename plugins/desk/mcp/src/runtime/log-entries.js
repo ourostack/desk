@@ -509,7 +509,14 @@ export function stagedOnlyState(root, rel, spawnGit) {
       if (unmerged === null) return null
       if (unmerged !== "") return "conflict"
       // Somebody took the log out of Git only when the file here is still that log. Else the old one was moved or deleted, and this is a new task's.
-      const [was, here] = [head, disk].map((text) => (text ?? "").split("\n").filter((line) => line !== "" && !/^(?:# Log|Append-only)/u.test(line)))
+      // Two logs can say the same words, or have an entry from the same minute, so a line counts with the heading it stands under.
+      const [was, here] = [head, disk].map((text) => {
+        let heading = ""
+        return lf(text ?? "").split("\n").flatMap((line) => {
+          if (line.startsWith("#")) heading = line
+          return line === "" || line.startsWith("#") || line.startsWith("Append-only") ? [] : [`${heading}\n${line}`]
+        })
+      })
       return was.length > 0 && was.filter((line) => here.includes(line)).length * 2 >= was.length
     }
     const other = otherTextState(root, rel, spawnGit, { staged: true })

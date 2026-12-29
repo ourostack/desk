@@ -534,16 +534,27 @@ for (const [what, change] of [
   assert.match(git(root, ["show", ":track/half/log.md"]), empty ? /^# Log$/u : /seed/u)
 })
 
-test("a new task that takes a deleted task's name can be moved before the deletion is committed", async () => {
+const DATED = "# Log: track/existing\n\nAppend-only record.\n\n## 2026-01-01 09:00\n\nStarted.\n"
+for (const [what, old, fresh] of [
+  ["", "# Log\n\nseed\n", null],
+  [" and both logs say the same at different times", DATED, DATED.replace("09:00", "10:00")],
+  [" and both logs have an entry from the same minute", DATED, DATED.replace("Started.", "Other work.")],
+  [" and the logs have Windows line endings", DATED, DATED.replace("09:00", "10:00").replace("Started.", "Other work.").replaceAll("\n", "\r\n")],
+]) test(`a new task that takes a deleted task's name can be moved before the deletion is committed${what}`, async () => {
   const { root } = await fixture()
-  await draftLog(root)
+  const { log } = await draftLog(root)
+  await fs.writeFile(log, old)
+  git(root, ["commit", "-q", "--allow-empty", "-am", "Old log"])
+  if (what.endsWith("line endings")) git(root, ["config", "core.autocrlf", "true"])
   git(root, ["rm", "-qr", "track/existing"])
   await fs.mkdir(path.join(root, "track/existing"), { recursive: true })
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("# Existing work", "# New work"))
   git(root, ["add", "."])
-  await update(root, { log: "New task's entry." }, ordinaryEnv)
+  if (fresh === null) await update(root, { log: "New task's entry." }, ordinaryEnv)
+  else await fs.writeFile(log, fresh)
+  const kept = readFileSync(log, "utf8")
   await moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed", allow_dirty: true }, schedulePush() {}, env: ordinaryEnv })
-  assert.match(readFileSync(path.join(root, "track/renamed/log.md"), "utf8"), /New task's entry/u)
+  assert.equal(readFileSync(path.join(root, "track/renamed/log.md"), "utf8").includes(kept.trimEnd().split("\n").at(-1)), true)
   assert.equal(await exists(path.join(root, "track/existing")), false)
 })
 
