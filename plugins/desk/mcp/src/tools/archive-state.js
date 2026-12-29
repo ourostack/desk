@@ -611,14 +611,14 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         const { row, full } = archivedTrackTexts({ text: before, slug, effectiveRoot, trackFile, srcDir, archiveDir })
         const own = recorded?.get(key)?.at(-1)
         const stat = await present(trackFile)
-        const written = stat?.isFile() ? await fs.readFile(trackFile, "utf8") : ""
+        const bytes = stat?.isFile() ? await fs.readFile(trackFile) : Buffer.alloc(0), written = bytes.toString("utf8")
         // The archive also changes the task's state in its row, which HEAD alone cannot show.
         const mine = Boolean(own && written && unchangedSince(git, own.before, key) && cleanHash(git, trackFile, Buffer.from(written)) === own.sha)
         // More links to the archived task than HEAD has mean the archive did write here, so the card may mix its edit with another writer's.
         const archived = text => text.split(`_archive/${slug}`).length
         // A track card this archive already updated is taken as it stands, even when its row could still say more; otherwise a planned update is made below.
-        // One that is still exactly as committed was never reached, though the move itself is staged.
-        const untouched = written.replaceAll("\r\n", "\n") === before.replaceAll("\r\n", "\n") && indexMatches(indexEntries(git.root, [key], spawnGit), byPath(held))
+        // One that is still exactly as committed was never reached, though the move itself is staged. Desk can't update one that isn't UTF-8, so that is named instead.
+        const untouched = utf8Text(bytes) !== null && written.replaceAll("\r\n", "\n") === before.replaceAll("\r\n", "\n") && indexMatches(indexEntries(git.root, [key], spawnGit), byPath(held))
         const updated = (stagedRelocation && !untouched) || !trackPlan || mine || archived(written) > archived(before)
         if (updated && (mine || full !== null)) {
           const lines = text => text.replaceAll("\r\n", "\n")
