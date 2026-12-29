@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
+import { createRequire } from "node:module"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import processOnSpawn from "process-on-spawn"
 import {
@@ -15,9 +16,10 @@ import {
   parseCoverageArguments,
   runCoverageCommand,
 } from "../../../../../tools/desk-build/coverage/runner.js"
-import { assignShards, loadDurations, weightOf } from "../../../../../.github/scripts/suite-shards.mjs"
+import { loadDurations, SHARD_TARGET_SECONDS, shardsNeeded, weightOf } from "../../../../../.github/scripts/suite-shards.mjs"
 import { removeTreeSync } from "../_remove_tree.js"
 
+const { load } = createRequire(import.meta.url)("js-yaml")
 const mcpRoot = fileURLToPath(new URL("../../../../../plugins/desk/mcp/", import.meta.url))
 const realRepoRoot = path.resolve(mcpRoot, "..", "..", "..")
 const sourceFile = "plugins/desk/mcp/src/covered.js"
@@ -284,17 +286,23 @@ test("a helper-only change fails its real shard for a write beside the runner's 
   assert.equal(existsSync(path.join(output, "controller-failures.jsonl")), false)
 })
 
-test("the committed weights keep every shard well under the 7-minute watchdog, and no one file fills a shard", () => {
+test("CI starts as many coverage shards as the measured test times need, and no one file fills a shard", () => {
   const weights = loadDurations(path.join(realRepoRoot, "tools", "desk-build", "config", "coverage-shards.json"))
-  const workflow = readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8")
-  const total = workflow.match(/^ +shard: \[([\d, ]+)\]$/mu)[1].split(",").length
   const files = collectCoverageTestFiles({ repoRoot: realRepoRoot, offline: { selected: true } })
+  const total = shardsNeeded(files, weights)
+  const counted = spawnSync(process.execPath, [path.join(realRepoRoot, "tools", "desk-build", "scripts", "count-coverage-shards.js")], { encoding: "utf8" })
+  assert.equal(counted.status, 0, counted.stderr)
+  assert.equal(counted.stdout, `shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}\n`)
+  const { jobs } = load(readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8"))
+  const quick = jobs["quick-checks"]
+  const count = quick.steps.find((step) => step.id === "shards")
+  assert.equal(count.run, 'node tools/desk-build/scripts/count-coverage-shards.js >> "$GITHUB_OUTPUT"')
+  assert.equal(count.if, undefined, "a skipped count would leave the matrix without a list")
+  assert.equal(quick.outputs["shard-list"], "${{ steps.shards.outputs.shard-list }}")
+  assert.equal(jobs["desk-mcp-coverage-shards"].strategy.matrix.shard, "${{ fromJSON(needs.quick-checks.outputs.shard-list) }}")
   const seconds = (file) => weightOf(file, weights)
-  // A shard's step takes about the sum of its weights (run 44651529125), so this is the slowest shard's time before the 420-second watchdog.
-  const slowest = Math.max(...assignShards(files, total, weights).map((shard) => shard.seconds))
-  assert.ok(slowest <= 240, `the slowest shard is expected to take ${Math.round(slowest)} seconds of its 420; add shards or split the slowest file`)
   const heaviest = files.reduce((worst, file) => (seconds(file) > seconds(worst) ? file : worst))
-  assert.ok(seconds(heaviest) <= 200, `${heaviest} is weighted ${seconds(heaviest)} seconds; split it so shards can balance`)
+  assert.ok(seconds(heaviest) <= SHARD_TARGET_SECONDS, `${heaviest} takes ${seconds(heaviest)} s, above the ${SHARD_TARGET_SECONDS} s a shard may take: split it`)
 })
 
 test("a shard runs only its own files, serially, and records raw coverage, timings and a manifest for the merge", (t) => {
