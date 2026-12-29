@@ -164,6 +164,7 @@ function combineLogHolds(current, incoming, desk) {
     ...incoming, target: incoming.target ?? current.target, headerId: incoming.headerId ?? current.headerId,
     version: live.version, queueVersion: live.queueVersion,
     copies, ids: [...new Set([...previous, ...next])],
+    placeIds: [...new Set([...current.placeIds ?? [], ...incoming.placeIds ?? []])],
   }
 }
 
@@ -253,6 +254,16 @@ export async function readLogGit(root, args, signal) {
     env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
   }, { signal })
   return result.status === 0 ? result.stdout : null
+}
+
+/** Whether an ignore rule covers `file`, which need not exist. Never for a file the index holds. Null when Git could not say. */
+export async function isIgnoredPath(root, file, signal) {
+  // With these options Git names every path it is asked about, so no output means that it gave no answer.
+  const { stdout } = await gitReads.read({
+    root, args: ["--no-optional-locks", "check-ignore", "-v", "-n", "--", file],
+    env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
+  }, { signal })
+  return stdout === "" ? null : !/^(?:::\t|[^\t]*?:\d+:!)/u.test(stdout)
 }
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.

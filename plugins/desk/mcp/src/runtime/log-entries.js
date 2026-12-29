@@ -319,7 +319,8 @@ export async function heldLogEntries(root, holds, signal) {
       let budget = LOG_CHECK_BYTES
       const receipts = new Set(hold.ids)
       if (hold.headerId) receipts.add(hold.headerId)
-      for (const id of receipts) {
+      // An entry that is already committed holds the log back too while its place can't go out.
+      for (const id of new Set([...receipts, ...hold.placeIds ?? []])) {
         const receipt = path.join(checkout.dir, FOLDER, id)
         const bytes = await readForNotice(receipt, budget, signal)
         if (bytes === null) continue
@@ -330,7 +331,7 @@ export async function heldLogEntries(root, holds, signal) {
         if (record.place) places.push({ id, made: record.place })
         for (const [index, text] of record.texts.entries()) {
           const copy = hold.copies?.[`${id}:${index}`]
-          if (text && (hold.ids.includes(id) || HEADER.test(lf(text)))) candidates.push({ id, text, copy })
+          if (text && (hold.ids.includes(id) || (id === hold.headerId && HEADER.test(lf(text))))) candidates.push({ id, text, copy })
         }
       }
       if (budget && !candidates.length) continue
@@ -565,7 +566,7 @@ function addsOtherText(versions, disk, texts) {
  * checkout would write it. Null when Git could not read them. Drops the records that are finished with: that version holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
  * another repository, has nothing missing: Desk never publishes it. Neither has one whose entries the default branch has already had: what is gone from there now was taken out. An entry somebody has committed on another branch goes to the default branch with that branch: published on its own too, it could come back there after someone took it out. `landed` names records this process has just committed, which need no settling time.
- * `places` are the place files that go in the same commit as the entries, `[{ path, place, ignored }]`, also for an entry somebody committed without its place.
+ * `places` are the place files that go in the same commit as the entries, `[{ path, place, ignored, id }]` with the name of the entry's record as `id`, also for an entry somebody committed without its place.
  */
 export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const git = logGit(checkout.top, spawnGit)
@@ -595,7 +596,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     const compared = compareLog(bases, disk, own.flatMap((record) => record.texts))
     const unsaved = recordsWithPlace(own, disk, (record) => existsSync(path.join(checkout.top, placePath(record)))).filter((record) => !published.has(placePath(record)))
     const places = unsaved.filter((record) => record.texts.every((text) => compared.missing.includes(text) || lf(base).includes(lf(text))))
-      .map((record) => ({ path: placePath(record), place: record.place, ignored: ignored.has(placePath(record)) }))
+      .map((record) => ({ path: placePath(record), place: record.place, ignored: ignored.has(placePath(record)), id: path.basename(record.file) }))
     for (const record of own) {
       const age = Date.now() - record.at
       // Somebody committed this entry on a branch that isn't published yet. Its place can go out only once the entry has.

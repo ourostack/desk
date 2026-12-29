@@ -30,11 +30,12 @@ const isWaiting = (log) => log.missing.length > 0 || log.places.length > 0
 
 // The index entries of the places that go with a log's entries, or null when one is ignored or not as Desk wrote it: then the log waits, and `hold` says so.
 function placeEntries(git, top, log, hold) {
-  const entries = log.places.map(({ path: file, place, ignored }) => {
-    if (ignored || !ensurePlace(path.join(top, log.path), place)) {
-      hold(log, "place")
-      return null
-    }
+  const blocked = log.places.filter(({ place, ignored }) => ignored || !ensurePlace(path.join(top, log.path), place))
+  if (blocked.length > 0) {
+    hold(log, "place", undefined, blocked.map(({ id }) => id))
+    return null
+  }
+  const entries = log.places.map(({ path: file, place }) => {
     const sha = git(["hash-object", "-w", "--path", file, "--stdin"], place.text)?.trim()
     return sha ? { mode: "100644", sha, stage: "0", path: file } : null
   })
@@ -188,7 +189,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
     const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
     const { top } = checkout
-    const hold = (log, cause, target) => {
+    const hold = (log, cause, target, placeIds) => {
       if (!report || cause === "unread") return
       let receipts
       try {
@@ -197,7 +198,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
         // The block is real even if its writer cannot be verified. Omit copy numbers and continue the other logs.
         receipts = { ids: log.records.map(record => path.basename(record.file)), refreshFailed: true }
       }
-      if (receipts.ids.length) report.held.set(log.path, { gitPath: log.path, cause, target, ...receipts })
+      if (receipts.ids.length) report.held.set(log.path, { gitPath: log.path, cause, target, placeIds, ...receipts })
     }
     for (let again = 0; ; again += 1) {
       const head = headOf(top, spawnGit)
@@ -235,7 +236,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
           const reason = waitReason(git, log, indexed(log))
           if (reason) hold(log, reason, target)
           return !reason
-        }).map((log) => ({ ...log, saved: placeEntries(git, top, log, (held, cause) => hold(held, cause, target)) })).filter((log) => log.saved !== null)
+        }).map((log) => ({ ...log, saved: placeEntries(git, top, log, (held, cause, _, placeIds) => hold(held, cause, target, placeIds)) })).filter((log) => log.saved !== null)
         if (ready.length === 0) return "stage_failed"
         committed = publishLogs(checkout, ready, commitMessage(ready.map((log) => log.path)), target, spawnGit, hold)
         logs = committed.ok ? ready.filter((log) => committed.sent.has(log.path)) : ready

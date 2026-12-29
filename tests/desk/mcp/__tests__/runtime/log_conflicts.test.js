@@ -816,7 +816,7 @@ test("waiting logs: interrupted or damaged checks never disclose a sibling's pat
   } }, () => notices(bound, { siblingLogs }))
   assert.equal(failed.status, "unknown")
   assert.doesNotMatch(JSON.stringify(failed), /track|private/u)
-  for (const invalid of [{ ids: [] }, { headerId: "../private" }, { target: "../private" }, { target: 1 }]) {
+  for (const invalid of [{ ids: [] }, { headerId: "../private" }, { placeIds: "../private" }, { placeIds: ["../private"] }, { target: "../private" }, { target: 1 }]) {
     updateSyncStatus(root, process.env, { log_conflicts: [{ ...held, ...invalid }] })
     const [damaged] = await notices(bound, { siblingLogs })
     assert.equal(damaged.status, "unknown")
@@ -875,21 +875,47 @@ for (const branch of ["mine", "other"]) {
     assert.equal(commitPendingLogs({ root }), "stage_failed")
     const [ignored] = await notices(root)
     assert.equal(ignored?.status, "waiting")
-    assert.match(ignored.reason, /which chat wrote the entry is ignored by Git or was changed/u)
-    assert.deepEqual(ignored.route_around.steps[0].argv.slice(3), ["status", "--short", "--ignored", "--", path.posix.join(path.posix.dirname(LOG), PLACE.name)])
-    assert.match(git(root, ...ignored.route_around.steps[0].argv.slice(3)), /^!! /u)
+    assert.match(ignored.reason, /Git ignores the file beside it that says which chat wrote an entry/u)
+    assert.deepEqual(ignored.route_around.steps[0].argv.slice(3), ["check-ignore", "-v", "--", path.posix.join(path.posix.dirname(LOG), PLACE.name)])
+    assert.match(git(root, ...ignored.route_around.steps[0].argv.slice(3)), /:1:\.desk-place-log-\*\t/u, "the check names the rule")
+    await fs.rm(place)
+    assert.equal((await notices(root))[0]?.status, "waiting", "an ignored place that is gone still holds the log")
+    writeFileSync(exclude, ".desk-place-log-*\n!.desk-place-log-*\n")
+    assert.deepEqual(await notices(root), [], "a later rule lets it in again")
+    writeFileSync(place, PLACE.text)
 
     writeFileSync(exclude, "")
     assert.deepEqual(await notices(root), [], "nothing holds it back any more")
     writeFileSync(place, "somebody's draft")
     assert.equal(commitPendingLogs({ root }), "stage_failed")
-    assert.equal((await notices(root))[0]?.status, "waiting")
+    assert.match((await notices(root))[0]?.reason, /somebody changed the file beside it/u)
     assert.equal(readFileSync(place, "utf8"), "somebody's draft")
 
     await fs.rm(place)
     assert.deepEqual(await notices(root), [], "the worker writes a missing place itself")
     assert.equal(commitPendingLogs({ root }), "committed")
     assert.equal(readFileSync(place, "utf8"), PLACE.text)
+  })
+}
+
+for (const branch of ["mine", "other"]) {
+  test(`waiting logs: an entry held back by an earlier entry's changed place says so (${branch})`, async () => {
+    const { [branch]: root } = await fixture()
+    const place = path.join(root, path.dirname(LOG), PLACE.name)
+    queue(root, LOG, [entry(2, "Committed by hand")], { place: PLACE, occurrence: 1 })
+    git(root, "add", LOG)
+    git(root, "commit", "-qm", "By hand")
+    if (branch === "mine") git(root, "push", "-q", "origin", "HEAD:main")
+    writeFileSync(place, "somebody's draft")
+    const { ids } = queue(root, LOG, [entry(3, "Still waiting")])
+    assert.equal(commitPendingLogs({ root }), "stage_failed")
+    const [held] = readSyncStatus({ root }).log_conflicts
+    assert.deepEqual(held.ids, ids, "only the new entry waits")
+    assert.equal(held.placeIds.length, 1)
+    assert.match((await notices(root))[0]?.reason, /somebody changed the file beside it/u)
+    await fs.rm(place)
+    assert.deepEqual(await notices(root), [])
+    assert.equal(commitPendingLogs({ root }), "committed")
   })
 }
 

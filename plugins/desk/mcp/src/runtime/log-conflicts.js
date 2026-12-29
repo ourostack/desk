@@ -8,7 +8,7 @@ import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
 import { compareLog, heldLogEntries, LOG_CHECK_BYTES, missingLogIds } from "./log-entries.js"
 import { commandArgument } from "./pr-publication.js"
-import { logsMayBePending, readCheckedObject, readLogGit, syncStatusPath } from "./sync-worker.js"
+import { isIgnoredPath, logsMayBePending, readCheckedObject, readLogGit, syncStatusPath } from "./sync-worker.js"
 
 const receiptId = id => typeof id === "string" && /^\d+-[a-f0-9]{16}\.json$/u.test(id)
 
@@ -16,6 +16,7 @@ function validLog(record) {
   const file = record?.path
   if (typeof file !== "string" || /[\\\0\r\n*?[\]:]/u.test(file) || typeof record.gitPath !== "string") return false
   if (!Array.isArray(record.ids) || !record.ids.length || !record.ids.every(receiptId)) return false
+  if (record.placeIds !== undefined && (!Array.isArray(record.placeIds) || !record.placeIds.every(receiptId))) return false
   if (record.headerId !== undefined && !receiptId(record.headerId)) return false
   if (record.target !== undefined && (typeof record.target !== "string" || !/^[\w./-]+$/u.test(record.target) || record.target.includes(".."))) return false
   const { desk, task } = attributeDeskPath(file)
@@ -65,16 +66,16 @@ async function comparison(root, stages, signal) {
   return ""
 }
 
-// The places of still-waiting entries that Git ignores or that are no longer as Desk wrote them. The worker leaves such an entry until its place can go with it.
+// The places that Git ignores or that are no longer as Desk wrote them. The worker leaves the whole log until they can go with it.
 async function blockedPlaces(root, { file, places }, signal) {
-  const names = []
+  const blocked = []
   for (const place of places.filter(({ made }) => isLogPlace(made.name))) {
     const target = path.join(path.dirname(file), place.made.name)
-    const ignored = await readLogGit(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", target], signal)
+    const ignored = await isIgnoredPath(root, target, signal)
     if (ignored === null) return null
-    if (ignored || placeOnDisk(file, place.made) === "changed") names.push(place)
+    if (ignored || placeOnDisk(file, place.made) === "changed") blocked.push({ ...place, ignored })
   }
-  return names
+  return blocked
 }
 
 const unavailable = record => ({ ...record, unavailable: true })
@@ -117,8 +118,8 @@ async function current(root, record, excerpts, signal) {
   }
   if (indexType) return { ...record, cause: "index_type" }
   if (remoteType) return { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
-  const place = blocked.find(({ id }) => ids.includes(id) || uncertain.includes(id))
-  const byPlace = place ? { ...record, cause: "place", place: place.made.name } : null
+  const place = blocked.find(({ id }) => record.placeIds?.includes(id) || ids.includes(id) || uncertain.includes(id))
+  const byPlace = place ? { ...record, cause: place.ignored ? "place_ignored" : "place_changed", place: place.made.name } : null
   if (!waitsOnGit) return byPlace
   // A local commit can preserve a staged addition. Only a rename has to wait for its author.
   const [staged, renamed] = await Promise.all([
@@ -149,10 +150,11 @@ function notice(root, { path: file, cause, place, target, ids, refreshFailed, co
     head_type: ["the committed log is not a regular file", ["ls-tree", "HEAD"], "Keep the local entry and ask the author to commit the log as a regular file before continuing."],
     link: [`${remote} had a symbolic link at this path`, remote.startsWith("origin/") ? ["diff", "--summary", "--no-ext-diff", "--no-textconv", `refs/remotes/${remote}`] : ["status", "--short"], "Keep the local copy and check that the log is a regular file on the default branch before continuing."],
     remote_type: [`${remote} has no regular log file at this path`, ["status", "--short"], "Keep the local copy and check the file type on the default branch before continuing."],
-    place: ["the file beside it that says which chat wrote the entry is ignored by Git or was changed", ["status", "--short", "--ignored"], "If Git ignores that file, take it off the ignore list. If somebody changed it, move their copy aside and Desk writes its own again."],
+    place_ignored: ["Git ignores the file beside it that says which chat wrote an entry", ["check-ignore", "-v"], "Take that file off the ignore list."],
+    place_changed: ["somebody changed the file beside it that says which chat wrote an entry", ["status", "--short"], "Move their copy aside. Desk then writes its own again."],
   }
   const [why, args, action] = instructions[cause]
-  const shown = cause === "place" ? path.posix.join(path.posix.dirname(file), place) : file
+  const shown = place ? path.posix.join(path.posix.dirname(file), place) : file
   const check = ["git", "-C", root, ...args, "--", shown]
   const summary = `Desk left ${file} waiting because ${why}.`
   const ownership = ids.length ? "" : " Desk cannot tell which writer owns the waiting entry."
@@ -173,8 +175,8 @@ async function active(root, env, include, excerpts, signal) {
   if (!records?.length) return []
   const valid = records.filter(validLog)
   const unknown = valid.length === records.length ? [] : [unavailable({})]
-  const scoped = valid.filter(include).map(({ path, gitPath, ids, target, headerId, copies, version, queueVersion, refreshFailed }) =>
-    ({ path, gitPath, ids, target, headerId, copies, version, queueVersion, refreshFailed }))
+  const scoped = valid.filter(include).map(({ path, gitPath, ids, placeIds, target, headerId, copies, version, queueVersion, refreshFailed }) =>
+    ({ path, gitPath, ids, placeIds, target, headerId, copies, version, queueVersion, refreshFailed }))
   if (!scoped.length) return unknown
   try {
     const held = await heldLogEntries(root, scoped, signal)
