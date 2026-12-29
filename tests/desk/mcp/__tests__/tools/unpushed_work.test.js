@@ -2,7 +2,7 @@
 
 import { test, after } from "node:test"
 import { strict as assert } from "node:assert"
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -254,11 +254,12 @@ test("a card that mentions pushing gets no command, and its agent is told to rea
 })
 
 test("a refusal is noticed however it is worded, wrapped or placed", () => {
-  for (const text of ["Do not push.", "Once Ari approves, push the branch.", "Push pending Ari's review.", "Leave this branch unpushed.", "Pushing is prohibited.", "Only Ari pushes this branch.", "Do not auto-push.", "Do not\n**push** this branch.", "> Do not\n> push this branch.", "Don't publish this yet.", "Local-only for now", "local\nonly", "Finish as a local handoff", "Keep this branch local because it has customer data.", "Keep all of this\nwork local.", "Staying local until Ari has read it.", "Keep the v2.0 branch local.", "This branch is local until Ari has read it.", "Must be local.", "Local work only.", "Keep it all locally.", "Keep these commits on this machine.", "Nothing leaves this Mac.", "Don't send this to GitHub yet.", "Do not upload this branch."]) assert.equal(pushMentions(text), 1, text)
+  for (const text of ["Do not push.", "Once Ari approves, push the branch.", "Push pending Ari's review.", "Leave this branch unpushed.", "Pushing is prohibited.", "Only Ari pushes this branch.", "Do not auto-push.", "Do not\n**push** this branch.", "> Do not\n> push this branch.", "Don't publish this yet.", "Local-only for now", "local\nonly", "Finish as a local handoff", "Keep this branch local because it has customer data.", "Keep all of this\nwork local.", "Staying local until Ari has read it.", "Keep the v2.0 branch local.", "This branch is local until Ari has read it.", "Must be local.", "Local work only.", "Keep it all locally.", "Keep these commits on this machine.", "Nothing leaves this Mac.", "Don't send this to GitHub yet.", "Do not upload this branch.", "Keep this work **local**.", "Keep this branch `local`.", "**Local** only.", "Keep it local and don't open a PR.", "Keep this local while Ari reviews it.", "Keep it local — Ari reads first.", "Keep this local (customer data).", "It is local pending a review.", "Just commit locally for now."]) assert.equal(pushMentions(text), 1, text)
   assert.equal(pushMentions("Never push to main.\nTests pass locally.\nDo not push or publish."), 2)
   assert.equal(pushMentions("Tests pass on the local simulator. Merge after the review."), 0)
   const started = process.cpuUsage().user
   for (const words of ["ask before ", "keep it held ", "keep ", "local "]) pushMentions(words.repeat(5000))
+  assert.equal(pushMentions("Pushed.\n".repeat(200_000)), 200_000)
   assert.ok(process.cpuUsage().user - started < 1_000_000, "long lines are quick to read")
 })
 
@@ -340,7 +341,7 @@ test("no command goes to a branch other people share", async () => {
   const { dir } = clone()
   const target = async () => (await look(dir))[0].push_command.match(/ (HEAD\S*?)'?$/u)[1]
   // `work` tracks a shared branch, which says where it was cut from.
-  for (const shared of ["release/2.0", "develop", "next", "stable/5.0.x", "v2", "REL_17_STABLE"]) {
+  for (const shared of ["release/2.0", "develop", "next", "uat", "stable/5.0.x", "v2", "REL_17_STABLE"]) {
     git(dir, "push", "-q", "origin", `origin/main:refs/heads/${shared}`)
     git(dir, "fetch", "-q")
     git(dir, "branch", "-q", `--set-upstream-to=origin/${shared}`)
@@ -515,4 +516,82 @@ test("an alias on the remote doesn't hide its default branch", async () => {
   git(dir, "checkout", "-q", "mainline")
   commit(dir, "on the default")
   assert.match((await look(dir))[0].push_command, /HEAD:refs\/heads\/fix-/u)
+})
+
+test("commits a held folder had when a branch was cut from them stay held, whatever that folder does since", async () => {
+  const commandFor = async (change, { terminal = "", git: run } = {}) => {
+    const { remote, dir } = clone()
+    const stacked = path.join(path.dirname(dir), "stacked")
+    git(dir, "worktree", "add", "-q", "-b", "stacked", stacked, "work")
+    commit(stacked, "on top")
+    change?.({ remote, dir })
+    const found = await unpushedWork([{ name: "t/a", slug: "a", body: body([dir], { note: "Do not push.", terminal }) }, { name: "t/b", slug: "b", body: body([stacked]) }], { ...BUDGET, ...run?.(dir) })
+    const entry = found.find(({ card }) => card === "t/b")
+    return [entry.read_first?.cards, entry.push_command]
+  }
+  const held = [["t/a"], undefined]
+  assert.deepEqual(await commandFor(({ dir }) => git(dir, "commit", "-q", "--amend", "-m", "reworded")), held)
+  assert.deepEqual(await commandFor(({ dir }) => git(dir, "checkout", "-q", "main")), held)
+  assert.deepEqual(await commandFor(undefined, { terminal: "named transfer: t/b" }), held)
+  assert.deepEqual(await commandFor(({ remote, dir }) => {
+    const other = `${dir} other`
+    execFileSync("git", ["clone", "-q", remote, other], { stdio: "ignore" })
+    git(other, "checkout", "-q", "-b", "work")
+    commit(other, "theirs")
+    git(other, "push", "-q", "origin", "work")
+  }), held)
+  // One that is too slow to read, and one that can't be read.
+  const answering = (slow) => (dir) => ({ budgetMs: 8_000, git: (cwd, args, timeout, { input = "" } = {}) => cwd === dir ? slow() : new Promise((resolve) => {
+    const child = execFile("git", ["-C", cwd, ...args], (error, stdout) => resolve(error ? null : stdout.trim()))
+    child.stdin.on("error", () => {})
+    child.stdin.end(input)
+  }) })
+  assert.deepEqual(await commandFor(undefined, { git: answering(() => new Promise(() => {})) }), held)
+  assert.deepEqual(await commandFor(undefined, { git: answering(async () => null) }), held)
+})
+
+test("whose branch it is depends on the authors of the unpushed commits, not of what was merged in", async () => {
+  for (const [author, tracks] of [["Mate <mate@example.invalid>", "origin/work"], ["T <t@example.invalid>", undefined]]) {
+    const { dir } = clone()
+    git(dir, "commit", "-q", "--amend", "--no-edit", "--author", author)
+    git(dir, "push", "-q", "-u", "origin", "HEAD")
+    commit(dir, "mine")
+    git(dir, "checkout", "-q", "main")
+    commit(dir, "on main")
+    git(dir, "commit", "-q", "--amend", "--no-edit", "--author", "Mate <mate@example.invalid>", "--date", "2035-01-01T00:00:00Z")
+    git(dir, "push", "-q", "origin", "main")
+    git(dir, "checkout", "-q", "work")
+    git(dir, "merge", "-q", "--no-edit", "main")
+    const [entry] = await look(dir)
+    assert.deepEqual([entry.commits, entry.tracks, entry.push_command === undefined], [2, tracks, tracks !== undefined])
+  }
+})
+
+test("no command when a setting that decides where the push goes can't be read", async () => {
+  const { dir } = clone()
+  const failing = (cwd, args, timeout, { input = "" } = {}) => new Promise((resolve) => {
+    if (args.includes("branch.work.pushRemote")) return resolve(null)
+    const child = execFile("git", ["-C", cwd, ...args], (error, stdout) => resolve(error ? null : stdout.trim()))
+    child.stdin.on("error", () => {})
+    child.stdin.end(input)
+  })
+  const [entry] = await unpushedWork([{ name: "t/fix", slug: "fix", body: body([dir]) }], { ...BUDGET, git: failing })
+  assert.deepEqual([entry.unsettled, entry.push_command], [true, undefined])
+})
+
+test("a card that writes the folder from the home folder has a say", async () => {
+  const { dir } = clone()
+  const cards = (text) => [{ name: "t/fix", slug: "fix", body: body([dir]) }, { name: "t/other", slug: "other", body: text }]
+  const env = { ...process.env, HOME: path.dirname(dir) }
+  assert.deepEqual((await unpushedWork(cards("Do not push ~/work tree yet."), { ...BUDGET, env }))[0].read_first, { cards: ["t/other"], lines: 1 })
+  assert.equal((await unpushedWork(cards("Do not push ~/work tree-two."), { ...BUDGET, env }))[0].read_first, undefined)
+})
+
+test("a held folder that isn't a checkout holds nothing, and a Git that fails outright fails no session start", async () => {
+  const { dir } = clone()
+  const plain = path.join(path.dirname(dir), "plain folder")
+  mkdirSync(plain)
+  const cards = [{ name: "t/a", slug: "a", body: body([plain], { note: "Do not push." }) }, { name: "t/b", slug: "b", body: body([dir]) }]
+  assert.match((await unpushedWork(cards, BUDGET))[0].push_command, /push -u origin HEAD$/u)
+  assert.deepEqual(await unpushedWork(cards, { ...BUDGET, git: async () => { throw new Error("no Git") } }), [])
 })

@@ -7,7 +7,9 @@
 // GitHub's `refs/pull/<n>/head`, which outlives a branch that was squash-merged and deleted.
 
 import { execFile } from "node:child_process"
-import { realpathSync } from "node:fs"
+import { readFileSync, realpathSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import * as path from "node:path"
 import { shellQuote } from "../util/shell-quote.js"
 import { canonicalIdentity, readResources } from "./resources.js"
 
@@ -27,18 +29,29 @@ const NOT = String.raw`(?:not|never|nothing|nobody|no|none|without|\w+n['’]t)`
 const MENTIONS = new RegExp([
   "push", "publish", "upload",
   String.raw`\blocal[\s-]+(?:only|work only|branch|commits?|handoff)\b`,
-  String.raw`\b(?:${KEEP}|must|is|are|be)${NEAR}\blocal(?:ly)?\b(?=\s*(?:$|[.,;:)!]|until|for now|because|only))`,
+  String.raw`\b(?:${KEEP}|commit)${NEAR}\blocal(?:ly)?\b`,
+  String.raw`\b(?:must|is|are|be)${NEAR}\blocal(?:ly)?\b(?=\s*(?:$|[^\w\s]|and|but|until|till?|while|pending|for now|because|only))`,
   String.raw`\b(?:${KEEP}|${NOT})${NEAR}\b(?:this|one|my|your) (?:machine|mac|computer|laptop)\b`,
   String.raw`\b(?:${KEEP}|${NOT})${NEAR}\b(?:to|on|onto|off|from|reach\w*) (?:the )?(?:github|remote|origin)\b`,
 ].join("|"), "gimu")
 
 /** How many of the text's lines mention pushing, publishing or where the work may be. */
 export function pushMentions(text) {
-  return new Set([...text.matchAll(MENTIONS)].map(({ index }) => text.slice(0, index).split("\n").length)).size
+  // Emphasis and code marks can stand between any two of the words.
+  const plain = text.replace(/[*_`~]/gu, "")
+  let lines = 0
+  let lineEnd = -1
+  for (const { index } of plain.matchAll(MENTIONS)) {
+    if (index <= lineEnd) continue
+    lines += 1
+    lineEnd = plain.indexOf("\n", index)
+    if (lineEnd === -1) break
+  }
+  return lines
 }
 
 // Names that branches several people share go by. A command never goes to one.
-const SHARED_BRANCH = /^refs\/heads\/(?:main|master|trunk|next|develop|development|dev|qa|test|testing|integration|alpha|beta|canary|preview|staging|stable|prod|production|gh-pages|(?:releases?|stable|hotfix|support|maint(?:enance)?)(?:[-/].*)?|v?\d+(?:\.(?:\d+|x))*|REL_?\d.*)$/iu
+const SHARED_BRANCH = /^refs\/heads\/(?:main|master|trunk|next|devel|develop|development|dev|qa|uat|nightly|pre-?prod|pre-?production|test|testing|integration|alpha|beta|canary|preview|staging|stable|prod|production|gh-pages|(?:releases?|stable|hotfix|support|maint(?:enance)?)(?:[-/].*)?|v?\d+(?:\.(?:\d+|x))*|REL_?\d.*)$/iu
 
 function gitRunner(env, signal) {
   const childEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" }
@@ -80,11 +93,13 @@ async function lookAt(dir, { git, slug, read, readRemote }) {
   // Not Git's short form, which is `heads/<name>` where a tag has the same name.
   const branch = head === null ? null : head.replace(/^refs\/heads\//u, "")
   const remotes = listed(remoteNames)
-  const config = (name) => git(dir, ["config", "--get", name], LOCAL_MS)
-  const [tracked, trackedRef, pushRemote, pushDefault] = await Promise.all([
-    ...(branch === null ? [null, null, null] : [config(`branch.${branch}.remote`), config(`branch.${branch}.merge`), config(`branch.${branch}.pushRemote`)]),
+  // Empty when it isn't set, null when it can't be read.
+  const config = (name) => git(dir, ["config", "--default", "", "--get", name], LOCAL_MS)
+  const settings = await Promise.all([
+    ...(branch === null ? ["", "", ""] : [config(`branch.${branch}.remote`), config(`branch.${branch}.merge`), config(`branch.${branch}.pushRemote`)]),
     config("remote.pushDefault"),
   ])
+  const [tracked, trackedRef, pushRemote, pushDefault] = settings.map((value) => value || null)
   // A pull request from a fork can be set up by the fork's address, with no named remote. What is there counts, and no command can name it.
   const addresses = [...new Set([tracked, pushRemote ?? pushDefault])].filter((name) => name && name !== "." && !remotes.includes(name))
   const elsewhere = await Promise.all(addresses.map((address) => read(dir, address, address, dir)))
@@ -107,8 +122,8 @@ async function lookAt(dir, { git, slug, read, readRemote }) {
   // Git's own order. Null when the setting is an address, or when several remotes could take it and nothing says which.
   const chosen = remotes.find((name) => name === (pushRemote ?? pushDefault ?? (ownRef === null ? null : tracked)))
     ?? (remotes.length === 1 && !pushRemote && !pushDefault && addresses.length === 0 ? remotes[0] : null)
-  // Nor when it pushes to several places, or to one that can't be checked.
-  const remote = pushRefsOf.get(chosen)?.length === 1 && pushRefsOf.get(chosen)[0] !== UNCHECKED ? chosen : null
+  // Nor when it pushes to several places or to one that can't be checked, or when a setting that decides it couldn't be read.
+  const remote = !settings.includes(null) && pushRefsOf.get(chosen)?.length === 1 && pushRefsOf.get(chosen)[0] !== UNCHECKED ? chosen : null
   const refs = pushRefsOf.get(remote)?.[0]
   const has = async (sha) => await git(dir, ["cat-file", "-e", `${sha}^{commit}`], LOCAL_MS) !== null
   const goesTo = branch === null ? null : ownRef !== null && remote === tracked ? ownRef : `refs/heads/${branch}`
@@ -147,7 +162,7 @@ async function lookAt(dir, { git, slug, read, readRemote }) {
     const main = refs.get("default")?.slice("refs/heads/".length)
     const [there, here] = await Promise.all([
       git(dir, ["log", "--ignore-missing", "--format=%ae", same, "--not", refs.get("HEAD") ?? same, ...(main === undefined ? [] : [`refs/remotes/${remote}/${main}`])], LOCAL_MS),
-      git(dir, ["log", "--format=%ae", `-${listed(left).length}`, "HEAD"], LOCAL_MS),
+      git(dir, ["log", "--no-walk", "--stdin", "--format=%ae"], LOCAL_MS, { input: `${left}\n` }),
     ])
     return there === null || here === null || listed(there).some((author) => !listed(here).includes(author))
   }
@@ -159,6 +174,18 @@ async function lookAt(dir, { git, slug, read, readRemote }) {
   const target = branch === null || shared ? `${slug}-${tip}` : refused ? `${branch}-${tip}` : null
   const push = target === null ? `push -u ${shellQuote(remote)} HEAD` : `push ${shellQuote(remote)} ${shellQuote(`HEAD:refs/heads/${target}`)}`
   return { ...seen, push_command: `git -C ${shellQuote(dir)} ${push}` }
+}
+
+// The folder Git keeps a worktree's clone in, or null when it isn't a checkout. Read without Git, so a slow worktree can still be told apart.
+function cloneOf(place) {
+  try {
+    const own = path.join(place, ".git")
+    if (statSync(own).isDirectory()) return realpathSync.native(own)
+    const kept = path.resolve(place, readFileSync(own, "utf8").replace(/^gitdir:\s*/u, "").trim())
+    return realpathSync.native(path.resolve(kept, readFileSync(path.join(kept, "commondir"), "utf8").trim()))
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -198,8 +225,27 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
   // after pushing says nothing about this push.
   const folders = [...jobs].flatMap(([place, { dir }]) => [place, dir])
   const mentioning = texts.map(({ body, says, names, ...card }) => ({ ...card, body, lines: pushMentions(says) + pushMentions([...names, ...folders].reduce((text, own) => text.replaceAll(own, ""), body)) })).filter(({ lines }) => lines > 0)
+  const home = env.HOME || homedir()
+  const spellings = (dir) => dir.startsWith(`${home}${path.sep}`) ? [dir, `~${dir.slice(home.length)}`] : [dir]
   const namesFolder = (body, dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:[\w-]|\.\w)/u.test(rest))
-  for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || [place, job.dir].some((dir) => namesFolder(body, dir)))
+  for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || [place, job.dir].flatMap(spellings).some((dir) => namesFolder(body, dir)))
+
+  // Folders whose work a card may hold back, by clone. A row that was handed over still counts.
+  const heldIn = new Map()
+  for (const place of new Set([...mentioning.flatMap(({ places }) => [...places]), ...[...jobs].filter(([, { first }]) => first.length > 0).map(([at]) => at)])) {
+    const clone = cloneOf(place)
+    const cards = jobs.get(place)?.first ?? mentioning.filter(({ places }) => places.has(place))
+    if (clone !== null) heldIn.set(clone, [...(heldIn.get(clone) ?? []), { place, cards }])
+  }
+  // Every commit such a folder has had checked out: its branch can have been amended or left since another was cut from it. Null when it can't be read.
+  const hadReads = new Map()
+  const had = (place) => {
+    if (!hadReads.has(place)) {
+      hadReads.set(place, Promise.all([git(place, ["rev-list", "HEAD", "--not", "--remotes"], LOCAL_MS), git(place, ["log", "--walk-reflogs", "--format=%H", "HEAD"], LOCAL_MS)])
+        .then((answers) => answers.includes(null) ? null : new Set(answers.flatMap(listed))))
+    }
+    return hadReads.get(place)
+  }
 
   // Worktrees of one clone share its remotes, so each address is read once. A relative one means another place from each worktree.
   const reads = new Map()
@@ -241,7 +287,14 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
       const [place, job] = next
       const seen = await lookAt(job.dir, { git, slug: job.slug, read, readRemote })
       if (seen === null) continue
-      found.set(place, { job, seen })
+      const holders = seen.push_command === undefined ? [] : (heldIn.get(cloneOf(place)) ?? []).filter((other) => other.place !== place)
+      // Until each is read, any of them may hold these commits.
+      found.set(place, { job, seen, under: holders })
+      const shares = await Promise.all(holders.map(async (other) => {
+        const commits = await had(other.place)
+        return commits === null || seen.shas.some((sha) => commits.has(sha))
+      }))
+      if (open) found.set(place, { job, seen, under: holders.filter((_, index) => shares[index]) })
     }
   }
   let timer
@@ -259,11 +312,10 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
     clearTimeout(timer)
     ended.abort()
   }
-  const all = [...jobs.keys()].filter((place) => found.has(place)).map((place) => found.get(place))
-  return all.map(({ job, seen: { shas, push_command: command, ...rest } }) => {
-    // A branch cut from one that another card may hold back would publish its commits too.
-    const under = all.filter((other) => other.job !== job && other.seen.shas.some((sha) => shas.includes(sha))).flatMap((other) => other.job.first)
-    const first = [...new Set([...job.first, ...under])]
+  return [...jobs.keys()].filter((place) => found.has(place)).map((place) => {
+    const { job, seen: { shas, push_command: command, ...rest }, under } = found.get(place)
+    // A branch cut from work that another card may hold back would publish that work too.
+    const first = [...new Set([...job.first, ...under.flatMap(({ cards }) => cards)])]
     if (first.length > 0) return { card: job.card, ...rest, read_first: { cards: first.map(({ name }) => name), lines: first.reduce((sum, { lines }) => sum + lines, 0) } }
     return { card: job.card, ...rest, ...(command === undefined ? {} : { push_command: command }) }
   })
