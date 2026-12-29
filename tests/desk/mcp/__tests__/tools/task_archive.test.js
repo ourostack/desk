@@ -58,6 +58,18 @@ function lastCommitFiles(root) {
   return result.stdout.split("\n").filter(Boolean).sort()
 }
 
+test("task_archive refuses a non-UTF-8 task before moving it to patch its status", async () => {
+  const root = await mkTempDeskRoot()
+  const input = { track: "t", slug: "book-flights" }
+  await task_create({ deskRoot: root, input: { ...input, title: "Some task" } })
+  const file = path.join(root, "t", "book-flights", "task.md")
+  await fs.appendFile(file, Buffer.from([0xe9]))
+  const before = await fs.readFile(file)
+  await assert.rejects(task_archive({ deskRoot: root, input: { ...input, outcome: "cancelled" } }), /task\.md.*UTF-8/u)
+  assert.deepEqual(await fs.readFile(file), before)
+  assert.equal(await exists(path.join(root, "t", "_archive", "book-flights")), false)
+})
+
 test("task_archive moves the dir into _archive/ and marks status=done", async () => {
   const root = await mkTempDeskRoot()
   await task_create({

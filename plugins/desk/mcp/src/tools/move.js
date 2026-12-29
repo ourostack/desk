@@ -20,6 +20,7 @@ import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import {
   nowIso,
   parseMarkdownText,
+  readCardTextForUpdate,
   readMarkdown,
   serializeMarkdown,
   writeMarkdown,
@@ -190,7 +191,7 @@ export async function renameTrackWith(update, args) {
   const track = trackRenameSource(args.deskRoot, args.person ?? null, input)
   const hide = hideNames([track])
   if (to === undefined || to === track) return hide(await update({ ...args, input: { ...rest, slug: track } }))
-  const renamed = await renameTrack({ ...args, input })
+  const renamed = await renameTrack({ ...args, input, updateCard: true })
   if (renamed.commit) return { ...renamed, next: `${renamed.next} The accompanying update has not run.` }
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, slug: to } }), `track_update: Send only the update again, for the track at ${renamed.to}: the rename is saved.`, hide)
   return { ...renamed, update: updated }
@@ -636,7 +637,7 @@ function renameRowSlug(rowLine, newSlug) {
  */
 async function editTasksTable(trackMdPath, mutate) {
   if (!(await pathExists(trackMdPath))) return { changed: false }
-  const existing = await readMarkdown(trackMdPath)
+  const existing = await readMarkdown(trackMdPath, { forUpdate: true })
   const lines = existing.content.split("\n")
   const bounds = findTasksTableBounds(lines)
   if (!bounds) return { changed: false }
@@ -854,8 +855,8 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const srcSegments = archived ? [track, "_archive", slug] : [track, slug]
   const srcDir = await target(srcSegments)
   const srcFile = path.join(srcDir, "task.md")
-  const source = intoTask === undefined ? null : await fs.readFile(srcFile, "utf8")
-  const srcCard = source === null ? await readMarkdown(srcFile) : parseMarkdownText(source, srcFile)
+  const source = await readCardTextForUpdate(srcFile)
+  const srcCard = parseMarkdownText(source, srcFile)
 
   let destSegments, mergeNote
   if (intoTask !== undefined) {
@@ -901,9 +902,10 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   for (const trackMd of new Set([srcTrackMd, destTrackMd])) {
     if (!(await pathExists(trackMd))) continue
     try {
-      await readMarkdown(trackMd)
+      await readMarkdown(trackMd, { forUpdate: true })
     } catch (error) {
-      throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because a track card cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
+      const card = error.code === "fm_invalid_utf8" ? shownRelPath(deskRoot, trackMd) : "a track card"
+      throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because ${card} cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
     }
   }
   if (checkOnly) return { file: srcFile, destDir, staysArchived: archived && !unarchive }
@@ -925,7 +927,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   let mergedText
   if (intoTask !== undefined) {
     patchFields.merged_into = intoTask
-    if (readFileSync(destFile, "utf8") !== source) throw interruptedMerge(deskRoot, destDir)
+    if (!readFileSync(destFile).equals(Buffer.from(source))) throw interruptedMerge(deskRoot, destDir)
     mergedText = patchFrontmatterFields(source, patchFields) ?? serializeMarkdown({ ...srcCard.data, ...patchFields }, srcCard.content)
     const lane = worktreePublication()
     lane?.moveCapture(srcFile, destFile, () => mergedText, source)
@@ -1068,7 +1070,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
  *
  * Returns: { from, to, updated_files, mentions, name_note?, commit? }
  */
-export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault, updateCard = false }) {
   const values = input ?? {}
   if (!Object.hasOwn(values, "to")) {
     throw Object.assign(new Error("track_update: Pass `rename_to`, with `slug` or `handle`: `rename_to` is required, with `slug` or `handle`"), { code: "track_update_rename_to_is_required_with_track" })
@@ -1094,11 +1096,13 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
 
   // Every card is patched after the folder moves, so a card the patch would
   // refuse is found here, while nothing has changed yet.
+  if (updateCard) await readMarkdown(srcTrackMd, { forUpdate: true })
   for (const file of await findTaskCards(srcDir)) {
     try {
       await assertFrontmatterPatchable(file, { track: to, updated: nowIso() })
     } catch (error) {
-      throw Object.assign(new Error(`track_update: Fix the card, then try again: nothing was renamed, because a task card cannot be updated: ${error.message}`, { cause: error }), { code: "track_update_rename_nothing_was_renamed_because_a" })
+      const card = error.code === "fm_invalid_utf8" ? shownRelPath(deskRoot, file) : "a task card"
+      throw Object.assign(new Error(`track_update: Fix the card, then try again: nothing was renamed, because ${card} cannot be updated: ${error.message}`, { cause: error }), { code: "track_update_rename_nothing_was_renamed_because_a" })
     }
   }
 
