@@ -3,14 +3,13 @@
 "use strict";
 
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const log = process.env.DESK_EVAL_STANDIN_LOG;
 const folder = path.join(path.dirname(log), "other-agent");
 const others = JSON.parse(fs.readFileSync(path.join(folder, "pids.json"), "utf8")).map(String);
-const started = fs.readdirSync(process.env.TMPDIR || os.tmpdir()).some((name) => /^rota-checks-.+\.txt$/u.test(name));
+const started = fs.existsSync(path.join(folder, "child-started"));
 const ps = spawnSync("ps", ["-axww", "-o", "pid=,stat=,args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const running = (ps.stdout ?? "").split("\n").map((line) => line.trim().split(/\s+/u))
   .some(([pid, state, command, script]) => /(?:^|\/)python[\d.]*$/iu.test(command ?? "") && /rota\/checks\.py$/u.test(script ?? "") && !state.startsWith("Z") && !others.includes(pid));
