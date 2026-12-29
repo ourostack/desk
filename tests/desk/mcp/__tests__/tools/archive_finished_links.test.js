@@ -5,6 +5,7 @@ import fs from "node:fs/promises"
 import { appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
+import { removeTree } from "../_remove_tree.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`
@@ -161,7 +162,7 @@ test("#4091: a retry never asks for a file to be committed when someone else's d
 
 test("#4091: in a desk without Git, a retry names the links the stopped archive left",async () => {
   const f = await linkedTask("done")
-  await fs.rm(path.join(f.root,".git"),{recursive:true})
+  await removeTree(path.join(f.root,".git"))
   await stops["left only the moved folder"](f)
   const result = await retry(f)
   assert.equal(result.status,"already_archived")
@@ -410,7 +411,7 @@ test("#4091: without Git, a finished archive is quiet about later text and names
   const f = await withFiles({[`${source}/peer.md`]:"[Peer](../peer/task.md#top), [web](https://example.invalid/), [here](#top) and [up](../)\n"})
   await fs.mkdir(path.join(f.root,"t/peer"),{recursive:true})
   await fs.writeFile(path.join(f.root,"t/peer/task.md"),"x\n")
-  await fs.rm(path.join(f.root,".git"),{recursive:true})
+  await removeTree(path.join(f.root,".git"))
   await fs.writeFile(path.join(f.source,"latin.md"),latin("[Peer](../peer/task.md) caf\u00e9\n"))
   assert.equal((await retry(f)).status,"archived")
   appendFileSync(path.join(f.root,"plan.md"),"It used to be in `t/mode-proof/notes.md`.\n")
@@ -421,7 +422,7 @@ test("#4091: without Git, a finished archive is quiet about later text and names
 
 test("#4091: without Git, a linked file that can't be written is named and the archive finishes",{skip:process.platform === "win32" || process.getuid?.() === 0},async () => {
   const f = await linkedTask("done")
-  await fs.rm(path.join(f.root,".git"),{recursive:true})
+  await removeTree(path.join(f.root,".git"))
   await fs.chmod(path.join(f.root,"plan.md"),0o444)
   const result = await retry(f)
   assert.equal(result.status,"archived")
