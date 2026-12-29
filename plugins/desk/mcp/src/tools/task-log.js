@@ -121,7 +121,13 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
       }
     } else {
       // No checkout or worker. The swap returns this writer's bytes even if another writer appends before we read the file again.
-      const whole = updateFileSync(file, (current) => `${current ?? header}${entry}`, { mode: 0o666, newestWins: true })
+      let started = false
+      const whole = updateFileSync(file, (current) => {
+        started = current == null
+        return `${current ?? header}${entry}`
+      }, { mode: 0o666, newestWins: true })
+      // Git may only have been too slow to say this is a checkout, and the text is Desk's all the same.
+      rememberLogEntry(deskRoot, rel, started ? [header, entry] : [entry])
       savePlace(place, file, "log", { part: entry, occurrence: copy(whole.toString()) })
     }
     written.set(file, digest(file))

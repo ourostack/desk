@@ -1,0 +1,1 @@
+**A log entry held back by the small file that says which chat wrote it now says so.** Desk leaves such an entry uncommitted when Git ignores that file or somebody changed it. `desk_status` names the file and how to free it, instead of only saying the entry is waiting.

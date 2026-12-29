@@ -17,7 +17,7 @@ import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction
 import { lesson_add } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
 import { readPlace as read, chatPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
-import { checkoutOf, readLogRecords } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { checkoutOf, otherTextState, readLogRecords } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { checkSafetyNet } from "../../../../../plugins/desk/hooks/lib/safety-net.cjs"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { readCards } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
@@ -637,4 +637,18 @@ test("a future, damaged or linked place never becomes evidence for a chat", asyn
   writeFileSync(sidecar, text)
   linkSync(sidecar, path.join(options.deskRoot, "link"))
   assert.equal(read(file, "task").status, "unknown")
+})
+
+test("an entry logged while Git was too slow to name the checkout is still Desk's own text", async () => {
+  const options = await fixture()
+  const { deskRoot } = options
+  await task_create({ ...options, input: card })
+  const slow = (cmd, args, opts) => args.includes("--show-prefix") ? { status: null, stdout: "", stderr: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) } : spawnSync(cmd, args, opts)
+  const write = async (text, spawnGit) => (await prepareCardLog({ ...options, ...card, person: null, admission: null, spawnGit, text }))()
+  for (const text of ["Starts the log", "Adds to it"]) {
+    const logged = await write(text, slow)
+    assert.equal(logged.commit, undefined)
+    assert.equal(otherTextState(deskRoot, logged.path, spawnSync), false)
+  }
+  assert.equal((await write("Third", spawnSync)).uncommitted_text, undefined)
 })

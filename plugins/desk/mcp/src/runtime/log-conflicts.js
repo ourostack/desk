@@ -1,4 +1,6 @@
+import * as path from "node:path"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
+import { isLogPlace, placeOnDisk } from "../desk/record-place.js"
 import { startupChangesNothing } from "../factory/headless-flag.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { attributeDeskPath } from "./admission-isolation.js"
@@ -63,6 +65,18 @@ async function comparison(root, stages, signal) {
   return ""
 }
 
+// The places of still-waiting entries that Git ignores or that are no longer as Desk wrote them. The worker leaves such an entry until its place can go with it.
+async function blockedPlaces(root, { file, places }, signal) {
+  const names = []
+  for (const place of places.filter(({ made }) => isLogPlace(made.name))) {
+    const target = path.join(path.dirname(file), place.made.name)
+    const ignored = await readLogGit(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", target], signal)
+    if (ignored === null) return null
+    if (ignored || placeOnDisk(file, place.made) === "changed") names.push(place)
+  }
+  return names
+}
+
 const unavailable = record => ({ ...record, unavailable: true })
 
 // A log record can outlive the conflict, including when the next attempt fails for an unrelated reason.
@@ -82,7 +96,10 @@ async function current(root, record, excerpts, signal) {
   const indexType = stages.length && !stages[0][0].startsWith("100")
   const remoteType = remote && !remote.startsWith("100")
   const headType = !target && local && !local.startsWith("100")
-  if (!headType && !unmerged && !indexType && !remoteType && (local || remote || !listed)) return null
+  const blocked = await blockedPlaces(root, record, signal)
+  if (blocked === null) return unavailable(record)
+  const waitsOnGit = headType || unmerged || indexType || remoteType || !(local || remote || !listed)
+  if (!waitsOnGit && !blocked.length) return null
 
   // A later index change cannot put a committed entry back in the queue. Other entries on the same path may still wait.
   const blobs = [local, remote].filter(entry => entry?.startsWith("100")).map(entry => entry.split(" ")[2].split("\t")[0])
@@ -100,22 +117,25 @@ async function current(root, record, excerpts, signal) {
   }
   if (indexType) return { ...record, cause: "index_type" }
   if (remoteType) return { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
+  const place = blocked.find(({ id }) => ids.includes(id) || uncertain.includes(id))
+  const byPlace = place ? { ...record, cause: "place", place: place.made.name } : null
+  if (!waitsOnGit) return byPlace
   // A local commit can preserve a staged addition. Only a rename has to wait for its author.
   const [staged, renamed] = await Promise.all([
     readLogGit(root, ["cat-file", "blob", stages[0][1]], signal),
     !target && readLogGit(root, ["diff-index", "--cached", "-z", "--find-renames", "--diff-filter=R", "--name-only", "HEAD"], signal),
   ])
   if (staged === null || renamed === null) return unavailable(record)
-  if (!target && !renamed.split("\0").includes(record.gitPath)) return null
+  if (!target && !renamed.split("\0").includes(record.gitPath)) return byPlace
   if (Buffer.byteLength(staged) * record.entries.length > LOG_CHECK_BYTES) return { ...unavailable(record), limited: true }
   const text = Buffer.from(staged).toString("latin1")
-  const blocked = target
+  const stagedElsewhere = target
     ? compareLog("", text, compared.missing).rest !== ""
     : text.replaceAll("\r\n", "\n") !== compared.missing.join("").replaceAll("\r\n", "\n")
-  return blocked ? { ...record, cause: "staged" } : null
+  return stagedElsewhere ? { ...record, cause: "staged" } : byPlace
 }
 
-function notice(root, { path: file, cause, target, ids, refreshFailed, comparison = "", unavailable, limited }) {
+function notice(root, { path: file, cause, place, target, ids, refreshFailed, comparison = "", unavailable, limited }) {
   if (!file) return [{ status: "unknown", reason: "Desk could not read its log status because its sync status file is unreadable or holds a damaged log record. Check access to the Desk state folder and call desk_ready before repeating any write." }]
   if (limited) return [{ path: file, status: "unknown", reason: `Desk could not verify ${file} because comparing it with Git goes over the size limit for one reply. Check the log and its commit history before repeating any write.` }]
   if (unavailable) return [{ path: file, status: "unknown", reason: `Desk could not verify whether ${file} still waits because reading the log or its Git history didn't finish. Check access to the log and its Git folder, then call desk_ready before repeating any write.` }]
@@ -129,14 +149,16 @@ function notice(root, { path: file, cause, target, ids, refreshFailed, compariso
     head_type: ["the committed log is not a regular file", ["ls-tree", "HEAD"], "Keep the local entry and ask the author to commit the log as a regular file before continuing."],
     link: [`${remote} had a symbolic link at this path`, remote.startsWith("origin/") ? ["diff", "--summary", "--no-ext-diff", "--no-textconv", `refs/remotes/${remote}`] : ["status", "--short"], "Keep the local copy and check that the log is a regular file on the default branch before continuing."],
     remote_type: [`${remote} has no regular log file at this path`, ["status", "--short"], "Keep the local copy and check the file type on the default branch before continuing."],
+    place: ["the file beside it that says which chat wrote the entry is ignored by Git or was changed", ["status", "--short", "--ignored"], "If Git ignores that file, take it off the ignore list. If somebody changed it, move their copy aside and Desk writes its own again."],
   }
   const [why, args, action] = instructions[cause]
-  const check = ["git", "-C", root, ...args, "--", file]
+  const shown = cause === "place" ? path.posix.join(path.posix.dirname(file), place) : file
+  const check = ["git", "-C", root, ...args, "--", shown]
   const summary = `Desk left ${file} waiting because ${why}.`
   const ownership = ids.length ? "" : " Desk cannot tell which writer owns the waiting entry."
   const next = `${action} If you commit the entry locally, publish it with the branch and verify it on the default branch. Otherwise start Desk again to retry the waiting entry. Don't append it again.`
   return [{
-    path: file, status: "waiting", reason: `${summary}${comparison}${ownership} Check with git -C ${commandArgument(root)} ${args.join(" ")} -- ${commandArgument(file)}. ${next}`,
+    path: file, status: "waiting", reason: `${summary}${comparison}${ownership} Check with git -C ${commandArgument(root)} ${args.join(" ")} -- ${commandArgument(shown)}. ${next}`,
     route_around: {
       held: true, summary, steps: [{ step: "Inspect the log without changing it.", argv: check }, { step: next }],
       committed_locally_when: { argv: ["git", "-C", root, "log", "-1", "-p", "--no-ext-diff", "--no-textconv", "--", file], expect: "the local commit includes the entry; verify publication separately on the default branch" },

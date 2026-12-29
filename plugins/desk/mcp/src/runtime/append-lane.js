@@ -28,10 +28,13 @@ const COMMIT_AGAIN = 3
 
 const isWaiting = (log) => log.missing.length > 0 || log.places.length > 0
 
-// The index entries of the places that go with a log's entries, or null when one is ignored or not as Desk wrote it: then the log waits.
-function placeEntries(git, top, log) {
+// The index entries of the places that go with a log's entries, or null when one is ignored or not as Desk wrote it: then the log waits, and `hold` says so.
+function placeEntries(git, top, log, hold) {
   const entries = log.places.map(({ path: file, place, ignored }) => {
-    if (ignored || !ensurePlace(path.join(top, log.path), place)) return null
+    if (ignored || !ensurePlace(path.join(top, log.path), place)) {
+      hold(log, "place")
+      return null
+    }
     const sha = git(["hash-object", "-w", "--path", file, "--stdin"], place.text)?.trim()
     return sha ? { mode: "100644", sha, stage: "0", path: file } : null
   })
@@ -220,7 +223,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
           for (const log of waiting) if (index.some(entry => entry.path === log.path && entry.stage !== "0")) hold(log, "unmerged")
           return "commit_failed"
         }
-        const built = waiting.map((log) => ({ log, plan: planLog(git, log, indexed(log), hold), places: placeEntries(git, top, log) }))
+        const built = waiting.map((log) => ({ log, plan: planLog(git, log, indexed(log), hold), places: placeEntries(git, top, log, hold) }))
           .filter(({ plan, places }) => plan !== null && places !== null)
         const places = built.flatMap((item) => item.places)
         const wanted = [...built.map(({ plan }) => plan.wanted), ...places]
@@ -232,7 +235,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
           const reason = waitReason(git, log, indexed(log))
           if (reason) hold(log, reason, target)
           return !reason
-        }).map((log) => ({ ...log, saved: placeEntries(git, top, log) })).filter((log) => log.saved !== null)
+        }).map((log) => ({ ...log, saved: placeEntries(git, top, log, (held, cause) => hold(held, cause, target)) })).filter((log) => log.saved !== null)
         if (ready.length === 0) return "stage_failed"
         committed = publishLogs(checkout, ready, commitMessage(ready.map((log) => log.path)), target, spawnGit, hold)
         logs = committed.ok ? ready.filter((log) => committed.sent.has(log.path)) : ready

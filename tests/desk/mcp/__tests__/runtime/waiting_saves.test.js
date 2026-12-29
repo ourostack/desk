@@ -805,3 +805,25 @@ test("the worker is started for a waiting save, never by a test run, and gives G
   assert.equal(patientGit(spawnSync).real, spawnSync)
   assert.equal(patientGit(patientGit(spawnSync)).real, spawnSync)
 })
+
+test("a cut-off save still finishes after the worker committed its log entry and the entry's place", async () => {
+  const { root } = await desk()
+  const name = `.desk-place-log-${"b".repeat(64)}-00000000-0000-4000-8000-000000000000.json`
+  const place = `tasks/ship/${name}`
+  const entry = "\n## 2026-12-27 18:21\n\nours\n"
+  assert.ok(recordLogEntry(root, LOG, [entry], { place: { name, text: "{}\n" }, occurrence: 1 }))
+  appendFileSync(path.join(root, LOG), entry)
+  writeFileSync(path.join(root, place), "{}\n")
+  appendFileSync(path.join(root, LOG), "\nmy draft\n")
+  const before = git(root, ["rev-parse", "HEAD"]).trim()
+  git(root, ["add", LOG, place])
+  const captured = (...paths) => ({ root, paths, before, branch: "main", message: "save", expected: git(root, ["ls-files", "-s", "--", ...paths]).trim().split("\n").map((line) => line.replace(/ 0\t/u, "\t")).sort() })
+  const save = captured(LOG, place)
+  assert.equal(finishCommit(save).state, "ready")
+  const waits = commitWaitingLogs(root)
+  assert.equal(waits, "committed")
+  assert.match(git(root, ["ls-tree", "-r", "--name-only", "HEAD"]), new RegExp(name.replaceAll(".", "\\."), "u"))
+  assert.equal(finishCommit(save).state, "ready")
+  await commit(root, place, "changed\n", "somebody changes the place")
+  assert.equal(finishCommit(save).state, "held")
+})

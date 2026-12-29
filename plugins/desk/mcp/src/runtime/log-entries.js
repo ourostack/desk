@@ -315,6 +315,7 @@ export async function heldLogEntries(root, holds, signal) {
       const file = path.resolve(top, hold.gitPath)
       if (path.relative(desk, file).split(path.sep).join("/") !== hold.path || !stillInPlace(checkout, hold.gitPath)) continue
       const candidates = []
+      const places = []
       let budget = LOG_CHECK_BYTES
       const receipts = new Set(hold.ids)
       if (hold.headerId) receipts.add(hold.headerId)
@@ -326,6 +327,7 @@ export async function heldLogEntries(root, holds, signal) {
         budget -= bytes.length
         const record = parseRecord(receipt, bytes.toString("utf8"))
         if (record.path !== hold.gitPath && !samePlace(top, record.path, hold.gitPath)) continue
+        if (record.place) places.push({ id, made: record.place })
         for (const [index, text] of record.texts.entries()) {
           const copy = hold.copies?.[`${id}:${index}`]
           if (text && (hold.ids.includes(id) || HEADER.test(lf(text)))) candidates.push({ id, text, copy })
@@ -347,7 +349,7 @@ export async function heldLogEntries(root, holds, signal) {
       const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
       if (!ids.length) continue
       const changed = await possibleReplacement(queue, hold, receipts, signal)
-      held.push({ ...hold, ids, entries, disk, changed })
+      held.push({ ...hold, ids, entries, disk, changed, places, file })
     } catch {
       held.push({ ...hold, unavailable: true })
     }

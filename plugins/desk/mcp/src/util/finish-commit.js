@@ -36,6 +36,7 @@ import { spawnSync } from "node:child_process"
 
 import { indexEntries, QUALIFY_AGAIN, readBackCommit, withoutChatIds } from "./git-stage.js"
 import { grownLogs } from "./log-growth.js"
+import { isLogPlace } from "../desk/record-place.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 import { commitCaptured, detailsAndPath, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
@@ -148,7 +149,9 @@ function qualify(capture, parent) {
     const was = before === "" ? [] : treeLines(spawnGit, root, before, paths)
     if (was === null) return { state: "unknown", reason: "Git could not read the earlier HEAD's entries at these paths" }
     // The logs in `landing` must be HEAD's as they were read. One that was new then has a line only in HEAD.
-    const others = (lines) => lines.filter((line) => !landing.has(detailsAndPath(line)[1]))
+    // The worker commits an entry's place file with it, exactly as captured, so that one is no other commit's change.
+    const placed = new Set(now.filter((line) => wanted.includes(line)).map((line) => detailsAndPath(line)[1]).filter(isLogPlace))
+    const others = (lines) => lines.filter((line) => !landing.has(detailsAndPath(line)[1]) && !placed.has(detailsAndPath(line)[1]))
     const logsAsRead = [...landing.values()].every((log) => now.includes(log.head))
     if (!logsAsRead || !same(others(was), others(now))) return held("another commit changed these paths after this change was captured")
   }
