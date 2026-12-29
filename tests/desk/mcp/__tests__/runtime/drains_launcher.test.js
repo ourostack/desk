@@ -1016,11 +1016,12 @@ async function issueCopies() {
   const print = (...wakes) => refresh({ output: JSON.stringify({ wakes }) })
   const answer = ({ id, done }) => withCallbackReceipt(done, async () => ackWake({ paths, repo, session, wake: id, now: Date.parse("2026-12-01T12:00:00Z") }))
   const kept = releases => releases.filter(release => existsSync(script(release)))
-  return { ...fixture, paths, repo, waiting, owe, wake, print, answer, kept }
+  const dayLater = () => refresh({ now: () => new Date(Date.now() + 24 * 60 * 60_000 + 1000) })
+  return { ...fixture, paths, repo, waiting, owe, wake, print, answer, kept, dayLater }
 }
 
-test("one delivery settles the same issue wake printed by every release, and nothing else they still owe", async () => {
-  const { commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+test("one delivery settles the same issue wake printed by every release a day later, and nothing else they still owe", async () => {
+  const { commit, refresh, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
   const batch = waiting(1), other = waiting(2)
   owe(batch)
   const first = commit("1")
@@ -1032,26 +1033,28 @@ test("one delivery settles the same issue wake printed by every release, and not
   print(last)
   assert.equal((await answer(last)).changed, true)
   const active = commit("4")
-  const held = refresh()
+  refresh()
+  assert.deepEqual(kept([first, second, third, active]), [first, second, active], "a runner may still be using what they printed")
+  const held = dayLater()
   assert.deepEqual(kept([first, second, third, active]), [second, active])
   assert.match(held.err.join(""), /prune-held: kept 22222222: no matching/u)
   assert.doesNotMatch(held.err.join(""), /owner\/repo|made up|--wake/u)
   owe(other)
   assert.equal((await answer(wake(second, other))).changed, true)
   commit("5")
-  assert.deepEqual(refresh().err, [])
+  assert.deepEqual(dayLater().err, [])
   assert.deepEqual(kept([second]), [])
 })
 
-test("a reprint whose only change is the date of the last full read is the same wake", async () => {
+test("a reprint that differs only in what it says about the last read is the same wake", async () => {
   const { commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
   const batch = waiting(1)
-  const read = lastCompleteAt => ({ causeState: { freshness: "current", lastCompleteAt } })
+  const read = (lastCompleteAt, freshness = "fresh") => ({ causeState: { freshness, lastCompleteAt } })
   owe(batch)
   const first = commit("1")
   const offer = wake(first, batch, read("2026-12-01T10:00:00Z"))
   print(offer)
-  print(wake(first, batch, read("2026-12-01T11:00:00Z")))
+  print(wake(first, batch, read("2026-12-01T11:00:00Z", "partial")))
   await answer(offer)
   commit("2")
   assert.deepEqual(refresh().err, [])
@@ -1059,7 +1062,7 @@ test("a reprint whose only change is the date of the last full read is the same 
 })
 
 test("another release's wake stays held when its message or session differs", async () => {
-  const { commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const { commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
   const batch = waiting(1)
   owe(batch)
   const first = commit("1")
@@ -1071,12 +1074,12 @@ test("another release's wake stays held when its message or session differs", as
   print(wake(third, batch))
   await answer(wake(third, batch))
   commit("4")
-  refresh()
+  dayLater()
   assert.deepEqual(kept([first, second, third]), [first, second])
 })
 
 test("a late answer for events that have since changed or landed frees only the callback that ran", async () => {
-  const { paths, commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const { paths, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
   const batch = waiting(1)
   const first = commit("1")
   print(wake(first, batch))
@@ -1093,12 +1096,26 @@ test("a late answer for events that have since changed or landed frees only the 
   writeFileSync(paths.state, "{}")
   assert.equal((await answer(wake(first, batch))).changed, false)
   commit("4")
-  refresh()
+  dayLater()
   assert.deepEqual(kept([first, second, third]), [first])
 })
 
+test("an answer keeps its copy while its events are held back for a read or the list is damaged", async () => {
+  const { paths, repo, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  const first = commit("1")
+  print(wake(first, batch))
+  owe([{ ...batch[0], waitForRead: true }])
+  assert.equal((await answer(wake(first, batch))).changed, false)
+  writeFileSync(paths.state, JSON.stringify({ [repo]: { seen: {}, pending: "" } }))
+  assert.equal((await answer(wake(first, batch))).changed, false)
+  commit("2")
+  dayLater()
+  assert.deepEqual(kept([first]), [first])
+})
+
 test("a failed delivery and a damaged marker keep their copies", async () => {
-  const { dir, commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const { dir, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
   const batch = waiting(1)
   owe(batch)
   const first = commit("1")
@@ -1111,12 +1128,12 @@ test("a failed delivery and a damaged marker keep their copies", async () => {
   writeFileSync(path.join(history, readdirSync(history)[0]), "cut short")
   await answer(wake(second, batch))
   commit("3")
-  refresh()
+  dayLater()
   assert.deepEqual(kept([first, second]), [first, second])
 })
 
 test("a marker from before this format settles only with an identical wake", async () => {
-  const { dir, commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const { dir, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
   const batch = waiting(1)
   owe(batch)
   const blank = release => {
@@ -1133,7 +1150,7 @@ test("a marker from before this format settles only with an identical wake", asy
   print(wake(third, batch))
   await answer(wake(third, batch))
   commit("4")
-  refresh()
+  dayLater()
   assert.deepEqual(kept([first, second, third]), [second])
 })
 

@@ -29,6 +29,8 @@ const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 const HOLD = /^([a-f0-9]{64}\.[a-f0-9]{64})\.(wake|schedule)\.[0-9a-f-]{36}$/u
 const RUNNER = /^([1-9][0-9]*)-[0-9a-f-]{36}(\.pruning)?$/u
 const POLL_LIMIT = 10 * 1024 * 1024
+// A runner can still be working through what another release printed when the same wake is delivered.
+const SETTLED_MS = 24 * 60 * 60_000
 
 // Never infer non-delivery from a missing receipt or a dead launcher. Only the launcher that
 // discarded the entire poll before writing stdout can leave this positive proof.
@@ -228,8 +230,16 @@ function protectOutput(dir, result) {
 /** The offer a marker stands for. A copy made before markers held one has only the manifest's own key, in the name. */
 function markedOffer(file) {
   const hold = HOLD.exec(path.basename(file))
-  const offer = readFileSync(file, "utf8") || hold?.[1].split(".")[1]
-  return hold && /^[0-9a-f]{64}$/u.test(offer) ? { kind: hold[2], offer } : null
+  const [offer, settledAt] = (readFileSync(file, "utf8") || hold?.[1].split(".")[1] || "").split("\n")
+  return hold && /^[0-9a-f]{64}$/u.test(offer) ? { kind: hold[2], offer, settledAt } : null
+}
+
+/** Whether another release delivered this same wake long enough ago that no runner can still be about to use this copy. */
+function settledElsewhere(file, now) {
+  try {
+    const { kind, settledAt } = markedOffer(file)
+    return kind === "wake" && exactTime(settledAt) && now - Date.parse(settledAt) >= SETTLED_MS
+  } catch { return false }
 }
 
 /** This command's markers in one copy, or null when they can't be read or stand for more than one offer. */
@@ -255,7 +265,7 @@ function otherReleases(dir, own, done, offer) {
 
 // Local delivery has no Shepherd journal. Snapshot the markers before the producer writes its receipt, so a
 // concurrent reprint cannot lose its hold. A failed or ambiguous acknowledgement never clears one.
-export async function withCallbackReceipt(done, run) {
+export async function withCallbackReceipt(done, run, now = () => new Date()) {
   const [, script, kind, verb] = done
   if ((kind !== "ack" && verb !== "ack") || done.includes("--error")) return run()
   const root = path.resolve(path.dirname(script), "../../../..")
@@ -273,8 +283,11 @@ export async function withCallbackReceipt(done, run) {
     const index = done.indexOf("--wake")
     if (index < 0 || index !== done.lastIndexOf("--wake") || !UUID4.test(result.id) || result.id !== done[index + 1]) return result
   }
-  for (const file of delivered ? [...own.files, ...others] : own.files) {
+  for (const file of own.files) {
     try { rmSync(file, { force: true }) } catch { /* Unconfirmed cleanup holds the copy. */ }
+  }
+  for (const file of delivered ? others : []) {
+    try { writeFileSync(file, `${own.offer}\n${now().toISOString()}`) } catch { /* Unconfirmed cleanup holds the copy. */ }
   }
   return result
 }
@@ -437,17 +450,17 @@ function callbackEvidence(dir, home) {
 }
 
 /** A publisher that entered earlier is visible in runners; a later one sees the pruning marker and uses last-fetch. */
-function pruneCopies(dir, current, runner, home, complain) {
+function pruneCopies(dir, current, runner, home, complain, now) {
   const marker = path.join(dir, "runners", `${runner}.pruning`)
   writeFileSync(marker, "")
   try {
-    pruneIdle(dir, current, runner, home, complain)
+    pruneIdle(dir, current, runner, home, complain, now)
   } finally {
     rmSync(marker, { force: true })
   }
 }
 
-function pruneIdle(dir, current, runner, home, complain) {
+function pruneIdle(dir, current, runner, home, complain, now) {
   let busy = false
   for (const name of readdirSync(path.join(dir, "runners"))) {
     if (name === runner || name === `${runner}.pruning`) continue
@@ -485,7 +498,8 @@ function pruneIdle(dir, current, runner, home, complain) {
       if (evidence.held.has(name)) waiting.push(name.slice(0, 8))
       else if (pending.some(key => {
         const hold = HOLD.exec(key)
-        return !hold || (!evidence.settled.has(hold[1]) && !(hold[2] === "wake" && evidence.abandoned.has(hold[1])))
+        return !hold || (!evidence.settled.has(hold[1]) && !(hold[2] === "wake" && evidence.abandoned.has(hold[1])) &&
+          !settledElsewhere(path.join(root, CALLBACKS, key), now))
       })) unconfirmed.push(name.slice(0, 8))
       else rmSync(root, { recursive: true, force: true })
     }
@@ -518,7 +532,7 @@ function latestCopy({ dir, url, git, now, runner, home, complain }) {
     throw error
   }
   if (copy.stamped) {
-    try { pruneCopies(dir, copy.release, runner, home, complain) } catch {
+    try { pruneCopies(dir, copy.release, runner, home, complain, now()) } catch {
       complain("prune-held", "could not finish checking or removing older releases; check permissions on the drains folder")
     }
   }
