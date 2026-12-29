@@ -389,7 +389,8 @@ test("installed session sync publishes an archive once the last upstream reader 
     import { renameSync, writeFileSync } from "node:fs"
     import { basename } from "node:path"
     if (basename(process.argv[1]) === "file-desk-problem.js") process.exit(0)
-    if (basename(process.argv[1]) === "sync-push.js") {
+    // On Windows the worker waits for its turn as sync-push-turn.js, and then becomes sync-push.js in the same process.
+    if (["sync-push.js", "sync-push-turn.js"].includes(basename(process.argv[1]))) {
       const receipt = process.env.WORKER_EXIT
       process.on("exit", code => {
         writeFileSync(receipt + ".tmp", String(code))

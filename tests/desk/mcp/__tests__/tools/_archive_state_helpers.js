@@ -77,7 +77,7 @@ export async function taskWithLog() {
 }
 // A real index.lock that outlasts task_archive's wait, and the steps the reply returns.
 export async function archiveWhileLocked(f,extra) {
-  const original = git(f.root,"rev-parse",`HEAD:${source}`)
+  const original = git(f.root,"ls-tree","HEAD","--",source) && git(f.root,"rev-parse",`HEAD:${source}`)
   const lock = path.join(f.root,".git","index.lock")
   await fs.writeFile(lock,"other writer",{flag:"wx"})
   process.env.DESK_GIT_YIELD = "1"
