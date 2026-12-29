@@ -2,9 +2,8 @@
 // one existing `## Resources` row gets its terminal cell filled. Nothing else is touched: the frontmatter stays byte for byte (no `updated`, no record, no date reformat),
 // the factory report is not asked for again and no sync or evaluation is requested.
 
-import { promises as fs } from "node:fs"
 import * as path from "node:path"
-import { writeFileAtomic } from "../util/fm.js"
+import { readCardTextForUpdate, writeFileAtomic } from "../util/fm.js"
 import { applyResource, openResources, readResources, rowKey } from "../desk/resources.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
 
@@ -15,7 +14,7 @@ const FRONT = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u
 /** Whether this call only fills in the disposition of rows the archived card already lists. */
 export async function onlyDispositions({ file, values, resources }) {
   if (Object.keys(values).some((key) => !["track", "slug", "resource", "resources"].includes(key))) return false
-  const raw = await fs.readFile(file, "utf8")
+  const raw = await readCardTextForUpdate(file)
   const known = new Set((readResources(raw.slice((FRONT.exec(raw)?.[0] ?? "").length)).rows ?? []).map((row) => rowKey(row.identity)))
   return resources.every((resource) => Object.keys(resource).every((key) => ALLOWED.includes(key))
     && (resource.disposition !== undefined || resource.details !== undefined) && known.has(rowKey(resource.identity)))
@@ -26,7 +25,7 @@ export async function onlyDispositions({ file, values, resources }) {
  * `helpers` are task.js's own commit and publication helpers.
  */
 export async function recordArchivedDisposition({ deskRoot, file, track, slug, resources, search, env, spawnGit, helpers }) {
-  const raw = await fs.readFile(file, "utf8")
+  const raw = await readCardTextForUpdate(file)
   const front = FRONT.exec(raw)?.[0] ?? ""
   let body = raw.slice(front.length)
   const rows = []

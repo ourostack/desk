@@ -12,7 +12,7 @@
 function cells(line) {
   const trimmed = line.trim()
   if (!trimmed.startsWith("|")) return null
-  return trimmed.replace(/^\|/u, "").replace(/\|$/u, "").split("|")
+  return trimmed.replace(/^\|/u, "").replace(/(?<!\\)\|$/u, "").split(/(?<!\\)\|/u)
 }
 
 const SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/u
@@ -22,8 +22,7 @@ const SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/u
  * no row for the slug, or the cell already says it).
  */
 export function setTaskState(trackText, slug, status) {
-  const eol = trackText.includes("\r\n") ? "\r\n" : "\n"
-  const lines = trackText.split(/\r?\n/u)
+  const lines = trackText.split(/(?<=\n)/u)
   let slugColumn = -1
   let stateColumn = -1
   let fenced = false
@@ -47,10 +46,11 @@ export function setTaskState(trackText, slug, status) {
     if (slugColumn === -1 || SEPARATOR.test(line) || row.length <= Math.max(slugColumn, stateColumn)) continue
     if (row[slugColumn].trim().replace(/^`+|`+$/gu, "") !== slug) continue
     if (row[stateColumn].trim() === status) return null
-    const lead = line.match(/^\s*/u)[0]
-    row[stateColumn] = ` ${status} `
-    lines[index] = `${lead}|${row.join("|")}${line.trimEnd().endsWith("|") ? "|" : ""}`
-    return lines.join(eol)
+    // Splice the original line so the other cells, trailing space and each line ending survive.
+    let start = line.indexOf("|") + 1
+    for (const cell of row.slice(0, stateColumn)) start += cell.length + 1
+    lines[index] = `${line.slice(0, start)} ${status} ${line.slice(start + row[stateColumn].length)}`
+    return lines.join("")
   }
   return null
 }
