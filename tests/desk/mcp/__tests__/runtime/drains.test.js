@@ -2955,12 +2955,12 @@ test("after lapse a local review distinguishes a live hold from a conditional sa
   assert.deepEqual(await w.carried(NOW + 4 * HOUR), [])
 })
 
-test("a blocked local review uses the daily fallback without renewing, releasing or authorizing publication", async () => {
-  const w = await acceptedWorld({ 7: claim(71, localOnly), 8: claim(81, localOnly), 9: claim(91, localOnly), 10: claim(101, "Working.") })
-  const blocked = "Blocked: The operator paused review for licensing."
-  w.edit(7, `${blocked}\n${localOnly}`, 1)
-  w.edit(8, `${blocked}\n${localOnly}\nLook again by: tomorrow`, 1)
-  w.edit(9, `${localOnly}\n${blocked}\nLook again by: 2026-11-15T06:00Z`, 1)
+for (const marker of [localOnly, "Do not publish."]) test(`a blocked local review uses the daily fallback without renewing, releasing or authorizing publication: ${marker}`, async () => {
+  const w = await acceptedWorld({ 7: claim(71, marker), 8: claim(81, marker), 9: claim(91, marker), 10: claim(101, "Working.") })
+  const blocked = "Blocked: Waiting for licensing."
+  w.edit(7, `${blocked}\n${marker}`, 1)
+  w.edit(8, `${blocked}\n${marker}\nLook again by: tomorrow`, 1)
+  w.edit(9, `${marker}\n${blocked}\nLook again by: 2026-11-15T06:00Z`, 1)
   w.edit(10, blocked, 1)
   const day = Date.parse(T(1)) + 24 * HOUR
   assert.deepEqual(await w.carried(day - 1), [])
@@ -2969,12 +2969,29 @@ test("a blocked local review uses the daily fallback without renewing, releasing
   const limited = due.message.split("Local waits:").at(-1)
   assert.match(limited, /#7 .*blocked or waiting.*#8 .*blocked or waiting.*do not publish/iu)
   assert.doesNotMatch(limited, /gh ouro-pr|push the work|start a worker|release only/iu)
+  if (marker !== localOnly) assert.doesNotMatch(limited, /local review only/iu)
   assert.deepEqual(await w.carried(day + 24 * HOUR - 1), [])
   assert.deepEqual(await w.carried(day + 24 * HOUR), [7, 8, 10])
   const [future] = (await w.poll(Date.parse("2026-11-15T06:00Z"))).wakes
   assert.deepEqual(future.events.map(e => [e.number, e.carryOn]), [[9, undefined]])
   assert.match(future.message, /do not publish/iu)
   assert.doesNotMatch(future.message, /gh ouro-pr|push the work/iu)
+})
+
+test("withdrawing a publication hold leaves an unrelated credits reminder ordinary, with or without history", async () => {
+  const wakes = []
+  for (const history of ["", " The operator no longer has publication on hold.", " The operator paused publication yesterday and lifted the hold."]) {
+    const w = await acceptedWorld({ 7: claim(71, `Look again by: ${publicationTime}\nFinch will check credits. The operator has publication on hold.`) })
+    const [active] = (await w.poll(NOW + MINUTE)).wakes
+    assert.match(active.message, /do not publish/iu)
+    assert.doesNotMatch(active.message, /gh ouro-pr|hand the issue on/iu)
+    w.edit(7, `Look again by: 2026-11-13T06:02Z\nFinch will check credits.${history}`, 2)
+    const [credits] = (await w.poll(NOW + 2 * MINUTE)).wakes
+    assert.match(credits.message, /hand the issue on/iu)
+    assert.doesNotMatch(credits.message, /do not publish|Local waits:/iu)
+    wakes.push(credits.message)
+  }
+  assert.equal(new Set(wakes).size, 1)
 })
 
 test("a different reminder reusing a local review's time does not inherit that review's restriction", async () => {

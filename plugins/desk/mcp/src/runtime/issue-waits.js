@@ -3,8 +3,15 @@ import { withoutFences } from "../desk/card-text.js"
 export const REVIEW = "look-again time passed"
 const NO_PUBLICATION = "Do not publish."
 const LOCAL_REVIEW = `Local review only. ${NO_PUBLICATION}`
-// Earlier notes could leave only the scope of a live wait. These cues can narrow a wake, never authorize work.
-const publicationWait = /\b(?:paused publication|publication (?:is |remains )?(?:paused|blocked|on hold)|whether .+ permits? publication)\b/iu
+// For older notes, match an affirmative status sentence, not a phrase inside a withdrawal.
+const publicationWait = /^(?:publication (?:is |remains )?(?:paused|blocked|on hold)|(?:the operator|[\w-]+) (?:paused publication|has publication on hold))(?: until [^.!?]+)?\.?$/iu
+const publicationCheck = /^[\w-]+ (?:checks|will check) whether [^.!?]+ permits? publication\.?$/iu
+
+function publicationReminder(reason) {
+  if (!reason || reason.startsWith(">")) return false
+  const current = reason.split(/[.!?]\s+/u).at(-1)
+  return publicationWait.test(current) || publicationCheck.test(current)
+}
 const HOLD_REVIEW = "hold ended"
 export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
@@ -63,8 +70,7 @@ export function issueWaits(issue, comments, login, previous) {
       else if (hold) holds.set(`${key} ${time}`, { key, time })
       if (reply) {
         const reason = lines[index + (hold ? 2 : 1)]?.trim() || lines[index - 1]?.trim()
-        if ((validHoldKey(key) && key.endsWith(":publish")) ||
-            (reason && !reason.startsWith(">") && publicationWait.test(reason))) waits.publicationHeld = true
+        if ((validHoldKey(key) && key.endsWith(":publish")) || publicationReminder(reason)) waits.publicationHeld = true
       }
     }
   }

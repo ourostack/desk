@@ -273,7 +273,7 @@ Hold: h7:publish
 <!-- ouro-drain-status -->
 ```
 
-The next wake lists that review separately. Another reminder, even in the issue body or a different comment, keeps the claim quiet without lifting the restriction. If the review itself must wait, keep its blocker. Without a valid time, the blocked claim returns with other news after a day. The publication restriction applies to new comments too, even before the reminder is due and even when an open pull request or a release takes the claim out of the wake. The reminder does not restore ownership.
+The next wake lists that review separately. Another reminder, even in the issue body or a different comment, keeps the claim quiet without lifting the restriction. Keep a real `Blocked:` line even after the reviewer finishes. With either restriction line, a blocked claim without a valid time returns with other news after a day, for a check only. A future time keeps it quiet until then. The publication restriction applies to new comments too, even before the reminder is due and even when an open pull request or a release takes the claim out of the wake. The reminder does not restore ownership.
 
 **Keep the restriction in the current note.** A review can start and finish between polls. If review finishes first, replace `Local review only. Do not publish.` with `Do not publish.` on its own line. Keep the reason, reminder and any `Hold:` key. Renew the time in place. If the hold ends first, remove only its time and `Hold:` line and keep the local-only line through follow-up. Remove the restriction only when both have ended. Do not copy it onto an unrelated wait. Neither a deadline nor a hold ending authorizes publication.
 

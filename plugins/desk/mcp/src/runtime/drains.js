@@ -312,9 +312,9 @@ const CARRY_ACTION = [
 ].join(" ")
 
 export function wakeMessage(repo, events, claimAs) {
-  const claims = events.filter(event => event.carryOn && !event.carryOn.localReview)
+  const claims = events.filter(event => event.carryOn && !event.carryOn.localReview && !event.carryOn.publicationHeld)
   const local = events.filter(event => event.carryOn?.localReview && !event.carryOn.waiting)
-  const restricted = events.filter(event => event.carryOn ? event.carryOn.localReview && event.carryOn.waiting : event.localOnly)
+  const restricted = events.filter(event => event.carryOn ? event.carryOn.waiting && (event.carryOn.localReview || event.carryOn.publicationHeld) : event.localOnly)
   const ordinary = events.filter(event => !event.carryOn && !event.localOnly)
   const reason = event => [event.why !== CARRY && !reviewReason(event.why) && event.why, event.lookAgain && REVIEW, holdText(event)].filter(Boolean).join("; ")
   const describe = (event, title) => {
