@@ -1070,6 +1070,43 @@ for (const [what, set] of [
   assert.throws(() => main(OTHER))
 })
 
+const edits = { "much is added": (text) => text + entry(5, manyLines), "a short entry is added": (text) => text + entry(5, "Later") }
+for (const [what, change] of Object.entries(edits)) test(`an entry this branch took out is shown when its log moves and ${what}`, async () => {
+  const { mine, main } = await fixture({ log: HEADER + entry(1, "Seed entry") + entry(2, "Second entry") })
+  await commitOwn(mine, LOG, (text) => text.replace(entry(1, "Seed entry"), ""))
+  git(mine, "mv", "track/outcome", "track/result")
+  await fs.writeFile(path.join(mine, OTHER), change(await fs.readFile(path.join(mine, OTHER), "utf8")))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /took out .*Seed entry/u)
+  assert.match(main(LOG), /Seed entry/u)
+})
+
+test("a branch's own track text is shown when every part of the renamed track is edited too", async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, TRACK, (text) => text.replace("status: active", "status: paused"))
+  const before = main(TRACK)
+  git(mine, "mv", "track", "garden")
+  const there = path.join(mine, "garden/track.md")
+  const text = await fs.readFile(there, "utf8")
+  await fs.writeFile(there, text.replace("scope: garden work", "scope: yard work").replace("Why it exists.", "Why it's here.").replace("| [a](a/task.md) | processing |", "| [a](a/task.md) | done |").replace("First note.", "Another note."))
+  const answer = await saveFolder(mine, ["track", "garden"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /status: paused/u)
+  assert.equal(main(TRACK), before)
+})
+
+for (const [what, own, kept] of [["some of its paragraphs", "One\n\nTwo\n\nThree", "One\n\nTwo"], ["one routine sentence", "Tests pass.", "Tests pass."]]) test(`a branch's own log text is shown when its log is deleted and a summary keeps ${what}`, async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, own))
+  await fs.rm(path.join(mine, LOG))
+  await fs.writeFile(path.join(mine, "track/outcome/history.md"), `# History\n\n${kept}\n`)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, new RegExp(`This branch added .*${kept.split("\n")[0]}`, "u"))
+  assert.throws(() => main("track/outcome/history.md"))
+})
+
 test("a branch's own log text is shown when its log is split over two files", async () => {
   const seed = HEADER + entry(1, "Seed entry") + entry(2, "Second entry")
   const { mine, main } = await fixture({ log: seed })
@@ -1084,7 +1121,7 @@ test("a branch's own log text is shown when its log is split over two files", as
   assert.throws(() => main("track/result/history.md"))
 })
 
-for (const [what, shared] of [["code block", "```\nnpm test\n```"], ["routine sentence", "Tests pass."]]) test(`a log this branch had edited can be deleted beside an unrelated plan with the same ${what}`, async () => {
+for (const [what, shared] of [["code fence", "```\n---\n```"], ["child session", "Child session: child-0001"]]) test(`a log this branch had edited can be deleted beside an unrelated plan with the same ${what}`, async () => {
   const { mine, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, `Own entry\n\n${shared}`))
   await fs.rm(path.join(mine, LOG))

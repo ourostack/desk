@@ -171,14 +171,14 @@ function lineCounts(text) {
   return counts
 }
 
-// Each line of a text, also as `at`, under the heading it stands under: a dated entry can repeat an earlier one's words. `part` counts the headings before it, and
+// Each line of a text, also as `at`, under the heading it stands under: a dated entry can repeat an earlier one's words.
 // `telling` leaves out the headings and what every log or track card has, so two files about different things share few telling lines.
 function linesUnder(text) {
-  let [heading, part] = ["", 0]
+  let heading = ""
   return text.split(/\r?\n/u).filter((line) => line.trim() !== "" && !line.startsWith("updated:")).map((line) => {
-    if (isHeading(line)) [heading, part] = [line, part + 1]
-    const telling = !isHeading(line) && /[\p{L}\p{N}]/u.test(line) && !/^(?:Append-only|Child session: |schema_version: |status: |created: )/u.test(line)
-    return { line, at: `${heading}\n${line}`, heading, part, telling }
+    if (isHeading(line)) heading = line
+    const telling = !isHeading(line) && /[\p{L}\p{N}]/u.test(line) && !/^(?:Append-only|Child session: |schema_version: |status: |created: |\| Task \|)/u.test(line)
+    return { line, at: `${heading}\n${line}`, telling }
   })
 }
 const tellingLines = (text) => linesUnder(text).filter(({ telling }) => telling)
@@ -192,21 +192,9 @@ function ownLines(head, published, text = head, among = linesUnder) {
 }
 
 /**
- * Whether `text` is what became of `head`, the text of `file`: it has all that `head` says under one of its headings, or a line of a log's under the same dated heading.
- * A single line that both have says little. A `head` that says nothing went wherever Git pairs it with, as `paired` tells.
- */
-function cameFrom(file, head, text, paired) {
-  const said = tellingLines(head)
-  if (said.length === 0) return paired
-  const here = keysOf(linesUnder(text))
-  if (path.posix.basename(file) === "log.md" && said.some(({ at, heading }) => /^## .*\d/u.test(heading) && here.has(at))) return true
-  return said.some(({ part }) => said.every((other) => other.part !== part || here.has(other.line)))
-}
-
-/**
- * Where a save that takes `file` out would still publish what this branch wrote in it: `{ target, own }` for a file Git doesn't pair it with, else `{ kept }`, whether
- * `pair`, the one it does, has some of it or lacks what the branch took out. `{ failed }` when Git can't say. Git sees no move once much was added or cut, and
- * a log can be split, so every file the save publishes is looked at, whatever its name.
+ * Where a save that takes `file` out would still publish what this branch did in it: `{ target, own, cut }` for a file Git doesn't pair it with, else `{ kept }`, whether
+ * `pair`, the one it does, shows any of it. `{ failed }` when Git can't say. Git sees no move once much was added or cut, and a log can be split, so every file the
+ * save publishes is looked at, whatever its name. One line in common is enough to show the text: a needless question costs less than text published unseen.
  */
 function ownTextElsewhere({ git, file, head, main, entries, theirs, full, pair }) {
   const read = (...versions) => versions.map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: "" }))
@@ -215,13 +203,11 @@ function ownTextElsewhere({ git, file, head, main, entries, theirs, full, pair }
   const both = read(head, main)
   if (unread(both)) return failed(unread(both))
   const [mine, published] = both.map((answer) => answer.out)
-  const own = ownLines(mine, published)
-  const cut = ownLines(published, mine).length > 0
-  const words = own.filter((line) => /[\p{L}\p{N}]/u.test(line))
+  const said = tellingLines(mine).map(({ line }) => line)
   let targets = []
-  if (words.length > 0) {
+  if (said.length > 0) {
     // Git searches what is staged, so nothing but a file with one of the lines is read here. `-a`, because `.gitattributes` can call a log binary.
-    const found = git(["--literal-pathspecs", "grep", "--cached", "--no-color", "-a", "-l", "-z", "-F", "--full-name", "-f", "-", "--", ...full], Buffer.from(words.map((line) => `${line}\n`).join(""), "latin1"))
+    const found = git(["--literal-pathspecs", "grep", "--cached", "--no-color", "-a", "-l", "-z", "-F", "--full-name", "-f", "-", "--", ...full], Buffer.from(said.map((line) => `${line}\n`).join(""), "latin1"))
     if (found.status !== 0 && found.status !== 1) return failed(found)
     targets = Buffer.from(found.out, "latin1").toString("utf8").split("\0").filter((target) => target !== pair)
   }
@@ -231,10 +217,14 @@ function ownTextElsewhere({ git, file, head, main, entries, theirs, full, pair }
     if (!entry || entry.sha === theirs.get(target)?.sha) continue
     const texts = read(entry, theirs.get(target))
     if (unread(texts)) return failed(unread(texts))
-    if (!cameFrom(file, mine, texts[0].out, target === pair)) continue
-    const still = ownLines(mine, `${published}\n${texts[1].out}`, texts[0].out)
-    if (target === pair) kept = cut || still.length > 0
-    else if (still.length > 0) return { target, own: still }
+    const here = keysOf(linesUnder(texts[0].out))
+    // A `file` that says nothing went wherever Git pairs it with.
+    if (said.length > 0 ? !said.some((line) => here.has(line)) : target !== pair) continue
+    const own = ownLines(mine, `${published}\n${texts[1].out}`, texts[0].out)
+    const cut = ownLines(published, mine).filter((line) => !here.has(line))
+    if (own.length + cut.length === 0) continue
+    if (target !== pair) return { target, own, cut }
+    kept = true
   }
   return { kept }
 }
@@ -585,8 +575,8 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       if (gone.includes(file) && shared?.get(file)?.sha === main.sha) {
         const elsewhere = head.sha === main.sha ? {} : ownTextElsewhere({ git, file, head, main, entries, theirs, full, pair: moved.get(file) })
         if (elsewhere.failed) return elsewhere
-        const { target, own, kept } = elsewhere
-        if (target) return { clash: { file, target, known: true, own: true, main: "", mine: own.join("\n") } }
+        const { target, own, cut, kept } = elsewhere
+        if (target) return { clash: { file, target, known: true, own: true, main: cut.join("\n"), mine: own.join("\n") } }
         // Git takes two short logs for one that moved when they share a few lines. When nothing of this branch's is in the new one, the old one was only deleted.
         if (!moved.has(file) || (head.sha !== main.sha && !kept)) continue
       }
