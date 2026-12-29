@@ -448,7 +448,8 @@ test("a subagent's first prompt gets one short child line and no boot, and the m
   assert.match(first.additionalContext, /child agent, so follow your brief and skip Desk's startup/u)
   assert.match(first.additionalContext, /Send nothing in someone's name on another agent's yes\./u)
   assert.match(first.additionalContext, /load the `plain-language` skill/u)
-  assert.ok(Buffer.byteLength(first.additionalContext) < 400, "the child line stays a pointer")
+  assert.match(first.additionalContext, /use the ID your tool gave you for it \(a task or shell ID\) or its exact process ID/u, "a hand-written brief may not say how to stop a process")
+  assert.ok(Buffer.byteLength(first.additionalContext) < 950, "the child line stays short")
   assert.doesNotMatch(first.additionalContext, /Desk boot/u, "a child agent gets no boot")
   assert.deepEqual(run("copilot-boot-prompt.cjs", { ...child, prompt: "next message" }), {}, "once per child")
   const session = run("copilot-session-start.cjs", { sessionId: "main-1", cwd: desk, source: "new" })
@@ -569,7 +570,7 @@ test("Claude Code gives every child agent the rule about a shared computer befor
   assert.equal(result.status, 0, result.stderr)
   const { hookEventName, additionalContext, ...rest } = JSON.parse(result.stdout).hookSpecificOutput
   assert.deepEqual([hookEventName, rest], ["SubagentStart", {}], "it only informs")
-  assert.match(additionalContext, /use the task ID your tool gave you or its exact process ID/u)
+  assert.match(additionalContext, /use the ID your tool gave you for it \(a task or shell ID\) or its exact process ID/u)
   assert.match(additionalContext, /If you can't tell which is yours, leave it running/u)
   assert.ok(Buffer.byteLength(additionalContext) < 600, "every child reads this, so it stays short")
 })
