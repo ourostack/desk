@@ -507,6 +507,36 @@ for (const [what, staged] of [["text that Desk's entry repeats", "# Log\n\nseed\
   })
 }
 
+test("a new task that takes a moved task's name can be moved, and both logs are kept", async () => {
+  const { root } = await fixture()
+  await draftLog(root)
+  git(root, ["mv", "track/existing", "track/half"])
+  await fs.mkdir(path.join(root, "track/existing"))
+  await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("# Existing work", "# New work"))
+  git(root, ["add", "."])
+  await update(root, { log: "New task's entry." }, ordinaryEnv)
+  await moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed", allow_dirty: true }, schedulePush() {}, env: ordinaryEnv })
+  assert.match(readFileSync(path.join(root, "track/renamed/log.md"), "utf8"), /New task's entry/u)
+  assert.match(git(root, ["show", ":track/half/log.md"]), /seed/u)
+})
+
+test("a move names the merge conflict in a log", async () => {
+  const { root } = await fixture()
+  const { log } = await draftLog(root)
+  git(root, ["checkout", "-q", "-b", "other"])
+  await fs.writeFile(log, "# Log\n\nother words\n")
+  git(root, ["commit", "-qam", "Other"])
+  git(root, ["checkout", "-q", "main"])
+  await fs.writeFile(log, "# Log\n\nmain's words\n")
+  git(root, ["commit", "-qam", "Main"])
+  spawnSync("git", ["-C", root, "merge", "-q", "other"], { encoding: "utf8" })
+  assert.equal(dirty(root, "track/existing/log.md").slice(0, 2), "UU")
+  const move = (allowed, spawnGit = spawnSync) => moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed", ...allowed }, schedulePush() {}, env: ordinaryEnv, spawnGit })
+  for (const allowed of [{}, { allow_dirty: true }]) await assert.rejects(move(allowed), /Fix the merge conflict in track\/existing\/log\.md and finish that merge/u)
+  await assert.rejects(move({ allow_dirty: true }, (command, args, options) => args.includes("--unmerged") ? { status: 128, stdout: "", stderr: "fatal" } : spawnSync(command, args, options)), /Run the move again/u)
+  assert.equal(dirty(root, "track/existing/log.md").slice(0, 2), "UU")
+})
+
 test("a move keeps a draft staged in a log nobody has committed", async () => {
   const { root } = await fixture()
   const log = path.join(root, "track/existing/log.md")

@@ -290,7 +290,8 @@ export function otherTextState(root, rel, spawnGit, { staged = false } = {}) {
 
 /**
  * Whether Git's index holds a change to the log at `rel` that isn't Desk's and that the file doesn't show, so that staging the file would drop it: text,
- * a removal, another order, or the whole log taken out. Null when that cannot be told. An index left at a version already committed holds nobody's change.
+ * a removal, another order, or the whole log taken out. "conflict" when Git still has the log as a merge conflict, and null when none of that can be told.
+ * An index left at a version already committed holds nobody's change.
  */
 export function stagedOnlyState(root, rel, spawnGit) {
   try {
@@ -302,7 +303,14 @@ export function stagedOnlyState(root, rel, spawnGit) {
     const read = (commit, place) => textIn(top, commit, place, spawnGit, { sure: true })
     const [staged, disk] = [read("", file), logOnDisk(top, file)]
     let [was, head] = [file, read("HEAD", file)]
-    if (staged === null) return head !== null && disk !== null
+    const git = logGit(top, spawnGit)
+    if (staged === null) {
+      const [unmerged, renames] = [["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file], ["diff", "--cached", "-M", "--diff-filter=R", "--name-status", "-z"]].map((args) => git(args))
+      if (unmerged === null || renames === null) return null
+      if (unmerged !== "") return "conflict"
+      // One that a staged move took from here is safe where it went, and the file here is a new log.
+      return head !== null && disk !== null && !utf8Paths(renames).some((field, at) => at % 3 === 1 && field === file)
+    }
     const other = otherTextState(root, rel, spawnGit, { staged: true })
     if (other !== true) return other
     // An earlier step may have moved the log without committing it.
@@ -314,7 +322,6 @@ export function stagedOnlyState(root, rel, spawnGit) {
     const own = records.filter((record) => [file, was].includes(spell(record.path))).flatMap((record) => record.texts)
     const [before, now, here] = [head, staged, disk].map((text) => compareLog("", text ?? "", own).rest.split("\n").filter((line) => line !== ""))
     if (inOrder(now, here) && !putsBack(before, now, here)) return false
-    const git = logGit(top, spawnGit)
     const committed = git(["log", "-1", "--format=%H", `--find-object=${git(["rev-parse", "--verify", `:${file}`])?.trim()}`, "HEAD", "--", file, was])
     return committed === null ? null : committed.trim() === ""
   } catch {

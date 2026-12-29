@@ -325,6 +325,9 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
     throw Object.assign(new Error(`${tool}: Add the staged change in ${shown(apart.rel)} to the file, or unstage it, then move again: Git's index holds a change to that log that the file doesn't show, and the move would drop it. ` +
       "Nothing was moved"), { code: "move_commit_or_finish_that_work" })
   }
+  if (apart?.only === "conflict") {
+    throw Object.assign(new Error(`${tool}: Fix the merge conflict in ${shown(apart.rel)} and finish that merge, then move again: Git still has both versions of that log. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
+  }
   if (allowDirty) {
     if (apart === undefined) return
     throw Object.assign(new Error(`${tool}: Run the move again: a Git call failed or was cut off, so Desk can't tell whether ${apart.rel === null ? "a log there" : shown(apart.rel)} has a staged change that the move would drop. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
@@ -347,7 +350,7 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
 function unstagedLogs(root, paths, spawnGit) {
   const listed = spawnGit("git", ["-C", root, "--literal-pathspecs", "ls-files", "--modified", "--others", "--exclude-standard", "-z", "--", ...paths.map((p) => relPath(root, p))],
     { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
-  return listed.status === 0 ? listed.stdout.split("\0").filter((rel) => path.posix.basename(rel) === "log.md") : null
+  return listed.status === 0 ? [...new Set(listed.stdout.split("\0"))].filter((rel) => path.posix.basename(rel) === "log.md") : null
 }
 
 // The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,
