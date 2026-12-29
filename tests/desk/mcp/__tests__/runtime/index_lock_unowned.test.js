@@ -17,7 +17,7 @@ import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/to
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { hasUnstagedWork } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { unownedLockAdvice } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
-import { COMPARE, changedNames, readOnlyEnv } from "../../../../../plugins/desk/mcp/src/util/read-only-git.js"
+import { changedNames, readOnlyEnv, unchanged } from "../../../../../plugins/desk/mcp/src/util/read-only-git.js"
 
 // An index lock that names nobody (#4101): Desk's reads never leave one, and a save that meets one says what to do and leaves it alone.
 
@@ -37,9 +37,12 @@ async function fresh() {
   process.env.XDG_STATE_HOME = await mkTempRoot("desk-index-lock-state-")
   const { desk } = await mkShared()
   await commit(desk, "held.md", "held\n", "a file whose time will change")
+  await commit(desk, "held.bin", "a\0b", "a binary file whose time will change")
   return desk
 }
-const newTime = (desk, name = "held.md") => utimesSync(path.join(desk, name), new Date(), new Date(Date.now() + 86_400_000))
+const newTime = (desk, ...names) => {
+  for (const name of names.length ? names : ["held.md", "held.bin"]) utimesSync(path.join(desk, name), new Date(), new Date(Date.now() + 86_400_000))
+}
 const gone = async (check, tries = 100) => {
   for (let i = 0; i < tries; i++) {
     if (check()) return true
@@ -162,10 +165,10 @@ test("#4101: the advice fits the lock and the system, and a lock that names a De
 for (const [name, read] of [
   ["the log check", desk => logAlreadyDirty(desk, "held.md", spawnSync)],
   ["the tidy check", desk => uncommittedPaths(desk, ".")],
-  ["the check for unstaged work", desk => hasUnstagedWork(desk, ["held.md"], (...args) => spawnSync(...args))],
+  ["the check for unstaged work", desk => hasUnstagedWork(desk, ["held.md", "held.bin"], (...args) => spawnSync(...args))],
   ["the lane check", async desk => (await hostLanes(process.env).git(desk, ["status", "--porcelain"])).stdout],
   ["sync's status", desk => runner(spawnSync, desk)(["status", "--porcelain"])],
-  ["sync's comparison", desk => runner(spawnSync, desk)(["--no-optional-locks", ...COMPARE])],
+  ["sync's comparison", desk => unchanged(args => runner(spawnSync, desk)(args)) ? "" : "changed"],
 ]) test(`#4101: ${name} doesn't take the index lock, and a new time alone is no change`, async () => {
   const desk = await fresh()
   newTime(desk)
@@ -185,7 +188,7 @@ for (const nul of [[], ["-z"]]) test(`#4101: changed files are named as \`git di
   if (!windows) chmodSync(path.join(desk, "mode.sh"), 0o755)
   writeFileSync(path.join(desk, "added.md"), "gone.md\n")
   git(desk, ["add", "-N", "added.md"])
-  newTime(desk, "time.md")
+  newTime(desk, "time.md", "held.bin")
   const args = ["diff", "--name-only", ...nul]
   const { stdout } = changedNames(args, (argv, env) => spawnSync("git", ["-C", desk, ...argv], { encoding: "utf8", env }))
   assert.equal(stdout, git(desk, [...args.slice(0, 2), "--no-renames", ...nul]))
@@ -203,11 +206,21 @@ test("#4101: a comparison still sees every kind of change, and starts no externa
     ...(windows ? [] : [["mode.sh", file => chmodSync(file, 0o755)]]),
   ]) {
     await commit(desk, name, name.endsWith("bin") ? "a\0b" : `${name}\n`, name)
-    const compare = () => runner(spawnSync, desk)([...COMPARE, "--", name]).status
-    assert.equal(compare(), 0, name)
+    const same = () => unchanged(args => runner(spawnSync, desk)(args))
+    newTime(desk, name)
+    assert.equal(same(), true, name)
     change(path.join(desk, name))
-    assert.equal(compare(), 1, name)
+    assert.equal(same(), false, name)
+    git(desk, ["checkout", "--", name])
   }
+})
+
+test("#4101: changed files in a subfolder are named from that folder when asked to be", async () => {
+  const desk = await fresh()
+  await commit(desk, "sub/text.md", "text\n", "a file in a folder")
+  writeFileSync(path.join(desk, "sub", "text.md"), "other\n")
+  const named = (...options) => changedNames(["diff", "--name-only", "-z", ...options, "--", "."], (argv, env) => spawnSync("git", ["-C", path.join(desk, "sub"), ...argv], { encoding: "utf8", env })).stdout
+  assert.deepEqual([named(), named("--relative")], ["sub/text.md\0", "text.md\0"])
 })
 
 test("#4101: a read keeps the Git settings its caller already passes", () => {

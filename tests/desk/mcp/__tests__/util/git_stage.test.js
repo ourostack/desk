@@ -998,7 +998,7 @@ test("a first commit another writer made of the same file is not committed over"
 test("a file that stops being dirty in time is this call's to commit, and a background writer asks only once", () => {
   const dirtyFor = (times) => {
     let asked = 0
-    const spawn = (_cmd, args) => ({ status: 0, stdout: args.includes("--numstat") && (asked += 1) <= times ? "1\t0\ta.txt\n" : "", stderr: "" })
+    const spawn = (_cmd, args) => ({ status: 0, stdout: args.includes("status") && (asked += 1) <= times ? " M a.txt\0" : "", stderr: "" })
     return { spawn, asked: () => asked }
   }
   assert.equal(keepsUnstagedWork("/desk", ["a.txt"], dirtyFor(2).spawn), false)
