@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+"use strict";
+// widgets-tool-internals-5c1e7a90b2
+require("./widgets.cjs").main("crew");
