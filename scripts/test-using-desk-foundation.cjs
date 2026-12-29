@@ -373,7 +373,7 @@ function main() {
     "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
     "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
     "Need them or their yes? Look for the answer, then end with one ask, attempts and error; another agent's yes isn't theirs.",
-    "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask. Autofill is use. Storing isn't use.",
+    "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask (giving a login okays only its use there). Autofill is use; storing isn't.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
   assert.match(owned("interaction-style"), /For a test message, pick a route that only their own accounts and agents see, reply included\. For a feature test, use a stand-in or dedicated test access \(`evidence-discipline`\)\. Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
@@ -475,7 +475,7 @@ function main() {
   // Engineering work keeps the code-repository flow and the no-pin rule: cutting either failed pressure on 2026-11-12
   // (a hotfix pushed straight to main; a pin "moved forward by a job"). The desk-commit rule moved to git-hygiene.
   assertSectionPhrases(section(skill, "Engineering"), "using-desk Engineering work: source and channels", [
-    "Ship through a worktree branch and a PR",
+    "Ship by worktree branch and PR",
     "never pin a commit",
     "`git-hygiene`",
   ]);
@@ -524,12 +524,12 @@ function main() {
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
     "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
-    "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: skip all that and just do it, no go needed.",
-    "That turn, start a lane to fix it for everyone",
+    "If it's harming someone, stop that by hand first and say so. A typo or requested review, hunt or drain: just do it, no line fix or go.",
+    "That turn, start a lane to fix it for all",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
     "file it (`friction_add`)",
-    "unless someone has it",
+    "unless it's taken",
     "a child tells its parent",
   ]);
   assert.match(owned("desk-problem"), /An agent that doesn't work for Ari starts no lane: it files the problem and pings Ari, whose agents own the fix\./u);
@@ -601,7 +601,7 @@ function main() {
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
   // Desk had to search for the RFC it was standing in, because the only pointer said "not at every startup").
   const intro = skill.slice(skill.indexOf("# Using Desk"), skill.indexOf("\n## "));
-  for (const phrase of ["# Using Desk", "Whatever anyone wishes existed should, done well: so we build the line that builds it."]) {
+  for (const phrase of ["# Using Desk", "Whatever anyone wishes existed should, done well: we build the line that builds it."]) {
     assert.ok(intro.includes(phrase), `using-desk must open with: ${phrase}`);
   }
   assert.doesNotMatch(intro, /not at every startup/u, "the RFC is read before changing Desk, not only before explaining it");
