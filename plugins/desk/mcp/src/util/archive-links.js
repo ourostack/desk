@@ -120,7 +120,7 @@ export function linkSpots(text) {
     .sort((left, right) => left.start - right.start)
 }
 
-/** `text` with the path taken out of every link and backticked path that `rewriteForMove` could change, so it reads the same after any move. */
+/** `text` with the path taken out of every link and backticked path that `rewriteForMove` could change, so a move that changes only those leaves it reading the same. An entry read alone can differ from the same entry read in its whole log: one that closes an earlier entry's code block, or defines a link only another entry uses. */
 export function withoutLinkPaths(text) {
   let plain = text
   for (const { target, start, end } of linkSpots(text).reverse()) {
