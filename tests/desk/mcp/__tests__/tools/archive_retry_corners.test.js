@@ -436,8 +436,8 @@ test(`#4143: a log put back to ${older ? "a copy that has only some of the publi
   writeFileSync(at(f,here),copy)
   if (older) git(f.root,"commit","-qam","by hand")
   let step
-  await assert.rejects(retry(f,CANCEL),error => { step = /`git show (\S+)`/u.exec(error.message)[1]; return error.code === LACKS.code })
-  writeFileSync(at(f,here),spawnSync("git",["-C",f.root,"show",step],{encoding:"utf8"}).stdout)
+  await assert.rejects(retry(f,CANCEL),error => { step = JSON.parse(/copy the lines back from ("[^ ]+"),/u.exec(error.message)[1]); return error.code === LACKS.code })
+  writeFileSync(at(f,here),readFileSync(step))
   assert.equal((await follow(f)).status,"archived")
   assert.deepEqual(entriesIn(f),older ? ["newest","old entry","other 1","other 2","since"] : ["old entry","other 1","since"])
 })
@@ -452,8 +452,8 @@ test("#4143: a published log that is gone from this copy altogether is asked abo
   assert.equal(commitWaitingLogs(f.root),"committed")
   unlinkSync(at(f,`${source}/log.md`))
   let step
-  await assert.rejects(retry(f,CANCEL),error => { step = /`git show (\S+)`/u.exec(error.message)[1]; return error.code === LACKS.code })
-  writeFileSync(at(f,`${source}/log.md`),spawnSync("git",["-C",f.root,"show",step],{encoding:"utf8"}).stdout)
+  await assert.rejects(retry(f,CANCEL),error => { step = JSON.parse(/copy the lines back from ("[^ ]+"),/u.exec(error.message)[1]); return error.code === LACKS.code })
+  writeFileSync(at(f,`${source}/log.md`),readFileSync(step))
   assert.equal((await follow(f)).status,"archived")
   assert.deepEqual(entriesIn(f),["newest","other 1","since"])
 })
