@@ -867,7 +867,7 @@ test("replay_failed reports truthful replay-only fixAttempt and scrubbed detail 
   })
   assert.equal(result.result, "blocked")
   assert.equal(result.reason, "replay_failed")
-  assert.match(filed.reason, /^replay_failed: fatal: could not create '<redacted path>': no space left on device$/u)
+  assert.match(filed.reason, /^replay_failed: git worktree add exited 128: no space left on device$/u)
   assert.doesNotMatch(filed.reason, /alice|secret-desk/u)
   assert.equal(filed.fixAttempt, "fetched upstream and attempted to replay local commits onto upstream in a private worktree; push did not run")
 })

@@ -24,6 +24,7 @@ const FLAGS = {
   "activation-config": { type: "string", description: "The activation config that declares the state branch." },
   "state-branch": { type: "string", description: "The state branch the activation config declares." },
   publication: { type: "enum", values: ["deferred"], description: "deferred leaves the push for later." },
+  "timeout-ms": { type: "string", description: "Positive integer milliseconds for preflight and the write (maximum 2147483647); total is twice this. Longer runs need a background command." },
 }
 
 // A protocol command: stdout is one JSON report another program reads, with the report's own exit code (0 completed, 1 refused, 2 partial or unknown).
@@ -395,11 +396,22 @@ export async function runRecovery({
   let payload
   let exitCode = 1
   const startedAt = Date.now()
-  const deadline = startedAt + timeoutMs
+  let deadline = startedAt + timeoutMs
   // The whole run ends within totalTimeoutMs, so it prints its report before a 120 s command limit (Claude Code's default) kills it.
-  const totalDeadline = startedAt + totalTimeoutMs
+  let totalDeadline = startedAt + totalTimeoutMs
   try {
     options ??= argumentsFor(argv)
+    if (options["timeout-ms"] !== undefined) {
+      const value = options["timeout-ms"]
+      if (typeof value !== "string" || !/^[1-9]\d*$/u.test(value) || Number(value) > 2147483647) {
+        report.readback = "--timeout-ms takes a whole number of milliseconds from 1 to 2147483647, such as 900000 for 15 minutes. Nothing was sent."
+        throw failure("invalid_arguments")
+      }
+      timeoutMs = dispatchTimeoutMs = Number(value)
+      totalTimeoutMs = timeoutMs * 2
+      deadline = startedAt + timeoutMs
+      totalDeadline = startedAt + totalTimeoutMs
+    }
     report.operation = options["operation"]
     report.requestedRoot = path.resolve(cwd, options["root"])
     let root
@@ -465,7 +477,10 @@ export async function runRecovery({
       }
       if (status.status_error) {
         report.result = redact(status, payload)
-        throw failure("status_unavailable")
+        report.status_error = report.result.status_error
+        if (typeof status.status_error !== "string" || !status.status_error.startsWith("Call desk_status again:")) throw failure("status_unavailable")
+        await new Promise((resolve) => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))))
+        continue
       }
       if (status.state === "ready" && !status.detail_pending) {
         // This client owns a new server, so its cache cannot establish a
@@ -491,6 +506,7 @@ export async function runRecovery({
       statusDetailFrom: status.status_detail_from ?? null,
       writeScope: scope,
     }
+    report.result = null
 
     report.git.headBefore = gitHead(root, env)
     report.effects = { mutation: "unknown", commit: "unknown", push: "unknown" }
@@ -594,6 +610,10 @@ export async function runRecovery({
   } catch (error) {
     report.code = error.code ?? "recovery_error"
     report.status = report.effects.mutation === "not_dispatched" ? "refused" : "unknown"
+    if (report.code === "timeout") {
+      const phase = report.effects.mutation === "not_dispatched" ? "before dispatch" : "after dispatch; the write may have happened"
+      report.readback = `Time limit reached ${phase} (preflight ${timeoutMs} ms, write ${dispatchTimeoutMs} ms, total ${totalTimeoutMs} ms). For a longer run, set --timeout-ms and use a background command if needed. ${report.readback}`
+    }
     exitCode = report.effects.mutation === "not_dispatched" ? 1 : 2
   } finally {
     if (transport) {

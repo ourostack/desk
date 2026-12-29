@@ -113,6 +113,11 @@ export function publicationRecovery(root, platform = process.platform) {
   return `node ${commandArgument(script, platform)} --root ${commandArgument(root, platform)}`
 }
 
+/** How to get past a pre-push hook that refused Desk's push. What the hook printed is never repeated: it can hold anything. */
+export function hookRefusedFix(root) {
+  return `read what the hook says with ${publicationRecovery(root)} --show-refusal, which runs it again on the refused saves and publishes nothing, repair that without skipping the hook, then run ${publicationRecovery(root)}`
+}
+
 const QUOTA_REFUSAL = /rate limit|quota|calls left|secondary rate|HTTP 429/iu
 const AUTH_REFUSAL = /gh auth|auth login|not logged in|authenticat|bad credentials|HTTP 401/iu
 
@@ -281,16 +286,27 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
   // The repeat outlasts a bounded pre-push hook's worst case (CIT's publication guard: up to about 280 s), so the hook is not cut off before its own limit.
   // A deterministic admission-guard refusal (non-zero exit with structured refusal annotations) does not change on an identical retry.
   const deterministicAdmissionRefusal = pushed.status !== 0 && pushed.status !== null && hasStructuredAdmissionRefusal(String(pushed.stderr ?? ""))
-  if (pushed.status !== 0 && !deterministicAdmissionRefusal) { limit = REPEAT_PUSH_MS; pushed = git(pushArgs, limit) }
+  // Neither does what this checkout's own hook refuses, and it did not get as far as the remote.
+  const hookRefused = pushed.hookRefused === true && !deterministicAdmissionRefusal
+  if (pushed.status !== 0 && !deterministicAdmissionRefusal && !hookRefused) { limit = REPEAT_PUSH_MS; pushed = git(pushArgs, limit) }
   if (pushed.status !== 0) {
     const fullStderr = String(pushed.stderr ?? "")
+    const pushTo = `refs/heads/${branch}`
+    if (pushed.hookRefused && !hasStructuredAdmissionRefusal(fullStderr)) {
+      throw Object.assign(new Error(`Run ${publicationRecovery(root)} --show-refusal to read what this checkout's own pre-push hook objects to: it refused the contribution branch push, and the upstream branch was not pushed.`), {
+        code: "pr_publication_hook_refused", pushRefused: true, hookRefused: true, byHook: true, hookUnsure: pushed.hookUnsure, pushStderr: "", pushCandidate: head, pushOnto: onto, pushTo,
+      })
+    }
     const said = summarizePushFailure(fullStderr)
     throw Object.assign(new Error(`Push ${commandArgument(`${head}:refs/heads/${branch}`)} to ${commandArgument(upstream.remote)} yourself to read its admission diagnostic: the contribution branch push was ${pushed.status === null ? `cut off twice, the second time at its ${limit / 1000} s limit; a pre-push hook still running at the limit is the likely cause` : deterministicAdmissionRefusal ? "refused by its admission guard" : "refused by its hook or remote twice"}${said === "" ? "" : ` (${said})`}, and the upstream branch was not pushed.`), {
       code: "pr_publication_push_the_branch_with_the",
       pushRefused: pushed.status !== null,
+      byHook: pushed.hookRefused,
+      hookUnsure: pushed.hookUnsure,
       pushStderr: fullStderr,
       pushCandidate: head,
       pushOnto: onto,
+      pushTo,
     })
   }
   let pr = list()

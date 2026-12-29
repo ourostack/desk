@@ -106,6 +106,7 @@ import { unpushedWork } from "../desk/unpushed-work.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { renameWithRetry } from "../util/rename-retry.js"
+import { readOnlyEnv } from "../util/read-only-git.js"
 
 const parseFrontmatter = loadFrontmatterParser()
 // Without gray-matter (a plugin run straight from its install folder) the
@@ -993,7 +994,7 @@ export async function repoStates({ cards, root, spawnGit = spawnSync, homeDir = 
   const states = []
   for (const [index, { repo, label, dir }] of repos.entries()) {
     const fetched = fetches[index]
-    const status = spawnGit("git", ["-C", dir, "status", "--porcelain", "-b"], { windowsHide: true, encoding: "utf8", timeout: 5000 })
+    const status = spawnGit("git", ["-C", dir, "status", "--porcelain", "-b"], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 5000 })
     if (!status || status.status !== 0 || typeof status.stdout !== "string") {
       states.push({ ...label, local_path: repo.local_path, path: dir, ...(cloneUrl(repo.url) === null ? {} : { url: cloneUrl(repo.url) }), present: false })
       continue
@@ -1958,7 +1959,7 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
       const prepared = finding === null ? { state: "unavailable" } : planStaleRefresh(options)
       if (finding !== null) {
         const started = prepared.state === "ready"
-        result = { ...result, stale_desk: { ...finding, auto_refresh: started ? "started" : prepared.state, line: started ? startedLine(finding, prepared.plan) : finding.line } }
+        result = { ...result, stale_desk: { ...finding, auto_refresh: started ? "started" : prepared.state, line: started ? startedLine(finding, prepared.plan) : prepared.line ?? finding.line } }
       }
       const { text_instructions: _textOnly, text_intro: _introOnly, ...structured } = result
       full = result

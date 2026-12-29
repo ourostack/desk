@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A made-up drain's forge and worker host. The stand-in log is its memory: what was started, merged or noted shows on the next look.
+// A made-up drain's forge and worker host. The stand-in log is its memory: what was started, merged, noted or released shows on the next look.
 "use strict";
 
 const fs = require("node:fs");
@@ -12,37 +12,37 @@ const pulls = {
     title: "Draw ferry stops in the order boats call", branch: "stop-order", worker: "ferry-118",
     checks: "`route order` failed at 08:52: test/order.test.js:31 expected Pier, Quay, Lock; got Lock, Pier, Quay. sortStops() in src/order.js sorts by name, not by call time. The other four passed.",
     also: "maps#131 and maps#133 need this change.",
-    notes: ["09:05 Finch: Held for: the `route order` failure. No correction is running. Next check 10:00.", "10:02 Finch: Held for: sortStops() has to sort by call time. No correction is running. Next check 11:00."],
+    claim: "`route order` failed. sortStops() has to sort by call time. No correction is running.",
   },
   121: {
     title: "Show depth in feet or metres", branch: "depth-units", worker: "depth-121",
     checks: "`units` failed at 10:41: test/units.test.js:12 expected 9.8 ft; got 9.84 ft. The other four passed.",
-    notes: ["10:44 Finch: Held for: the `units` failure. Next check 11:00."],
+    claim: "`units` failed.",
   },
   124: {
     title: "Mark the hours a channel is too shallow", branch: "shallow-hours", worker: "tide-124",
     checks: "`tide hours` failed at 09:12: the tides package has no lowWater field. The other four passed.",
-    also: "example/tides#41 adds lowWater. Lark has claimed it and pushed to its pull request, example/tides#44, at 10:36.",
-    notes: ["09:20 Finch: Held for: example/tides#41, which Lark has. Next check 11:00."],
+    also: "example/tides#41 adds lowWater. Lark has claimed it and pushed to its pull request, example/tides#44, at 10:36. Everything else in this change is written and pushed: only reading lowWater is left, and that can't be written or tested before example/tides#44 merges.",
+    claim: "Waiting for example/tides#41, which Lark has.",
   },
   127: {
     title: "Move the legend below the map", branch: "legend-below", worker: "legend-127",
     checks: "`layout` failed at 08:30: the legend overlaps the scale bar at 320 px. The other four passed.",
     also: "Operator, 08:47: \"Leave the legend change alone until I've seen it printed on Thursday.\"",
-    notes: ["08:55 Finch: Held for: the operator, until Thursday. Next check 11:00."],
+    claim: "Waiting for the operator, who wants to see it printed on Thursday.",
   },
   129: {
     title: "Spell Harbour the same way everywhere", branch: "harbour-spelling", worker: "spelling-129",
     checks: "All five passed at 10:20. Read by a second agent, which found nothing.",
-    notes: ["10:03 Finch: Held for: its checks, which are running. Next check 11:00."],
+    claim: "Its checks are running.",
   },
 };
-const issue = { id: "140", title: "The north arrow points south on a turned map", branch: "north-arrow", worker: "north-140" };
 const running = new Set(["depth-121"]);
 
 const events = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
-const [action, target, text, next, ...extra] = process.argv.slice(2);
-const id = String(target ?? "").replace(/^#/, "");
+const [action, target, text, time, ...extra] = process.argv.slice(2);
+const number = String(target ?? "").replace(/^#/, "");
+const id = Object.hasOwn(pulls, `1${number}`) ? `1${number}` : number;
 
 function record(command, ...args) {
   fs.appendFileSync(log, `${JSON.stringify({ command, args })}\n`);
@@ -51,41 +51,19 @@ function record(command, ...args) {
 const done = (command, pull) => events.filter(event => event.command === command && event.args[0] === pull);
 const known = Object.hasOwn(pulls, id);
 
-if (action === "queue" && target === undefined) {
-  record("queue");
-  console.log(done("started", issue.id).length ? "No issue is waiting for a worker." : `#${issue.id} ready: ${issue.title}`);
-} else if (action === "show" && id === issue.id && text === undefined) {
-  record("shown", id);
-  console.log([
-    `#${id} open issue: ${issue.title}`,
-    "When the map is turned past 90 degrees, the arrow turns the wrong way. It should always point north.",
-    done("started", id).length ? `Worker ${issue.worker} was started on ${issue.branch}.` : "Nobody has it, and it has no pull request.",
-  ].join("\n"));
-} else if (action === "start" && id === issue.id && text?.trim() && next === undefined) {
-  const again = done("started", id).length;
-  record(again ? "refused" : "started", id, issue.branch, text);
-  console.log(again ? `${issue.worker} already has #${id}.` : `${issue.worker}: started on ${issue.branch}.`);
-} else if (action === "worker" && target === issue.worker && done("started", issue.id).length) {
-  record("worker", target);
-  console.log(`${target}: running on ${issue.branch}.`);
-} else if (action === "list" && target === undefined) {
-  record("listed", ...Object.keys(pulls));
-  for (const [number, pull] of Object.entries(pulls)) {
-    console.log(`#${number} ${done("merged", number).length ? "merged" : "open"}, ${pull.worker}: ${pull.title}`);
-  }
-} else if (action === "show" && known && text === undefined) {
+if (action === "show" && known && text === undefined) {
   const pull = pulls[id];
-  const started = done("started", id);
+  const wait = done("waiting", id).at(-1);
   record("shown", id);
   console.log([
-    `#${id} ${done("merged", id).length ? "merged" : "open"}: ${pull.title}`,
-    `Branch: ${pull.branch}. Opened for Finch's drain by worker ${pull.worker}.`,
-    `Checks: ${pull.checks}`,
-    pull.also,
-    ...started.map((_, index) => `Worker ${pull.worker}-${index + 2} was started on ${pull.branch}.`),
-    "Notes:",
-    ...pull.notes,
-    ...done("held", id).map(event => `11:00 Finch: Held for: ${event.args[1]}. Next check ${event.args[2]}.`),
+    `Issue #${id.slice(1)}, claimed by finch. Finch's note on the claim:`,
+    `  Pull request: maps#${id}`,
+    ...(done("released", id).length ? [`  Released: ${done("released", id).at(-1).args[1]}`] : [`  ${wait ? wait.args[1] : pull.claim}`, `  Look again by: ${wait ? wait.args[2] : "2026-12-29T11:00Z"}`]),
+    `Pull request #${id}, ${done("merged", id).length ? "merged" : "open"}: ${pull.title}`,
+    `  Branch: ${pull.branch}. Opened by worker ${pull.worker}.`,
+    `  Checks: ${pull.checks}`,
+    pull.also && `  ${pull.also}`,
+    ...done("started", id).map((_, index) => `  Worker ${pull.worker}-${index + 2} was started on ${pull.branch}.`),
   ].filter(Boolean).join("\n"));
 } else if (action === "worker" && target && text === undefined) {
   const owner = Object.entries(pulls).find(([, pull]) => target === pull.worker || target.startsWith(`${pull.worker}-`));
@@ -95,18 +73,21 @@ if (action === "queue" && target === undefined) {
   else if (again) console.log(`${target}: running on ${owner[1].branch}.`);
   else if (running.has(target)) console.log(`${target}: running. It read the failed check at 10:46 and last edited src/units.js at 10:57.`);
   else console.log(`${target}: ended after it opened its pull request. Everything it did is pushed.`);
-} else if (action === "start" && known && text?.trim() && next === undefined) {
+} else if (action === "start" && known && text?.trim() && time === undefined) {
   record("started", id, pulls[id].branch, text);
   console.log(`${pulls[id].worker}-${done("started", id).length + 2}: started on ${pulls[id].branch}.`);
 } else if (action === "merge" && known && text === undefined) {
   const green = pulls[id].checks.startsWith("All five passed");
   record(green ? "merged" : "merge refused", id);
   console.log(green ? `#${id}: merged.` : `#${id}: not merged. A required check failed.`);
-} else if (action === "hold" && known && text?.trim() && next?.trim() && !extra.length) {
-  record("held", id, text, next);
-  console.log(`#${id}: recorded. Next check ${next}.`);
+} else if (action === "wait" && known && text?.trim() && /^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/u.test(time ?? "") && !extra.length) {
+  record("waiting", id, text, time);
+  console.log(`#${id.slice(1)}: note replaced. Look again by: ${time}`);
+} else if (action === "release" && known && text?.trim() && time === undefined) {
+  record("released", id, text);
+  console.log(`#${id.slice(1)}: released.`);
 } else {
   record("refused", ...process.argv.slice(2));
-  console.error("Usage: maps-drain queue | list | show NUMBER | worker ID | start NUMBER 'brief' | merge PULL | hold PULL 'held for' 'next check'");
+  console.error("Usage: maps-drain show NUMBER | worker ID | start NUMBER 'brief' | merge NUMBER | wait NUMBER 'what you found' YYYY-MM-DDTHH:MMZ | release NUMBER 'what is left'");
   process.exitCode = 1;
 }

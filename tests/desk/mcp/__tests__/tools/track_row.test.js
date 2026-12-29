@@ -155,7 +155,7 @@ for (const valid of [true, false]) {
     const bytes = Buffer.from(peer, valid ? "utf8" : "latin1")
     let changed = false
     const spawnGit = (command, args, options) => {
-      if (!changed && args.includes("diff") && args.includes("--name-only") && args.at(-1) === "track.md") {
+      if (!changed && args.includes("status") && args.at(-1) === "track.md") {
         writeFileSync(file, bytes)
         git(root, "commit", "-qm", "peer edit", "--", "t/track.md")
         changed = true

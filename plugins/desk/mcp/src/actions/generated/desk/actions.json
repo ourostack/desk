@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.17.24",
+  "generator": "ouro-actions 1.17.25",
   "set": "desk",
   "tool": "desk",
   "actions": [
@@ -339,7 +339,7 @@
       "consent": "write",
       "label": "Desk doctor",
       "description": "Check Desk's runtime, and repair or reindex it when asked.",
-      "agent": "Use when Desk misbehaves or its runtime needs checking: report whether Desk MCP started in healthy runtime mode or its startup failure and remediation. `format: \"preview\"` returns only the local package/process snapshot. `repair` runs a named repair (`switch_state_branch` or `repair_card_frontmatter`). `reindex: true` re-reads the desk into search. `factory_consent` records the operator's factory contribution answer.",
+      "agent": "Use when Desk misbehaves or its runtime needs checking: report whether Desk MCP started in healthy runtime mode or its startup failure and remediation. `format: \"preview\"` returns only the local package/process snapshot. `repair` runs a named repair (`switch_state_branch` or `repair_card_frontmatter`). `reindex: true` re-reads the desk into search. `factory_consent` records the operator's factory contribution answer. `hold_pushes: true` keeps this session's Desk saves on this machine, for when the person says to push, publish or send nothing.",
       "input": {
         "format": {
           "label": "Format",
@@ -377,6 +377,13 @@
           "optional": true,
           "wire": "factory_consent",
           "kind": "enum"
+        },
+        "holdPushes": {
+          "label": "Hold pushes",
+          "description": "true commits this session's Desk saves without pushing them; false ends that and pushes what waited, or says what it can't push.",
+          "optional": true,
+          "wire": "hold_pushes",
+          "kind": "boolean"
         }
       },
       "output": {}

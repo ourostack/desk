@@ -467,13 +467,13 @@ test("a refused pick with no operation to clean up leaves earlier saves pending"
   const before = bare(origin, ["rev-parse", "main"])
   const pending = undeliveredCommits({ root: desk })
   const spawnGit = (cmd, args, opts) => {
-    if (args.includes("cherry-pick") && args.at(-1) === pending.at(-1)) return { status: 1, stderr: "pick refused" }
+    if (args.includes("cherry-pick") && args.at(-1) === pending.at(-1)) return { status: 1, stderr: "error: unable to write file note.md: Permission denied" }
     if (args.includes("--skip") || args.includes("--abort") || args.includes("push")) assert.fail("no pick to finish or publish")
     return spawnSync(cmd, args, opts)
   }
   const result = deliver({ root: desk, spawnGit })
   assert.equal(result.reason, "replay_failed")
-  assert.match(result.error, /git cherry-pick exited 1.*pick refused/u)
+  assert.match(result.error, /git cherry-pick exited 1.*Permission denied/u)
   const unreadable = (cmd, args, opts) => args.includes("CHERRY_PICK_HEAD")
     ? { status: 0, stdout: `${pending.at(-1)}\n`, error: { code: "ETIMEDOUT" } }
     : spawnGit(cmd, args, opts)
@@ -517,13 +517,13 @@ test("an empty Crew save cannot hide a failed abort after a timeout (#3454)", as
   let aborts = 0
   const spawnGit = intercept(args => args.includes("cherry-pick") && args.includes("--abort"), () => ++aborts === 1
     ? { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
-    : { status: 1, stderr: "error: cannot abort" })
+    : { status: 1, stderr: "fatal: cannot update HEAD: Permission denied" })
   const paths = deliveryPaths({ root: desk, env: process.env })
   const run = runner(spawnGit, desk)
   try {
     const result = replay({ git: run, spawnGit, paths, onto, commits: [commit], prefix: "", unread: [], originalObjects: true, recordSource: true })
     assert.equal(aborts, 2)
-    assert.match(result.error, /git cherry-pick exited 1.*retried once.*cannot abort/u)
+    assert.match(result.error, /git cherry-pick exited 1.*retried once.*Permission denied/u)
   } finally {
     removeWorktree(run, paths)
   }
