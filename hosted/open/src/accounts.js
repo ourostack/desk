@@ -36,6 +36,9 @@ export async function whoIs(env, { tid, oid, email }) {
 // A sign-in that opens a desk again is not one to delete, for the job or for whoever looks through what it kept.
 const stays = (env, tid, oid) => ["leaving WHERE tenant = ?1 AND", "kept WHERE"].map((where) => env.DB.prepare(`DELETE FROM ${where} person = ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE tenant = ?1 AND person = ?2)`).bind(tid, oid));
 
+/** Lists the Ouro sign-in of someone who has come back signed in but has no desk yet, so that leaving.js deletes it if they never make one. Making one takes it off (`stays`). */
+export const noDeskYet = (env, { tid, oid }) => env.DB.prepare("INSERT OR REPLACE INTO leaving VALUES (?, ?, ?)").bind(tid, oid, Date.now()).run();
+
 /** When the day's limits start again, in words that are right in every time zone. */
 export const placesOpen = () => {
   const hours = Math.ceil((DAY - (Date.now() % DAY)) / 3_600_000);

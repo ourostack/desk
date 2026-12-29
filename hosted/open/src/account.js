@@ -1,5 +1,5 @@
 // The page where someone takes a copy of their desk, moves it to GitHub (move.js), adds a second way in, signs out everywhere or deletes it. A person does these here, so that nothing written in a note can.
-import { addWay, closeDesk, code, count, keepOneWay, opens, signOut, waysIn, whyNot } from "./accounts.js";
+import { addWay, closeDesk, code, count, keepOneWay, noDeskYet, opens, signOut, waysIn, whyNot } from "./accounts.js";
 import { ACCOUNT, back, button, escapeHtml, form, go, named, show } from "./html.js";
 import { askToMove, how, move, whereItIs } from "./move.js";
 import { byPerson, FORGET, toSignIn, whoIsHere } from "./signin.js";
@@ -115,6 +115,7 @@ export async function signedInFor(request, env, person, { desk, step, way }, hea
   if (step === "new") {
     const refused = await refuse(env, here, person, headers);
     if (refused) return refused;
+    await noDeskYet(env, person);
     return oneMore(env, "One more step", "", desk, person, headers);
   }
   if (!(await opens(env, here, person))) {

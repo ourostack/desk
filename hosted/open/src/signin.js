@@ -4,9 +4,9 @@ import { env as settings } from "cloudflare:workers";
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
 import { createRedirectPolicy } from "../../src/auth/redirects.js";
 import { failed, signedInFor } from "./account.js";
-import { code, count, finishedSignIn, fullToday, makeDesk, openAccount, placesOpen, sentToSignIn, whoIs } from "./accounts.js";
+import { code, count, finishedSignIn, fullToday, makeDesk, noDeskYet, openAccount, placesOpen, sentToSignIn, whoIs } from "./accounts.js";
 import { use } from "./move.js";
-import { ACCOUNT, addToClaude, ALWAYS_ALLOW, back as goBack, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
+import { ACCOUNT, addToClaude, AGREE, ALWAYS_ALLOW, back as goBack, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
 const SCOPE = "openid profile email";
 const random = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: "base64url", omitPadding: true });
@@ -122,7 +122,7 @@ export async function cameBack(request, env) {
     return show(`Connect this desk to ${app ?? "an app on this computer"}?`, `<p>It's the desk that ${named(person, "your Apple sign-in")} opens. The ${app ?? "app"} that sent you here can then find, add and change everything on it. ${yours}</p>${form(`/start?state=${encodeURIComponent(state)}`, [], button("Connect") + notNow)}`, { headers: sent });
   }
   const { taken, newcomer } = known;
-  await count(env, newcomer?.ours, "signed_in_new");
+  await Promise.all([count(env, newcomer?.ours, "signed_in_new"), noDeskYet(env, person)]);
   const next = await oauth.beginUpstream(wanted, { data: { newcomer, back, at: Date.now() }, headers });
   const action = `/start?state=${encodeURIComponent(next.state)}`;
   if (taken) {
@@ -130,12 +130,13 @@ export async function cameBack(request, env) {
   }
   // Whoever wants their account page most likely has a desk already.
   if (back === ACCOUNT) {
-    return show("This opens no desk yet", `<p>If you have a desk, sign in the way you did when you made it. If you don't, you can make one now: new, empty, and only you can open it.</p>${form(action, [], button("Sign in another way", "other") + button("Make my desk", "", true))}`, { headers: next.headers });
+    return show("This opens no desk yet", `<p>If you have a desk, sign in the way you did when you made it. If you don't, you can make one now: new, empty, and only you can open it.</p>${AGREE}${form(action, [], button("Sign in another way", "other") + button("Make my desk", "", true))}`, { headers: next.headers });
   }
   return show(
     back ? "First, a desk of your own" : "Make your desk",
     `<p>This makes a new, empty desk for ${named(person, "your Apple sign-in")}${back ? ". Nobody else can open it. Then you'll go on to what's being shared with you." : ` and connects it to the ${app ?? "app"} that sent you here. Nobody else can open it. ${yours}`}</p>` +
       (back ? "" : `<p>${app === "Claude" ? `${ALWAYS_ALLOW} Then ask it` : "Then ask it"} to remember something.</p>`) +
+      AGREE +
       form(action, [], button("Make my desk") + button("I already have one", "other", true) + (back ? "" : notNow)),
     { headers: next.headers },
   );

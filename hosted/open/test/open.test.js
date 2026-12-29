@@ -505,3 +505,30 @@ test("the tools Claude sees are the generated ones, and match their declarations
     rmSync(fresh, { recursive: true });
   }
 });
+
+test("the privacy notice and the terms open for anyone, and every page and the button that makes a desk lead there", async () => {
+  for (const [at, title] of [["/privacy", "Privacy at Desk"], ["/terms", "Terms for Desk"]]) {
+    const page = await fetch(`${service.url}${at}`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), new RegExp(`<h1>${title}</h1>`));
+  }
+  for (const at of ["/", "/privacy", "/nothing"]) {
+    const html = await (await fetch(`${service.url}${at}`)).text();
+    for (const link of ["/privacy", "/terms"]) assert.ok(html.includes(`href="${link}" target="_blank"`), `${at} has no link to ${link}`);
+  }
+  const web = browser(service);
+  service.ouro.person = person();
+  const make = await web.press(await web.visit((await client(service)).address), "Continue");
+  assert.match(make.html, /you agree to <a href="\/terms"[\s\S]*>Make my desk</);
+});
+
+test("a sign-in that never makes a desk is listed for deletion, and making one takes it off", async () => {
+  const listed = async ({ oid }) => (await service.rows(`SELECT person FROM leaving WHERE person = '${oid}'`)).length;
+  const sam = person();
+  const web = browser(service);
+  service.ouro.person = sam;
+  const make = await web.press(await web.visit((await client(service)).address), "Continue");
+  assert.equal(await listed(sam), 1);
+  await web.press(make, "Make my desk");
+  assert.equal(await listed(sam), 0);
+});
