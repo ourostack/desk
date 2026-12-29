@@ -56,9 +56,11 @@ for (const at of ["read-tree", "update-ref"]) for (const restored of [false, tru
     await write(desk, "other.md", "old\n")
     assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
     for (let n = 0; n < 2; n++) {
-      assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), restored ? "two\n" : "one\n")
-      assert.equal(existsSync(path.join(desk, "new.md")), restored)
-      if (restored) assert.equal(readFileSync(path.join(desk, "new.md"), "utf8"), "added\n")
+      const added = path.join(desk, "new.md")
+      assert.deepEqual(
+        [readFileSync(path.join(desk, "z.txt"), "utf8"), existsSync(added) ? readFileSync(added, "utf8") : null],
+        restored ? ["two\n", "added\n"] : ["one\n", null],
+      )
       if (n === 0) assert.equal(catchUpBehind({ root: desk }).state, "current")
     }
   })
