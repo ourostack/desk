@@ -796,7 +796,7 @@ export async function prospectiveArchiveDir(archiveDir) {
 }
 
 async function realpathAfterArchive(candidate, { realSrcDir, realArchiveDir }) {
-  let { root, segments } = splitAbsolutePath(candidate)
+  const { root, segments } = splitAbsolutePath(candidate)
   let resolved = root
   let followedLinks = 0
 
@@ -838,15 +838,11 @@ async function realpathAfterArchive(candidate, { realSrcDir, realArchiveDir }) {
     if (followedLinks > 40) return null
 
     const linkTarget = await fs.readlink(inspectionPath)
-    const nextPath = path.resolve(
-      path.dirname(virtualPath),
-      linkTarget,
-      ...segments,
-    )
-    const splitPath = splitAbsolutePath(nextPath)
-    root = splitPath.root
-    segments = splitPath.segments
-    resolved = root
+    // The link's own segments are walked one by one, as the system does: collapsing `..` first would skip a folder that
+    // is missing, or is a link, at the new place.
+    const targetRoot = path.parse(linkTarget).root
+    if (targetRoot !== "") resolved = path.resolve(path.dirname(virtualPath), targetRoot)
+    segments.unshift(...linkTarget.slice(targetRoot.length).split(path.sep).filter(Boolean))
   }
 
   return resolved

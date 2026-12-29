@@ -60,6 +60,12 @@ for (const git of [true, false]) {
     }
   })
 
+  test(`task_update refuses to_track when task.md links out through a folder that only the old track has (${desk})`, async () => {
+    const f = await linkedCard({ git, kept: "shared.md", link: () => "../keeper/../../shared.md" })
+    await assertRefused({ ...f, git, code: MOVE_REFUSED,
+      run: () => moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_track: "u" }, schedulePush: () => {} }) })
+  })
+
   for (const [name, options] of [
     ["a relative link that leads to the same card from the new track", { kept: "shared.md", link: () => "../../shared.md" }],
     ["an absolute link", { link: (root) => path.join(root, "t", "shared.md") }],
