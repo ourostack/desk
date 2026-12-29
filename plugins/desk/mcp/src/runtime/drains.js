@@ -341,7 +341,7 @@ export function wakeMessage(repo, events, claimAs) {
   ].filter(Boolean).join(" ") : ""
   const waits = restricted.length ? [
     `Local waits: ${restricted.map(e => e.carryOn ? describeClaim(e) : describe(e, ` ${oneLine(e.title)}`)).join(", ")}.`,
-    "Do not publish, claim, renew or release work for these reminders. Check the current owner and restrictions.",
+    "For these issues, do not publish, claim, renew or release work. Check the current owner and restrictions before answering new comments.",
     restricted.some(hasReview) && checkHold,
     restricted.some(e => e.carryOn?.waiting) && "If still blocked, set a valid UTC time to check again.",
   ].filter(Boolean).join(" ") : ""
@@ -353,7 +353,8 @@ export function wakeMessage(repo, events, claimAs) {
     ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
     : ""
   const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. Workers answer in separate comments without your named marker.` : ""
-  return [wakePrefix(repo), first, news, handoff, limited, waits, status].filter(Boolean).join(" ")
+  const scope = (limited || waits) && (first || news) ? "The work instructions below exclude the local reviews and waits listed separately." : ""
+  return [wakePrefix(repo), scope, first, news, handoff, limited, waits, status].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */

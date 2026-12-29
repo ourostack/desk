@@ -2881,6 +2881,42 @@ test("a different reminder reusing a local review's time does not inherit that r
   assert.doesNotMatch(due.message, /Local waits:|Local reviews:/u)
 })
 
+for (const key of ["", "h7:publish"]) {
+  test(`a ${key ? "keyed" : "plain"} publication wait stays restricted through rescheduling but not replacement`, async () => {
+    const reason = "Finch checks whether licensing permits publication."
+    const wait = (time, what = reason, tag = key) => `Look again by: ${time}\n${tag ? `Hold: ${tag}\n` : ""}${what}`
+    const w = await acceptedWorld({ 7: claim(71, `${localOnly}\n${wait(publicationTime)}`) })
+    w.edit(7, `Review finished.\n${wait(publicationTime)}`, 1)
+    const [first] = (await w.poll(NOW + MINUTE)).wakes
+    assert.match(first.message, /do not publish/iu)
+    assert.doesNotMatch(first.message, /gh ouro-pr|push the work|hand the issue on/iu)
+    const later = "2026-11-13T06:04Z"
+    w.edit(7, `Review finished.\n${wait(later)}`, 2)
+    assert.deepEqual((await w.poll(NOW + 2 * MINUTE)).wakes, [])
+    w.refuse = "not delivered"
+    const [second] = (await w.poll(NOW + 4 * MINUTE)).wakes
+    assert.deepEqual(second.events.map(e => [e.number, e.lookAgain, e.carryOn]), [[7, [later], undefined]])
+    assert.match(second.message, /do not publish/iu)
+    assert.doesNotMatch(second.message, /gh ouro-pr|push the work|hand the issue on/iu)
+    assert.deepEqual((await w.poll(NOW + 5 * MINUTE)).wakes, [second])
+    w.edit(7, wait("2026-11-13T06:06Z", "Finch checks a different decision.", key ? "h8:build" : ""), 6)
+    const [other] = (await w.poll(NOW + 6 * MINUTE)).wakes
+    assert.doesNotMatch(other.message, /Local waits:|do not publish/iu)
+    assert.match(other.message, /hand the issue on/iu)
+  })
+}
+
+for (const described of [true, false]) test(`a publication wait ${described ? "with its reason above the time" : "given a reason when review ends"} follows that reason until it changes`, async () => {
+  const reason = "Sam paused publication until licensing clears."
+  const w = await acceptedWorld({ 7: claim(71, `${described ? `${reason}\n` : ""}${localOnly}\nLook again by: ${publicationTime}`) })
+  w.edit(7, `${reason}\nLook again by: ${publicationTime}`, 1)
+  assert.match((await w.poll(NOW + MINUTE)).wakes[0].message, /do not publish/iu)
+  w.edit(7, `${reason}\nLook again by: 2026-11-13T06:02Z`, 2)
+  assert.match((await w.poll(NOW + 2 * MINUTE)).wakes[0].message, /do not publish/iu)
+  w.edit(7, "Check the new budget decision.\nLook again by: 2026-11-13T06:03Z", 3)
+  assert.doesNotMatch((await w.poll(NOW + 3 * MINUTE)).wakes[0].message, /do not publish/iu)
+})
+
 for (const change of ["review finished", "claim released", "linked PR"]) {
   test(`an undelivered first claim leaves its live publication reminders after ${change}`, async () => {
     const w = await world([], { drain: owner })
@@ -3037,6 +3073,40 @@ async function pullWorld(notes, { pulls = {}, links = {}, drain = owner } = {}) 
   return w
 }
 const link = (number, state, mergedAt = null) => ({ number, state, mergedAt, repository: { nameWithOwner: "acme/widgets" } })
+
+for (const named of [false, true]) {
+  test(`comments on a local review with a ${named ? "named" : "linked"} open PR stay restricted before and at the deadline`, async () => {
+    const note = claim(71, `${named ? "PR: #43\n" : ""}${localOnly}\n${publicationWait}`)
+    const w = await pullWorld({ 7: [note], 8: [] }, named ? { pulls: { "acme/widgets#43": "OPEN" } } : { links: { 7: [link(43, "OPEN")] } })
+    assert.deepEqual(await w.at(0), [])
+    const comment = (n, minute) => {
+      const id = 10 * n + minute
+      w.notes[n].push({ ...statusComment(id, T(minute), "reader"), created_at: T(minute), body: "Is this out yet?" })
+      Object.assign(w.issues[n - 7], { comments: w.notes[n].length, updated_at: T(minute) })
+    }
+    w.api.changedIssues = async () => ({ issues: w.issues })
+    comment(7, 2)
+    w.refuse = "not delivered"
+    const [early] = (await w.poll(NOW + 10_000)).wakes
+    assert.match(early.message, /#7 .*comment 72 by reader.*do not publish/iu)
+    assert.doesNotMatch(early.message, /gh ouro-pr|push the work|look-again time passed|hand the issue on/iu)
+    assert.deepEqual((await w.poll(NOW + 20_000)).wakes, [early])
+    for (const minute of [3, 4]) {
+      comment(7, minute)
+      comment(8, minute)
+      const [mixed] = (await w.poll(NOW + (minute === 3 ? 30_000 : MINUTE))).wakes
+      assert.match(mixed.message, /exclude the local reviews and waits/u)
+      const [ordinary, limited] = mixed.message.split("Local waits:")
+      assert.match(ordinary, /#8 .*comment 8[34] by reader.*gh ouro-pr claim/iu)
+      assert.doesNotMatch(ordinary, /#7\b/u)
+      assert.match(limited, /#7 .*comment 7[34] by reader.*do not publish/iu)
+      assert.doesNotMatch(limited, /#8\b|gh ouro-pr|push the work|hand the issue on/iu)
+      const event = mixed.events.find(e => e.number === 7)
+      assert.equal(event.carryOn, undefined)
+      assert.deepEqual(event.lookAgain, minute === 4 ? [publicationTime] : undefined)
+    }
+  })
+}
 
 test("a renewed local review keeps its publication reminder when a named pull request merges", async () => {
   const note = claim(71, `Pull request: #43\n${localOnly}\n${publicationWait}`)

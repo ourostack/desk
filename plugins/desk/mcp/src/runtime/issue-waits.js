@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
 
 export const REVIEW = "look-again time passed"
@@ -22,11 +23,20 @@ const validTime = text => {
   return Number.isFinite(at) && new Date(at).toISOString() === text.replace("Z", ":00.000Z")
 }
 
+// Renewal changes the time. Match the hold key or the reminder's description, never storing the prose.
+function waitIdentity(id, key, lines, index) {
+  if (validHoldKey(key)) return `${id}:${key}`
+  const before = lines[index - 1] === LOCAL_REVIEW ? lines[index - 2] : lines[index - 1]
+  const reason = lines[index + 1]?.trim() || before?.trim()
+  return `${id}:${reason ? createHash("sha256").update(reason).digest("hex") : "plain"}`
+}
+
 // A marker is live until it is removed. A later comment does not cancel a different hold.
 export function issueWaits(issue, comments, login, previous) {
   const times = new Set()
   const holds = new Map()
   const waits = {}
+  const priorLocal = previous?.localWaits ?? []
   const read = (body, reply) => {
     if (!body?.includes("Look again by:")) return
     const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
@@ -56,9 +66,13 @@ export function issueWaits(issue, comments, login, previous) {
       const key = hold?.[1].trimEnd()
       if (hold && !validHoldKey(key)) waits.invalidHold = true
       else if (hold) holds.set(`${key} ${time}`, { key, time })
-      // A reviewer can finish before the hold ends. Keep its restriction, never its ownership.
-      const identity = `${reply?.id}:${validHoldKey(key) ? key : time}`
-      if (restricted || previous?.localWaits?.includes(identity)) (waits.localWaits ??= []).push(identity)
+      if (Number.isSafeInteger(reply?.id) && (restricted || priorLocal.length)) {
+        const identity = waitIdentity(reply.id, key, lines, index)
+        // A bare time can gain a description when the reviewer removes the local-only line.
+        const described = !hold && previous?.localReviewComment === reply.id && previous.times?.includes(time) &&
+          priorLocal.includes(`${reply.id}:plain`)
+        if (restricted || described || priorLocal.includes(identity)) (waits.localWaits ??= []).push(identity)
+      }
     }
   }
   read(issue.body)

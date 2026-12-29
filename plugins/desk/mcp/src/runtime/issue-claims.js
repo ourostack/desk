@@ -352,10 +352,10 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     offers.push(offer)
     pending.delete(number)
   }
-  // A PR or release can suppress the claim without lifting the reminder's publication restriction.
+  // A PR or release can suppress the claim. Its restrictions still apply to news between reminders.
   for (const [number, event] of pending) {
     const marker = state.seen[number]
-    if (hasReview(event) && (marker.lookAgain?.localWaits?.length || marker.claim?.localReview)) event.localOnly = true
+    if (marker.lookAgain?.localWaits?.length || marker.claim?.localReview) event.localOnly = true
     else delete event.localOnly
   }
   offers.sort((a, b) => Number(Boolean(b.carryOn.handoff)) - Number(Boolean(a.carryOn.handoff)) || Date.parse(a.carryOn.at) - Date.parse(b.carryOn.at))
