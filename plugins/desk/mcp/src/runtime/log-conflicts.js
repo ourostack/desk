@@ -90,7 +90,7 @@ async function current(root, record, excerpts, signal) {
   if (bases.includes(null)) return unavailable(record)
   if (bases.some(text => Buffer.byteLength(text) * record.entries.length > LOG_CHECK_BYTES)) return { ...unavailable(record), limited: true }
   const compared = compareLog(["", ...bases.map(text => Buffer.from(text).toString("latin1"))], record.disk, record.entries.map(entry => entry.text))
-  const { ids, uncertain } = missingLogIds(record.entries, compared)
+  const { ids, uncertain } = missingLogIds(record, compared)
   if (!ids.length && !uncertain.length) return null
   record = { ...record, ids, uncertain }
   if (headType) return { ...record, cause: "head_type" }
@@ -115,11 +115,11 @@ async function current(root, record, excerpts, signal) {
   return blocked ? { ...record, cause: "staged" } : null
 }
 
-function notice(root, { path: file, cause, target, ids, comparison = "", unavailable, limited }) {
+function notice(root, { path: file, cause, target, ids, refreshFailed, comparison = "", unavailable, limited }) {
   if (!file) return [{ status: "unknown", reason: "Desk could not read its log status because its sync status file is unreadable or holds a damaged log record. Check access to the Desk state folder and call desk_ready before repeating any write." }]
   if (limited) return [{ path: file, status: "unknown", reason: `Desk could not verify ${file} because comparing it with Git goes over the size limit for one reply. Check the log and its commit history before repeating any write.` }]
   if (unavailable) return [{ path: file, status: "unknown", reason: `Desk could not verify whether ${file} still waits because reading the log or its Git history didn't finish. Check access to the log and its Git folder, then call desk_ready before repeating any write.` }]
-  if (!ids.length) return [{ path: file, status: "unknown", reason: `Desk found a block on ${file} but cannot tell which entry is waiting. Call desk_ready after the worker checks again. Don't append the entry again.` }]
+  if (refreshFailed) return [{ path: file, status: "unknown", reason: `Desk found a block on ${file} but cannot tell which entry is waiting. Call desk_ready after the worker checks again. Don't append the entry again.` }]
   const remote = typeof target === "string" && /^[\w./-]+$/u.test(target) && redactCredentialLikeText(target) === target
     ? `origin/${target}` : "the default branch"
   const instructions = {
@@ -133,9 +133,10 @@ function notice(root, { path: file, cause, target, ids, comparison = "", unavail
   const [why, args, action] = instructions[cause]
   const check = ["git", "-C", root, ...args, "--", file]
   const summary = `Desk left ${file} waiting because ${why}.`
+  const ownership = ids.length ? "" : " Desk cannot tell which writer owns the waiting entry."
   const next = `${action} If you commit the entry locally, publish it with the branch and verify it on the default branch. Otherwise start Desk again to retry the waiting entry. Don't append it again.`
   return [{
-    path: file, status: "waiting", reason: `${summary}${comparison} Check with git -C ${commandArgument(root)} ${args.join(" ")} -- ${commandArgument(file)}. ${next}`,
+    path: file, status: "waiting", reason: `${summary}${comparison}${ownership} Check with git -C ${commandArgument(root)} ${args.join(" ")} -- ${commandArgument(file)}. ${next}`,
     route_around: {
       held: true, summary, steps: [{ step: "Inspect the log without changing it.", argv: check }, { step: next }],
       committed_locally_when: { argv: ["git", "-C", root, "log", "-1", "-p", "--no-ext-diff", "--no-textconv", "--", file], expect: "the local commit includes the entry; verify publication separately on the default branch" },
@@ -150,7 +151,8 @@ async function active(root, env, include, excerpts, signal) {
   if (!records?.length) return []
   const valid = records.filter(validLog)
   const unknown = valid.length === records.length ? [] : [unavailable({})]
-  const scoped = valid.filter(include).map(({ path, gitPath, ids, target, headerId, copies }) => ({ path, gitPath, ids, target, headerId, copies }))
+  const scoped = valid.filter(include).map(({ path, gitPath, ids, target, headerId, copies, version, queueVersion, refreshFailed }) =>
+    ({ path, gitPath, ids, target, headerId, copies, version, queueVersion, refreshFailed }))
   if (!scoped.length) return unknown
   try {
     const held = await heldLogEntries(root, scoped, signal)

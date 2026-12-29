@@ -234,6 +234,9 @@ function logOnDisk(top, rel) {
 // Only the optional reply check has a work limit. The publisher still reads every entry, whatever its size.
 export const LOG_CHECK_BYTES = 4 * 1024 * 1024
 
+const versionOf = stat => `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`
+export const logVersion = file => versionOf(lstatSync(file, { bigint: true }))
+
 async function readForNotice(file, limit, signal) {
   signal?.throwIfAborted()
   const info = await fs.lstat(file).catch(error => {
@@ -298,7 +301,12 @@ export async function heldLogEntries(root, holds, signal) {
       const entries = candidates.filter(entry => normalized.includes(lf(entry.text)))
       // The generated header counts when comparing staged text, but never identifies a waiting writer on its own.
       const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
-      if (ids.length) held.push({ ...hold, ids, entries, disk })
+      if (!ids.length) continue
+      // New receipts and a rewritten log can put identical bytes back at an old offset between worker passes.
+      // Check metadata only; listing the queue on a live reply would make every desk pay for every writer.
+      const changed = hold.version && versionOf(await fs.lstat(file, { bigint: true })) !== hold.version &&
+        versionOf(await fs.lstat(path.join(checkout.dir, FOLDER), { bigint: true })) !== hold.queueVersion
+      held.push({ ...hold, ids, entries, disk, changed })
     } catch {
       held.push({ ...hold, unavailable: true })
     }
@@ -309,9 +317,14 @@ export async function heldLogEntries(root, holds, signal) {
 // Keep the ordinal of each copy the worker saw, not its text. A later identical append belongs to a different writer.
 export function logHoldReceipts(checkout, { path: file, records, occurrences, bases, disk }) {
   // Read the file before listing receipts: writers record before appending.
-  if (occurrences.some(part => part.copy > 1)) {
+  const repeated = occurrences.some(part => part.copy > 1)
+  if (repeated) {
     disk = stillInPlace(checkout, file) && logOnDisk(checkout.top, file)
     if (!disk) return { ids: [] }
+  }
+  const version = logVersion(path.join(checkout.top, file))
+  const queueVersion = logVersion(path.join(checkout.dir, FOLDER))
+  if (repeated) {
     records = readLogRecords(checkout, { strict: true }).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
     occurrences = compareLog(bases, disk, records.flatMap(record => record.texts)).occurrences
   }
@@ -338,15 +351,15 @@ export function logHoldReceipts(checkout, { path: file, records, occurrences, ba
       else ids.add(id)
     }
   }
-  return { ids: [...ids], headerId, copies }
+  return { ids: [...ids], headerId, copies, version, queueVersion }
 }
 
-export function missingLogIds(entries, compared) {
+export function missingLogIds({ entries, changed }, compared) {
   const ids = [], uncertain = []
   for (const { id, text, copy } of entries) {
     if (HEADER.test(lf(text))) continue
     const waiting = compared.stillMissing(text, copy)
-    if (waiting === null) uncertain.push(id)
+    if (waiting === null || (waiting && changed)) uncertain.push(id)
     else if (waiting) ids.push(id)
   }
   return { ids, uncertain }

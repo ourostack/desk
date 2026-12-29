@@ -74,7 +74,7 @@ import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver
 import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { alsoHeldBackWords, oldCopyWords, recentOldCopies } from "./checkout-words.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
-import { adoptOlderEntries, checkoutOf, LOG_CHECK_BYTES } from "./log-entries.js"
+import { adoptOlderEntries, checkoutOf, LOG_CHECK_BYTES, logVersion } from "./log-entries.js"
 import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
@@ -150,16 +150,19 @@ export function clearLogsPending({ root, env }) {
 }
 
 // Completion order does not establish which worker saw the latest file. Only confirm a shared receipt if both agree.
-function combineLogHolds(current, incoming) {
+function combineLogHolds(current, incoming, desk) {
   const previous = new Set(current.ids ?? [])
   const next = new Set(incoming.ids)
   const copies = { ...current.copies, ...incoming.copies }
+  // A delayed worker can finish last. Use the observation that matches the file still on disk.
+  const live = current.version && current.version === logVersion(path.join(desk, incoming.path)) ? current : incoming
   for (const key of Object.keys(copies)) {
     const id = key.split(":")[0]
     if (previous.has(id) && next.has(id) && current.copies?.[key] !== incoming.copies?.[key]) copies[key] = null
   }
   return {
     ...incoming, target: incoming.target ?? current.target, headerId: incoming.headerId ?? current.headerId,
+    version: live.version, queueVersion: live.queueVersion,
     copies, ids: [...new Set([...previous, ...next])],
   }
 }
@@ -187,7 +190,7 @@ export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
         const next = new Map(kept.map(item => [item.path, item]))
         for (const item of held) {
           const concurrent = next.get(item.path)
-          next.set(item.path, concurrent ? combineLogHolds(concurrent, item) : item)
+          next.set(item.path, concurrent ? combineLogHolds(concurrent, item, desk) : item)
         }
         return { log_conflicts: next.size ? [...next.values()] : undefined }
       })

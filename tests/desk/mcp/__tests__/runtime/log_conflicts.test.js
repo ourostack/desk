@@ -381,6 +381,69 @@ test("waiting logs: withdrawing the last copy cannot claim the earlier writer's 
   assert.equal(count(main(LOG), "Private entry"), 2)
 })
 
+test("waiting logs: an identical replacement cannot revive a withdrawn writer between inspections", async () => {
+  const { other: root, main } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const [a] = queue(root).ids
+  const file = path.join(root, LOG)
+  const first = await fs.readFile(file)
+  const [b] = queue(root).ids
+  git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.equal((await writerNotice(bound, root, b)).status, "waiting")
+  await fs.writeFile(file, first)
+  assert.equal((await writerNotice(bound, root, b)).status, "unknown")
+  const [c] = queue(root).ids
+  const scans = []
+  const list = readdirSync
+  await withFs({ readdirSync: (folder, ...args) => {
+    if (path.basename(folder) === "desk-log-entries") scans.push(folder)
+    return list(folder, ...args)
+  } }, async () => {
+    assert.equal((await writerNotice(bound, root, b)).status, "unknown")
+    assert.equal(await writerNotice(bound, root, c), undefined)
+    assert.equal((await notices(root))[0].status, "waiting")
+  })
+  assert.deepEqual(scans, [])
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.equal((await writerNotice(bound, root, a)).status, "waiting")
+  for (const id of [b, c]) assert.equal((await writerNotice(bound, root, id)).status, "unknown")
+  git(root, "restore", "--staged", "--", LOG)
+  assert.equal(commitPendingLogs({ root }), "committed")
+  git(root, "push", "-q", "origin", "main")
+  assert.equal(count(main(LOG), "Private entry"), 2)
+  assert.deepEqual(await notices(root), [])
+})
+
+test("waiting logs: the bound desk can inspect an unmerged log even when no writer can be identified", async () => {
+  const { other: root } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const file = path.join(root, LOG)
+  const original = await fs.readFile(file)
+  const [a] = queue(root).ids
+  await fs.writeFile(file, original)
+  const [b] = queue(root).ids
+  stages(root, [[2, blob(root, "Local choice\n")], [3, blob(root, "Incoming choice\n")]])
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal(commitPendingLogs({ root }), "stage_failed")
+    const [notice] = await notices(root)
+    assert.equal(notice.status, "waiting")
+    assert.equal(notice.path, LOG)
+    assert.match(notice.reason, /unmerged.*Local choice.*Incoming choice.*resolve/iu)
+    assert.match(notice.reason, /cannot tell which/i)
+    assert.equal(notice.route_around.held, true)
+    assert.deepEqual(notice.route_around.steps[0].argv.slice(-2), ["--", LOG])
+    for (const id of [a, b]) {
+      const pointer = await writerNotice(bound, root, id)
+      assert.equal(pointer.status, "unknown")
+      assert.doesNotMatch(JSON.stringify(pointer), /track\/outcome|choice|Private entry|route_around|still waiting/u)
+    }
+  }
+  git(root, "add", LOG)
+  assert.deepEqual(await notices(root), [])
+  for (const id of [a, b]) assert.equal(await writerNotice(bound, root, id), undefined)
+})
+
 test("waiting logs: a log that enters another checkout during index inspection is no longer ours", async () => {
   const { other: root } = await fixture()
   queue(root)

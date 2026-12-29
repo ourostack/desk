@@ -173,7 +173,7 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
         receipts = logHoldReceipts(checkout, log)
       } catch {
         // The block is real even if its writer cannot be verified. Omit copy numbers and continue the other logs.
-        receipts = { ids: log.records.map(record => path.basename(record.file)) }
+        receipts = { ids: log.records.map(record => path.basename(record.file)), refreshFailed: true }
       }
       if (receipts.ids.length) report.held.set(log.path, { gitPath: log.path, cause, target, ...receipts })
     }
