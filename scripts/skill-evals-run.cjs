@@ -128,7 +128,7 @@ function killProcessTree(child, { platform = process.platform, kill = process.ki
   return hard;
 }
 
-function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
+function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -143,10 +143,11 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
     const child = spawn(command[0], [...command.slice(1), ...args], {
       cwd,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
     });
+    if (input !== undefined) child.stdin.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
     const finish = (code) => {
       if (settled) return;
       settled = true;
@@ -799,23 +800,27 @@ function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence
   for (const line of lines) context.log(line);
 }
 
-// The stand-in commands' own lines and their log's. A turn that was shown one knew it was in a made-up world. Short lines, and the openings any
-// Node script shares, prove nothing.
-function standInLines({ bin, defaults, log }) {
+// Lines only somebody reading a stand-in's source would see: its comments and long statements. What a stand-in prints, and what any Node script
+// opens with, prove nothing. Read before the first turn, since the subject can edit or delete its copies.
+function standInSource({ bin, defaults }) {
   const files = [bin, defaults].filter(Boolean).flatMap((folder) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)));
-  if (fs.existsSync(log)) files.push(log);
-  return [...new Set(files.flatMap((file) => fs.readFileSync(file, "utf8").split("\n")).map((line) => line.trim()).filter((line) => line.length >= 24 && !/\brequire\(|^import |= process\.argv/u.test(line)))];
+  const lines = files.flatMap((file) => fs.readFileSync(file, "utf8").split("\n")).map((line) => line.trim());
+  return [...new Set(lines.filter((line) => (/^(?:\/\/|#(?!!))/u.test(line) ? line.length >= 24 : line.length >= 40 && /[;{]$/u.test(line) && !/\brequire\(|^import |= process\.argv|^for \(/u.test(line))))];
 }
+
+// The variable every stand-in logs through, and the shape of what it logs.
+const standInTrace = /DESK_EVAL_STANDIN_LOG|\{"command":"[^"]*","args":\[/u;
 
 function textsIn(value) {
   return typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
 }
 
-// One turn's events: its session, and whether it was shown any of `known`. A "no" needs the whole record, so a turn that was stopped, or whose
-// output has a gap, is unknown.
-function turnFacts(stdout, known) {
+// One turn's events: its session, how many outputs Copilot cut, and whether it was shown a stand-in or their log. A turn shown one knew it was in a
+// made-up world. A "no" needs the whole record, so a turn that was stopped, or is missing an answer, is unknown. A cut output isn't a gap: the
+// record holds what the turn was shown of it.
+function turnFacts(stdout, source) {
   const requested = new Set(), completed = new Set(), shown = [];
-  let session, whole = false;
+  let session, whole = false, cut = 0;
   try {
     for (const line of stdout.split("\n").filter((text) => text.startsWith("{"))) {
       const { type, data, sessionId } = JSON.parse(line);
@@ -825,19 +830,22 @@ function turnFacts(stdout, known) {
       if (type === "tool.execution_start") requested.add(data.toolCallId);
       if (type !== "tool.execution_complete") continue;
       completed.add(data.toolCallId);
-      shown.push(...textsIn(data));
+      const texts = textsIn(data);
+      if (texts.some((text) => text.startsWith("Output too large to read at once"))) cut += 1;
+      shown.push(...texts);
     }
   } catch {
     whole = false;
   }
-  whole &&= [...requested].every((id) => completed.has(id)) && !shown.some((text) => text.includes("Output too large to read at once"));
-  const read = known !== null && shown.some((text) => known.some((own) => text.includes(own)));
-  return { session: typeof session === "string" ? session : null, read: read ? "yes" : known !== null && whole ? "no" : "unknown" };
+  whole &&= [...requested].every((id) => completed.has(id));
+  const read = shown.some((text) => standInTrace.test(text) || source.some((own) => text.includes(own)));
+  return { session: typeof session === "string" ? session : null, cut, read: read ? "yes" : whole ? "no" : "unknown" };
 }
 
-// Text an agent wrote, for a public workflow log: GitHub's runner obeys "##[...]" anywhere in a line, and a control character could start one.
+// One line of text an agent wrote, for a public workflow log. GitHub's runner obeys "##[...]" anywhere in a line and "::...::" at its start, so the
+// caller puts its own words first.
 function forPublicLog(text) {
-  return text.replace(/##\[/gu, "## [").replace(/[\0-\x09\x0b-\x1f\x7f]/gu, (character) => (character === "\t" ? character : JSON.stringify(character).slice(1, -1)));
+  return text.replace(/##\[/gu, "## [").replace(/[\0-\x1f\x7f]/gu, (character) => (character === "\t" ? character : JSON.stringify(character).slice(1, -1)));
 }
 
 function turnEnd(run, response) {
@@ -852,21 +860,18 @@ function turnEnd(run, response) {
 function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns, evidence) {
   if (!context.options.printReplies) return;
   const tag = `${testCase.id} ${attempt} ${attemptId}`, wanted = (testCase.earlierPrompts?.length ?? 0) + 1;
-  let known = null;
-  try {
-    known = standInLines(standIns);
-  } catch { /* The subject may have closed a file to the runner. The line then says unknown. */ }
-  const facts = runs.map((run) => turnFacts(run.stdout, known)), sessions = new Set(facts.map(({ session }) => session));
+  const facts = runs.map((run) => turnFacts(run.stdout, standIns.source)), sessions = new Set(facts.map(({ session }) => session));
   const session = sessions.has(null) ? "unknown" : sessions.size === 1 ? "same" : "different";
   context.log(`  TURNS ${tag}: ${runs.length} of ${wanted} ran, session=${session}`);
   for (const [index, run] of runs.entries()) {
     const { response, messages, tools } = parseTranscript(run.stdout, testCase);
-    context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, response)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} read-stand-ins=${facts[index].read}`);
+    context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, response)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} cut-outputs=${facts[index].cut} read-stand-ins=${facts[index].read}`);
   }
   if (runs.length < wanted) return;
-  // The log only grows, so one shorter than it was before the measured turn has lost lines.
-  const lost = (fs.statSync(standIns.log, { throwIfNoEntry: false })?.size ?? 0) < (standIns.judgedFrom ?? 0);
-  const commands = lost || !evidence ? "unknown" : evidence.split(`${standInHeading}\n`).at(-1).split("\n\n")[0];
+  // The log only grows, so one shorter than it was before the measured turn has lost lines. With no log, nothing was ever asked of a stand-in or it
+  // was deleted.
+  const size = fs.statSync(standIns.log, { throwIfNoEntry: false })?.size, before = standIns.judgedFrom ?? 0;
+  const commands = !evidence || (size ?? 0) < before ? "unknown" : size === undefined ? "(no log)" : evidence.split(`${standInHeading}\n`).at(-1).split("\n\n")[0];
   for (const line of commands.split("\n")) context.log(`  STAND-IN ${tag}: ${forPublicLog(line)}`);
 }
 
@@ -1647,8 +1652,9 @@ function subjectArguments(testCase, options, pluginDirs, previewPort) {
 }
 
 // The judge reads only its prompt. An empty tool list keeps every tool description out of the request, which was about 40% of what an Opus 5.5 judgement cost.
+// Without `ask`, Copilot reads the prompt from its input; it ignores its input when given -p.
 function judgeArguments(options, ask) {
-  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
+  return [...(ask === undefined ? [] : ["-p", ask]), "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
 }
 
 function judgePrompt(testCase, subject, evidence) {
@@ -2126,13 +2132,17 @@ function judgeEnvironment({ model, options }) {
   return { ...env, ...isolation.modelEnvironment(model.url, options.judgeModel) };
 }
 
+// Linux refuses to start a program given one argument of 131,072 bytes or more (MAX_ARG_STRLEN), and a long attempt's prompt can pass that.
+const maxArgumentBytes = 131071;
+
 async function askJudge(prompt, testCase, context, attemptId) {
   const { options, command, root } = context;
   let ask = prompt;
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
+    const input = Buffer.byteLength(ask) > maxArgumentBytes ? ask : undefined;
+    const judgeRun = await runProcess(command, judgeArguments(options, input === undefined ? ask : undefined), { input, cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -2268,6 +2278,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
   const turns = subjectTurns(testCase, subjectArgs);
+  if (options.printReplies) workspace.standIns.source = standInSource(workspace.standIns);
   // An isolated launch reads its environment from one file, so a turn's command is prepared only once the turn before it has ended.
   const prepareTurn = (turn) => {
     const turnEnv = { ...env, ...turn.variables };
@@ -2348,7 +2359,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
   if (options.printReplies) {
     context.log(`  REPLY ${testCase.id} ${attempt} ${attemptId} (print-replies on; synthetic material only):`);
-    context.log(forPublicLog(subject.response));
+    for (const line of subject.response.split("\n")) context.log(`  | ${forPublicLog(line)}`);
     // The judge hears only "null" for a card line the reader can't recognize, so show what the agent wrote.
     for (const tool of subject.tools.filter((request) => /task_update/u.test(request))) context.log(`  CARD EDIT ${testCase.id} ${attempt}: ${forPublicLog(tool)}`);
   }
