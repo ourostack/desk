@@ -3115,12 +3115,16 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     return !read.error && !read.signal && read.status === 1
   }
   const targets = []
+  let landed = null
   let rewritten = false
   for (const target of move.targets) {
     if (pruned(target)) continue
     const local = reached(target, head)
     if (local !== 0 && local !== 1) return UNVERIFIED_MOVE
-    if (local === 0) continue
+    if (local === 0) {
+      landed = target
+      continue
+    }
     const remote = target === fetched ? 0 : reached(target, fetched)
     if (remote === 0) {
       targets.push(target)
@@ -3137,9 +3141,51 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     targets.push(target)
     rewritten = true
   }
+  if (landed && move.from && !finishLandedMove(git, index, move, landed)) return UNVERIFIED_MOVE
   if (targets.length) return { ...move, targets, rewritten }
   forgetMove(move)
   return null
+}
+
+// The Git of a repair that died can move the branch after another session cleared the repair's lock and prepared index (#3731).
+// The files and the branch are then right and the index is not, which looks like somebody's staging and holds back every later
+// update. Stage what the repair would have: each path it brought in whose file is there, or that is staged just as it was before.
+function finishLandedMove(git, index, move, target) {
+  const { from, branch } = move
+  if (lockIndex(index, `moving this checkout to ${target}`, `Branch: ${branch}\n`) !== "locked") return false
+  const prepared = `${index}.desk-${process.pid}`
+  const run = (args, timeout, env, input) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input)
+  try {
+    copyIndex(index, prepared)
+    const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
+    const head = git(["rev-parse", "HEAD"]).stdout.trim()
+    const incoming = incomingEntries(git, from, head)
+    const staged = revision => {
+      const read = run(["diff-index", "--cached", "--name-only", "--no-relative", "--no-renames", "-z", revision, "--"])
+      return read.status === 0 && !read.error && !read.signal ? read.stdout.split("\0").slice(0, -1) : null
+    }
+    const behind = staged(head)
+    const changed = staged(from)
+    if (!incoming || !behind || !changed) return false
+    const files = behind.filter(file => incoming.has(file))
+    const finished = finishedPaths(git, top, files, incoming)
+    if (!finished) return false
+    const matches = files.filter(file => finished.has(file) || !changed.includes(file)).map(file => ({ file, ...incoming.get(file) }))
+    // What was staged is kept under refs/desk/abandoned-index/ first.
+    if (matches.length) {
+      if (!stageMatchingFiles(run, head, matches)) return false
+      renameWithRetry(prepared, index)
+    }
+    // Once is enough: anything staged from here on is somebody's own.
+    move.text = move.text.replace(`From: ${from}\n`, "")
+    writeMove(move.file, move.text)
+    return true
+  } catch {
+    return false
+  } finally {
+    try { removeScratchIndex(prepared) }
+    finally { removeWithRetry(`${index}.lock`, { force: true }) }
+  }
 }
 
 // The tree to put back when the branch refused to move: what the branch holds now,

@@ -148,3 +148,113 @@ for (const first of ["repairing"]) test(`#3802: retries after a Desk died while 
     assert.deepEqual(await indexFiles(root), ["index"])
   })
 })
+
+// A repair that dies as its Git starts to move the branch. The next sync clears its lock, and only then does that Git finish.
+async function lateMove({ later } = {}) {
+  const { desk, elsewhere } = await behindBy(async root => {
+    await write(root, "z.txt", "two\n")
+    await write(root, "old.txt", "two\n")
+    await write(root, "new.md", "added\n")
+  })
+  const head = git(desk, ["rev-parse", "HEAD"]).trim()
+  const target = git(desk, ["rev-parse", "origin/main"]).trim()
+  // Left by an earlier move, so this one is a repair. Its staged text is in no commit.
+  await write(desk, "z.txt", "staged only\n")
+  git(desk, ["add", "z.txt"])
+  await write(desk, "z.txt", "two\n")
+  dieAt(desk, ["update-ref", "-m"], "before")
+  if (later) await later(desk, elsewhere)
+  let moved = false
+  const first = catchUpBehind({ root: desk, spawnGit(cmd, args, opts) {
+    if (!moved && !existsSync(path.join(desk, ".git/index.lock"))) {
+      moved = true
+      git(desk, ["update-ref", "--no-deref", "refs/heads/main", target, head])
+    }
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.ok(moved)
+  assert.deepEqual([first.state, first.reason], ["behind", "moved"])
+  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), target)
+  assert.equal(git(desk, ["diff", "--cached", "--name-status"]), "D\tnew.md\nM\told.txt\nM\tz.txt\n")
+  return { desk, elsewhere, marker: path.join(desk, ".git/index.desk-unfinished") }
+}
+const staged = desk => git(desk, ["diff", "--cached", "--name-only"])
+const keptTexts = desk => git(desk, ["for-each-ref", "--format=%(refname)", "refs/desk/abandoned-index/"]).split("\n").filter(Boolean).map(ref => git(desk, ["show", `${ref}:z.txt`]))
+
+test("#3731: finishes the index when a dead repair's Git moves the branch after its lock is cleared", async () => {
+  const { desk, elsewhere, marker } = await lateMove()
+  await write(desk, "mine.md", "mine\n")
+  git(desk, ["add", "mine.md"])
+  await write(desk, "old.txt", "my draft\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.equal(staged(desk), "mine.md\n")
+  assert.equal(git(desk, ["diff", "--name-only"]), "old.txt\n")
+  assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "my draft\n")
+  assert.ok(keptTexts(desk).includes("staged only\n"))
+  assert.ok(!existsSync(marker))
+  assert.deepEqual((await indexFiles(desk)), ["index"])
+
+  await commit(elsewhere, "z.txt", "three\n", "a newer edit")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "three\n")
+})
+
+test("#3731: leaves a text that was staged and edited since such a move", async () => {
+  const { desk } = await lateMove()
+  await write(desk, "old.txt", "staged since\n")
+  git(desk, ["add", "old.txt"])
+  await write(desk, "old.txt", "edited since\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.equal(staged(desk), "old.txt\n")
+  assert.equal(git(desk, ["show", ":old.txt"]), "staged since\n")
+})
+
+test("#3731: finishes such a move once while a newer one is still waiting", async () => {
+  const { desk, marker } = await lateMove({ later: async (root, elsewhere) => {
+    await commit(elsewhere, "z.txt", "three\n", "a newer edit")
+    git(elsewhere, ["push", "-q"])
+    git(root, ["fetch", "-q"])
+  } })
+  const newer = git(desk, ["rev-parse", "origin/main"]).trim()
+  writeFileSync(marker, readFileSync(marker, "utf8").replace("From: ", `${newer}\nFrom: `))
+  await write(desk, "z.txt", "my draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["z.txt"])
+  assert.equal(staged(desk), "z.txt\n")
+  assert.doesNotMatch(readFileSync(marker, "utf8"), /From: /u)
+  git(desk, ["rm", "-q", "--cached", "new.md"])
+  assert.equal(catchUpBehind({ root: desk }).state, "behind")
+  assert.equal(staged(desk), "new.md\nz.txt\n")
+})
+
+test("#3731: keeps the note of such a move until its index is finished", async t => {
+  const { desk, marker } = await lateMove()
+  const index = path.join(desk, ".git/index")
+  const before = readFileSync(index)
+  const note = readFileSync(marker, "utf8")
+  const waits = (options = {}) => {
+    const result = catchUpBehind({ root: desk, ...options })
+    assert.deepEqual([result.state, result.reason], ["behind", "moved"])
+    assert.deepEqual(readFileSync(index), before)
+    assert.equal(readFileSync(marker, "utf8"), note)
+  }
+  await t.test("another writer holds the index", () => {
+    writeFileSync(`${index}.lock`, "")
+    waits()
+    unlinkSync(`${index}.lock`)
+  })
+  for (const call of ["diff-index", "hash-object", "update-index"]) await t.test(`${call} is refused`, () => {
+    waits({ spawnGit: (cmd, args, opts) => args.includes(call) ? { status: 128, stdout: "", stderr: "refused" } : spawnSync(cmd, args, opts) })
+    assert.ok(!existsSync(`${index}.lock`))
+  })
+  await t.test("Git breaks off", () => {
+    waits({ spawnGit(cmd, args, opts) {
+      if (args.includes("diff-tree")) throw new Error("broke off")
+      return spawnSync(cmd, args, opts)
+    } })
+    assert.ok(!existsSync(`${index}.lock`))
+  })
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.equal(staged(desk), "")
+})
