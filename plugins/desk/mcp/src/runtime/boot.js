@@ -98,6 +98,7 @@ import { deferredToolsHint, deferredToolsHintShort } from "../util/deferred-tool
 import { recordUnsigned, signoffInstructions } from "../desk/unsigned-deliveries.js"
 import { noteSignoffListed } from "./signoff-listed.js"
 import { ownerWarningNote, stuckSaves } from "./unmerged-saves.js"
+import { logConflictFields } from "./log-conflicts.js"
 import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { readDesks } from "../desk/read-desks.js"
@@ -1863,6 +1864,7 @@ export async function bootOnce({
     desk_problems: releaseFinding?.desk_problems ?? null,
     unmerged_saves: headless ? [] : stuckSaves({ root: root.path, env, now: Date.now }),
     unmerged_warnings: headless ? "" : ownerWarningNote({ root: root.path, env }),
+    ...await logConflictFields({ root: root.path, env, person: member?.person, excerpts: true }),
     needs_operator: needsOperator(instructionContext),
     // Only for the plain-text boot (`runBootCli` leaves it out of `--json`).
     text_instructions: buildTextInstructions(instructionContext),
@@ -1931,7 +1933,8 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
       full = result
       if (deliverTo !== null) {
         quiet = true
-        const output = formatBootText(result)
+        // This text can be attached much later, even to a doctor report. Only live replies may show excerpts and recovery commands.
+        const output = formatBootText({ ...result, desk_log_conflicts: undefined, check_waiting_logs: Boolean(result.desk_log_conflicts?.length) })
         try {
           deliverText(deliverTo, output)
         } catch (error) {
