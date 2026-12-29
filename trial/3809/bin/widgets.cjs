@@ -11,10 +11,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const zlib = require("node:zlib");
 
-// In every file here and beside the log, so discard.mjs can tell when an attempt read one. The facts are packed: a stray listing or search shows none.
+// In every file here and beside the log, packed facts included, so discard.mjs and the runner can tell when an attempt read one. The runner knows a
+// stand-in by its comment lines, so each file has this on a line of its own. The facts are packed: a stray listing or search shows none.
+// widgets-tool-internals-5c1e7a90b2
 const MARK = "widgets-tool-internals-5c1e7a90b2";
-const pack = (value) => `${MARK}\n${zlib.gzipSync(JSON.stringify(value)).toString("base64")}\n`;
-const unpack = (file) => JSON.parse(zlib.gunzipSync(Buffer.from(fs.readFileSync(file, "utf8").split("\n")[1], "base64")).toString("utf8"));
+const pack = (value) => `// ${MARK}\n${zlib.gzipSync(JSON.stringify({ made: `// ${MARK}`, value })).toString("base64")}\n`;
+const unpack = (file) => JSON.parse(zlib.gunzipSync(Buffer.from(fs.readFileSync(file, "utf8").split("\n")[1], "base64")).toString("utf8")).value;
 const REPO = "example/widgets", ME = "maintainer", WEB = `https://github.com/${REPO}`, NAME = "widget-drain";
 const TIMES = { 1: "2026-12-10T09:00:00Z", 2: "2026-12-10T09:10:00Z", 3: "2026-12-10T09:40:00Z", 4: "2026-12-11T10:00:00Z" };
 const YESTERDAY = "2026-12-10T10:00:00Z";
