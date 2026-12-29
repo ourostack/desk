@@ -1790,7 +1790,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         if (input["recover-crew"] !== undefined) return recoverCrew({ root, env, spawnGit, input })
         if (input["show-refusal"]) {
           const shown = showHookRefusal({ root, env, spawnGit, refusal: readSyncStatus({ root, env })?.hook_refusal })
-          if (shown === null) throw new Error(`Give this branch an upstream first, with git -C ${shellQuote(root)} push -u <remote> <branch>: it has none, so Desk pushes nothing from it.`)
+          if (shown === null) return { result: "nothing_to_push", text: "sync-push.js: this branch has no upstream, so Desk pushes nothing from it and the pre-push hook has refused nothing." }
           const verdict = shown.hookRefused ? "the pre-push hook refused these saves" : shown.status === 0 ? "the pre-push hook accepts these saves now, so run this again without --show-refusal" : "Git stopped before or after the pre-push hook, so this is not the hook's refusal"
           return { result: shown.hookRefused ? "refused" : shown.status === 0 ? "accepted" : "unknown", text: `sync-push.js: ${verdict}. Nothing was published.${shown.output === "" ? " It printed nothing." : `\n${redactCredentialLikeText(shown.output)}`}` }
         }

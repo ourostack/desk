@@ -338,7 +338,7 @@ test("--show-refusal shows what the hook says about the refused saves and publis
   git(desk, ["remote", "set-url", "origin", `${origin}-gone`])
   assert.match(await show(desk), /not the hook's refusal/u)
   git(desk, ["branch", "--unset-upstream"])
-  assert.match(await show(desk), /upstream first/u)
+  assert.match(await show(desk), /no upstream/u)
 })
 
 test("the record Git makes of a push is removed", async () => {

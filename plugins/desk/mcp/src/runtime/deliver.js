@@ -1090,8 +1090,10 @@ const endedBySignal = (code, stderr) => code > 128 && code < 160 &&
 
 // A push whose result also says whether this checkout's own pre-push hook ended it.
 function tracedPush(paths, run, args, timeout, env = {}) {
-  mkdirSync(path.dirname(paths.trace), { recursive: true })
-  rmSync(paths.trace, { force: true })
+  try {
+    mkdirSync(path.dirname(paths.trace), { recursive: true })
+    rmSync(paths.trace, { force: true })
+  } catch { return { ...run(args, timeout, env), hookRefused: false } } // Without a place for Git's record, the push matters more than who refused it.
   const result = run(args, timeout, { ...env, GIT_TRACE2_EVENT: paths.trace })
   const hookRefused = result.status > 0 && !result.signal && !result.error && localHookRefused(paths.trace, result.stderr)
   // It names the remote, which can hold a credential.

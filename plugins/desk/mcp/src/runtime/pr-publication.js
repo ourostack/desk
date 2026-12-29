@@ -293,7 +293,7 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
     const fullStderr = String(pushed.stderr ?? "")
     const pushTo = `refs/heads/${branch}`
     if (pushed.hookRefused && !hasStructuredAdmissionRefusal(fullStderr)) {
-      throw Object.assign(new Error(`Repair what this checkout's own pre-push hook refuses, then try again: it refused the contribution branch push, and the upstream branch was not pushed.`), {
+      throw Object.assign(new Error(`Run ${publicationRecovery(root)} --show-refusal to read what this checkout's own pre-push hook objects to: it refused the contribution branch push, and the upstream branch was not pushed.`), {
         code: "pr_publication_hook_refused", pushRefused: true, hookRefused: true, pushStderr: "", pushCandidate: head, pushOnto: onto, pushTo,
       })
     }
