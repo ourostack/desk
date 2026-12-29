@@ -1038,6 +1038,27 @@ test("auth: the login keychain on the affected Mac hangs after gh finds no token
   assert.doesNotMatch(JSON.stringify(result), /gh auth login|GitHub rejected|revoked|fixture-private-output/iu)
 })
 
+test("auth: login names don't hide a keychain fault or override actual network and rate-limit diagnostics", async () => {
+  const root = await mkDeskWorkspace()
+  for (const login of ["geoff", "network-bot", "worker-429", "403-bot", "timeout"]) {
+    await fs.writeFile(path.join(root, "hosts.yml"), `github.com:\n    user: ${login}\n`)
+    const status = `github.com\n  Failed to log in to github.com account ${login} (default)\n  - The token in default is invalid.\n  - To forget about this account, run: gh auth logout -h github.com -u ${login}`
+    for (const [diagnostic, why] of [["", /login keychain/iu], ["unexpected EOF", /network error/u], ["HTTP 429", /rate limited/u], ["HTTP 403: Forbidden", /denied.*HTTP 403/u]]) {
+      const gh = ghWith((args) => args[1] === "token" ? { code: 1 } : { code: 1, stderr: `${status}\n${diagnostic}` })
+      const security = async () => {
+        assert.equal(diagnostic, "", "an actual transient does not probe the keychain")
+        return { code: null, timedOut: true }
+      }
+      const result = await checkAuth(gh, { ...NO_WAIT, env: { GH_CONFIG_DIR: root }, platform: "darwin", homeDir: root, security })
+      assert.match(result.why, why, `${login}: ${diagnostic}`)
+    }
+  }
+  let attempt = 0
+  const gh = ghWith((args) => args[1] === "token" ? { code: 1 } : { code: 1, stderr: ++attempt === 1 ? "The token in default is invalid." : "HTTP 403: Forbidden" })
+  const denied = await checkAuth(gh, { ...NO_WAIT, env: { GH_CONFIG_DIR: root }, platform: "darwin", homeDir: root, security: async () => ({ code: 1 }) })
+  assert.match(denied.why, /denied.*HTTP 403/u)
+})
+
 test("auth: timeouts and rate limits keep the diagnosis but never repeat partial login advice or diagnostics", async () => {
   for (const [failure, why] of [[{ timedOut: true }, "timed out"], [{ stderr: "HTTP 429" }, "rate limited"], [{ stderr: "connection reset" }, "network error"]]) {
     const gh = ghWith(() => ({ code: 1, stdout: "Run gh auth login\nfixture-private-output", ...failure }))

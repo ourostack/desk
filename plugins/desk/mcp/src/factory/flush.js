@@ -1648,10 +1648,21 @@ export async function finalize(env, {
 // ---------------------------------------------------------------------------
 
 /** Every result `chooseAccount` can return. */
-export const ACCOUNT_RESULTS = Object.freeze(["account_found", "account_unverified", "no_account_found", "signed_out", "no_account_can_deliver", "gh_missing", "gh_too_old", "rate_limited", "offline", "deadline", "unexpected"])
+export const ACCOUNT_RESULTS = Object.freeze(["account_found", "account_unverified", "no_account_found", "signed_out", "no_account_can_deliver", "gh_missing", "gh_too_old", "rate_limited", "access_denied", "offline", "deadline", "unexpected"])
 
 // gh can print these even when it could not get a token to send.
-export const AUTH_UNCERTAIN = /HTTP 401\b|bad credentials|requires authentication|token[^.\n]{0,40}(?:invalid|expired|revoked)|no longer valid|failed to log in/iu
+const AUTH_UNCERTAIN = /HTTP 401\b|bad credentials|requires authentication|token[^.\n]{0,40}(?:invalid|expired|revoked)|no longer valid|failed to log in/iu
+const STATUS_ACCOUNT = /(Logged in|Failed to log in) to github\.com account ([A-Za-z0-9][A-Za-z0-9_-]{0,38})(?=\s|$)/u
+
+// gh repeats logins in both account headings and suggested commands. Neither is a diagnostic.
+function statusDiagnostics(text) {
+  return text.split(/\r?\n/u).filter((line) => !/^\s*(?:-\s*)?(?:To .+run:\s*gh auth |Active account:|Git operations protocol:|Token(?: scopes)?:)/iu.test(line))
+    .map((line) => line.replace(STATUS_ACCOUNT, "$1")).join("\n")
+}
+
+export function ghReportedAuthFailure(status) {
+  return AUTH_UNCERTAIN.test(statusDiagnostics(`${status.stdout ?? ""}\n${status.stderr ?? ""}`))
+}
 
 /** Only a completed, unambiguous status check can establish that gh is signed out. */
 export function ghStatusProblem(status) {
@@ -1659,11 +1670,13 @@ export function ghStatusProblem(status) {
   if (status.timedOut) return "deadline"
   if (status.spawnError || status.code === null) return "unexpected"
   const text = `${status.stdout ?? ""}\n${status.stderr ?? ""}`
+  const diagnostics = statusDiagnostics(text)
   if (status.code !== 0) {
-    if (/rate limit|\bHTTP 429\b|\bHTTP 403\b|\b(?:429|403)\b|secondary rate|abuse detection/iu.test(text)) return "rate_limited"
-    if (/timed? ?out|timeout|dial tcp|no such host|connection (?:refused|reset)|ECONN|ENOTFOUND|EAI_AGAIN|network|TLS|EOF|temporary failure|unreachable|HTTP 5\d\d/iu.test(text)) return "offline"
+    if (/rate limit|\bHTTP 429\b|secondary rate|abuse detection/iu.test(diagnostics)) return "rate_limited"
+    if (/\bHTTP 403\b/iu.test(diagnostics)) return "access_denied"
+    if (/timed? ?out|timeout|dial tcp|no such host|connection (?:refused|reset)|ECONN|ENOTFOUND|EAI_AGAIN|\b(?:network|TLS|EOF)\b|temporary failure|unreachable|HTTP 5\d\d/iu.test(diagnostics)) return "offline"
   }
-  if (AUTH_UNCERTAIN.test(text)) return "account_unverified"
+  if (AUTH_UNCERTAIN.test(diagnostics)) return "account_unverified"
   if (/^You are not logged into (?:any GitHub hosts|github\.com)\.?(?:\s+To log in, run:\s*gh auth login(?: (?:-h|--hostname) github\.com)?)?$/iu.test(text.trim())) return "signed_out"
   return status.code === 0 ? null : "account_unverified"
 }
@@ -1683,7 +1696,7 @@ function statusAccounts(text) {
   const accounts = new Map()
   let current = null
   for (const line of String(text).split("\n")) {
-    const login = /(Logged in|Failed to log in) to github\.com account ([A-Za-z0-9][A-Za-z0-9_-]{0,38})(?:\s|$)/u.exec(line)
+    const login = STATUS_ACCOUNT.exec(line)
     if (login) {
       const key = login[2].toLowerCase()
       current = accounts.get(key) ?? { login: login[2], active: false, failed: false }

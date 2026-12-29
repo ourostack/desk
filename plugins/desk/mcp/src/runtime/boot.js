@@ -55,7 +55,7 @@ import { fileURLToPath } from "node:url"
 
 import { axCli } from "./ax-cli.js"
 import { normalizeRemote } from "../factory/binding.js"
-import { AUTH_UNCERTAIN, ghRunner, ghStatusProblem, chooseAccount, signedInAccounts } from "../factory/flush.js"
+import { ghReportedAuthFailure, ghRunner, ghStatusProblem, chooseAccount, signedInAccounts } from "../factory/flush.js"
 import { PATTERNS } from "../factory/schema.js"
 import { activeTasks } from "../desk/active-tasks.js"
 import { folderHandle } from "../desk/handles.js"
@@ -293,13 +293,12 @@ function evaluateJq(result) {
   return { ok: true }
 }
 
-function evaluateAuth(result) {
-  const problem = ghStatusProblem(result)
+function evaluateAuth(result, problem) {
   if (!problem) return { ok: true }
   if (problem === "gh_missing") return { ok: false, reason: problem, detail: "the `gh` binary was not found on PATH" }
   if (problem === "signed_out") return { ok: false, reason: "auth_stale", detail: "gh reports no signed-in account" }
-  const why = { deadline: "timed out", rate_limited: "rate limited", offline: "network error" }[problem]
-    ?? (AUTH_UNCERTAIN.test(`${result.stdout ?? ""}\n${result.stderr ?? ""}`) ? "gh could not confirm a usable token" : "unrecognised gh error")
+  const why = { deadline: "timed out", rate_limited: "rate limited", access_denied: "GitHub denied the request (HTTP 403)", offline: "network error" }[problem]
+    ?? (ghReportedAuthFailure(result) ? "gh could not confirm a usable token" : "unrecognised gh error")
   return { ok: false, reason: "auth_unverified", soft: true, why }
 }
 
@@ -336,16 +335,19 @@ export async function checkAuth(ghAuth, { timeoutMs = 8000, sleep = sleepFor, ba
   const onlineMs = Math.floor(timeoutMs / 2)
   const offline = await ghAuth(["auth", "token", "--hostname", "github.com"], { timeoutMs: offlineMs })
   if (offline.spawnError === undefined && offline.code === 0 && offline.timedOut !== true && String(offline.stdout ?? "").trim() !== "") return { ok: true }
-  let verdict = evaluateAuth(await ghAuth(["auth", "status", "--hostname", "github.com"], { timeoutMs: onlineMs }))
-  // Overlap the metadata check with the retry. A recovered sign-in wins.
-  const keychain = !verdict.ok && verdict.reason !== "gh_missing" && !["network error", "rate limited"].includes(verdict.why)
+  let status = await ghAuth(["auth", "status", "--hostname", "github.com"], { timeoutMs: onlineMs })
+  let problem = ghStatusProblem(status)
+  // Overlap the metadata check with the retry. Don't override a recovery or a specific GitHub answer.
+  const possibleKeychain = new Set(["account_unverified", "deadline", "signed_out"])
+  const keychain = possibleKeychain.has(problem)
     ? loginKeychainFault(host, Math.max(1, timeoutMs - offlineMs - onlineMs)) : false
-  if (verdict.soft === true) {
+  if (problem && problem !== "gh_missing" && problem !== "signed_out" && problem !== "access_denied") {
     await sleep(backoffMs)
-    verdict = evaluateAuth(await ghAuth(["auth", "status", "--hostname", "github.com"], { timeoutMs: Math.max(1, timeoutMs - offlineMs - onlineMs - backoffMs) }))
+    status = await ghAuth(["auth", "status", "--hostname", "github.com"], { timeoutMs: Math.max(1, timeoutMs - offlineMs - onlineMs - backoffMs) })
+    problem = ghStatusProblem(status)
   }
-  if (await keychain && !verdict.ok) return { ok: false, reason: "auth_keychain", soft: true, why: "gh could not read a token and the login keychain may be locked or unresponsive" }
-  return verdict
+  if (await keychain && possibleKeychain.has(problem)) return { ok: false, reason: "auth_keychain", soft: true, why: "gh could not read a token and the login keychain may be locked or unresponsive" }
+  return evaluateAuth(status, problem)
 }
 
 /**
@@ -983,7 +985,7 @@ export async function openPullRequests({ stores, runner, timeoutMs = PR_SEARCH_T
   if (result.timedOut) return { prs: [], pending: ["open pull requests: timeout"] }
   if (result.code !== 0) {
     const said = `${result.stderr ?? ""}\n${result.stdout ?? ""}`
-    if (AUTH_UNCERTAIN.test(said)) return { prs: [], pending: [`auth: Pull request search failed${/HTTP 401\b/iu.test(said) ? " (HTTP 401)" : ""}. Check whether gh sent a token before reporting a refusal.`] }
+    if (ghReportedAuthFailure(result)) return { prs: [], pending: [`auth: Pull request search failed${/HTTP 401\b/iu.test(said) ? " (HTTP 401)" : ""}. Check whether gh sent a token before reporting a refusal.`] }
     return { prs: [], pending: ["open pull requests: GitHub search failed"] }
   }
   let search

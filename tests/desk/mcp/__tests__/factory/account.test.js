@@ -157,6 +157,17 @@ test("a failed login is not signed in and cannot displace a working push route",
 test("account names that resemble network errors do not hide a verified route", async () => {
   const gh = fakeGh({ accounts: [{ login: "network-bot", active: true }], repos: { "network-bot": PUBLIC_PUSH } })
   assert.equal((await chooseAccount({ store: STORE, runner: gh.runner })).account, "network-bot")
+  for (const [failed, working] of [["geoff", "other"], ["network-bot", "other"], ["ci-429", "other"], ["other", "geoff"], ["other", "ci-403"]]) {
+    const model = fakeGh({ accounts: [{ login: working, active: true }], repos: { [working]: PUBLIC_PUSH } })
+    const runner = async (args, options) => {
+      const response = await model.runner(args, options)
+      if (args[1] !== "status") return response
+      return { ...response, code: 1, stderr: `Failed to log in to github.com account ${failed} (default)\n  - The token in default is invalid.\n  - To forget about this account, run: gh auth logout -h github.com -u ${failed}` }
+    }
+    const result = await chooseAccount({ store: STORE, runner })
+    assert.equal(result.account, working, `${failed} failed, ${working} can push`)
+    assert.deepEqual(result.accounts, [{ account: working, route: "direct" }, { account: failed, reason: "auth_unverified" }])
+  }
 })
 
 test("an interrupted account search retains a refused token from an earlier request", async () => {
