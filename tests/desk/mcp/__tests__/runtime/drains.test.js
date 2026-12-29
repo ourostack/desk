@@ -2106,7 +2106,15 @@ test("polls every drain once, one wake per repository, and forgets repositories 
 test("the issue-drain-intake eval wakes its agent with the text a drain really gets", () => {
   const suite = JSON.parse(readFileSync(new URL("../../../../../evals/issue-drain-intake.json", import.meta.url), "utf8"))
   const events = [{ number: 7, title: "See Diary's released fixes working", why: "comment 41 by github-actions[bot]" }]
-  assert.equal(suite.cases.find(({ id }) => id === "wake-bot-list").prompt, wakeMessage("example/diary", events))
+  const prompt = id => suite.cases.find(item => item.id === id).prompt
+  assert.equal(prompt("wake-bot-list"), wakeMessage("example/diary", events))
+  const due = (number, title) => ({ number, title, why: "look-again time passed", lookAgain: ["2026-12-29T15:00Z"] })
+  const photos = [due(12, "Import photos from old phones")]
+  for (const [id, waits] of [
+    ["wait-for-a-nameless-approval", photos], ["wait-for-a-named-approver", photos],
+    ["wait-for-a-result-nobody-makes", [due(18, "Sort albums by the day they were taken")]],
+    ["waits-with-someone-behind-them", [due(21, "Export a year as one file"), due(24, "Rename the shared albums")]],
+  ]) assert.ok(prompt(id).includes(wakeMessage("example/diary", waits)), id)
 })
 
 test("wakeMessage shortens long titles and long lists", () => {
@@ -3727,7 +3735,7 @@ test("a stale first sighting never says new issue, and a passed time still calls
   assert.doesNotMatch(due.message, /open the pull request|Drain them/u)
   // housesitter#1649, 29 December: twice in three hours a drain with no machine free set a new time on work another Mac could have done.
   // It has to meet the question before it's told to set a new time, and may let go only of its own claim.
-  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*part of it could start now.*hand the issue on.*--as <your claim's name>.*Otherwise, write what you found/u)
+  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*part of it could start now.*hand the issue on.*--as <your claim's name>.*For every wait you keep, write what you found/u)
 })
 
 test("the checkpoint supersedes pending new work; an old receipt cannot remove a replacement or revive a release", async () => {
