@@ -1,1 +1,0 @@
-**On Windows, `task_archive` can finish when PowerShell confirms the move on time but takes a little longer to exit.** Desk still checks that the helper closed its handles and exited normally, then checks the archived files before publishing the move ([#4169](https://github.com/ourostack/desk/issues/4169)).

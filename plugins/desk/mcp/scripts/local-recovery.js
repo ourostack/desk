@@ -281,7 +281,7 @@ export function logCommitState(root, env, rel, head, probe = {}) {
   if (typeof rel !== "string" || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/u).includes("..") || !head) return "unknown"
   const git = (args, stdio) => spawnSync("git", ["--literal-pathspecs", ...args], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true, ...(stdio ? { stdio } : {}) })
   const first = qualifyLog(root, rel)
-  const blob = git(["rev-parse", "--verify", `${head}:${rel}`])
+  const blob = git(["rev-parse", "--verify", `${head}:./${rel}`])
   if (blob.status !== 0) {
     // Not at `head`: only the names Git lists (index entries, untracked non-ignored files) are consulted, never the file's bytes, and only through a namespace that qualified before and still does after.
     if (first === null) return "unknown"
