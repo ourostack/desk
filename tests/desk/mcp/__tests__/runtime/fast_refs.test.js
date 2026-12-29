@@ -109,6 +109,11 @@ test("fastGitAnswer answers branch, commit and path questions from files", async
     assert.equal(out(["rev-parse", "--git-path", "hooks/pre-commit"]), `${path.join(git, "hooks/pre-commit")}\n`)
     assert.equal(out(["rev-parse", "--path-format=absolute", "--git-path", "HEAD", "--git-path", "config"]), `${path.join(git, "HEAD")}\n${path.join(git, "config")}\n`)
     assert.equal(fastGitAnswer(root, ["rev-parse", "--path-format=absolute", "--git-path", "HEAD", "--oops"]), null)
+    const indexPath = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
+    assert.equal(out(indexPath), `${path.join(git, "index")}\n`)
+    const elsewhere = { ...process.env, GIT_INDEX_FILE: path.join(root, "other-index") }
+    assert.equal(fastGitAnswer(root, indexPath, undefined, elsewhere), null)
+    assert.equal(fastGitAnswer(root, ["rev-parse", "--git-path", "index.lock"], undefined, elsewhere).stdout, `${path.join(git, "index.lock")}\n`)
     assert.equal(out(["stripspace"], "a  \n\n\n\nb\n\n"), "a\n\nb\n")
     assert.equal(fastGitAnswer(root, ["stripspace"]), null)
     assert.equal(out(["config", "--get", "remote.origin.url"]), "https://example.com/x.git\n")

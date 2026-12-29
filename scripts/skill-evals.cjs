@@ -723,6 +723,10 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
     }
     if (caseIds.has(testCase.id)) fail(`${label}: duplicate case id: ${testCase.id}`);
     caseIds.add(testCase.id);
+    const earlier = testCase.earlierPrompts;
+    if (earlier !== undefined && (!Array.isArray(earlier) || earlier.length === 0 || !earlier.every(hasText) || testCase.verbatimPrompt !== true)) {
+      fail(`${label}: case ${testCase.id}: earlierPrompts needs one or more prompts, on a case with verbatimPrompt`);
+    }
     let must = 0;
     let mustNot = 0;
     for (const check of testCase.checks) {
