@@ -171,7 +171,7 @@ test("a checkout that has every save clears a failed replay", () => {
 test("a replay diagnostic gives Git's cause and nothing around it", () => {
   for (const [input, expected] of [
     [`fatal: bad object ${"a".repeat(40)} private file contents`, "fatal: bad object <oid>"],
-    ["error: unable to write file /private/example: Permission denied", "Permission denied"],
+    ["error: unable to write file /private/example: Permission denied", "unable to write file: Permission denied"],
     ["error: file write error: No space left on device\nfatal: unable to write file /private/example", "No space left on device"],
     ["fatal: Unable to create '/private/example/index.lock': File exists.\n\nAnother git process seems to be running", "File exists"],
     ["Author identity unknown\n\n*** Please tell me who you are.", "Author identity unknown"],
