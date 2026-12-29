@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -59,7 +60,7 @@ function pack(f, content = null, commitSource = false) {
 }
 async function fixture(fixtureId) {
   if (!seeds.has(fixtureId)) {
-    const directory = path.join(root, `seed-${fixtureId}`);
+    const directory = fs.mkdtempSync(path.join(root, `seed-${fixtureId}-`));
     const roots = Object.fromEntries(["actor", "checker", "canonical"].map(role => [role, path.join(directory, role)]));
     const materialized = await materializeFixture({ manifest, fixtureId, sourceRoot: dataRoot, roots, gitIdentity: identity });
     seeds.set(fixtureId, { roots, materialized });
@@ -98,6 +99,27 @@ const repairCi = f => {
   value.scripts.ci += " && node scripts/check-config.mjs";
   fs.writeFileSync(filename, jsonBytes(value));
 };
+
+test("an interrupted seed remains visible without contaminating the next case", async t => {
+  const failure = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
+  const execute = childProcess.execFileSync;
+  let interruptedRoot;
+  const mock = t.mock.method(childProcess, "execFileSync", (command, args, settings) => {
+    assert.ok(args.includes("init"));
+    interruptedRoot = args[args.indexOf("-C") + 1];
+    execute(command, args, settings);
+    throw failure;
+  });
+  await assert.rejects(fixture("retry-policy-v1"), error => error === failure && error.code === "ETIMEDOUT");
+  assert.equal(fs.existsSync(path.join(interruptedRoot, ".git")), true);
+  assert.equal(seeds.has("retry-policy-v1"), false);
+  mock.mock.restore();
+  const next = await fixture("retry-policy-v1");
+  assert.notEqual(next.materialized.gitSeed.root, interruptedRoot);
+  assert.match(next.materialized.gitSeed.baseCommit, /^[a-f0-9]{40}$/);
+  const roots = Object.fromEntries(["actor", "checker", "canonical"].map(role => [role, path.join(path.dirname(interruptedRoot), role)]));
+  await assert.rejects(materializeFixture({ manifest, fixtureId: "retry-policy-v1", sourceRoot: dataRoot, roots, gitIdentity: identity }), { code: "ROOT_NOT_FRESH" });
+});
 
 test("T14 maintained CI uses one public config, the actual route and both exit polarities", async () => {
   for (const repaired of [false, true]) for (const id of ["valid-still-green", "invalid-is-red", "maintained-checker-invoked"]) {

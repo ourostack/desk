@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -17,6 +18,15 @@ function fixture(content = "abcdef") {
   return root;
 }
 const reader = root => createEvidenceReader({ root, index: { files: ["proof.txt"] } });
+function materialization() {
+  const parent = fixture();
+  return {
+    manifest: JSON.parse(fs.readFileSync(path.join(dataRoot, "fixture-manifest.json"))),
+    fixtureId: "retry-policy-v1", sourceRoot: dataRoot,
+    roots: Object.fromEntries(["actor", "checker", "canonical"].map(role => [role, path.join(parent, role)])),
+    gitIdentity: { authorName: "Fixture", authorEmail: "fixture@example.invalid", committerName: "Fixture", committerEmail: "fixture@example.invalid" },
+  };
+}
 
 test("bounded evidence paging preserves UTF-16 offsets and immutable raw bytes", () => {
   const content = "\ufeff😀ab\r\nend";
@@ -162,6 +172,53 @@ test("materialization refuses unowned, overlapping, reused and malformed source 
     await assert.rejects(() => materializeFixture(options));
     assert.equal(fs.existsSync(path.join(options.roots.actor, ".git")), false);
   }
+});
+
+test("Git init failure diagnostics retain bounded phase timings, not raw Trace2 data", async t => {
+  const options = materialization();
+  const trace = [
+    "x".repeat(70000),
+    ...Array.from({ length: 100 }, (_, index) => JSON.stringify({
+      event: "region_enter", category: "setup", label: index === 99 ? "/private/fixture" : "init",
+      t_abs: index, t_rel: 0.1, argv: ["private argument"], sid: "private process", cwd: "/private/root",
+    })),
+    "not JSON", JSON.stringify({ event: "def_param", param: "user.email", value: "private@example.invalid" }),
+  ].join("\n");
+  const failure = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT", output: [null, "", "", trace] });
+  t.mock.method(childProcess, "execFileSync", (_command, _args, settings) => {
+    assert.equal(settings.timeout, 10000);
+    assert.equal(settings.env.GIT_TRACE2_EVENT, "3");
+    throw failure;
+  });
+  await assert.rejects(materializeFixture(options), error => {
+    assert.equal(error, failure);
+    assert.equal(error.fixtureGit.phase, "init");
+    assert.ok(error.fixtureGit.elapsedMs >= 0);
+    assert.deepEqual(error.fixtureGit.traceEvents, Array.from({ length: 16 }, (_, index) => ({
+      event: "region_enter", category: "setup", ...(index === 15 ? {} : { label: "init" }), t_abs: 84 + index, t_rel: 0.1,
+    })));
+    assert.doesNotMatch(error.message, /private|argv|sid|cwd|def_param/);
+    assert.match(error.message, /ETIMEDOUT[\s\S]*cause not established[\s\S]*Rerun the failing offline test/);
+    return true;
+  });
+});
+
+test("a real Git failure does not put raw Trace2 records in the error message", async t => {
+  const options = materialization();
+  const execute = childProcess.execFileSync;
+  let failure;
+  t.mock.method(childProcess, "execFileSync", (command, args, settings) => {
+    try { return execute(command, [...args, "--not-a-real-option"], settings); }
+    catch (error) { failure = error; throw error; }
+  });
+  await assert.rejects(materializeFixture(options), error => {
+    assert.equal(error, failure);
+    assert.notEqual(error.status, 0);
+    assert.ok(String(error.output[3]).includes('"sid"'));
+    assert.ok(error.fixtureGit.traceEvents.some(event => event.event === "start"));
+    assert.doesNotMatch(error.message, /"argv"|"sid"|"cwd"/);
+    return true;
+  });
 });
 
 test("artifact inventory enforces the aggregate byte limit before reading another payload", t => {
