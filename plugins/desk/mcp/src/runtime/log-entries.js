@@ -167,7 +167,8 @@ export function recordLogEntry(root, rel, texts) {
     const takeBack = () => rmSync(`${name}.json`, { force: true })
     if (log === null) return takeBack
     mkdirSync(folder, { recursive: true })
-    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), texts }))
+    // Keep sub-millisecond order for identical entries written in quick succession.
+    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: performance.timeOrigin + performance.now(), texts }))
     renameSync(`${name}.new`, `${name}.json`)
     queued.getStore()?.add(path.basename(`${name}.json`))
     return takeBack
@@ -273,7 +274,7 @@ export async function heldLogEntries(root, holds, signal) {
         budget -= bytes.length
         const record = parseRecord(receipt, bytes.toString("utf8"))
         if (record.path !== hold.gitPath && !samePlace(top, record.path, hold.gitPath)) continue
-        for (const text of record.texts) if (text && !HEADER.test(lf(text))) candidates.push({ id, text })
+        for (const text of record.texts) if (text) candidates.push({ id, at: record.at, text })
       }
       if (budget && !candidates.length) continue
       // Bound the matching work as well as the read: each recorded entry can cost one pass over the log.
@@ -287,12 +288,29 @@ export async function heldLogEntries(root, holds, signal) {
       const disk = bytes.toString("latin1")
       const normalized = lf(disk)
       const entries = candidates.filter(entry => normalized.includes(lf(entry.text)))
-      if (entries.length) held.push({ ...hold, ids: entries.map(entry => entry.id), entries, disk })
+      // The generated header counts when comparing staged text, but never identifies a waiting writer on its own.
+      const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
+      if (ids.length) held.push({ ...hold, ids, entries, disk })
     } catch {
       held.push({ ...hold, unavailable: true })
     }
   }
   return held
+}
+
+// compareLog counts copies from the end of the file. Match those copies to the newest receipts, once each.
+export function missingLogIds(entries, missing) {
+  const copies = new Map()
+  for (const key of missing.map(lf)) copies.set(key, (copies.get(key) ?? 0) + 1)
+  const ids = new Set()
+  for (const { id, text } of entries.toSorted((a, b) => b.at - a.at)) {
+    const key = lf(text)
+    const left = copies.get(key)
+    if (!left || HEADER.test(key)) continue
+    ids.add(id)
+    copies.set(key, left - 1)
+  }
+  return [...ids]
 }
 
 function placesOf(text, part) {

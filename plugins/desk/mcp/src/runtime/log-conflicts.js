@@ -4,7 +4,7 @@ import { redactCredentialLikeText } from "../util/redact.js"
 import { attributeDeskPath } from "./admission-isolation.js"
 import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
-import { compareLog, heldLogEntries, LOG_CHECK_BYTES } from "./log-entries.js"
+import { compareLog, heldLogEntries, LOG_CHECK_BYTES, missingLogIds } from "./log-entries.js"
 import { commandArgument } from "./pr-publication.js"
 import { logsMayBePending, readCheckedObject, readLogGit, syncStatusPath } from "./sync-worker.js"
 
@@ -78,6 +78,7 @@ async function current(root, record, excerpts, signal) {
   const unmerged = stages.some(entry => entry[2] !== "0")
   const indexType = stages.length && !stages[0][0].startsWith("100")
   const remoteType = remote && !remote.startsWith("100")
+  if (!target && local && !local.startsWith("100")) return { ...record, cause: "head_type" }
   if (!unmerged && !indexType && !remoteType && (local || remote || !listed)) return null
 
   // A later index change cannot put a committed entry back in the queue. Other entries on the same path may still wait.
@@ -87,7 +88,7 @@ async function current(root, record, excerpts, signal) {
     if (bases.includes(null)) return unavailable(record)
     if (bases.some(text => Buffer.byteLength(text) * record.entries.length > LOG_CHECK_BYTES)) return { ...unavailable(record), limited: true }
     const { missing } = compareLog(bases.map(text => Buffer.from(text).toString("latin1")), record.disk, record.entries.map(entry => entry.text))
-    const ids = record.entries.filter(entry => missing.includes(entry.text)).map(entry => entry.id)
+    const ids = missingLogIds(record.entries, missing)
     if (!ids.length) return null
     record = { ...record, ids }
   }
@@ -116,6 +117,7 @@ function notice(root, { path: file, cause, target, comparison = "", unavailable,
     unmerged: ["Git marked the log as unmerged", ["diff", "--cc", "--no-ext-diff", "--no-textconv"], "Keep both versions and resolve the Git conflict before finishing the merge."],
     staged: ["the new log was staged but had no committed history at this path", ["diff", "--cached", "--no-ext-diff", "--no-textconv"], "Review the staged changes and let their author finish the commit."],
     index_type: ["the staged log is not a regular file", ["ls-files", "--stage"], "Keep the local entry and check with the author before changing the staged file."],
+    head_type: ["the committed log is not a regular file", ["ls-tree", "HEAD"], "Keep the local entry and ask the author to commit the log as a regular file before continuing."],
     link: [`${remote} had a symbolic link at this path`, remote.startsWith("origin/") ? ["diff", "--summary", "--no-ext-diff", "--no-textconv", `refs/remotes/${remote}`] : ["status", "--short"], "Keep the local copy and check that the log is a regular file on the default branch before continuing."],
     remote_type: [`${remote} has no regular log file at this path`, ["status", "--short"], "Keep the local copy and check the file type on the default branch before continuing."],
   }

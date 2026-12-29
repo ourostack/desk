@@ -9,6 +9,8 @@ import { hostFromEnv, readSyncStatus } from "./sync-worker.js"
 export function failureEvidence({ code, deskRoot, env }) {
   const failure = recentFailure(code)
   const sync = readSyncStatus({ root: deskRoot, env })
+  // Waiting log receipts belong to individual writers, not to the desk-wide diagnostics.
+  if (sync) delete sync.log_conflicts
   const lines = [
     `Desk error \`${code}\`${failure === null ? ": this process holds no record of it (it came from another Desk process, such as session start), so the message and stack are missing" : ` at ${failure.at}`}`,
     ...(failure === null ? [] : [`Message: ${failure.message}`, `Stack:\n${failure.stack}`]),

@@ -5,9 +5,12 @@ import { appendFileSync, existsSync, promises as fs, statSync, writeFileSync } f
 import * as path from "node:path"
 import { heldLogEntries, logHeader, recordLogEntry, withQueuedLogs } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { logConflictFields } from "../../../../../plugins/desk/mcp/src/runtime/log-conflicts.js"
+import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { commitPendingLogs, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { mkTempDeskRoot } from "../tools/_helpers.js"
-import { entry, fixture, git, LOG, withFs } from "../tools/_stale_checkouts.js"
+import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
+import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { mkTempDeskRoot, readFriction } from "../tools/_helpers.js"
+import { count, entry, fixture, git, log, LOG, withFs } from "../tools/_stale_checkouts.js"
 
 function queue(root, file = LOG, texts = [entry(2, "Private entry")]) {
   const ids = new Set()
@@ -27,6 +30,103 @@ function stages(root, versions) {
   const result = spawnSync("git", ["-C", root, "update-index", "--index-info"], { input, encoding: "utf8" })
   assert.equal(result.status, 0, result.stderr)
 }
+
+test("waiting logs: Ann's failure evidence keeps sync diagnostics without Ben's held log", async () => {
+  const { other: root } = await fixture()
+  const file = "desks/ben/team/secret-topic/log.md"
+  await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true })
+  await fs.mkdir(path.join(root, "desks/ann"), { recursive: true })
+  await factoryStateRoot(process.env)
+  const held = queue(root, file)
+  git(root, "update-index", "--add", "--cacheinfo", `120000,${blob(root, "elsewhere")},${file}`)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.equal((await notices(root, { person: "ben" }))[0].path, file)
+  updateSyncStatus(root, process.env, { blocked: true, reason: "auth_failed" })
+  const result = await friction_add({ deskRoot: root, person: "ann", input: { error_code: "unrelated_sync_error" }, schedulePush() {} })
+  const report = await readFriction(path.join(root, "desks/ann"))
+  assert.match(report, /"blocked":true/u)
+  assert.match(report, /"reason":"auth_failed"/u)
+  for (const text of [report, JSON.stringify(result)]) {
+    assert.doesNotMatch(text, /log_conflicts|secret-topic|desks\/ben|index_type|route_around|Private entry/u)
+    assert.ok(!text.includes(held.ids[0]))
+  }
+  assert.deepEqual(readSyncStatus({ root }).log_conflicts[0].ids, held.ids)
+})
+
+test("waiting logs: explain a committed link even after its working file became a regular log", async () => {
+  const { other: root } = await fixture()
+  const target = blob(root, "private-target")
+  git(root, "update-index", "--cacheinfo", `120000,${target},${LOG}`)
+  git(root, "commit", "-qm", "Link instead of log")
+  await log(root, "Still here")
+  const disk = await fs.readFile(path.join(root, LOG), "utf8")
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  const fields = await logConflictFields({ root })
+  const [notice] = fields.desk_log_conflicts ?? []
+  assert.equal(notice?.status, "waiting")
+  assert.match(notice.reason, /committed.*regular file.*Keep.*local/iu)
+  assert.match(formatBootText({ status: "ready", ...fields }), /Waiting log:.*committed/u)
+  assert.match(git(root, ...notice.route_around.steps[0].argv.slice(3)), /120000/u)
+  assert.doesNotMatch(JSON.stringify(fields), /private-target|Still here|restore|checkout/u)
+  assert.equal(await fs.readFile(path.join(root, LOG), "utf8"), disk)
+  git(root, "add", LOG)
+  assert.equal((await notices(root))[0].status, "waiting")
+  git(root, "commit", "-qm", "Restore regular log")
+  assert.deepEqual(await notices(root), [])
+  assert.equal(count(git(root, "show", `HEAD:${LOG}`), "Still here"), 1)
+})
+
+test("waiting logs: staging only the first generated log clears a draft hold and publishes it once", async () => {
+  const { mine: root, main } = await fixture({ log: null })
+  assert.equal((await log(root, "First ruling")).commit, "queued")
+  const file = path.join(root, LOG)
+  const generated = await fs.readFile(file, "utf8")
+  assert.ok(generated.startsWith(logHeader("track", "outcome")))
+  await fs.appendFile(file, "Staged draft\n")
+  git(root, "add", LOG)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.match((await notices(root))[0].reason, /staged/u)
+  await fs.writeFile(file, generated)
+  git(root, "add", LOG)
+  assert.deepEqual(await notices(root), [])
+  assert.equal(commitPendingLogs({ root }), "committed")
+  assert.equal(commitPendingLogs({ root }), "empty")
+  assert.equal(main(LOG), generated)
+})
+
+test("waiting logs: the generated header alone cannot keep a removed entry waiting", async () => {
+  const { mine: root } = await fixture({ log: null })
+  await log(root, "Withdrawn")
+  await fs.writeFile(path.join(root, LOG), `${logHeader("track", "outcome")}Draft\n`)
+  git(root, "add", LOG)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.deepEqual(await notices(root), [])
+})
+
+test("waiting logs: identical same-minute entries only notify the writer whose copy still waits", async () => {
+  const { other: root } = await fixture()
+  const [first] = queue(root).ids
+  const staged = git(root, "hash-object", "-w", LOG).trim()
+  const [second] = queue(root).ids
+  const link = () => git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  link()
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  const bound = await mkTempDeskRoot()
+  const pointer = id => notices(bound, { siblingLogs: new Map([[root, { name: "other", ids: new Set([id]) }]]) })
+  assert.equal((await pointer(first))[0].status, "waiting")
+  assert.equal((await pointer(second))[0].status, "waiting")
+  git(root, "update-index", "--cacheinfo", `100644,${staged},${LOG}`)
+  git(root, "commit", "-qm", "Commit first copy")
+  link()
+  assert.deepEqual(await pointer(first), [])
+  assert.equal((await pointer(second))[0].status, "waiting")
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.deepEqual(readSyncStatus({ root }).log_conflicts[0].ids, [second])
+  git(root, "restore", "--staged", "--", LOG)
+  assert.equal(commitPendingLogs({ root }), "committed")
+  assert.equal(count(git(root, "show", `HEAD:${LOG}`), "Private entry"), 2)
+  assert.deepEqual(await pointer(second), [])
+})
 
 test("waiting logs: compare only conflicting stages and withhold unreadable or private passages", async () => {
   const { other: root } = await fixture()
@@ -138,11 +238,12 @@ test("waiting logs: missing, mismatched or removed entries have no recovery inst
   const { other: root } = await fixture()
   const held = queue(root)
   const other = queue(root, LOG, [logHeader("track", "outcome")])
+  const empty = queue(root, LOG, [""])
   const wrong = { ...held, path: "track/other/log.md" }
   const missing = { ...held, ids: ["1-0123456789abcdef.json"] }
   const moved = { ...held, gitPath: wrong.path, path: wrong.path }
   await fs.mkdir(path.join(root, "track/other"))
-  assert.deepEqual(await heldLogEntries(root, [missing, wrong, moved, other]), [])
+  assert.deepEqual(await heldLogEntries(root, [missing, wrong, moved, other, empty]), [])
   assert.deepEqual(await heldLogEntries(await mkTempDeskRoot(), [held]), [])
   await fs.writeFile(path.join(root, LOG), "Edited by hand\n")
   assert.deepEqual(await heldLogEntries(root, [held]), [])
