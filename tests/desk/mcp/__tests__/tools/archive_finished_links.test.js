@@ -681,3 +681,65 @@ test("#4091: an old link to a file this checkout leaves out is named until it is
   commitAll(f)
   assert.equal(reasons(await retry(f))[inside],undefined)
 })
+
+test("#4091: without Git, a stopped archive's old links are named until each is right, whatever the track card says",async () => {
+  for (const only of ["row","card"]) {
+    const f = await linkedTask("done")
+    await removeTree(path.join(f.root,".git"))
+    await stops["stopped after the move"](f)
+    // Somebody corrects the track card first: all of it, or only the task's row.
+    writeFileSync(path.join(f.root,"t/track.md"),only === "card" ? trackText("_archive/mode-proof") : read(f,"t/track.md").replace("[card](mode-proof/","[card](_archive/mode-proof/"))
+    const left = ["_shared/record.json","other.md","plan.md",card,inside,...(only === "row" ? ["t/track.md"] : [])]
+    const first = await retry(f)
+    assert.equal(first.links.not_rewritten_count,left.length)
+    writeFileSync(path.join(f.root,"t/track.md"),trackText("_archive/mode-proof"))
+    writeFileSync(path.join(f.root,"_shared/record.json"),`${JSON.stringify({source:card})}\n`)
+    for (const [file,text] of Object.entries(LINKS)) {
+      assert.ok(named(await retry(f)).includes(file),file)
+      writeFileSync(path.join(f.root,file),text)
+    }
+    assert.deepEqual(named(await retry(f)),[card])
+    writeFileSync(path.join(f.root,card),read(f,card).replace("](../../plan.md)","](../../../plan.md)"))
+    await quiet(f)
+    // Once all were right the archive is over, so later text isn't read as something it left.
+    appendFileSync(path.join(f.root,"plan.md"),"It used to be in `t/mode-proof/notes.md`.\n")
+    await quiet(f)
+  }
+})
+
+test("#4091: without Git, a file that can't be written is named once by an archive that finished and until it's right by one that stopped",unreadable,async () => {
+  for (const track of ["no link","no card"]) for (const stopped of [false,true]) {
+    const f = await linkedTask("done")
+    await removeTree(path.join(f.root,".git"))
+    if (track === "no card") await fs.unlink(path.join(f.root,"t/track.md"))
+    else writeFileSync(path.join(f.root,"t/track.md"),"# Track\n")
+    await fs.chmod(path.join(f.root,"plan.md"),0o444)
+    if (stopped) await stops["stopped after the move"](f)
+    else assert.deepEqual(named(await retry(f)),["plan.md"])
+    for (let run = 0; run < 2; run++) assert.equal(named(await retry(f)).includes("plan.md"),stopped,`${track}, stopped: ${stopped}`)
+  }
+})
+
+test("#4091: a file that repeats a link thousands of times is checked in seconds",async () => {
+  const count = 3000, repeated = { "list.md":n => `${"- `t/mode-proof/notes.md`\n".repeat(n)}`, "_shared/list.json":n => `${JSON.stringify(Array(n).fill("t/mode-proof/notes.md"),null,1)}\n` }
+  const f = await withFiles(Object.fromEntries(Object.entries(repeated).map(([file,text]) => [file,text(count)])))
+  await stopAt(f)
+  commitMove(f)
+  const files = Object.keys(repeated), right = file => repeated[file](count).replaceAll("t/mode-proof/","t/_archive/mode-proof/")
+  for (const file of ["plan.md","other.md","_shared/record.json","t/track.md"]) await fs.unlink(path.join(f.root,file))
+  const check = async expected => {
+    commitAll(f)
+    const began = performance.now(), found = named(await retry(f))
+    for (const file of files) assert.equal(found.includes(file),expected,file)
+    // It took minutes when every repeat was compared with every other.
+    assert.ok(performance.now() - began < 60_000,`${Math.round(performance.now() - began)} ms`)
+  }
+  await check(true)
+  for (const file of files) writeFileSync(path.join(f.root,file),right(file).replace("t/_archive/mode-proof/","t/mode-proof/"))
+  await check(true)
+  // Many repeats that were edited since: their surroundings are narrowed until they're alike.
+  for (const file of files) writeFileSync(path.join(f.root,file),repeated[file](count).split("\n").map((line,n) => n % 2 ? `${line} ` : line).join("\n"))
+  await check(true)
+  for (const file of files) writeFileSync(path.join(f.root,file),right(file))
+  await check(false)
+})
