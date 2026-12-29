@@ -313,6 +313,12 @@ async function cardLinkWouldChange(folder, card, destination) {
     realSrcDir: await fs.realpath(folder), realArchiveDir: await prospectiveArchiveDir(destination) }))
 }
 
+// The same question for `link`, a task folder that is itself a link, when `moved` (that link, or the track it is in) goes to `destination`.
+async function folderLinkWouldChange(moved, link, destination) {
+  return !(await linkKeepsReferent({ file: link, card: path.relative(moved, link),
+    realSrcDir: path.join(await fs.realpath(path.dirname(moved)), path.basename(moved)), realArchiveDir: await prospectiveArchiveDir(destination) }))
+}
+
 // ── Git plumbing ─────────────────────────────────────────────────────────
 //
 // `spawnGit` is an injectable seam over `node:child_process`'s `spawnSync`,
@@ -703,6 +709,19 @@ async function findTaskCards(dir) {
   return found
 }
 
+/** The task folders of the track at `dir`, live and archived, that are links; `findTaskCards` doesn't look behind those. */
+async function findLinkedTaskFolders(dir) {
+  const found = []
+  for (const parent of [dir, path.join(dir, "_archive")]) {
+    if (!(await pathExists(parent))) continue
+    for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
+      const folder = path.join(parent, entry.name)
+      if (entry.isSymbolicLink() && await pathExists(path.join(folder, "task.md"))) found.push(folder)
+    }
+  }
+  return found
+}
+
 // ── Mentions report ─────────────────────────────────────────────────────────
 
 /**
@@ -914,6 +933,14 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     throw Object.assign(new Error(`task_update: Choose another name: target already exists at ${shownRelPath(deskRoot, destDir)}`), { code: "task_update_move_target_already_exists_at" })
   }
 
+  if (lstatSync(srcDir).isSymbolicLink()) {
+    // Git stages nothing behind a link, so the card's new fields could never be committed with the move.
+    const reason = isGitRepository(effectiveRoot, spawnGit) ? "A linked task folder can't be moved on a Git desk"
+      : await folderLinkWouldChange(srcDir, srcDir, destDir) ? `The link would no longer lead to the same folder from ${shownRelPath(deskRoot, destDir)}` : null
+    if (reason !== null) {
+      throw Object.assign(new Error(`task_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, srcDir)}: replace the link with the folder it leads to, then move again. ${reason}. Nothing was moved`), { code: "task_update_move_linked_task_folder" })
+    }
+  }
   if (await cardLinkWouldChange(srcDir, srcFile, destDir)) {
     throw Object.assign(new Error(`task_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, srcFile)}: replace the link with a copy of the file it leads to, then move again. The link would no longer lead to the same card from ${shownRelPath(deskRoot, destDir)}. Nothing was moved`), { code: "task_update_move_task_md_link_would_change" })
   }
@@ -1146,6 +1173,11 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     }
     if (await cardLinkWouldChange(srcDir, file, destDir)) {
       throw Object.assign(new Error(`track_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, file)}: replace the link with a copy of the file it leads to, then rename again. The link would no longer lead to the same card under the new name. Nothing was renamed`), { code: "track_update_rename_task_md_link_would_change" })
+    }
+  }
+  for (const folder of await findLinkedTaskFolders(srcDir)) {
+    if (await folderLinkWouldChange(srcDir, folder, destDir)) {
+      throw Object.assign(new Error(`track_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, folder)}: replace the link with the folder it leads to, then rename again. The link would no longer lead to the same folder under the new name. Nothing was renamed`), { code: "track_update_rename_linked_task_folder" })
     }
   }
 

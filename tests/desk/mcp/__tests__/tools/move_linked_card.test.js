@@ -1,4 +1,4 @@
-// move — a task.md that is a symbolic link (#4314): a move either keeps it leading to the same card, or is refused before anything changes.
+// move — a task.md that is a symbolic link (#4314), or is in a task folder that is one (#4325): a move either keeps it leading to the same card, or is refused before anything changes.
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
@@ -22,6 +22,20 @@ async function linkedCard({ git, kept = "t/shared.md", link }) {
   await fs.symlink(link(root), card)
   if (git) commitAll(root)
   return { root, kept: path.join(root, kept) }
+}
+
+// The same desk, with the whole folder `t/<at>` kept at `kept` and a link with the text `link(root)` in its place.
+async function linkedFolder({ git, kept = "kept", at = "job", link }) {
+  const root = await mkTempDeskRoot()
+  if (git) initGit(root)
+  await mkTrack(root, "t", { rows: ["job", "keeper"] })
+  await mkTrack(root, "u")
+  for (const slug of ["job", "keeper"]) await task_create({ deskRoot: root, input: { track: "t", slug, title: "T" } })
+  await fs.rename(path.join(root, "t", "job"), path.join(root, kept))
+  await fs.mkdir(path.dirname(path.join(root, "t", at)), { recursive: true })
+  await fs.symlink(link(root), path.join(root, "t", at), "dir")
+  if (git) commitAll(root)
+  return { root, kept: path.join(root, kept, "task.md") }
 }
 
 const snapshot = async (root, git) => ({
@@ -123,5 +137,59 @@ for (const git of [true, false]) {
     if (git) return assertRefused({ ...f, git, code: "task_update_move_linked_card_cannot_be_merged", run })
     await run()
     assert.equal((await readFront(f.kept)).data.merged_into, "keeper")
+  })
+}
+
+const FOLDER_REFUSED = "task_update_move_linked_task_folder"
+
+for (const git of [true, false]) {
+  const desk = git ? "Git desk" : "non-Git desk"
+  const move = (f, to) => moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", ...to }, schedulePush: () => {} })
+  const rename = (f) => renameTrack({ deskRoot: f.root, input: { track: "t", to: "v" }, schedulePush: () => {} })
+
+  for (const [name, options, to] of [
+    ["to another track when its folder is a relative link that would break", { kept: "t/_kept", link: () => "_kept" }, { to_track: "u" }],
+    ["into another task when its folder is a relative link that would break", { link: () => "../kept" }, { into_task: "keeper" }],
+  ]) {
+    test(`task_update refuses to move a task ${name} (${desk})`, async () => {
+      const f = await linkedFolder({ git, ...options })
+      await assertRefused({ ...f, git, code: FOLDER_REFUSED, run: () => move(f, to) })
+    })
+  }
+
+  // Git stages nothing behind a link, so on a Git desk these are refused although the link would still work.
+  for (const [name, options, to, folder] of [
+    ["to another track by a relative link that still works", { link: () => "../kept" }, { to_track: "u" }, "u/job"],
+    ["to a new name by a relative link that still works", { kept: "t/_kept", link: () => "_kept" }, { to_slug: "work" }, "t/work"],
+    ["to another track by an absolute link", { link: (root) => path.join(root, "kept") }, { to_track: "u" }, "u/job"],
+  ]) {
+    test(`task_update ${git ? "refuses to move" : "moves"} a linked task folder ${name} (${desk})`, async () => {
+      const f = await linkedFolder({ git, ...options })
+      if (git) return assertRefused({ ...f, git, code: FOLDER_REFUSED, run: () => move(f, to) })
+      await move(f, to)
+      await assertSameCard(f.root, folder, f.kept, folder.split("/")[0])
+    })
+  }
+
+  for (const [name, options] of [
+    ["a task folder", { kept: "t/_kept", link: () => "../t/_kept" }],
+    ["an archived task folder", { at: "_archive/job", link: () => "../../t/../kept" }],
+  ]) {
+    // Windows collapses `..` before it follows a link, so there the second link doesn't go through the old name.
+    const refused = process.platform !== "win32" || !name.includes("archived")
+    test(`a track rename ${refused ? "refuses" : "keeps"} ${name} linked through the track's old name (${desk})`, async () => {
+      const f = await linkedFolder({ git, ...options })
+      if (refused) return assertRefused({ ...f, git, code: "track_update_rename_linked_task_folder", run: () => rename(f) })
+      await rename(f)
+      assert.equal(await fs.realpath(path.join(f.root, "v", "_archive", "job", "task.md")), await fs.realpath(f.kept))
+    })
+  }
+
+  test(`a track rename keeps a linked task folder that still leads to the same place (${desk})`, async () => {
+    const f = await linkedFolder({ git, link: () => "../kept" })
+    await fs.symlink("track.md", path.join(f.root, "t", "notes.md"))
+    if (git) commitAll(f.root)
+    await rename(f)
+    assert.equal(await fs.realpath(path.join(f.root, "v", "job", "task.md")), await fs.realpath(f.kept))
   })
 }
