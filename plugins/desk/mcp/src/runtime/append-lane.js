@@ -19,7 +19,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEn
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { takeInLog } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
-import { checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, readLogRecords, readWaitingLogs, recordsOf, writeLogBlob } from "./log-entries.js"
+import { checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, markLogPlaceWritten, readLogRecords, readWaitingLogs, recordsOf, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -37,6 +37,7 @@ function placeEntries(git, top, log, hold) {
     hold(log, "place", undefined, { placeIds: ids(blocked), unwrittenIds: ids(blocked.filter(({ place }) => placeOnDisk(file, place) === "missing")) })
     return null
   }
+  log.places.forEach(({ record }) => markLogPlaceWritten(record))
   const entries = log.places.map(({ path: file, place }) => {
     const sha = git(["hash-object", "-w", "--path", file, "--stdin"], place.text)?.trim()
     return sha ? { mode: "100644", sha, stage: "0", path: file } : null

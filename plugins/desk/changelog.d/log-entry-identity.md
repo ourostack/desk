@@ -1,0 +1,1 @@
+New task log entries carry their own identity, so archiving links or removing an earlier entry cannot credit them to another chat. An entry still in the log keeps its pending chat record while its companion file waits to be committed, even after a day or on an unpublished branch. Removing a written companion file leaves its entry's chat unknown.

@@ -15,6 +15,7 @@ import { defaultBranchForPublication } from "../util/main-publish.js"
 import { textMadeFrom } from "../util/newer-text.js"
 import { archiveWrites } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "./last-start.js"
+import { updateFileSync } from "../util/update-file.js"
 
 const FOLDER = "desk-log-entries"
 const GIT_TIMEOUT_MS = 10_000
@@ -23,8 +24,6 @@ const GIT_MAX_OUTPUT = 64 * 1024 * 1024
 const SETTLED_MS = 60_000
 // An entry somebody took out of the file before its commit is not put back. Its record goes after this long.
 const FORGET_MS = 24 * 60 * 60_000
-// How long a place waits for the branch that has its entry. A squash merge or an archived task can look unpublished for good.
-const BRANCH_MS = 30 * 24 * 60 * 60_000
 
 /** Git at `root`, with bytes kept as they are (`latin1`), so a log is never re-encoded. Its answer's stdout, or null when it did not succeed. */
 export function logGit(root, spawnGit) {
@@ -177,7 +176,7 @@ export function recordLogEntry(root, rel, texts, { place, occurrence } = {}) {
     const log = placeInCheckout(checkout, root, rel)
     const folder = path.join(checkout.dir, FOLDER)
     const name = path.join(folder, `${Date.now()}-${randomBytes(8).toString("hex")}`)
-    const record = { finished: () => !existsSync(`${name}.json`), takeBack: () => rmSync(`${name}.json`, { force: true }) }
+    const record = { finished: () => !existsSync(`${name}.json`), takeBack: () => rmSync(`${name}.json`, { force: true }), placed: () => markLogPlaceWritten(`${name}.json`) }
     if (log === null) return record
     mkdirSync(folder, { recursive: true })
     // An identical entry can be withdrawn and replaced within one minute. Timestamps alone cannot identify its writer.
@@ -209,8 +208,17 @@ export function rememberLogEntry(root, rel, texts) {
 const asBytes = (text) => Buffer.from(text, "utf8").toString("latin1")
 
 function parseRecord(file, data) {
-  const { path: log, at, offset, texts, place, occurrence } = JSON.parse(data)
-  return { file, path: log, at, offset, texts: texts.map(asBytes), place, occurrence }
+  const { path: log, at, offset, texts, place, occurrence, placeWritten } = JSON.parse(data)
+  return { file, path: log, at, offset, texts: texts.map(asBytes), place, occurrence, placeWritten }
+}
+
+/** Remember a successful place write, so a later deletion is not mistaken for a writer killed before that write. */
+export function markLogPlaceWritten(file) {
+  updateFileSync(file, current => {
+    if (current === null) return null
+    const record = JSON.parse(current)
+    return record.placeWritten ? null : JSON.stringify({ ...record, placeWritten: true })
+  }, { newestWins: true })
 }
 
 /**
@@ -451,7 +459,7 @@ const placePath = (record) => path.posix.join(path.posix.dirname(record.path), r
  */
 function recordsWithPlace(records, disk, placed) {
   const copy = (record) => JSON.stringify([record.occurrence, lf(record.texts.at(-1))])
-  return records.filter((record) => record.place && placesOf(lf(disk), lf(record.texts.at(-1))).length >= record.occurrence &&
+  return records.filter((record) => record.place && (!record.placeWritten || placed(record)) && placesOf(lf(disk), lf(record.texts.at(-1))).length >= record.occurrence &&
     (placed(record) || records.filter((other) => copy(other) === copy(record)).length === 1))
 }
 
@@ -467,7 +475,9 @@ export function logPlaces(root, rel, spawnGit) {
   // Asked before anything is staged: `git add` of the log with an ignored file fails, and still stages the log.
   const ignored = inCheckout.length === 0 ? new Set() : ignoredLogs(checkout.top, inCheckout, spawnGit)
   if (ignored === null || inCheckout.some((place) => ignored.has(place))) return null
-  return own.every((record) => ensurePlace(file, record.place)) ? own.map((record) => path.posix.join(path.posix.dirname(rel), record.place.name)) : null
+  if (!own.every((record) => ensurePlace(file, record.place))) return null
+  own.forEach(record => markLogPlaceWritten(record.file))
+  return own.map((record) => path.posix.join(path.posix.dirname(rel), record.place.name))
 }
 
 /**
@@ -698,12 +708,12 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     const compared = compareLog(bases, disk, own.flatMap((record) => record.texts))
     const unsaved = recordsWithPlace(own, disk, (record) => existsSync(path.join(checkout.top, placePath(record)))).filter((record) => !published.has(placePath(record)))
     const places = unsaved.filter((record) => record.texts.every((text) => compared.missing.includes(text) || lf(base).includes(lf(text))))
-      .map((record) => ({ path: placePath(record), place: record.place, ignored: ignored.has(placePath(record)), id: path.basename(record.file) }))
+      .map((record) => ({ path: placePath(record), place: record.place, ignored: ignored.has(placePath(record)), id: path.basename(record.file), record: record.file }))
     for (const record of own) {
       const age = Date.now() - record.at
-      // Somebody committed this entry on a branch that isn't published yet. Its place can go out only once the entry has.
-      const waits = age < BRANCH_MS && unsaved.includes(record) && !places.some((item) => item.path === placePath(record))
-      const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS) && (age > FORGET_MS || !unsaved.includes(record))
+      // A present entry keeps its place's record until that place is committed, however long publication takes.
+      const waits = unsaved.includes(record)
+      const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS)
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
       if (!waits && (done || gone)) rmSync(record.file, { force: true })
     }

@@ -65,9 +65,24 @@ export async function chatPlace(env, deskRoot, scope = "desk") {
 
 // The directory travels with a card. One line on a shared shelf, or one
 // occurrence of a repeated log entry, needs a finer address than its file.
+const LOG_ID = /^\n?## \d{4}-\d\d-\d\d \d\d:\d\d\n\n<!-- desk-log-id: ([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}) -->\n/u
+const LOG_MARKER = /^<!-- desk-log-id:.*$/gmu
+
+function logIdentity(part) {
+  const text = part.replaceAll("\r\n", "\n")
+  const markers = text.match(LOG_MARKER) ?? []
+  if (markers.length === 0) return undefined
+  return markers.length === 1 ? LOG_ID.exec(text)?.[1] ?? null : null
+}
+
 function recordAddress(file, kind, part, occurrence) {
   const base = path.basename(file)
   const name = kind === "task" && base === "merged-task.md" ? "task.md" : base
+  if (kind === "log") {
+    const id = logIdentity(part)
+    if (id === null) return null
+    if (id !== undefined) return createHash("sha256").update(JSON.stringify([kind, name, "id", id])).digest("hex")
+  }
   return createHash("sha256").update(JSON.stringify([kind, name, part.replaceAll("\r\n", "\n"), occurrence])).digest("hex")
 }
 const prefix = (kind, address) => `.desk-place-${kind}-${address}-`
@@ -76,7 +91,9 @@ const prefix = (kind, address) => `.desk-place-${kind}-${address}-`
 export const isLogPlace = file => /^\.desk-place-log-[0-9a-f]{64}-[0-9a-f-]{36}\.json$/u.test(path.basename(file))
 
 export function placeNames(file, kind, part = "", occurrence = 1) {
-  const start = prefix(kind, recordAddress(file, kind, part, occurrence))
+  const record = recordAddress(file, kind, part, occurrence)
+  if (record === null) return []
+  const start = prefix(kind, record)
   return readdirSync(path.dirname(file)).filter(name => name.startsWith(start) && /^[0-9a-f-]{36}\.json$/u.test(name.slice(start.length)))
 }
 
@@ -88,6 +105,7 @@ function placeText(record, { session, machine, at }) {
 export function newPlace(place, file, kind, { part = "", occurrence = 1 }) {
   if (place.status !== "known") return null
   const record = recordAddress(file, kind, part, occurrence)
+  if (record === null) return null
   return { name: `${prefix(kind, record)}${randomUUID()}.json`, text: placeText(record, { ...place, at: new Date().toISOString() }) }
 }
 
@@ -133,6 +151,12 @@ export function readPlace(file, kind, part = "", occurrence = 1) {
   const record = recordAddress(file, kind, part, occurrence)
   const folder = path.dirname(file)
   try {
+    if (record === null) return UNKNOWN
+    const id = kind === "log" ? logIdentity(part) : undefined
+    if (id !== undefined) {
+      const marker = `<!-- desk-log-id: ${id} -->`
+      if (readFileSync(file, "utf8").replaceAll("\r\n", "\n").split("\n").filter(line => line === marker).length !== 1) return UNKNOWN
+    }
     const names = placeNames(file, kind, part, occurrence)
     if (names.length !== 1) return UNKNOWN
     const target = path.join(folder, names[0])
