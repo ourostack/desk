@@ -46,7 +46,7 @@ import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
-import { otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
+import { logPlaces, otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
 import { linkKeepsReferent, prospectiveArchiveDir, resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
@@ -361,7 +361,9 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   }
   const log = otherStagedLog(root, paths, spawnGit)
   if (log === null) return
-  const why = log.other
+  const why = log.place
+    ? [`the file beside ${shown(log.rel)} that says which chat wrote it can't be committed with it, because Git ignores it, or may, or because it changed`, "let Git track `.desk-place-log-*` files there, or pass allow_dirty: true to move the log without it"]
+    : log.other
     ? [`${shown(log.rel)} has staged text that Desk did not write`, "save it with desk_save `paths` if it is yours, or pass allow_dirty: true to commit it with the move"]
     : [`a check failed or was cut off, so Desk can't tell whose text is staged in ${log.rel === null ? "the logs there" : shown(log.rel)}`, "run the move again, or pass allow_dirty: true to commit what is staged there with the move"]
   throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
@@ -374,7 +376,7 @@ function unstagedLogs(root, paths, spawnGit) {
   return listed.status === 0 ? [...new Set(listed.stdout.split("\0"))].filter((rel) => path.posix.basename(rel) === "log.md") : null
 }
 
-// The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,
+// The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell, or whose place file can't be committed with it (`place`). Null when there is none. A log whose removal is staged,
 // as an earlier move leaves at its old place, holds no text to commit.
 function otherStagedLog(root, paths, spawnGit) {
   const staged = spawnGit("git", ["-C", root, "--literal-pathspecs", "diff", "--cached", "--no-renames", "--diff-filter=d", "--name-only", "--relative", "-z", "--", ...paths.map((p) => relPath(root, p))],
@@ -385,6 +387,7 @@ function otherStagedLog(root, paths, spawnGit) {
     // What would be committed is what is staged, and Git can be told to ignore the file.
     const other = otherTextState(root, rel, spawnGit, { staged: true })
     if (other !== false) return { rel, other }
+    if (logPlaces(root, rel, spawnGit) === null) return { rel, place: true }
   }
   return null
 }

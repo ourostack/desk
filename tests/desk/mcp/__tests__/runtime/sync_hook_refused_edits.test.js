@@ -1,0 +1,110 @@
+// Whose files have a say when Desk asks a refusing hook about the saves as they would land (#4247).
+
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import { mkdirSync, rmSync, writeFileSync, chmodSync, symlinkSync } from "node:fs"
+import * as path from "node:path"
+import { commit, git, mkDiverged, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
+import { hookOn, work, status, show, toolIn } from "./_hook_refused.js"
+
+test("a save the hook refused is not published from a copy where the hook, or what it needs, is missing", async () => {
+  // The helper is in no commit, so a clean copy of the saves does not have it.
+  const { origin, desk } = await mkShared()
+  await commit(desk, "tasks/mine.md", "mine\n", "mine")
+  mkdirSync(path.join(desk, ".tools"))
+  writeFileSync(path.join(desk, ".tools", "check"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+  await hookOn(desk, "[ -x .tools/check ] || exit 0\nexec .tools/check")
+  await work(desk)
+  assert.equal(status(desk).reason, "hook_refused")
+  assert.equal(subjectsOnOrigin(origin).includes("mine"), false)
+
+  for (const make of [mkShared, mkDiverged]) {
+    const own = await make()
+    await commit(own.desk, "tasks/theirs.md", "theirs\n", "theirs")
+    const hooks = path.join(own.desk, ".husky", "_")
+    mkdirSync(hooks, { recursive: true })
+    writeFileSync(path.join(hooks, ".gitignore"), "*\n")
+    writeFileSync(path.join(hooks, "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+    chmodSync(path.join(hooks, "pre-push"), 0o755)
+    git(own.desk, ["config", "core.hooksPath", ".husky/_"])
+    await work(own.desk)
+    assert.equal(status(own.desk).reason, "hook_refused", make.name)
+    assert.equal(subjectsOnOrigin(own.origin).includes("theirs"), false, make.name)
+  }
+})
+
+test("a save is held when the hook refused it with a tool the clean copy lacks, and says so (#4247)", async () => {
+  for (const [label, ignored] of [["untracked", false], ["ignored", true]]) {
+    const { origin, desk } = await mkDiverged()
+    if (ignored) writeFileSync(path.join(desk, ".git", "info", "exclude"), ".tools\n")
+    mkdirSync(path.join(desk, ".tools"))
+    writeFileSync(path.join(desk, ".tools", "check"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+    const hook = await hookOn(desk, "[ -x .tools/check ] || exit 0\nexec .tools/check")
+    await work(desk)
+    assert.equal(status(desk).reason, "hook_refused", label)
+    assert.equal(subjectsOnOrigin(origin).includes("desk: local change"), false, label)
+    assert.match(await show(desk), /refused these saves[^]*depends on one of those files/u, label)
+    const runs = hook.runs()
+    await work(desk)
+    assert.equal(hook.runs(), runs, label)
+    writeFileSync(path.join(desk, ".tools", "check"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    assert.equal((await work(desk, { retryRefused: true })).result, "ok", label)
+    assert.ok(subjectsOnOrigin(origin).includes("desk: local change"), label)
+  }
+})
+
+test("an unsaved edit of any kind to a tracked file does not hold back saves that are fine without it", async () => {
+  const kinds = {
+    changed: [(desk) => writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n"), "grep -q half-written notes/shared.md && exit 1\nexit 0"],
+    deleted: [(desk) => rmSync(path.join(desk, "notes", "shared.md")), "[ -e notes/shared.md ] || exit 1\nexit 0"],
+    ...(process.platform === "win32" ? {} : {
+      linked: [(desk) => { rmSync(path.join(desk, "notes", "shared.md")); symlinkSync("gone.md", path.join(desk, "notes", "shared.md")) }, "[ -L notes/shared.md ] && exit 1\nexit 0"],
+    }),
+  }
+  const both = (desk) => {
+    writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
+    git(desk, ["add", "notes/shared.md"])
+    writeFileSync(path.join(desk, "notes", "shared.md"), "more\n")
+  }
+  const undone = (desk) => { both(desk); git(desk, ["restore", "--source=HEAD", "--worktree", "notes/shared.md"]) }
+  kinds["both staged and not"] = [both, "git diff --cached | grep -q half-written && exit 1\nexit 0"]
+  kinds["staged, then put back"] = [undone, "git diff --cached --quiet || exit 1\nexit 0"]
+  for (const [kind, [edit, body]] of Object.entries(kinds)) {
+    for (const make of [mkShared, mkDiverged]) {
+      for (const tool of make === mkDiverged && kind.includes("staged") ? ["none", "refuses"] : ["none"]) {
+        const label = `${kind}, ${make.name}, tool ${tool}`
+        const { origin, desk } = await make()
+        await commit(desk, "tasks/whole.md", "whole\n", "whole")
+        if (tool !== "none") toolIn(desk, "exit 1")
+        edit(desk)
+        const state = () => [git(desk, ["status", "--porcelain"]), git(desk, ["diff", "--cached"]), git(desk, ["diff"])]
+        const before = state()
+        await hookOn(desk, `if [ -x .tools/check ]; then .tools/check || exit 1; fi\n${body}`)
+        await work(desk)
+        assert.equal(subjectsOnOrigin(origin).includes("whole"), tool === "none", label)
+        if (tool === "none") assert.deepEqual(state(), before, label)
+        else assert.equal(status(desk).reason, "hook_refused", label)
+      }
+    }
+  }
+})
+
+// It could as well be a tool the hook needs, and Desk can't tell which, so the saves stay and the person is told what decided it.
+
+test("a new file no commit holds that upsets the hook keeps the saves here, and Desk says such a file decided it", async () => {
+  for (const [label, stage] of [["untracked", () => {}], ["staged", (desk) => git(desk, ["add", "new.md"])]]) {
+    const { origin, desk } = await mkShared()
+    await commit(desk, "tasks/whole.md", "whole\n", "whole")
+    writeFileSync(path.join(desk, "new.md"), "half-written\n")
+    stage(desk)
+    await hookOn(desk, "[ ! -e new.md ]")
+    await work(desk)
+    assert.equal(status(desk).reason, "hook_refused", label)
+    assert.equal(subjectsOnOrigin(origin).includes("whole"), false, label)
+    assert.match(await show(desk), /no commit holds, untracked or only staged/u, label)
+    git(desk, ["rm", "-q", "--cached", "--ignore-unmatch", "new.md"])
+    rmSync(path.join(desk, "new.md"))
+    await work(desk)
+    assert.ok(subjectsOnOrigin(origin).includes("whole"), label)
+  }
+})
