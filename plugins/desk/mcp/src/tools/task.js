@@ -1139,7 +1139,7 @@ function saveFirstAnswer({ path, reason, file, desk, track, slug, outcome, evide
   const next = `${JSON.stringify(file)} holds something the stopped archive didn't write and Git doesn't have. If it should stay, call desk_save with ${JSON.stringify(save)}, then task_archive with ${args}. If it's somebody else's unfinished work, leave it to them and archive again once it's saved.`
   const steps = [route.steps[0], { step: `Save ${file}, unless it's somebody else's unfinished work.`, tool: "desk_save", arguments: save },
     { step: "Finish the archive.", tool: "task_archive", arguments: JSON.parse(args) }]
-  return { next, ...archivePendingAnswer(path, { status: "pending", reason }, { summary: next, steps, committed_locally_when: route.committed_locally_when }), next_action: next }
+  return { next, ...archivePendingAnswer(path, publicationOf({ reason }), { summary: next, steps, committed_locally_when: route.committed_locally_when }), next_action: next }
 }
 
 // From another branch, Desk saves a card on the default branch, which can only take this one once it holds the archived folder.
@@ -2104,7 +2104,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
       if (error.save !== undefined) return withArchiveFocus(statusContext, { track, slug }, saveFirstAnswer({
         path: relPath(deskRoot, archivedFile), reason: error.message, file: error.save, desk: statusContext.desk, track, slug, outcome, evidence,
-        route: archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: { status: "pending" } }),
+        route: archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: publicationOf(error) }),
       }))
       return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), {
         status: "unknown", reason: error.message,

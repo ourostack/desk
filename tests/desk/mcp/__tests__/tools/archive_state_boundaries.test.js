@@ -301,7 +301,7 @@ for (const [name,mutate] of [
 ]) test(`interrupted admission refuses ${name}`,async () => {
   const f = await archiveFixture({relocated:true})
   await mutate(f)
-  await assert.rejects(prepare(f,{relocated:true}),/unchanged source HEAD\/index|missing a tracked source file|relocated bytes differ/u)
+  await assert.rejects(prepare(f,{relocated:true}),/unchanged source HEAD\/index|missing a tracked source file|holds something the stopped archive didn't write/u)
   assert.ok(await fs.stat(f.destination))
 })
 

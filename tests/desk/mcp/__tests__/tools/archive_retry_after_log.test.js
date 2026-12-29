@@ -5,12 +5,12 @@ import fs from "node:fs/promises"
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
-import { archiveFixture, git, retry, taskWithLog } from "./_archive_state_helpers.js"
+import { archiveFixture, archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
-import { otherTextState } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`, log = `${destination}/log.md`
 const CANCEL = {input:{track:"t",slug:"mode-proof",outcome:"cancelled"}}
@@ -185,4 +185,19 @@ test("#4143: after a stopped archive, Desk still knows its own entry from before
   assert.equal(otherTextState(f.root,log,spawnSync),false)
   appendFileSync(at(f,log),"a draft\n")
   assert.equal(otherTextState(f.root,log,spawnSync),true)
+})
+
+test("#4143: a moved log whose recorded text is already saved waits for its archive, while another task's log is committed",async () => {
+  const f = await archiveWhileLocked(await taskWithLog()), other = "t/other/log.md"
+  await fs.mkdir(path.join(f.root,"t/other"))
+  await fs.writeFile(path.join(f.root,"t/other/task.md"),"another card\n")
+  git(f.root,"add","--","t/other/task.md")
+  git(f.root,"commit","-qm","another card")
+  await fs.writeFile(path.join(f.root,other),"other entry\n")
+  for (const rel of [log,other]) assert.ok(recordLogEntry(f.root,rel,[await fs.readFile(path.join(f.root,rel),"utf8")]))
+  assert.equal(commitWaitingLogs(f.root),"committed")
+  assert.equal(git(f.root,"diff-tree","--no-commit-id","--name-only","-r","HEAD"),other)
+  const recovered = await retry(f)
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.equal(git(f.root,"status","--porcelain"),"")
 })
