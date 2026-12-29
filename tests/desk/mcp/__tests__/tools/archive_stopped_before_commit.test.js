@@ -602,3 +602,97 @@ test("#4056: a desk that isn't in Git archives a task whole",async () => {
   assert.equal(readFileSync(path.join(f.root,"plan.md"),"utf8"),"[Proof](t/_archive/mode-proof/task.md)\n")
   assert.equal(readFileSync(path.join(f.root,trackCard),"utf8"),rows("cancelled","processing","_archive/mode-proof"))
 })
+
+test("#4056: a retry that finishes with evidence reads the card where it now is",async () => {
+  const f = await unfinishedTask()
+  await fs.rename(f.source,f.destination)
+  const recovered = await retry(f,{input:{track:"t",slug:"mode-proof",evidence:{kind:"artifact",ref:"plan.md"}}})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assertMoved(f)
+  assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: done$/mu)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+test("#4056: a retry names a linked file another writer is changing once, and keeps the change",async () => {
+  const f = await unfinishedTask(), plan = path.join(f.root,"plan.md")
+  await fs.rename(f.source,f.destination)
+  appendFileSync(plan,"[More proof](t/mode-proof/log.md)\n")
+  const text = readFileSync(plan,"utf8"), recovered = await retry(f,cancelled)
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assertMoved(f)
+  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["plan.md"])
+  assert.equal(recovered.links.not_rewritten_count,1)
+  assert.equal(readFileSync(plan,"utf8"),text)
+  assert.equal(git(f.root,"status","--porcelain")," M plan.md")
+})
+
+test("#4056: in a desk that isn't in Git, an edit saved while the archive runs is kept",async () => {
+  const f = await unfinishedTask(), plan = path.join(f.root,"plan.md")
+  await removeTree(path.join(f.root,".git"))
+  let edited = false
+  const search = {noteChange() { if (!edited) { edited = true; appendFileSync(plan,"Another writer\n") } }}
+  const result = await retry(f,{...cancelled,search})
+  assert.equal(result.status,"archived")
+  assert.equal(readFileSync(plan,"utf8"),"[Proof](t/mode-proof/task.md)\nAnother writer\n")
+  assert.deepEqual(result.links.not_rewritten.map(miss => miss.file),["plan.md"])
+})
+
+test("#4056: a card that is a link keeps its link, and the archive finishes",async () => {
+  const f = await unfinishedTask()
+  git(f.root,"mv",`${source}/task.md`,`${source}/card.md`)
+  await fs.symlink("card.md",path.join(f.source,"task.md"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","linked card")
+  const result = await retry(f,cancelled)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.equal(await fs.readlink(path.join(f.destination,"task.md")),"card.md")
+  assert.match(git(f.root,"show",`HEAD:${destination}/card.md`),/^status: cancelled$/mu)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+// Git refuses one of its reads, as when its index can't be opened.
+const refusing = matches => (command,args,options) =>
+  matches(args) ? {status:128,stdout:"",stderr:"fatal: index file open failed"} : spawnSync(command,args,options)
+
+test("#4056: when Git can't read what an earlier run staged, a retry changes nothing",() => lockedTwice(async f => {
+  const before = saved(f)
+  for (const nth of [1,2,3]) {
+    let reads = 0
+    const waiting = await retry(f,{spawnGit:refusing(args => args.includes("ls-files") && args.includes("-s") && args.at(-1) === destination && ++reads === nth)})
+    assert.equal(waiting.status,"archive_pending",`read ${nth}`)
+    assert.deepEqual(saved(f),before)
+  }
+},{start:archiveWhileBranchHeld}))
+
+const notItsOwn = {
+  "when Git can't compare it":async () => ({spawnGit:refusing(args => args.includes("diff") && args.includes("HEAD"))}),
+  "from a checkout on no branch":async f => { git(f.root,"checkout","-q","--detach") },
+  "beside another writer's new file":async f => { await fs.writeFile(path.join(f.destination,"new.md"),"Another writer\n") },
+  "when another writer removed it from the branch":async f => {
+    git(f.root,"rm","-q","--cached","--",`${destination}/task.md`)
+    git(f.root,"commit","-qm","no card")
+  },
+}
+for (const [when,change] of Object.entries(notItsOwn))
+test(`#4056: when the move has landed, a retry doesn't commit the card ${when}`,() => landedLate(async (f,card) => {
+  const extra = await change(f), before = saved(f), text = readFileSync(card,"utf8")
+  assert.equal((await retry(f,extra)).status,"archive_pending")
+  assert.deepEqual(saved(f),before)
+  assert.equal(readFileSync(card,"utf8"),text)
+}))
+
+test("#4056: when somebody commits the move with the card as it was, the returned steps save the card Desk wrote",async () => {
+  const f = await unfinishedTask(), blob = git(f.root,"rev-parse",`HEAD:${source}/task.md`)
+  const first = await archiveWhileLocked(f,cancelled)
+  git(f.root,"add","-A")
+  git(f.root,"update-index","--cacheinfo",`100644,${blob},${destination}/task.md`)
+  git(f.root,"commit","-qm","whole move")
+  const check = first.read()
+  assert.equal(check.status,3,check.stdout || check.stderr)
+  const recovered = await retry(f,{input:first.recover.arguments})
+  assert.equal(recovered.status,"already_archived",recovered.publication?.reason)
+  assertMoved(f)
+  assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: cancelled$/mu)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.equal(first.read().status,0)
+})

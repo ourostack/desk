@@ -688,7 +688,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       // A linked card's text is in another file, which the move does not carry.
       if (entry?.kind !== "file") return
       const original = originals.get(`${gitPath(git, srcDir)}/${name}`), sha = cleanHash(git, file, Buffer.from(text), original !== undefined)
-      if (sha !== original?.sha) writing(`${gitPath(git, archiveDir)}/${name}`, { sha, mode: gitMode(entry, original, git) })
+      writing(`${gitPath(git, archiveDir)}/${name}`, { sha, mode: gitMode(entry, original, git) })
     },
     async cardWritten(expectedBytes, name = "task.md") {
       const real = await fs.realpath(path.join(archiveDir, name))
@@ -781,9 +781,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
  * and HEAD holds an earlier version from the same archive. Returns `{ git, commit }`, `commit` as `publish` answers it, or null when anything
  * else differs, so another writer's edit is never committed. `{ lacking }` names the default branch when it doesn't hold the folder yet.
  */
-export async function publishRecordedCard({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, spawnGit, message }) {
+export async function publishRecordedCard({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit, message }) {
   const git = await gitContext(effectiveRoot, spawnGit, deskRoot)
-  if (!git?.head || !git.branch) return null
+  if (!git?.branch) return null
   const source = gitPath(git, srcDir), destination = gitPath(git, archiveDir), key = `${destination}/task.md`
   if (headEntries(git, srcDir).length > 0 || indexEntries(git.root, [source], spawnGit)?.length !== 0) return null
   const held = headEntries(git, archiveDir).find(entry => entry.path === key)
