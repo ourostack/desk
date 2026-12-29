@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { appendFileSync, existsSync, promises as fs, readFileSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, promises as fs, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { heldLogEntries, logHeader, recordLogEntry, withQueuedLogs } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { logConflictFields } from "../../../../../plugins/desk/mcp/src/runtime/log-conflicts.js"
@@ -280,7 +280,7 @@ test("waiting logs: a third copy arriving as the worker rereads the log cannot b
   assert.equal(count(main(LOG), "Private entry"), 3)
 })
 
-test("waiting logs: an unreadable optional refresh cannot prevent another log from landing once", async () => {
+for (const failure of ["log", "receipt directory", "receipt file"]) test(`waiting logs: an unreadable ${failure} during the refresh cannot prevent another log from landing once`, async () => {
   const { other: root, main } = await fixture()
   const bound = await mkTempDeskRoot()
   const [a] = queue(root).ids
@@ -289,14 +289,25 @@ test("waiting logs: an unreadable optional refresh cannot prevent another log fr
   await fs.mkdir(path.dirname(path.join(root, other)))
   queue(root, other, [entry(3, "Independent")])
   git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
-  const read = readFileSync
-  let reads = 0
-  await withFs({ readFileSync: (file, ...args) => {
-    if (file === path.join(root, LOG) && ++reads === 2) throw Object.assign(new Error("Private"), { code: "EACCES" })
+  const read = readFileSync, list = readdirSync
+  let reads = 0, failed = false
+  const refuse = () => {
+    failed = true
+    throw Object.assign(new Error("Private"), { code: "EACCES" })
+  }
+  await withFs({ readdirSync: (folder, ...args) => {
+    if (failure === "receipt directory" && reads === 2 && path.basename(folder) === "desk-log-entries") refuse()
+    return list(folder, ...args)
+  }, readFileSync: (file, ...args) => {
+    if (file === path.join(root, LOG) && ++reads === 2 && failure === "log") refuse()
+    if (failure === "receipt file" && reads === 2 && path.basename(file) === b) refuse()
     return read(file, ...args)
   } }, () => assert.equal(commitPendingLogs({ root }), "committed"))
-  assert.ok(reads >= 2)
+  assert.equal(failed, true)
   assert.equal(count(git(root, "show", `HEAD:${other}`), "Independent"), 1)
+  const [uncertain] = await notices(root)
+  assert.equal(uncertain.status, "unknown")
+  assert.equal(uncertain.route_around, undefined)
   for (const id of [a, b]) assert.equal((await writerNotice(bound, root, id))?.status, "unknown")
   assert.equal(commitPendingLogs({ root }), "stage_failed")
   assert.equal((await notices(root))[0].status, "waiting")
@@ -305,6 +316,43 @@ test("waiting logs: an unreadable optional refresh cannot prevent another log fr
   git(root, "push", "-q", "origin", "main")
   assert.equal(count(main(other), "Independent"), 1)
   assert.equal(count(main(LOG), "Private entry"), 2)
+})
+
+test("waiting logs: a late worker cannot confirm a withdrawn writer after a replacement at the same position", async () => {
+  const { other: root, main } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const [a] = queue(root).ids
+  const file = path.join(root, LOG)
+  const first = await fs.readFile(file)
+  const [b] = queue(root).ids
+  const other = "track/other/log.md"
+  await fs.mkdir(path.dirname(path.join(root, other)))
+  queue(root, other, [entry(3, "Independent")])
+  git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  let c, newer
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (!c && args.includes("update-ref") && result.status === 0) {
+      writeFileSync(file, first)
+      c = queue(root).ids[0]
+      commitPendingLogs({ root })
+      newer = readSyncStatus({ root }).log_conflicts[0]
+    }
+    return result
+  }
+  assert.equal(commitPendingLogs({ root, spawnGit }), "committed")
+  assert.ok(c)
+  assert.equal(newer.copies[`${b}:0`], null)
+  assert.equal(newer.copies[`${c}:0`], null)
+  assert.equal((await notices(root))[0].status, "waiting")
+  assert.equal((await writerNotice(bound, root, a))?.status, "waiting")
+  for (const id of [b, c]) assert.equal((await writerNotice(bound, root, id))?.status, "unknown")
+  git(root, "restore", "--staged", "--", LOG)
+  assert.equal(commitPendingLogs({ root }), "committed")
+  git(root, "push", "-q", "origin", "main")
+  assert.equal(count(main(LOG), "Private entry"), 2)
+  assert.equal(count(main(other), "Independent"), 1)
+  assert.deepEqual(await notices(root), [])
 })
 
 test("waiting logs: withdrawing the last copy cannot claim the earlier writer's hold", async () => {

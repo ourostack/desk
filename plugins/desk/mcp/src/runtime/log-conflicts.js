@@ -115,10 +115,11 @@ async function current(root, record, excerpts, signal) {
   return blocked ? { ...record, cause: "staged" } : null
 }
 
-function notice(root, { path: file, cause, target, comparison = "", unavailable, limited }) {
+function notice(root, { path: file, cause, target, ids, comparison = "", unavailable, limited }) {
   if (!file) return [{ status: "unknown", reason: "Desk could not read its log status because its sync status file is unreadable or holds a damaged log record. Check access to the Desk state folder and call desk_ready before repeating any write." }]
   if (limited) return [{ path: file, status: "unknown", reason: `Desk could not verify ${file} because comparing it with Git goes over the size limit for one reply. Check the log and its commit history before repeating any write.` }]
   if (unavailable) return [{ path: file, status: "unknown", reason: `Desk could not verify whether ${file} still waits because reading the log or its Git history didn't finish. Check access to the log and its Git folder, then call desk_ready before repeating any write.` }]
+  if (!ids.length) return [{ path: file, status: "unknown", reason: `Desk found a block on ${file} but cannot tell which entry is waiting. Call desk_ready after the worker checks again. Don't append the entry again.` }]
   const remote = typeof target === "string" && /^[\w./-]+$/u.test(target) && redactCredentialLikeText(target) === target
     ? `origin/${target}` : "the default branch"
   const instructions = {

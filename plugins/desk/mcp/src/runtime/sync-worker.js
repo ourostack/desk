@@ -149,6 +149,21 @@ export function clearLogsPending({ root, env }) {
   try { if (readFileSync(logsPendingPath({ root, env }), "utf8") !== "") unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
 }
 
+// Completion order does not establish which worker saw the latest file. Only confirm a shared receipt if both agree.
+function combineLogHolds(current, incoming) {
+  const previous = new Set(current.ids ?? [])
+  const next = new Set(incoming.ids)
+  const copies = { ...current.copies, ...incoming.copies }
+  for (const key of Object.keys(copies)) {
+    const id = key.split(":")[0]
+    if (previous.has(id) && next.has(id) && current.copies?.[key] !== incoming.copies?.[key]) copies[key] = null
+  }
+  return {
+    ...incoming, target: incoming.target ?? current.target, headerId: incoming.headerId ?? current.headerId,
+    copies, ids: [...new Set([...previous, ...next])],
+  }
+}
+
 /** Remember only confirmed holds, never a generic failure or a log the worker sent in the same batch. */
 export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
   const observed = readSyncStatus({ root, env })?.log_conflicts
@@ -172,11 +187,7 @@ export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
         const next = new Map(kept.map(item => [item.path, item]))
         for (const item of held) {
           const concurrent = next.get(item.path)
-          next.set(item.path, concurrent ? {
-            ...item, target: item.target ?? concurrent.target, headerId: item.headerId ?? concurrent.headerId,
-            copies: { ...concurrent.copies, ...item.copies },
-            ids: [...new Set([...(concurrent.ids ?? []), ...item.ids])],
-          } : item)
+          next.set(item.path, concurrent ? combineLogHolds(concurrent, item) : item)
         }
         return { log_conflicts: next.size ? [...next.values()] : undefined }
       })

@@ -200,20 +200,22 @@ function parseRecord(file, data) {
   return { file, path: log, at, offset, texts: texts.map(asBytes) }
 }
 
-/** The records in this checkout: `[{ file, path, at, texts }]`, `texts` as `logGit` reads bytes. */
-export function readLogRecords({ dir }) {
+/** The publisher can skip records it cannot read. A refresh that attributes copies to writers requires a complete listing. */
+export function readLogRecords({ dir }, { strict = false } = {}) {
   const folder = path.join(dir, FOLDER)
   let names
   try {
     names = readdirSync(folder)
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return []
   }
   return names.filter((name) => name.endsWith(".json")).flatMap((name) => {
     const file = path.join(folder, name)
     try {
       return [parseRecord(file, readFileSync(file, "utf8"))]
-    } catch {
+    } catch (error) {
+      if (strict) throw error
       // Another process finished with it between the listing and the read.
       return []
     }
@@ -310,7 +312,7 @@ export function logHoldReceipts(checkout, { path: file, records, occurrences, ba
   if (occurrences.some(part => part.copy > 1)) {
     disk = stillInPlace(checkout, file) && logOnDisk(checkout.top, file)
     if (!disk) return { ids: [] }
-    records = readLogRecords(checkout).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
+    records = readLogRecords(checkout, { strict: true }).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
     occurrences = compareLog(bases, disk, records.flatMap(record => record.texts)).occurrences
   }
   const writers = records.flatMap(record => {
