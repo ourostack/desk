@@ -564,7 +564,7 @@ test("Claude Code gives every child agent the rule about a shared computer befor
       assert.equal(start({ DESK_FACTORY_HEADLESS: value }, partial).stdout, expected, `without the headless rule file, "${value}" gives the same answer`)
     }
   } finally {
-    rmSync(partial, { recursive: true, force: true })
+    removeTreeSync(partial)
   }
   assert.equal(result.status, 0, result.stderr)
   const { hookEventName, additionalContext, ...rest } = JSON.parse(result.stdout).hookSpecificOutput
