@@ -1550,6 +1550,8 @@ for (const line of ["", "Append-only.\n\n"]) test(`joining a log again into one 
   // Words added under an entry stay there, whatever follows on either side.
   const under = join(one, one + late, `${one}more on it\n\n${two}`)
   once(under, "\nlate\n", "first\nmore on it\n")
+  // A line of main's that only starts with the same words isn't that line.
+  assert.deepEqual(join(one, `${one}checked again\n`, `${one}checked\n`).match(/^checked.*$/gmu).sort(), ["checked", "checked again"])
 })
 
 test("a save publishes nothing when Git can't say whether main has the log where a task moves", async () => {

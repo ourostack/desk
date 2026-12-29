@@ -6,6 +6,7 @@ import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSy
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { git, retry } from "./_archive_state_helpers.js"
+import { mkTempDeskRoot } from "./_helpers.js"
 import { prepareArchiveState } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
 import { CANCEL, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
 
@@ -355,6 +356,44 @@ test(`#4143: a later entry that repeats a link as it was doesn't keep the older 
   const text = onMain(f,log).stdout
   for (const part of ["old entry",relinked,"quoting"]) assert.equal(text.split(part).length,2,text)
   assert.ok(text.indexOf(relinked) < text.indexOf("quoting"),text)
+})
+
+for (const [what,change,once] of [
+  ["an entry",text => text + entry(1),["old entry","other 1"]],
+  ["a corrected word",text => text.replace("old entry","old entrY"),["old entrY"]],
+]) for (const link of [false,true])
+test(`#4143: ${what} committed on the branch by hand is still there after a Desk entry${link ? ", in a log with a link" : ""}`,async () => {
+  const f = await openTask({log:true})
+  if (link) { appendFileSync(at(f,`${source}/log.md`),linked); git(f.root,"commit","-qam","a link in the log") }
+  await onBranch(f,{stop:async () => {
+    writeFileSync(at(f,`${source}/log.md`),change(read(f,`${source}/log.md`)))
+    git(f.root,"commit","-qam","by hand")
+    await stopped(f)
+  }})
+  await update(f,{log:"since"})
+  assert.equal((await follow(f)).status,"archived")
+  const text = onMain(f,log).stdout
+  assert.deepEqual(text.match(/^(?:old entr.|other \d|since)$/gmu),[...once,"since"],text)
+  assert.equal(read(f,log),text)
+})
+
+for (const lost of [false,true])
+test(`#4143: a log only this branch had goes out whole, and what was taken out of it here stays out${lost ? ", also without the commit the archive began at" : ""}`,async () => {
+  const f = await openTask({log:true}), bare = path.join(await mkTempDeskRoot(),"origin.git")
+  // The default branch is from before the task.
+  spawnSync("git",["init","-q","--bare","-b","main",bare])
+  git(f.root,"remote","add","origin",bare)
+  git(f.root,"push","-q","origin",`${git(f.root,"rev-list","--max-parents=0","HEAD").trim().split("\n")[0]}:refs/heads/main`)
+  git(f.root,"fetch","-q","origin")
+  git(f.root,"remote","set-head","origin","main")
+  git(f.root,"checkout","-qb","feature")
+  appendFileSync(at(f,`${source}/log.md`),entry(1)); git(f.root,"commit","-qam","a second entry")
+  await stopped(f)
+  if (lost) forgetRecord(f)
+  put(f,"log.md",text => text.replace("\n## 2026-01-01 00:00\n\nold entry\n",""))
+  await update(f,{log:"since"})
+  const text = read(f,log)
+  for (const [part,times] of [["old entry",0],["other 1",1],["since",1]]) assert.equal(text.split(part).length - 1,times,text)
 })
 
 test("#4143: without the commit an archive began at, an entry the default branch has gained isn't taken for a removed one",async () => {

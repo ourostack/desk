@@ -173,12 +173,16 @@ test(`#4239: what each side did since is told apart${lost ? " without the record
 })
 
 for (const lost of [false,true])
-test(`#4239: a date somebody corrects on the card, here or there, doesn't make it another task${lost ? " without the record" : ""}`,async () => {
+test(`#4239: a date somebody corrects on the card, here or there, never joins or loses anything${lost ? " without the record" : ""}`,async () => {
   for (const there of [false,true]) {
     const f = await openTask({log:true}), elsewhere = await elsewhereOn(f,"main"), corrected = "'2025-12-30T09:00:00Z'"
     if (lost) forgetRecord(f,{began:true})
-    if (there) elsewhere(edits("task.md",text => text.replace(/^created: .*$/mu,`created: ${corrected}`)))
-    else stamp(f,card,corrected)
+    if (there) {
+      elsewhere(edits("task.md",text => text.replace(/^created: .*$/mu,`created: ${corrected}`)))
+      // Somebody who starts a second task by copying the card changes no more than that, so this one is asked about.
+      await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+      await removeTree(f.source)
+    } else stamp(f,card,corrected)
     assertFinished(f,await follow(f))
     assert.match(committed(f,card),/^created: '?2025-12-30T09:00:00Z'?$/mu)
   }
@@ -200,6 +204,23 @@ test(`#4239: a second task of the name${twin ? " whose card says the same" : ""}
     assert.equal(read(f,companion),first)
     assert.equal(read(f,`${source}/companion.txt`),"the second one's\n")
   }
+})
+
+for (const [what,first,second] of [
+  ["a copied card with only its date changed","'2026-01-01T10:00:00Z'","'2026-01-05T09:00:00Z'"],
+  ["a card with the same day, written another way","2026/01/01","2026/01/01"],
+]) test(`#4239: a second task made from ${what} is asked about`,async () => {
+  const f = await openTask({log:true})
+  stamp(f,`${source}/task.md`,first)
+  git(f.root,"commit","-qam","dated")
+  const copied = read(f,`${source}/task.md`)
+  await stopped(f)
+  mkdirSync(f.source)
+  writeFileSync(at(f,`${source}/task.md`),copied.replace(/^created: .*$/mu,`created: ${second}`) + (first === second ? "\nThe second one's words.\n" : ""))
+  writeFileSync(at(f,`${source}/companion.txt`),"the second one's\n")
+  git(f.root,"add","-A","--",source); git(f.root,"commit","-qm","second task","--",source)
+  await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+  assert.equal(read(f,companion),"companion\n")
 })
 
 test("#4239: a second task's card saved beside the first one's log is asked about",async () => {
@@ -228,8 +249,8 @@ test("#4239: a second older task with the same title is asked about when its car
   }
 })
 
-for (const answered of [false,true])
-test(`#4239: files a second task left when its card moved on are asked about${answered ? ", also after an answer about the card" : ""}`,async () => {
+for (const answered of [false,true]) for (const renamed of answered ? [false,true] : [false])
+test(`#4239: files a second task left when its card moved on are asked about${answered ? ", also after an answer about the card" : ""}${renamed ? " and with a new title" : ""}`,async () => {
   const f = await openTask({log:true})
   // The first task's archive is finished, or, for the answer, only stopped.
   await stopped(f)
@@ -240,7 +261,9 @@ test(`#4239: files a second task left when its card moved on are asked about${an
   git(f.root,"add","-A","--",source); git(f.root,"commit","-qm","second task","--",source)
   if (answered) await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
   mkdirSync(at(f,"t/second"))
-  git(f.root,"mv",`${source}/task.md`,"t/second/task.md"); git(f.root,"commit","-qm","moved on","--","t/second",`${source}/task.md`)
+  git(f.root,"mv",`${source}/task.md`,"t/second/task.md")
+  if (renamed) { writeFileSync(at(f,"t/second/task.md"),read(f,"t/second/task.md").replace(/^title: .*$/mu,"title: Another")); git(f.root,"add","--","t/second") }
+  git(f.root,"commit","-qm","moved on","--","t/second",`${source}/task.md`)
   await removeTree(f.source)
   await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
   assert.equal(read(f,companion),"companion\n")

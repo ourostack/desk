@@ -15,7 +15,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, com
 import { archiveRef, checkoutOf } from "../runtime/log-entries.js"
 import { clearOldFolder } from "../runtime/append-lane.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
-import { joinTexts } from "../util/newer-text.js"
+import { joinTexts, textMadeFrom } from "../util/newer-text.js"
 import { defaultBranchLacking } from "./committed-card.js"
 import { commitFailure, commitRoute, recordCapture, withNext } from "../util/route-around.js"
 import { archiveCaptureRecord, archiveCaptureRecords, removeCaptureRecord, noteTold, settleCapture } from "../util/capture-record.js"
@@ -330,11 +330,12 @@ async function publishExpected(git, files, expected, message, move, before) {
   if (target !== null) {
     // The publish fetch can reveal a reader declared after the worktree admitted this move.
     const [source, destination] = paths
-    // Nothing on the default branch is lost when nobody has changed the file there since the archive took in what it holds, or when this archive publishes exactly that version.
+    // Nothing on the default branch is lost when nobody has changed the file there since the archive, or Desk's own new log entry, took in what it holds,
+    // or when this archive publishes exactly that version.
     const carried = (file, commit) => {
       if (move === null) return false
       const shaAt = (at, name = file) => `${runGit(git.root, ["rev-parse", "--verify", "-q", `${at}:${name}`], git.spawnGit).stdout}`.trim()
-      const there = shaAt(commit), known = [lastShared(git, commit), ...tookCommits(git, source)].map(at => shaAt(at))
+      const there = shaAt(commit), known = [lastShared(git, commit), textMadeFrom({ top: git.root, file, onto: commit, spawnGit: git.spawnGit }), ...tookCommits(git, source)].map(at => shaAt(at))
       // A task that is gone there altogether is only in this archive now.
       return known.includes(there) || (file.startsWith(`${source}/`) ? shaAt(commit, source) === "" : there === expected.get(file)?.sha)
     }
@@ -454,9 +455,9 @@ async function movedFrom(git, { source, effectiveRoot, srcDir, archiveDir }) {
  * Whether the archived folder is the task that the last commit still has at its old place: `task` is "same", "different" or "unknown" when nothing
  * tells. `asked` is what `keepRef` keeps once somebody was asked about them.
  * Beside Desk's trace of an archive that never finished it is the same task when the card at the old place is still the one that archive began with: the
- * same but for a corrected date, or with the same exact date, or without one with the same words and its title or its log. That trace doesn't count once
- * the old folder has been gone from Git: then somebody finished that archive by hand, and can have used the name again. Any other card there can be
- * another task's, so somebody is asked.
+ * same, or with the same exact date, or without one with the same words and its title or its log. That trace doesn't count once the old folder has been
+ * gone from Git: then somebody finished that archive by hand, and can have used the name again. Any other card there can be another task's, also one that
+ * differs only by its date, for somebody can copy a card. So then somebody is asked.
  * It is also the same when the old folder is gone from the disk and the archived one has every file of it exactly as committed, for nothing can be lost
  * then, or when the archived card was saved out of that folder.
  * Otherwise the date tells. Desk stamps a card's `created` to the second, and an archive never changes it. An older card can have only the day, which two
@@ -471,8 +472,8 @@ async function archivedTask(git, srcDir, archiveDir) {
     }
   }
   const created = text => {
-    const value = read(text).created, at = Date.parse(value)
-    return value === null ? null : Number.isNaN(at) ? String(value) : new Date(at).toISOString()
+    const value = read(text).created, at = value instanceof Date || /T\d\d:\d\d:\d\d/u.test(value) ? new Date(value) : NaN
+    return value === null ? null : Number.isNaN(+at) ? String(value) : at.toISOString()
   }
   const [held] = headEntries(git, path.join(srcDir, "task.md")), file = path.join(archiveDir, "task.md"), source = gitPath(git, srcDir)
   const texts = [held && `${blobBytes(git, held.sha)}`, (await present(file))?.isFile() ? await fs.readFile(file, "utf8") : undefined]
@@ -495,9 +496,7 @@ async function archivedTask(git, srcDir, archiveDir) {
   const itsCard = commit => {
     const text = textAt(commit, "task.md")
     if (text === undefined || texts[0] === undefined) return false
-    // Nothing but the date differs on a card somebody corrected. A second task's card has its own time of the last update too.
-    const [then, here] = [text, texts[0]].map(card => card.replace(/^created:.*$/mu, ""))
-    if (then === here) return true
+    if (text === texts[0]) return true
     if (created(text) !== was || exact(was)) return created(text) === was
     return body(text) === body(texts[0]) && (body(text) !== "" || title(text) === title(texts[0]) || keptLog(commit))
   }
@@ -513,10 +512,10 @@ async function archivedTask(git, srcDir, archiveDir) {
     return Boolean(card) && !same(card, earlier) && created(`${blobBytes(git, card.sha)}`) === created(textAt(parent, "task.md")) &&
       headEntries({ ...git, head: commit }, srcDir).every(entry => left.some(other => other.path === entry.path && same(other, entry)))
   }
-  // Whether a card with the same date and title as the one that was there is at another place now: then it took its answer with it.
+  // Whether a card with the same date as the one that was there is at another place now, or could be: then it took its answer with it.
   const cardMoved = text => {
-    const lines = text.split(/\r?\n/u).filter(line => /^(?:created|title):/u.test(line)).flatMap(line => ["-e", line])
-    return runGit(git.root, ["grep", "-q", "-F", "--all-match", ...lines, git.head, "--", ":(top,glob)**/task.md", `:(top,exclude,literal)${gitPath(git, file)}`], git.spawnGit).status !== 1
+    const line = /^created:.*$/mu.exec(text)?.[0].trim()
+    return !line || runGit(git.root, ["grep", "-q", "-F", "-e", line, git.head, "--", ":(top,glob)**/task.md", `:(top,exclude,literal)${gitPath(git, file)}`], git.spawnGit).status !== 1
   }
   const wholeHere = async () => {
     if (!held && cardSaved()) return true

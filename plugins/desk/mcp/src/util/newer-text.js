@@ -73,9 +73,9 @@ function remembered(git, file) {
  * The commit whose version of `file` the text here was made from: the remembered one, or else the last commit this branch shares with the
  * default branch at `onto`. Never plainly HEAD unless they share none: what this branch committed in the file itself is not on the default branch, and is not missing there.
  */
-export function textMadeFrom({ top, file, onto, spawnGit }) {
+export function textMadeFrom({ top, file, onto, head = "HEAD", spawnGit }) {
   const git = gitIn(spawnGit, top)
-  return remembered(git, file) || git(["merge-base", "HEAD", onto]).out.trim() || "HEAD"
+  return remembered(git, file) || git(["merge-base", head, onto]).out.trim() || head
 }
 
 // Where `file` (absolute) is in its repository, with its remembered commit and the text it holds now ("" when it isn't there).
@@ -462,10 +462,11 @@ const bare = (text) => text.replace(/^[\r\n]+|[\r\n]+$/gu, "")
 // A log's entries, with each heading apart: a log joined to another before has its heading under the other's last entry. Anything else that follows
 // a title belongs to the entry.
 const TITLE = /^(?:([^]*[^\n])\n\n+)?(# Log: .*(?:\n\nAppend-only.*)?)$/u
-const piecesOf = (text) => entriesOf(text).map(bare).flatMap(function apart(part) {
+const apart = (part) => {
   const [, before, title] = TITLE.exec(part) ?? []
   return before === undefined ? [part] : [...apart(before), title]
-})
+}
+const piecesOf = (text) => entriesOf(text).map(bare).flatMap(apart)
 
 /** A log's `base` with the entries both sides have added to it: those are no change of either, wherever each of them put it. */
 function withShared(base, main, mine) {
@@ -483,7 +484,12 @@ function joinLog(sides) {
   const base = sides.base ?? ""
   const { main, mine } = sides
   if (!mine.startsWith(base)) return joinEdits({ ...sides, base: withShared(base, main, mine) })
-  const rest = mine.slice(base.length), added = piecesOf(rest)
+  const rest = mine.slice(base.length), gained = piecesOf(main), names = gained.map((piece) => piece.split("\n", 1)[0])
+  // Where main has a heading with other words under it, the entry above only quotes it, and stays whole.
+  const added = entriesOf(rest).map(bare).flatMap((part) => {
+    const pieces = apart(part)
+    return pieces.slice(1).some((title) => !gained.includes(title) && names.includes(title.split("\n", 1)[0])) ? [part] : pieces
+  })
   let text = main
   const isEntry = (part) => part.startsWith("## "), titles = [mine, main].map((side) => /^# Log: .*/u.exec(side)?.[0])
   // Logs of two tasks, such as a renamed one's and another at its new place, each keep their heading.
@@ -496,11 +502,11 @@ function joinLog(sides) {
   if (base !== "" && added.length > 0 && !isEntry(added[0]) && !TITLE.test(added[0])) {
     // Words added under the last entry belong to that entry, not to the one main has after it.
     if (!main.startsWith(base)) return joinEdits(sides)
-    const under = base + /^[\r\n]*/u.exec(rest)[0] + added.shift()
-    if (!main.startsWith(under)) text = `${under.replace(/[\r\n]+$/u, "")}\n${main.slice(base.length)}`
+    const under = (base + /^[\r\n]*/u.exec(rest)[0] + added.shift()).replace(/[\r\n]+$/u, "")
+    // Main has them already only when its line ends there too.
+    if (!main.startsWith(under) || /^[^\r\n]/u.test(main.slice(under.length))) text = `${under}\n${main.slice(base.length)}`
   }
   // What main has gained from here already, as often as it has it, isn't added again.
-  const gained = piecesOf(main)
   const isNew = (piece) => {
     const at = gained.indexOf(piece)
     if (at !== -1) gained.splice(at, 1)
