@@ -50,12 +50,17 @@ export function hostedRefusal(name, input, env) {
 const READ_ONLY = new Set(["desk_search", "desk_recall", "desk_status", "desk_skill"])
 // Tools that can remove or overwrite what was there: archive relocates a task and desk_save replaces files.
 const DESTRUCTIVE = new Set(["task_archive", "desk_save"])
+// Everything else can contact a remote, including asynchronous publication and hosted pulls.
+const CLOSED_WORLD = new Set(["task_focus", "desk_ready", "desk_skill"])
 
-// A tool declared in actions/ serves its generated annotations, so the declaration is the one truth; the lists above
-// cover only tools without one. desk_doctor is not read-only even though a read-only session may call it: its repairs change state.
+// Ouro actions derives openWorldHint from consent, which cannot express remote reads or a non-destructive remote write.
+// Keep its other hints, but classify open-world behavior independently for every tool, defaulting new tools to true.
 export const TOOL_ANNOTATIONS = Object.freeze(Object.fromEntries(TOOL_NAMES.map((name) => [
   name,
-  ACTION_TOOLS[name]?.annotations ?? Object.freeze({ readOnlyHint: READ_ONLY.has(name), destructiveHint: DESTRUCTIVE.has(name) }),
+  Object.freeze({
+    ...(ACTION_TOOLS[name]?.annotations ?? { readOnlyHint: READ_ONLY.has(name), destructiveHint: DESTRUCTIVE.has(name) }),
+    openWorldHint: !CLOSED_WORLD.has(name),
+  }),
 ])))
 
 // A hosted client's own memory (claude.ai's, ChatGPT's) would split durable context between the client and the desk.

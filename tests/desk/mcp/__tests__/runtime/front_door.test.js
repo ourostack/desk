@@ -204,6 +204,30 @@ test("tools/list serves the declared annotations before and after the handshake:
     assert.equal(list.desk_doctor.readOnlyHint, false)
     assert.equal(list.task_archive.destructiveHint, true)
     assert.equal(list.desk_save.destructiveHint, true)
-    for (const [name, annotations] of Object.entries(ADMITTED_ANNOTATIONS)) assert.deepEqual(list[name], annotations, name)
+    for (const [name, annotations] of Object.entries(ADMITTED_ANNOTATIONS)) {
+      const { openWorldHint: _generatedOpenWorld, ...generated } = annotations
+      const { openWorldHint: _servedOpenWorld, ...served } = list[name]
+      assert.deepEqual(served, generated, name)
+    }
+  }
+})
+
+test("tools/list tells clients which tools can reach outside the desk", async () => {
+  const { lines, send, input, door } = serve({ callTool: () => ({}) })
+  send({ id: 1, method: "tools/list" })
+  input.end()
+  await door.closed
+  const expected = {
+    task_create: true, task_update: true, task_archive: true, task_focus: false, task_signoff: true,
+    track_create: true, track_update: true, friction_add: true, friction_rollup: true, lesson_add: true,
+    desk_save: true, note: true, desk_search: true, desk_recall: true, desk_ready: false,
+    desk_context: true, desk_status: true, desk_doctor: true, desk_skill: false,
+    improvement_open: true, improvement_next: true, improvement_update: true,
+  }
+  const tools = lines[0].result.tools
+  assert.deepEqual(tools.map((tool) => tool.name), Object.keys(expected))
+  for (const tool of tools) {
+    assert.equal(typeof tool.annotations?.openWorldHint, "boolean", tool.name)
+    assert.equal(tool.annotations.openWorldHint, expected[tool.name], tool.name)
   }
 })
