@@ -1344,6 +1344,19 @@ test("deferred publication commits a clean log locally and schedules no push", a
   assert.match(git(root, "show", "HEAD:work/one/log.md"), /stale index/u)
 })
 
+test("a deferred log entry reads observed when the desk is a subfolder of its repository", async () => {
+  const top = fixture()
+  const root = path.join(top, "desk")
+  mkdirSync(path.join(root, "work", "one"), { recursive: true })
+  writeFileSync(path.join(root, "work", "one", "task.md"), "---\nname: One\nstatus: drafting\n---\n\n# One\n")
+  git(top, "add", ".")
+  git(top, "commit", "-m", "A desk in a subfolder")
+  const result = await recover(root, logOnly, ["--publication", "deferred"])
+  assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
+  assert.equal(result.exitCode, 0)
+  assert.match(git(top, "show", "HEAD:desk/work/one/log.md"), /stale index/u)
+})
+
 test("a log that was already dirty still queues, so Desk never commits foreign bytes", async () => {
   const root = fixture()
   const headBefore = git(root, "rev-parse", "HEAD")

@@ -23,8 +23,11 @@
 //   (never `closed_confirmed`); otherwise it goes back to `open`, so it is worked and not parked.
 // - A card something else closed (an agent's `wont_fix`, say) while its mirror issue was open carries the mark `issue_open`:
 //   the issue is closed as not planned and the mark becomes `issue_closed`, so a closed card is looked at until its issue is
-//   closed and never again. While a card that is not closed shares the issue, it stays open for that card, and when some
-//   card could not be read, no issue is closed this way and the run says `cards_not_all_read`.
+//   closed and never again.
+// - An issue is closed, for whichever reason, only when no other card that is not closed uses it, on this desk or on
+//   another one on this machine (`kaizen-desks.js`). Until then the card closes and keeps the mark `issue_open`. When some
+//   card could not be read, no issue is closed and the run says `cards_not_all_read`, or `desks_not_all_read` when the
+//   card is on another desk.
 // - A reading that could not be made (a failed fetch, an unreadable record) decides nothing. It is never read as
 //   "clear", "not merged" or "no release yet"; it counts as a waiting check so a permanent failure still reaches the
 //   deadline.
@@ -40,10 +43,11 @@
 // closed; nothing from a card is written to the store beyond that.
 //
 // Result. `runVerifyStep(env, { deskRoot, personPrefix, runner, now, ...seams }) -> { ok, result, counts }`. `result`
-// is `verified`, `nothing_to_verify`, `cards_unreadable`, `cards_not_all_read`, `headless_session` (nothing written, nothing recorded), a
+// is `verified`, `nothing_to_verify`, `cards_unreadable`, `cards_not_all_read`, `desks_not_all_read`, `headless_session` (nothing written, nothing recorded), a
 // code of the store access (`route_unknown`, `store_invalid`, `not_opted_in`, `no_account`, `gh_missing`,
 // `auth_failed`) or `unexpected_error`; the last two groups have `ok: false` and change no card. `counts` is a count
-// per code. A run is recorded through `recordStep(env, "verify", ...)`.
+// per code: `issue_shared` and `issue_held` are cards closed here whose issue stays open, for another card and because
+// not every card could be read. A run is recorded through `recordStep(env, "verify", ...)`.
 
 import * as path from "node:path"
 
@@ -53,6 +57,7 @@ import { ghRunner } from "./flush.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
 import { armKnownHits, knownHitsSince } from "./desk-problem-known.js"
 import { pendingLaunchTimes } from "./filer-launch.js"
+import { cardsMissing, issuesElsewhere, recordDeskIssues, unfinishedIssues } from "./kaizen-desks.js"
 import { storeFor } from "./kaizen-file.js"
 import { conditionOf } from "./loop-conditions.js"
 import { recordStep } from "./loop-status.js"
@@ -182,13 +187,31 @@ export async function runVerifyStep(env, {
   const longestUnchecked = (a, b) => (`${a.last_check_at ?? ""} ${a.key}` < `${b.last_check_at ?? ""} ${b.key}` ? -1 : 1)
   const waitingKinds = read.cards.filter((card) => card.state === "shipped" || card.state === "verifying")
   const due = waitingKinds.filter(isDue).sort(longestUnchecked)
-  const inUse = new Set(read.cards.filter((card) => !card.state.startsWith("closed_")).map((card) => card.kaizen_url))
-  // A card that wasn't read may share an issue, so none is closed for a closed card until every card has been.
-  // A `foreign` file, such as a `.DS_Store` or a save's temporary folder, isn't a card.
-  const unread = read.truncated || Object.keys(read.skipped).some((kind) => kind !== "foreign")
-  const leftOpen = (unread ? [] : read.cards)
-    .filter((card) => card.state.startsWith("closed_") && card.last_check_result === "issue_open" && card.kaizen_url !== null && !inUse.has(card.kaizen_url) && isDue(card))
-    .sort(longestUnchecked)
+  const unfinished = new Map(read.cards.filter((card) => !card.state.startsWith("closed_")).map((card) => [card.key, card]))
+  const inUse = unfinishedIssues(read.cards)
+  // A card that wasn't read may share an issue, so none is closed until every card has been.
+  const unread = cardsMissing(read)
+  if (!unread) await recordDeskIssues(env, { deskRoot, personPrefix, status, urls: inUse })
+  let denied = unread ? "cards_not_all_read" : null
+  // The other desks are read once, and only when an issue would be closed.
+  let elsewhere = null
+  const heldElsewhere = async (url) => {
+    elsewhere ??= issuesElsewhere(env, { deskRoot, personPrefix, status })
+    const use = (await elsewhere)(url)
+    if (use === "unknown") denied ??= "desks_not_all_read"
+    return use === "free" ? null : use === "used" ? "issue_shared" : "issue_held"
+  }
+  // Why the issue of a card about to close stays open, or null when nothing else needs it.
+  const heldOpen = async (card) => {
+    if ([...unfinished.values()].some((other) => other.key !== card.key && other.kaizen_url === card.kaizen_url)) return "issue_shared"
+    return unread ? "issue_held" : heldElsewhere(card.kaizen_url)
+  }
+  const leftOpen = []
+  for (const card of unread ? [] : read.cards) {
+    if (!card.state.startsWith("closed_") || card.last_check_result !== "issue_open" || card.kaizen_url === null || inUse.has(card.kaizen_url) || !isDue(card)) continue
+    if ((await heldElsewhere(card.kaizen_url)) === null) leftOpen.push(card)
+  }
+  leftOpen.sort(longestUnchecked)
   const recovered = read.cards
     .filter((card) => (card.state === "open" || card.state === "claimed") && reading(status, card, nowMs).kind === "recovered")
     .sort((a, b) => (a.key < b.key ? -1 : 1))
@@ -203,11 +226,10 @@ export async function runVerifyStep(env, {
   if (leftOpen.length > issueCloses.length) count("deferred", leftOpen.length - issueCloses.length)
   if (due.length > checks.length) count("deferred", due.length - checks.length)
   if (recovered.length > closes.length) count("deferred", recovered.length - closes.length)
-  if (checks.length + closes.length + closedIssueCandidates.length + issueCloses.length === 0) return unread ? finish(false, "cards_not_all_read") : finish(true, "nothing_to_verify")
+  if (checks.length + closes.length + closedIssueCandidates.length + issueCloses.length === 0) return finish(denied === null, denied ?? "nothing_to_verify")
 
   let reader = null
   let issues = null
-  let denied = unread ? "cards_not_all_read" : null
   const cardsNeedStore = checks.length > 0 || closedIssueCandidates.length > 0 || closes.some((card) => card.kaizen_url !== null)
   if (cardsNeedStore || issueCloses.length > 0) {
     let granted
@@ -275,11 +297,16 @@ export async function runVerifyStep(env, {
       return false
     }
   }
+  const commentFor = (state) => (state === "closed_confirmed" ? CONFIRMED_COMMENT : UNVERIFIED_COMMENT)
   const close = async (card, state, reason) => {
-    if (card.kaizen_url !== null && !(await closeMirror(card, state === "closed_confirmed" ? CONFIRMED_COMMENT : UNVERIFIED_COMMENT))) return
-    if (await store(card, { state, close_reason: reason, ...(card.kaizen_url === null ? {} : { last_check_at: nowIso, last_check_result: "issue_closed" }) })) {
+    const held = card.kaizen_url === null ? null : await heldOpen(card)
+    const closesIssue = card.kaizen_url !== null && held === null
+    if (closesIssue && !(await closeMirror(card, commentFor(state)))) return
+    if (await store(card, { state, close_reason: reason, ...(closesIssue ? { last_check_at: nowIso, last_check_result: "issue_closed" } : {}) })) {
+      unfinished.delete(card.key)
       count(state)
       count(reason)
+      if (held !== null) count(held)
     }
   }
   const reopen = async (card, note, extra = {}) => {
@@ -446,7 +473,7 @@ export async function runVerifyStep(env, {
     }
   }
   for (const card of issueCloses) {
-    if (await closeMirror(card, UNVERIFIED_COMMENT)) await store(card, { last_check_at: nowIso, last_check_result: "issue_closed" }, "issue_closed")
+    if (await closeMirror(card, commentFor(card.state))) await store(card, { last_check_at: nowIso, last_check_result: "issue_closed" }, "issue_closed")
     else await store(card, { last_check_at: nowIso })
   }
   return finish(denied === null, denied ?? "verified")

@@ -21,6 +21,11 @@ test("a handoffs/ path is recognised on both slash styles, and nothing else is",
   assert.equal(isHandoffPath("track/work/my-handoffs/brief.md"), false)
 })
 
+test("a handoff's address keeps a space the desk's folder starts with", () => {
+  const says = gitSays({ [`config --get ${REMOTE}`]: "git@example.com:sample/context", "rev-parse --show-prefix": " desk/" })
+  assert.equal(handoffReference("/repo/ desk", " spaced/handoffs/a.md", says), "https://example.com/sample/context/blob/main/%20desk/%20spaced/handoffs/a.md")
+})
+
 test("a hand-off URL names the branch the checkout tracks, else the remote's default branch, else main", () => {
   const base = { [`config --get ${REMOTE}`]: "https://token@github.com/sample/context.git", "rev-parse --show-prefix": "desks/ari/" }
   assert.equal(
