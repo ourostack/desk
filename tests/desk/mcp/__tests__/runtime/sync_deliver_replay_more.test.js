@@ -312,7 +312,7 @@ test("deliver stops at once when the push fails for an unreachable remote, and r
   assert.equal(deliver({ root: desk, spawnGit: unreachable }).reason, "unreachable")
   assert.equal(pushes, 1)
   const noWorktree = intercept((args) => args.includes("worktree") && args.includes("add"), () => ({ status: 128, stdout: "", stderr: "fatal: no space left on device\n" }))
-  assert.deepEqual(deliver({ root: desk, spawnGit: noWorktree }), { state: "failed", reason: "replay_failed", error: "fatal: no space left on device", delivered: [], skipped: [] })
+  assert.deepEqual(deliver({ root: desk, spawnGit: noWorktree }), { state: "failed", reason: "replay_failed", error: "git worktree add exited 128: no space left on device", delivered: [], skipped: [] })
 })
 
 test("a worktree Git refuses to add because another worker's is half made is added on the next try, and one it keeps refusing is reported", async () => {
@@ -502,7 +502,7 @@ test("a sparse replay still delivers when the touched paths cannot be read, and 
   const noPatternFile = intercept((args) => args.includes("--git-path"), () => ({ status: 128, stdout: "", stderr: "fatal: not a git repository\n" }))
   assert.deepEqual(deliver({ root: second.desk, spawnGit: noPatternFile }), { state: "failed", reason: "replay_failed", error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file", delivered: [], skipped: [] })
   const noReadTree = intercept((args) => args.includes("read-tree"), () => ({ status: 128, stdout: "", stderr: "fatal: no space left on device\n" }))
-  assert.deepEqual(deliver({ root: second.desk, spawnGit: noReadTree }), { state: "failed", reason: "replay_failed", error: "fatal: no space left on device", delivered: [], skipped: [] })
+  assert.deepEqual(deliver({ root: second.desk, spawnGit: noReadTree }), { state: "failed", reason: "replay_failed", error: "git read-tree exited 128: no space left on device", delivered: [], skipped: [] })
 })
 
 test("a lone commit Desk cannot merge is left local, nothing is pushed, and the checkout stays where it is", async () => {

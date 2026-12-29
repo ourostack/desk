@@ -48,7 +48,7 @@ import { ensureBootDependencies } from "./boot-dependencies.js"
 import { preserveCrewDrafts, sameCrewBytes } from "./crew-drafts.js"
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
-import { scrubGitFailureDetail } from "./argv-safe-reason.js"
+import { replayDiagnostic, scrubGitFailureDetail } from "./argv-safe-reason.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, pinCrewReplay, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, retireCrewReplays, savesFor } from "./unmerged-saves.js"
@@ -202,6 +202,19 @@ function readFailureOf(result) {
     message: typeof result.error?.message === "string" ? result.error.message : "",
     stderr: result.stderr,
     retried: result.retried,
+  }
+}
+
+// Replay can run Git against private content. Only fixed diagnostic phrases, not arbitrary stderr, leave this boundary.
+function replayFailureOf(result) {
+  const failure = readFailureOf(result)
+  const known = replayDiagnostic(failure.stderr)
+  return {
+    ...failure,
+    code: /^[A-Z][A-Z0-9_]{0,31}$/u.test(failure.code ?? "") ? failure.code : null,
+    signal: /^SIG[A-Z0-9]{1,16}$/u.test(failure.signal ?? "") ? failure.signal : null,
+    message: "",
+    stderr: known ?? (failure.stderr.trim() ? "diagnostic withheld" : ""),
   }
 }
 
@@ -839,7 +852,7 @@ function replayChanges(read, commit, canRetry) {
   const once = () => {
     const listed = read([...REPLAY_DIFF, commit, "--"], undefined, REPLAY_END)
     const paths = replayPathFields(listed, [commit])
-    if (paths === null) return { failure: readFailureOf(listed) }
+    if (paths === null) return { failure: replayFailureOf(listed) }
     return { paths, archivedSlug: /\/_archive\/([^/]+)\/task\.md\0/u.exec(listed.stdout)?.[1] }
   }
   let result = once()
@@ -919,7 +932,7 @@ export function replay({ git, mergeHead = null, originalObjects = false, loadPar
   const built = retried ? attempt() : first
   if (built.pickFailure) {
     const phase = retried && first.pickPhase !== built.pickPhase ? `${built.pickPhase} (first timeout: ${first.pickPhase})` : built.pickPhase
-    const detail = scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(built.pickFailure), retried })
+    const detail = scrubGitFailureDetail({ command: "git cherry-pick", ...replayFailureOf(built.pickFailure), retried })
     return { code: built.code ?? "replay_failed", error: `${phase}: ${detail}` }
   }
   return built
@@ -928,7 +941,7 @@ export function replay({ git, mergeHead = null, originalObjects = false, loadPar
 function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false }) {
   const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
-  if (added.status !== 0) return { error: added.stderr }
+  if (added.status !== 0 || added.error || added.signal) return { error: scrubGitFailureDetail({ command: "git worktree add", ...replayFailureOf(added) }) }
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(read, onto, commits.at(-1), unread)
@@ -946,7 +959,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
   const hasArchive = files === null || files.some(file => file.includes("/_archive/"))
   writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...(files ?? []).map(exactPattern)].join("\n") + "\n")
   const populated = wt(["read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS)
-  if (populated.status !== 0) return { error: populated.stderr }
+  if (populated.status !== 0 || populated.error || populated.signal) return { error: scrubGitFailureDetail({ command: "git read-tree", ...replayFailureOf(populated) }) }
   const pick = (...args) => {
     const once = () => wt(["cherry-pick", ...args], CHECKOUT_TIMEOUT_MS, { LC_ALL: "C" })
     let result = once()
@@ -1017,7 +1030,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
         const active = wt(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"])
         if (active.status === 1 && !active.error && !active.signal && !active.stdout && !active.stderr) return { code: "pick_not_applied", pickFailure: picked, pickPhase: "apply" }
         if (active.status !== 0 || active.error || active.signal || active.stdout.trim() !== commit) {
-          return { error: scrubGitFailureDetail({ command: "git rev-parse CHERRY_PICK_HEAD", ...readFailureOf(active) }) }
+          return { error: scrubGitFailureDetail({ command: "git rev-parse CHERRY_PICK_HEAD", ...replayFailureOf(active) }) }
         }
       }
       if (empty && recordSource && !publishedChangesMatch(wt, `${commit}^`, commit, "HEAD")) {
@@ -1044,13 +1057,13 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
   // A parent publishes its entire history. Require one common boundary followed by exactly the picks we delivered:
   // the pending list omits local merges, equivalent patches and commits covered by earlier receipts.
   const range = wt(["rev-list", "--reverse", "--boundary", `${onto}..${mergeHead}`])
-  if (range.status !== 0 || range.error) return { error: scrubGitFailureDetail({ command: "git rev-list", ...readFailureOf(range) }) }
+  if (range.status !== 0 || range.error) return { error: scrubGitFailureDetail({ command: "git rev-list", ...replayFailureOf(range) }) }
   const [base, ...local] = lines(range.stdout)
   if (!base?.startsWith("-") || !OBJECT_ID.test(base.slice(1)) || !isDeepStrictEqual(local, replayed)) return built
 
   // Use the resolutions and archive checks above, but leave the private cherry-picks out of the published graph.
   const merged = resolving(["commit-tree", `${head}^{tree}`, "-p", onto, "-p", mergeHead, "-m", "desk: merge local changes with upstream"], undefined, { GIT_AUTHOR_DATE: date })
-  if (merged.status !== 0 || merged.error) return { error: scrubGitFailureDetail({ command: "git commit-tree", ...readFailureOf(merged) }) }
+  if (merged.status !== 0 || merged.error) return { error: scrubGitFailureDetail({ command: "git commit-tree", ...replayFailureOf(merged) }) }
   return { ...built, head: merged.stdout.trim(), merged: true }
 }
 

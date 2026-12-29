@@ -55,6 +55,11 @@ const GIT_QUOTED_OP_PATH = /(\b(?:unable to (?:open|read|write|create|lock|stat|
 const GIT_QUOTED_REV = /(\b(?:ambiguous argument|bad revision|unknown revision|bad object)\s+['"`])(?!<upstream>(?:\.\.\.HEAD)?['"])(?!HEAD['"])[^'"]+(['"])/giu
 const GIT_QUOTED_OTHER = /(^|[\s(:=,])[`'](?!<upstream>(?:\.\.\.HEAD)?'|HEAD'|--'|<redacted(?: [^>]+)?>'|<oid>')[^']+'(?=$|[\s),:;.?])/gu
 const GIT_OID = /\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/giu
+const REPLAY_DIAGNOSTIC = /no space left on device|permission denied|read-only file system|disk quota exceeded|too many open files|not a git repository|bad object|missing or incomplete path list/iu
+
+export function replayDiagnostic(text) {
+  return REPLAY_DIAGNOSTIC.exec(typeof text === "string" ? text : "")?.[0] ?? null
+}
 
 /** Credentials and absolute machine paths redacted; desk-relative paths and line breaks kept. */
 export function redactMachineText(text) {
