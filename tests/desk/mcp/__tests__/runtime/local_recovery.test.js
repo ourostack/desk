@@ -777,8 +777,9 @@ function commitCard(root) {
   git(root, "add", "work/one/task.md")
   git(root, "commit", "-m", "card")
 }
-async function mixed(during, answer = MIXED, extra = []) {
+async function mixed(during, answer = MIXED, extra = [], before = () => {}) {
   const root = fixture()
+  before(root)
   const cardCommit = () => git(root, "log", "-1", "--format=%H", "--", "work/one/task.md")
   const seedCard = cardCommit()
   const stamped = answer === MIXED ? { ...answer } : answer // clone only the shared MIXED constant; keep a test's own object identity
@@ -1357,22 +1358,89 @@ test("a deferred log entry reads observed when the desk is a subfolder of its re
   assert.match(git(top, "show", "HEAD:desk/work/one/log.md"), /stale index/u)
 })
 
-test("a log that was already dirty still queues, so Desk never commits foreign bytes", async () => {
+test("an entry added to a log that already held a draft is reported committed, and the draft stays out of the commit", async () => {
   const root = fixture()
   const headBefore = git(root, "rev-parse", "HEAD")
   // Someone else's uncommitted draft at the log path, there before Desk's own entry.
   writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2000-01-01 00:00\n\nnot Desk's bytes\n")
   const result = await recover(root, logOnly, ["--publication", "deferred"])
-  assert.equal(result.report.queued.committer, "next_session_start")
-  assert.equal(result.report.result.desk_push, "deferred")
-  assert.equal(result.report.effects.log, "queued", JSON.stringify(result.report))
-  assert.equal(result.report.code, "commit_queued")
-  assert.match(result.report.readback, /no background commit is scheduled/u)
-  assert.match(result.report.result.desk_note, /no background commit/iu)
-  assert.doesNotMatch(result.report.result.desk_note, /within a few seconds|pushes once/u)
-  assert.equal(git(root, "rev-parse", "HEAD"), headBefore)
-  // The foreign draft is left where it was, never committed.
-  assert.notEqual(git(root, "status", "--porcelain", "--", "work/one/log.md"), "")
+  assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
+  assert.equal(result.report.code, "tool_completed")
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.report.queued, undefined)
+  assert.match(result.report.readback, /committed locally.*That file may also hold other text that is still uncommitted/u)
+  assert.notEqual(git(root, "rev-parse", "HEAD"), headBefore)
+  const committed = git(root, "show", "HEAD:work/one/log.md")
+  assert.match(committed, /stale index/u)
+  assert.doesNotMatch(committed, /not Desk's bytes/u)
+  assert.match(readFileSync(path.join(root, "work/one/log.md"), "utf8"), /not Desk's bytes[\s\S]*stale index/u)
+})
+
+for (const [name, value, draft] of [
+  ["a correction without a log", { correct: [{ wrong: " One\r\ntwo (a+b). ", right: "Three.\nFour.", checked: " the config " }] }],
+  ["a correction beside someone's draft", { correct: { wrong: "One", right: "Two", checked: "the config" } }, true],
+  ["a very long log with a dated heading, special characters and half an emoji", { log: `Read (a+b).\n\n## 2026-01-01 00:00\n\n${"word ".repeat(12000)}\ud83d`, correct: { wrong: "One", right: "Two", checked: "the config" } }],
+  ["a correction as JSON text, with a log and a child session", { log: "  Read the config.\r\nIt changed. ", child_session: "child-1", correct: '[{"wrong":"One","right":"Two","checked":"the config"}]' }],
+]) {
+  test(`${name} is reported observed when its log entry is committed`, async () => {
+    const root = fixture()
+    writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: drafting\n---\n\nOne\ntwo (a+b).\n")
+    git(root, "commit", "-am", "card")
+    if (draft) writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2000-01-01 00:00\n\nnot Desk's bytes\n")
+    const { report, exitCode } = await recover(root, { track: "work", slug: "one", ...value }, ["--publication", "deferred"])
+    assert.equal(report.effects.log, "observed", JSON.stringify(report))
+    assert.equal(report.effects.commit, "observed")
+    assert.equal(exitCode, 0)
+    assert.match(git(root, "show", "HEAD:work/one/log.md"), /Corrected the card\./u)
+  })
+}
+
+for (const [name, earlier, other = "another entry"] of [
+  ["another entry", ""],
+  ["the same words from an earlier entry", `\n## 2026-01-01 00:00\n\n${logOnly.log}\n`],
+  ["another entry that quotes the words", "", `The report says:\n\n${logOnly.log}`],
+  ["another entry that starts with the words", "", `${logOnly.log} That was wrong.`],
+]) {
+  test(`a committed-log claim is unknown when the new HEAD holds only ${name}`, async () => {
+    const answer = { status: "logged", path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" }
+    const commitLog = (root, text) => {
+      writeFileSync(path.join(root, "work/one/log.md"), text)
+      git(root, "add", "work/one/log.md")
+      git(root, "commit", "-m", "log")
+    }
+    const { report, exitCode } = await mixed((root) => {
+      commitLog(root, `# Log\n${earlier}\n## 2026-01-01 00:00\n\n${other}\n`)
+      writeFileSync(path.join(root, "work/one/log.md"), `# Log\n${earlier}\n## 2026-01-01 00:00\n\n${other}\n\n## 2026-01-01 00:00\n\n${logOnly.log}\n`)
+    }, answer, ["--publication", "deferred"], (root) => commitLog(root, `# Log\n${earlier}`))
+    assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+    assert.equal(exitCode, 2)
+  })
+}
+
+for (const [name, code, answer] of [
+  ["log-only update", "commit_not_observed", { status: "logged", path: "work/one/log.md", commit: "queued" }],
+  ["combined update", "log_evidence_unknown", { ...MIXED }],
+]) {
+  test(`a ${name}'s entry that another writer wiped is unknown, though the file matches the new HEAD`, async () => {
+    const { report, exitCode } = await mixed((root) => {
+      writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\nan earlier entry\n")
+      git(root, "add", "work/one/log.md")
+      commitCard(root)
+    }, answer, ["--publication", "deferred"])
+    assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+    assert.equal(report.code, code)
+    assert.equal(exitCode, 2)
+  })
+}
+
+test("a deferred entry Desk could not commit is left for a later session", async () => {
+  const answer = { status: "logged", path: "work/one/log.md", commit: "queued", committer: "next_session_start", desk_push: "deferred" }
+  const { report, exitCode } = await mixed(writeLog, answer, ["--publication", "deferred"])
+  assert.equal(report.queued.committer, "next_session_start")
+  assert.equal(report.effects.log, "queued", JSON.stringify(report))
+  assert.equal(report.code, "commit_queued")
+  assert.match(report.readback, /no background commit is scheduled/u)
+  assert.equal(exitCode, 2)
 })
 
 test("a detached HEAD refuses the whole deferred write at admission, so nothing is written or lost", async () => {
