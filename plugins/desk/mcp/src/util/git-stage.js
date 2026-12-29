@@ -344,7 +344,8 @@ function treeEntries(root, commit, relPaths, spawnGit) {
   }).sort()
 }
 
-const entryLines = (entries) => entries.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
+/** Index entries as sorted `mode sha\tpath` lines, to compare them. */
+export const entryLines = (entries) => entries.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
 const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 /**
