@@ -3517,10 +3517,10 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
         return changed
       }
     }
-    // A refusal or successful rollback undoes only this attempt. A rollback wrote files again, so it takes a new time.
-    const settled = (result, rolledBack = false) => {
+    // A refusal or successful rollback undoes only this attempt. If files were written again, the note takes a new time.
+    const settled = (result, wrote = false) => {
       const previous = installing?.previous
-      const before = rolledBack && previous?.written ? { text: moveText({ ...previous, written: writtenBy() }) } : previous
+      const before = wrote && previous?.written ? { text: moveText({ ...previous, written: writtenBy() }) } : previous
       if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? stillUnfinished(previous, upstream.branch) : before)
       return result
     }
@@ -3535,10 +3535,11 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
         return uncertain(`Desk could not record the interrupted repair (${error.code})`)
       }
     }
-    // Git checks every file before it writes any, so a refusal leaves them all alone.
+    // Git checks every file before it writes any, so a refusal leaves them all alone. Any other failure, such as a full disk or a
+    // folder it cannot write in, can come after some were written.
     const move = run(["read-tree", "-m", "-u", base, target], CHECKOUT_TIMEOUT_MS, smudge)
     if (move.error || move.signal) return ordinary ? uncertain("Git did not confirm the checkout update") : unfinishedRepair()
-    if (move.status !== 0) return ordinary ? settled({ refusal: move }) : settled(refused(run, move))
+    if (move.status !== 0) return settled(ordinary ? { refusal: move } : refused(run, move), !/not uptodate|would be overwritten/u.test(move.stderr))
     // An ordinary move keeps Git's usual ordering: the index is visible to
     // other workers before the branch compare-and-swap.
     if (ordinary) {

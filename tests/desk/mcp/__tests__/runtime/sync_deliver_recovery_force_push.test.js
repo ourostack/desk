@@ -4,7 +4,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
@@ -238,10 +238,28 @@ test("#4249: an update that cannot take the time off its note writes nothing, an
     return spawnSync(cmd, args, opts)
   } })
   assert.equal(existsSync(beside), true)
-  rmSync(beside, { recursive: true })
+  rmdirSync(beside)
   assert.deepEqual([stopped.state, stopped.reason], ["behind", "moved"])
   assert.deepEqual([files(desk), read(desk, "other.md"), note(desk)], [KEPT, "old\n", before])
   await settle(desk, UNDONE)
+})
+
+test("#4249: files an update wrote before it failed part way are still Desk's own", async () => {
+  const shared = await interrupted("read-tree")
+  const { desk } = shared
+  await heldBackByLock(desk)
+  git(desk, ["reset", "-q", "--hard"])
+  await forcePush(shared, "z.txt", "two\n")
+  const failed = catchUpBehind({ root: desk, spawnGit(cmd, args, opts) {
+    if (!args.includes("read-tree") || !args.includes("-u")) return spawnSync(cmd, args, opts)
+    writeFileSync(path.join(desk, "z.txt"), "two\n")
+    return { status: 128, stdout: "", stderr: "error: unable to create file sub/f.txt: Permission denied\n" }
+  } })
+  assert.equal(failed.state, "behind")
+  assert.equal(read(desk, "z.txt"), "two\n")
+  await forcePush(shared, "z.txt", "three\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual([files(desk), note(desk), git(desk, ["status", "--porcelain"])], [["three\n", null], null, ""])
 })
 
 // Gives the note its time without moving anything: a branch lock refuses every update.
