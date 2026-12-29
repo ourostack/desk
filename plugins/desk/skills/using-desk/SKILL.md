@@ -37,7 +37,7 @@ Before asking, giving steps or saying "unverified", try every route (page option
 
 ## Claims
 
-Every factual claim, drafts included, carries an inline link to its primary source and the why behind any number, or is labeled inference or unverified (`evidence-discipline`).
+Every factual claim, drafts included, carries an inline link to its primary source and the why behind any number, or is labeled inference, or unverifiable with what was tried; try before labeling (`evidence-discipline`).
 
 ## Own the stack
 

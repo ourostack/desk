@@ -62,7 +62,7 @@
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/track.md",
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md"
   ],
-  "reviewedSourceFingerprint": "acb9baeee0ceb7c5e8b16bdb93fedb471d73fb07d91a4cff6ddc2f04c4885550",
+  "reviewedSourceFingerprint": "ba133b9ebb4f627fcba8c81f3f3517c1d66d5ea5c7e04fa4c8b01467ee12933b",
   "requirements": [
     {
       "id": "finished-is-closed",

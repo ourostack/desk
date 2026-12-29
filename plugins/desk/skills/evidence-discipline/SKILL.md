@@ -11,13 +11,16 @@ The rules are siblings, not steps. Each is short, has a clear trigger, and appli
 
 ## Cite every factual claim
 
-**One-sentence statement.** Every factual claim to a human or an agent, in chat, pull request text, task cards, handoffs or subagent briefs, carries an inline link to its primary source, and a claim with no source is labeled as inference or unverified, never stated as fact.
+**One-sentence statement.** Every factual claim to a human or an agent, in chat, pull request text, task cards, handoffs or subagent briefs, carries an inline link to its primary source, or is labeled inference drawn from cited facts, or unverifiable with what was tried; run an available check before labeling.
 
 **What to do.**
 
 - **Link the source inline, next to the claim.** A source is a `file:line`, a pull request, commit, CI run or issue URL, a documentation URL, or a command with its output. Anything written to a Markdown file MUST have its inline links, because the reader of a file cannot ask where a claim came from.
 - **Share a link across consecutive claims from one source**, and give a table a source column instead of a link per cell.
-- **Label what you cannot source.** Write "inference:" or "unverified:" in front of it; a plausible claim with no source is not a fact.
+- **Try before you label.** A claim without a source is a check you haven't run yet. Run it: the primary source (the host's logs, the file, the repo at HEAD, the live API) is usually one command away. Read its result, then state what it supports with its source.
+- **"Unverifiable" needs proof you tried.** Write `unverifiable: tried <X, Y>; blocked by <exact error or missing access>`. "Unverified" is never a resting state: use it only for a check that is already running, and say when the answer lands.
+- **Don't send guesses to a human.** A list of candidate causes you haven't checked isn't a finding. Check them first, or send only "checking <what>, back by <when>".
+- **Inference stays allowed** as a conclusion drawn from facts you have cited, labeled `inference:`. It is not a stand-in for a check you could have run.
 - **Your own actions link to the artifact.** "Merged", "tests pass" and "PR opened" link to the merge, the CI run or test output, and the pull request. Because the link must exist, no action is announced before it has happened.
 - **Numbers too.** An estimate cites the historical data behind it or carries no number; "Fixtures or refusal" below has the procedure.
 - **Secrets, credentials, raw private transcripts and customer data stay out of Git.** Cite them by a pointer (`session-resumption` "Protected evidence"), never by copying them into a public place.
