@@ -175,14 +175,14 @@ const isHeading = (line) => /^#{1,6} /u.test(line)
 const isPlace = (line) => isHeading(line) || /^\s*(?:\*\*[^*]+\*\*|__[^_]+__)\s*$/u.test(line) || /^\s*(?:[-+*]|\d+[.)])\s+/u.test(line)
 
 // Joins one place as `joinPlace` does, but only when `main` already has this side's change there: every line it added and none it took
-// out, in its order, and none under a heading, label or list item only `main` has. A line of `main`'s own beside a removed line may be
-// a new wording of it, so that isn't necessarily the same change.
+// out, in its order, and none under a heading, label or list item only `main` has. Where that change only takes lines out, a line of
+// `main`'s own may be a new wording of one, so that isn't the same change.
 function heldPlace(base, main, mine) {
   const [old, there, here] = [base, main, mine].map((side) => side.filter((line) => line.trim() !== ""))
   const [added, removed] = [here.filter((line) => !old.includes(line)), old.filter((line) => !here.includes(line))]
   const needed = added.length > 0 ? added : here
   if (!needed.every((line) => there.includes(line)) || removed.some((line) => there.includes(line))) return null
-  if (removed.length > 0 && there.some((line) => !old.includes(line) && !added.includes(line))) return null
+  if (added.length === 0 && removed.length > 0 && !there.every((line) => old.includes(line))) return null
   const wanted = here.filter((line) => there.includes(line))
   let [at, passed] = [0, false]
   for (const line of there) {
@@ -233,7 +233,7 @@ function hasChange({ git, scratch }, { held, earlier, main, next, newest, isLate
     const { text } = joinEdits({ base: held, main: newest, mine: next, git, scratch, join: heldPlace })
     if (text === undefined || !sameText(text, newest)) return false
   }
-  return (!sameText(earlier, main) && removed.every((line) => (lineCounts(earlier).get(line) ?? 0) >= old.get(line)) && gives({ main: earlier })) || gives({ main, join: heldPlace })
+  return (!sameText(earlier, main) && gives({ main: earlier })) || gives({ main, join: heldPlace })
 }
 
 // The last of this branch's versions of `file` that the default branch took in: `before`, where the branch left it, when it took none. A
