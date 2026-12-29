@@ -1,0 +1,34 @@
+name: Moves in the released Desk
+on:
+  push:
+    branches: ["probe/4234-release"]
+permissions:
+  contents: read
+env:
+  DESK_RUNTIME_REFRESH: "0"
+  DESK_NEWEST_RELEASE: "0"
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["892e0cd6c6456e80dee161e3d2cb7ee30415a595"]
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    name: ${{ matrix.release }} | ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Install Desk from the release channel
+        run: |
+          git clone -q --branch release https://github.com/ourostack/desk.git ../desk-plugin
+          git -C ../desk-plugin fetch -q origin ${{ matrix.release }}; git -C ../desk-plugin checkout -q ${{ matrix.release }}
+          git -C ../desk-plugin log -1 --format="installed %H %s"
+      - name: Try it
+        run: node probe/try.mjs ../desk-plugin/plugins/desk
