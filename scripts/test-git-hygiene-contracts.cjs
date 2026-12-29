@@ -76,23 +76,35 @@ function main() {
 
   const uncommittedDelivery = subsection(skill, "Work in a folder with nothing to commit");
   for (const phrase of [
-    "work in that folder, with no side worktree",
+    "work in that folder. Only helpers you split the job between need side worktrees",
+    "Don't pull, rebase or switch branches there",
+    "They stop you only on the lines you both need",
     "finished when the files there have changed",
     "no reason to leave the result in a side copy or to wait for word",
     "Run `git status` there first",
     "read each file again just before you change it",
     "Keep unsaved changes that aren't yours",
-    "If those lines are the person's own, make the change they asked for",
+    "If those lines are the person's own, make the change they asked for and keep the rest of their edit",
     "If they're another agent's, leave them, finish everything else and message that agent now",
     "If you can't tell whose they are, leave them",
-    "leave the folder alone until it ends",
+    "If a rebase, merge or other Git operation is unfinished there,** leave the folder alone until it ends",
+    "work in the folder and leave the operation open for them",
+    "If you or your helpers worked in a side copy,** bring every change over before you report",
     "including new, deleted and Git-ignored files",
-    "Copy a file across only if the folder still has the version you started from",
+    "Copy a file across only if the folder still has the version you started from. Otherwise make your edits in the folder's version",
     "Build it in that folder and check the result there",
-    "first save a copy of that file outside the folder",
-    "open your reply by saying what is missing",
+    "first save a copy of that file outside the folder, and tell whoever made those changes, and the person, where it is",
+    "open your reply by saying what is missing, why, and where it is",
+    "If they haven't, ask them now, or tell the person that nobody has",
   ]) {
     assert.ok(uncommittedDelivery.includes(phrase), `delivery without a commit must mention "${phrase}"`);
+  }
+  for (const phrase of [
+    "If nothing is to be committed, [leave the folder's branch where it is](#work-in-a-folder-with-nothing-to-commit)",
+    "[stays in that folder](#work-in-a-folder-with-nothing-to-commit)",
+    "Changes by another agent still at work there are expected: leave them and carry on",
+  ]) {
+    assert.ok(skill.includes(phrase), `git-hygiene's other rules must allow for shared folders: "${phrase}"`);
   }
   const preflight = fs.readFileSync(path.join(repoRoot, "plugins", "desk", "skills", "preflight-actions", "SKILL.md"), "utf8");
   assert.match(preflight, /Lines another agent is changing are theirs[^.]*; the rest of a file or folder you share isn't held/u, "preflight-actions must agree with git-hygiene about a shared folder");
