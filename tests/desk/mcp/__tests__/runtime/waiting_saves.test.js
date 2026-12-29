@@ -231,7 +231,7 @@ test("a Git cut off while it compares the files on disk is asked again", async (
   const { root } = await desk()
   await write(root, NEW, "new\n")
   await saveCutOff(root, [NEW])
-  for (const verb of ["--quiet", "--ignored"]) assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: cutAt(verb) }), true, verb)
+  for (const verb of ["status", "--ignored"]) assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: cutAt(verb) }), true, verb)
   assert.equal(await finishWaitingSaves({ root, env: process.env, spawnGit: spawnSync }), false)
   assert.equal(git(root, ["show", `HEAD:${NEW}`]), "new\n")
 })
