@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1611 — 2026-12-29
+
+**`task_archive` no longer blames someone else's edit when `track.md` has a byte that isn't UTF-8.** It used to stop every time with `the track changed after preflight`, though nobody had changed the file. When it has to update such a card, it now stops before it changes anything and names the file and the line. Save the file as UTF-8, commit it and run `task_archive` again. An archive that stopped halfway says the same and then finishes ([#4153](https://github.com/ourostack/desk/issues/4153)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1610 — 2026-12-29
 
 **On Windows, `task_archive` can finish when PowerShell confirms the move on time but takes a little longer to exit.** Desk still checks that the helper closed its handles and exited normally, then checks the archived files before publishing the move ([#4169](https://github.com/ourostack/desk/issues/4169)).
