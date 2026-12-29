@@ -5,8 +5,9 @@
 // takes HEAD's log plus the recorded entries still in the file. Everything else in the file stays where it is, uncommitted.
 // The record sits in the Git folder because the commit needs that folder to be writable anyway, whatever state folder a process has.
 
+import { AsyncLocalStorage } from "node:async_hooks"
 import { randomBytes } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, promises as fs, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
@@ -83,7 +84,12 @@ function publishesTo(top, spawnGit) {
 function knownVersions(top, file, spawnGit, { sure = false } = {}) {
   const onto = publishesTo(top, spawnGit)
   const commits = onto === null ? ["HEAD"] : ["HEAD", textMadeFrom({ top, file, onto, spawnGit }), onto]
-  return commits.map((commit) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]) ?? (sure ? missingFrom(top, commit, file, spawnGit) : null))
+  return commits.map((commit) => textIn(top, commit, file, spawnGit, { sure }))
+}
+
+// The text of `file` in `commit`, or in Git's index when `commit` is "", as a checkout would write it. Null when it isn't there.
+function textIn(top, commit, file, spawnGit, { sure }) {
+  return logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]) ?? (sure ? missingFrom(top, commit, file, spawnGit) : null)
 }
 
 // Thrown when Git gave no answer. It has no text, because `otherTextState` turns it into null and nobody reads it.
@@ -97,6 +103,7 @@ function missingFrom(top, commit, file, spawnGit) {
 }
 
 const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
+const fold = (file) => file.normalize("NFC").toLowerCase()
 
 function samePlace(top, a, b) {
   try {
@@ -122,7 +129,6 @@ function gitSpelling(top, paths, spawnGit) {
   if (untracked === null) return null
   // HEAD still has a file whose removal is only staged. An unborn branch has none.
   const files = utf8Paths(tracked).concat(utf8Paths(git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]) ?? ""), utf8Paths(untracked))
-  const fold = (file) => file.normalize("NFC").toLowerCase()
   const spellings = new Map()
   for (const file of files) {
     for (let end = file.length; end > 0; end = file.lastIndexOf("/", end - 1)) {
@@ -153,6 +159,11 @@ function spelledRecords(checkout, spawnGit) {
 /** The first lines of a new task log. */
 export const logHeader = (track, slug) => `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
 
+const queued = new AsyncLocalStorage()
+
+/** Track only the records this call created, never a later entry at the same path. */
+export const withQueuedLogs = (ids, run) => queued.run(ids, run)
+
 /** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that takes the record back. Null when it could not be recorded. A log in another repository needs no record. */
 export function recordLogEntry(root, rel, texts) {
   try {
@@ -163,8 +174,11 @@ export function recordLogEntry(root, rel, texts) {
     const takeBack = () => rmSync(`${name}.json`, { force: true })
     if (log === null) return takeBack
     mkdirSync(folder, { recursive: true })
-    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), texts }))
+    // An identical entry can be withdrawn and replaced within one minute. Timestamps alone cannot identify its writer.
+    const offset = lstatSync(path.join(checkout.top, log), { throwIfNoEntry: false })?.size ?? 0
+    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), offset, texts }))
     renameSync(`${name}.new`, `${name}.json`)
+    queued.getStore()?.add(path.basename(`${name}.json`))
     return takeBack
   } catch {
     return null
@@ -188,21 +202,27 @@ export function rememberLogEntry(root, rel, texts) {
 
 const asBytes = (text) => Buffer.from(text, "utf8").toString("latin1")
 
-/** The records in this checkout: `[{ file, path, at, texts }]`, `texts` as `logGit` reads bytes. */
-export function readLogRecords({ dir }) {
+function parseRecord(file, data) {
+  const { path: log, at, offset, texts } = JSON.parse(data)
+  return { file, path: log, at, offset, texts: texts.map(asBytes) }
+}
+
+/** The publisher can skip records it cannot read. A refresh that attributes copies to writers requires a complete listing. */
+export function readLogRecords({ dir }, { strict = false } = {}) {
   const folder = path.join(dir, FOLDER)
   let names
   try {
     names = readdirSync(folder)
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return []
   }
   return names.filter((name) => name.endsWith(".json")).flatMap((name) => {
     const file = path.join(folder, name)
     try {
-      const { path: log, at, texts } = JSON.parse(readFileSync(file, "utf8"))
-      return [{ file, path: log, at, texts: texts.map(asBytes) }]
-    } catch {
+      return [parseRecord(file, readFileSync(file, "utf8"))]
+    } catch (error) {
+      if (strict) throw error
       // Another process finished with it between the listing and the read.
       return []
     }
@@ -218,6 +238,183 @@ function logOnDisk(top, rel) {
   return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "latin1") : null
 }
 
+// Only the optional reply check has a work limit. The publisher still reads every entry, whatever its size.
+export const LOG_CHECK_BYTES = 4 * 1024 * 1024
+
+const versionOf = stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+export const logVersion = file => versionOf(lstatSync(file, { bigint: true }))
+
+async function readForNotice(file, limit, signal) {
+  signal?.throwIfAborted()
+  const info = await fs.lstat(file).catch(error => {
+    if (error.code !== "ENOENT") throw error
+    return null
+  })
+  if (!info?.isFile()) return null
+  if (info.size > limit) return undefined
+  const handle = await fs.open(file, "r")
+  try {
+    const opened = await handle.stat()
+    if (opened.dev !== info.dev || opened.ino !== info.ino || opened.size !== info.size) return undefined
+    signal?.throwIfAborted()
+    const buffer = Buffer.alloc(info.size + 1)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    return bytesRead === info.size ? buffer.subarray(0, bytesRead) : undefined
+  } finally {
+    await handle.close()
+  }
+}
+
+// A replacement can leave every byte and timestamp of the log unchanged. When the queue changes,
+// check whether another receipt names this log. Keep only names for one small queue, never entry text.
+const QUEUE_CHECK_LIMIT = 32
+let lastQueue
+async function queueSnapshot(folder, version, signal) {
+  if (lastQueue?.folder === folder && lastQueue.version === version) return lastQueue
+  const paths = new Map()
+  let remaining = 64 * 1024, count = 0
+  try {
+    for await (const { name } of await fs.opendir(folder)) {
+      if (++count > QUEUE_CHECK_LIMIT) break
+      if (!name.endsWith(".json")) continue
+      const bytes = await readForNotice(path.join(folder, name), remaining, signal)
+      if (!bytes) return { version }
+      remaining -= bytes.length
+      paths.set(name, fold(JSON.parse(bytes.toString("utf8")).path))
+    }
+  } catch {
+    // Share a failed inspection across this reply's holds only. Access may recover without a directory change.
+    return { version }
+  }
+  lastQueue = { folder, version, paths: count > QUEUE_CHECK_LIMIT ? null : paths }
+  return lastQueue
+}
+
+async function possibleReplacement(queue, hold, receipts, signal) {
+  if (!hold.queueVersion) return false
+  const { folder } = queue
+  const version = versionOf(await fs.lstat(folder, { bigint: true }))
+  if (version === hold.queueVersion) return false
+  queue.snapshot ??= await queueSnapshot(folder, version, signal)
+  const { paths } = queue.snapshot
+  if (!paths || versionOf(await fs.lstat(folder, { bigint: true })) !== queue.snapshot.version) return true
+  const file = fold(hold.gitPath)
+  return [...paths].some(([name, log]) => log === file && !receipts.has(name))
+}
+
+/** Only receipts named by the notice can identify a writer. Never settle a record on the reply path. */
+export async function heldLogEntries(root, holds, signal) {
+  const checkout = checkoutOf(root)
+  if (!checkout) return []
+  const top = realpathSync.native(checkout.top)
+  const desk = realpathSync.native(root)
+  const queue = { folder: path.join(checkout.dir, FOLDER) }
+  const held = []
+  for (const hold of holds) {
+    signal?.throwIfAborted()
+    try {
+      const file = path.resolve(top, hold.gitPath)
+      if (path.relative(desk, file).split(path.sep).join("/") !== hold.path || !stillInPlace(checkout, hold.gitPath)) continue
+      const candidates = []
+      let budget = LOG_CHECK_BYTES
+      const receipts = new Set(hold.ids)
+      if (hold.headerId) receipts.add(hold.headerId)
+      for (const id of receipts) {
+        const receipt = path.join(checkout.dir, FOLDER, id)
+        const bytes = await readForNotice(receipt, budget, signal)
+        if (bytes === null) continue
+        if (!bytes) { budget = 0; break }
+        budget -= bytes.length
+        const record = parseRecord(receipt, bytes.toString("utf8"))
+        if (record.path !== hold.gitPath && !samePlace(top, record.path, hold.gitPath)) continue
+        for (const [index, text] of record.texts.entries()) {
+          const copy = hold.copies?.[`${id}:${index}`]
+          if (text && (hold.ids.includes(id) || HEADER.test(lf(text)))) candidates.push({ id, text, copy })
+        }
+      }
+      if (budget && !candidates.length) continue
+      // Bound the matching work as well as the read: each recorded entry can cost one pass over the log.
+      const bytes = budget ? await readForNotice(file, budget / candidates.length, signal) : undefined
+      if (bytes === null) continue
+      if (!bytes) {
+        held.push({ ...hold, unavailable: true, limited: true })
+        continue
+      }
+      signal?.throwIfAborted()
+      const disk = bytes.toString("latin1")
+      const normalized = lf(disk)
+      const entries = candidates.filter(entry => normalized.includes(lf(entry.text)))
+      // The generated header counts when comparing staged text, but never identifies a waiting writer on its own.
+      const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
+      if (!ids.length) continue
+      const changed = await possibleReplacement(queue, hold, receipts, signal)
+      held.push({ ...hold, ids, entries, disk, changed })
+    } catch {
+      held.push({ ...hold, unavailable: true })
+    }
+  }
+  return held
+}
+
+// The publication batch predates the index check. Even a single entry can have a new writer by then.
+export function logHoldReceipts(checkout, { path: file, bases }) {
+  const log = path.join(checkout.top, file)
+  const queue = path.join(checkout.dir, FOLDER)
+  for (let attempt = 0; ; attempt++) {
+    if (!stillInPlace(checkout, file)) return { ids: [] }
+    const version = logVersion(log)
+    const queueVersion = logVersion(queue)
+    const disk = logOnDisk(checkout.top, file)
+    if (!disk) return { ids: [] }
+    const records = readLogRecords(checkout, { strict: true }).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
+    if (version === logVersion(log) && queueVersion === logVersion(queue)) {
+      const { occurrences } = compareLog(bases, disk, records.flatMap(record => record.texts))
+      return { ...observedCopies(records, disk, occurrences), version, queueVersion }
+    }
+    // Retry the observation once, never the publication. A moving target cannot confirm a writer.
+    if (attempt) return { ids: records.map(record => path.basename(record.file)) }
+  }
+}
+
+// Keep the ordinal of each copy the worker saw, not its text. A later identical append belongs to a different writer.
+function observedCopies(records, disk, occurrences) {
+  const writers = records.flatMap(record => {
+    let offset = record.offset
+    return record.texts.map((text, index) => {
+      const at = Number.isSafeInteger(offset) && disk.startsWith(text, offset) ? lf(disk.slice(0, offset)).length : null
+      offset += text.length
+      return { id: path.basename(record.file), key: lf(text), index, at }
+    })
+  })
+  const byText = Map.groupBy(writers, writer => writer.key)
+  const ids = new Set()
+  const copies = {}
+  let headerId
+  for (const { key, copy, total, at } of occurrences) {
+    const matches = byText.get(key)
+    const exact = matches.filter(writer => writer.at === at)
+    // Two receipts at the same offset are ambiguous. Retain the hold, but confirm neither writer.
+    const candidates = exact.length ? exact : matches
+    for (const { id, index } of candidates) {
+      copies[`${id}:${index}`] = candidates.length === 1 && (exact.length || total === 1) ? copy : null
+      if (HEADER.test(key)) headerId = id
+      else ids.add(id)
+    }
+  }
+  return { ids: [...ids], headerId, copies }
+}
+
+export function missingLogIds({ entries, changed }, compared) {
+  const ids = [], uncertain = []
+  for (const { id, text, copy } of entries) {
+    if (HEADER.test(lf(text))) continue
+    const waiting = compared.stillMissing(text, copy)
+    if (waiting === null || (waiting && changed)) uncertain.push(id)
+    else if (waiting) ids.push(id)
+  }
+  return { ids, uncertain }
+}
+
 function placesOf(text, part) {
   const places = []
   for (let at = text.indexOf(part); at !== -1; at = text.indexOf(part, at + part.length)) places.push(at)
@@ -227,6 +424,7 @@ function placesOf(text, part) {
 /**
  * Compares the recorded `texts` with a log `base` (a committed or staged version, or several that each count) and the file on `disk`:
  * - `missing`: the texts the file holds and every `base` lacks, in the file's order. A text that is no longer in the file is not among them;
+ * - `occurrences`: the same entries with their copy numbers, for `stillMissing(text, copy)` to check after another write;
  * - `rest`: the file with those texts taken out, which is `base` itself unless somebody else changed the log;
  * - `settled(text)`: `base` holds the text, and the file has no further copy of it;
  * - `whole(text)`: every record of the text is among the missing ones.
@@ -242,8 +440,8 @@ export function compareLog(base, disk, texts) {
     const before = Math.max(...inBases.map((text) => placesOf(text, key).length))
     const now = placesOf(onDisk, key)
     const missing = now.slice(Math.max(before, now.length - same.length))
-    found.push(...missing.map((at) => ({ at, key, text: same[0].text })))
-    held.set(key, { settled: before > 0 && missing.length === 0, whole: missing.length === same.length })
+    found.push(...missing.map((at, i) => ({ at, key, text: same[0].text, total: now.length, copy: now.length - missing.length + i + 1 })))
+    held.set(key, { before, total: now.length, settled: before > 0 && missing.length === 0, whole: missing.length === same.length })
     // Blanked rather than cut, so every other place stays where it was.
     const blank = "\0".repeat(key.length)
     inBases = inBases.map((text) => text.replaceAll(key, () => blank))
@@ -252,7 +450,14 @@ export function compareLog(base, disk, texts) {
   found.sort((a, b) => a.at - b.at)
   let rest = lf(disk)
   for (const { at, key } of found.toReversed()) rest = rest.slice(0, at) + rest.slice(at + key.length)
-  return { missing: found.map(({ text }) => text), rest, settled: (text) => held.get(lf(text)).settled, whole: (text) => held.get(lf(text)).whole }
+  const stillMissing = (text, copy) => {
+    const { before, total } = held.get(lf(text))
+    if (before >= total) return false
+    // A log can still be blocked without proof that this particular writer's copy is the one waiting.
+    if (!Number.isSafeInteger(copy) || copy < 1 || copy > total) return null
+    return before < copy
+  }
+  return { missing: found.map(({ text }) => text), occurrences: found, stillMissing, rest, settled: (text) => held.get(lf(text)).settled, whole: (text) => held.get(lf(text)).whole }
 }
 
 // Which of `files` Git keeps out: an ignore rule covers them (never a file the index holds), or they are where Git takes no file, such as inside a
@@ -266,8 +471,8 @@ function ignoredLogs(top, files, spawnGit) {
   return each.includes(null) ? null : new Set(each.flatMap((found) => [...found]))
 }
 
-/** Whether the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries. Null when that cannot be told. */
-export function otherTextState(root, rel, spawnGit) {
+/** Whether the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries: in the file, or with `staged` in the version Git's index holds, which can differ. Null when that cannot be told. */
+export function otherTextState(root, rel, spawnGit, { staged = false } = {}) {
   // Text looks like somebody else's when Git can't say where it came from, so that answer counts only when no call was cut off.
   let cutOff = false
   const asked = (command, args, options) => {
@@ -278,28 +483,93 @@ export function otherTextState(root, rel, spawnGit) {
   try {
     const checkout = checkoutOf(root)
     const place = placeInCheckout(checkout, root, rel)
-    const other = place !== null && otherTextIn(checkout, place, asked)
+    const other = place !== null && otherTextIn(checkout, place, asked, staged)
     return other === true && cutOff ? null : other
   } catch {
     return null
   }
 }
 
-function otherTextIn(checkout, place, spawnGit) {
-  const records = [...readLogRecords(checkout), ...(unrecorded.get(checkout.dir) ?? [])]
+/**
+ * Whether Git's index holds a change to the log at `rel` that isn't Desk's and that the file doesn't show, so that staging the file would drop it: text,
+ * a removal, another order, or the whole log taken out. "conflict" when Git still has the log as a merge conflict, and null when none of that can be told.
+ * An index left at a version already committed holds nobody's change.
+ */
+export function stagedOnlyState(root, rel, spawnGit) {
+  try {
+    const checkout = checkoutOf(root)
+    const { top } = checkout
+    const records = knownEntries(checkout)
+    const spell = gitSpelling(top, [placeInCheckout(checkout, root, rel), ...records.map((record) => record.path)], spawnGit)
+    const file = spell(placeInCheckout(checkout, root, rel))
+    const read = (commit, place) => textIn(top, commit, place, spawnGit, { sure: true })
+    const [staged, disk] = [read("", file), logOnDisk(top, file)]
+    let [was, head] = [file, read("HEAD", file)]
+    const git = logGit(top, spawnGit)
+    if (staged === null) {
+      const unmerged = git(["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file])
+      if (unmerged === null) return null
+      if (unmerged !== "") return "conflict"
+      // Somebody took the log out of Git only when the file here still has all of it. Else the old one was moved or deleted, and this is a new task's.
+      // Two logs can say the same words, or have an entry from the same minute, so a line counts with the heading it stands under.
+      const [was, here] = [head, disk].map((text) => {
+        let heading = ""
+        return lf(text ?? "").split("\n").flatMap((line) => {
+          if (line.startsWith("#")) heading = line
+          return line === "" || line.startsWith("#") || line.startsWith("Append-only") ? [] : [`${heading}\n${line}`]
+        })
+      })
+      return was.length > 0 && was.every((line) => here.includes(line))
+    }
+    const other = otherTextState(root, rel, spawnGit, { staged: true })
+    if (other !== true) return other
+    // An earlier step may have moved the log without committing it.
+    if (head === null) {
+      was = movedFrom(top, file, records.map((record) => spell(record.path)), spawnGit)[0] ?? file
+      head = read("HEAD", was)
+    }
+    // Desk's own entries are left out, so a line somebody staged isn't taken for the same line in one of them.
+    const own = records.filter((record) => [file, was].includes(spell(record.path))).flatMap((record) => record.texts)
+    const [before, now, here] = [head, staged, disk].map((text) => compareLog("", text ?? "", own).rest.split("\n").filter((line) => line !== ""))
+    if (inOrder(now, here) && !putsBack(before, now, here)) return false
+    const committed = git(["log", "-1", "--format=%H", `--find-object=${git(["rev-parse", "--verify", `:${file}`])?.trim()}`, "HEAD", "--", file, was])
+    return committed === null ? null : committed.trim() === ""
+  } catch {
+    return null
+  }
+}
+
+// Whether `there` has all of `lines` in their order, whatever it has between them.
+function inOrder(lines, there) {
+  let at = 0
+  for (const line of there) if (line === lines[at]) at += 1
+  return at === lines.length
+}
+
+// Whether `here` has back a line of `before` that `now` took out.
+function putsBack(before, now, here) {
+  const count = (lines, line) => lines.filter((other) => other === line).length
+  return [...new Set(before)].some((line) => count(now, line) < Math.min(count(before, line), count(here, line)))
+}
+
+// Every entry of Desk's that has a record, on disk or in this process.
+const knownEntries = (checkout) => [...readLogRecords(checkout), ...(unrecorded.get(checkout.dir) ?? [])]
+
+function otherTextIn(checkout, place, spawnGit, staged) {
+  const records = knownEntries(checkout)
   const spell = gitSpelling(checkout.top, [place, ...records.map((record) => record.path)], spawnGit)
   if (spell === null) return null
   const file = spell(place)
-  const disk = logOnDisk(checkout.top, file)
-  if (disk === null) return false
+  const text = staged ? textIn(checkout.top, "", file, spawnGit, { sure: true }) : logOnDisk(checkout.top, file)
+  if (text === null) return false
   const versions = knownVersions(checkout.top, file, spawnGit, { sure: true })
   const own = (...places) => records.filter((record) => places.includes(spell(record.path))).flatMap((record) => record.texts)
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
-  if (!addsOtherText(versions, disk, own(file))) return false
-  if (archivedLogs(checkout.top, file, versions[0] !== null, spawnGit).some(({ was, text }) => !addsOtherText([text], disk, own(file, was)))) return false
+  if (!addsOtherText(versions, text, own(file))) return false
+  if (archivedLogs(checkout.top, file, versions[0] !== null, spawnGit).some(({ was, wrote }) => !addsOtherText([wrote], text, own(file, was)))) return false
   // A log an earlier step moved without committing is compared with the one it was.
   const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
-  return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), disk, own(file, was)))
+  return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), text, own(file, was)))
 }
 
 // The log at `file` as an archive that stopped before its commit recorded writing it, with its links updated (#4178): the archived task's log, which HEAD has only at its
@@ -309,8 +579,8 @@ function archivedLogs(top, file, inHead, spawnGit) {
   const root = Buffer.from(git(["rev-parse", "--show-toplevel"]) ?? "", "latin1").toString("utf8").trim()
   return archiveWrites({ stateDir: resolveDeskStateDir(), root, file }).filter(({ was }) => (was === file) === inHead).flatMap(({ was, before, sha }) => {
     const [then, now] = (git(["rev-parse", `${before}:${was}`, `HEAD:${was}`]) ?? "").split("\n")
-    const text = then && then === now ? logText(git, file, { sha }) : null
-    return text === null ? [] : [{ was, text }]
+    const wrote = then && then === now ? logText(git, file, { sha }) : null
+    return wrote === null ? [] : [{ was, wrote }]
   })
 }
 
@@ -372,14 +642,15 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     // Whoever published an entry, the version this file was made from then holds it, even when a later one doesn't.
     const from = onto === null ? "HEAD" : textMadeFrom({ top: checkout.top, file, onto, spawnGit })
     const had = from === "HEAD" ? "" : git(["cat-file", "--filters", `${from}:${file}`]) ?? ""
-    const compared = compareLog([base, had, committed], disk, own.flatMap((record) => record.texts))
+    const bases = [base, had, committed]
+    const compared = compareLog(bases, disk, own.flatMap((record) => record.texts))
     for (const record of own) {
       const age = Date.now() - record.at
       const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS)
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
       if (done || gone) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, disk, entry, inHead, base, records: own, missing: compared.missing, whole: compared.whole })
+    logs.push({ path: file, disk, entry, inHead, base, bases, records: own, missing: compared.missing, whole: compared.whole })
   }
   return logs
 }

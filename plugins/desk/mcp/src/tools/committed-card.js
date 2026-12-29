@@ -4,6 +4,7 @@ import { fastGitAnswer, readUpstreamRefs } from "../runtime/fast-refs.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
+import { worktreePublication } from "../runtime/worktree-publication.js"
 import { archiveReaders } from "./task-archive-due.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
@@ -45,6 +46,16 @@ export function readCommittedCard(filePath, spawnGit, revision = "HEAD") {
   } catch {
     return { onGit: true, state: "unreadable", status: null, data: null }
   }
+}
+
+/**
+ * The default branch a write to `filePath` from this other branch publishes to, when that branch doesn't hold the file yet; otherwise null.
+ * A linked worktree with its own pull request publishes from its own HEAD, so it never has to wait for the default branch.
+ */
+export function defaultBranchLacking(filePath, spawnGit) {
+  if (worktreePublication()) return null
+  const base = defaultBranchForPublication(path.dirname(filePath), spawnGit)
+  return base !== null && readCommittedCard(filePath, spawnGit, `refs/remotes/origin/${base}`).state === "absent" ? base : null
 }
 
 // The readers named on the committed card, or on the published one when the committed card names none.
