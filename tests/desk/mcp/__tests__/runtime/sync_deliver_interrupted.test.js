@@ -78,6 +78,34 @@ const switchBranch = desk => () => {
 }
 const lockOf = desk => path.join(desk, ".git", "index.lock")
 
+for (const [local, incoming, ignored, same] of [
+  ["clash.md", "clash.md", true, false],
+  ["clash.md", "clash.md", true, true],
+  ["cache/clash.md", "cache/clash.md", true, false],
+  ["cache/clash.md", "cache", true, false],
+  ["clash.md", "clash.md", false, false],
+]) test(`#4284: catch-up protects ${local} against ${incoming} (${ignored ? "ignored" : "untracked"}, ${same ? "identical" : "different"})`, async () => {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, incoming, "incoming\n", "incoming")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  if (ignored) await write(desk, ".git/info/exclude", local.startsWith("cache/") ? "/cache/\n" : "/clash.md\n")
+  const content = same ? "incoming\n" : "personal\n"
+  await write(desk, local, content)
+  const head = git(desk, ["rev-parse", "HEAD"]).trim()
+  const result = catchUpBehind({ root: desk })
+  if (same) {
+    assert.equal(result.state, "caught_up")
+    assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), git(desk, ["rev-parse", "origin/main"]).trim())
+  } else {
+    assert.equal(result.state, "behind")
+    assert.equal(result.reason, "local_changes")
+    assert.ok(result.paths.includes(local), JSON.stringify(result))
+    assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), head)
+  }
+  assert.equal(readFileSync(path.join(desk, local), "utf8"), content)
+})
+
 function repairable(desk) {
   writeFileSync(path.join(desk, "notes", "shared.md"), "staged only\n")
   git(desk, ["add", "notes/shared.md"])
