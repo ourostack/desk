@@ -6,7 +6,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 export const defaultTablePath = path.join(path.dirname(fileURLToPath(import.meta.url)), "suite-durations.json")
-// The predicted test time each shard should stay within (docs/ci.md: "When one grows past about 3.5 minutes, add shards").
+// The predicted test time each shard should stay within (docs/ci.md, "Keep the pull request under 10 minutes").
 export const SHARD_TARGET_SECONDS = 3.5 * 60
 
 // A missing table is not an error: every file then weighs the same and the plan is an even split by count.
@@ -33,11 +33,17 @@ export function assignShards(files, total, table = loadDurations()) {
   return shards
 }
 
-// The fewest shards that keep each one within the target; the Windows suite's first job starts this many. A file that takes longer than the target alone gets its own shard, and more shards would not help it.
+// The fewest shards that keep each one within the target; the Windows suite and the coverage run start this many. A file that takes longer than the target alone gets its own shard, and more shards would not help it.
 export function shardsNeeded(files, table = loadDurations()) {
   let total = 1
   while (assignShards(files, total, table).some((shard) => shard.seconds > SHARD_TARGET_SECONDS && shard.files.length > 1)) total += 1
   return total
+}
+
+// The step outputs a workflow builds its shard matrix from.
+export function shardOutputs(files, table) {
+  const total = shardsNeeded(files, table)
+  return `shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}`
 }
 
 // The files of shard `index` (1-based) of `total`.
