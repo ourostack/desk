@@ -210,13 +210,15 @@ const sameText = (...texts) => new Set(texts.map((text) => text.replace(/\n+$/u,
 
 // Whether `main`, a version on the default branch, has everything that changed from `held` to `next` on this branch: that change is all
 // that made `main` out of `earlier`, the version before it, or `main` has each part in its own place. A line `newest`, the default
-// branch's text now, has again doesn't count as taken out: this branch may have taken it out after that.
-function hasChange({ git, scratch }, { held, earlier, main, next, newest }) {
-  const [old, there, now, last] = [held, main, next, newest].map(lineCounts)
+// branch's text now, has again doesn't count as taken out: this branch may have taken it out after that. Nor does a line from `before`,
+// where the branch left it, count as put back when `newest` lacks it.
+function hasChange({ git, scratch }, { before, held, earlier, main, next, newest }) {
+  const [first, old, there, now, last] = [before, held, main, next, newest].map(lineCounts)
   const [added, removed] = [[now, old], [old, now]].map(([more, less]) => [...more].filter(([line, times]) => times > (less.get(line) ?? 0)).map(([line]) => line))
   // Counting is quick, and rules out most versions before Git joins anything.
   if (!added.every((line) => there.has(line)) || (removed.length > 0 && !removed.some((line) => (there.get(line) ?? 0) < old.get(line)))) return false
   if (removed.some((line) => (last.get(line) ?? 0) >= old.get(line))) return false
+  if (added.some((line) => first.get(line) >= now.get(line) && (last.get(line) ?? 0) < now.get(line))) return false
   const gives = (sides) => {
     const { text } = joinEdits({ base: held, mine: next, git, scratch, ...sides })
     return text !== undefined && sameText(text, main)
@@ -234,7 +236,7 @@ function lastPublished({ git, file, onto, fork, scratch }, before, newest) {
   for (const main of versionsOf(git, file, ["--first-parent", "--ancestry-path", `${fork}..${onto}`])) {
     const left = later
     for (const [i, next] of left.entries()) {
-      if (sameText(held, next) || !hasChange({ git, scratch }, { held, earlier, main, next, newest })) continue
+      if (sameText(held, next) || !hasChange({ git, scratch }, { before, held, earlier, main, next, newest })) continue
       held = next
       later = left.slice(i + 1)
     }

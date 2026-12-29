@@ -726,6 +726,7 @@ for (const [what, later] of [
 })
 
 const PARA = (text) => text.replace("First note.", "$&\n\nBranch paragraph")
+const NO_NOTE = (text) => text.replace("First note.\n", "")
 const LONG = "Published words. ".repeat(30).trim()
 for (const [what, steps, says] of [
   ["took back text main has", [[PARA, "both"], [(text) => text.replace("\n\nBranch paragraph", ""), "mine"]], /took out "## Notes\\nBranch paragraph"/u],
@@ -734,6 +735,7 @@ for (const [what, steps, says] of [
   ["added a line after a long published one", [[(text) => text.replace("First note.", `$&\n\n${LONG}`), "both"], [(text) => `${text}\nSecond point.\n`, "mine"]], /This branch added "(?!.*Published words).*Second point\./u],
   ["took back text a merge commit gave main", [[PARA, "mine"], [(text) => text.replace("# Track", "# Their track"), "theirs"], [null, "merge"], [(text) => text.replace("\n\nBranch paragraph", ""), "mine"]], /took out "## Notes\\nBranch paragraph"/u],
   ["took out text main had taken out and put back", [[PARA, "both"], [(text) => text.replace("\n\nBranch paragraph", ""), "theirs"], [PARA, "theirs"], [(text) => text.replace("\n\nBranch paragraph", ""), "mine"]], /took out "## Notes\\nBranch paragraph"/u],
+  ["put back text main had put back and taken out again", [[NO_NOTE, "both"], [(text) => `${text}First note.\n`, "theirs"], [NO_NOTE, "theirs"], [(text) => `${text}First note.\n`, "mine"]], /added "## Notes\\nFirst note\."/u],
   ["took a line out where main has reworded it", [[(text) => text.replace("First note.\n", ""), "mine"], [(text) => text.replace("First note.", "First note, theirs."), "theirs"]], /took out "## Notes\\nFirst note\."/u],
 ]) test(`a save shows only what main hasn't taken in when the branch ${what}`, async () => {
   const { mine, other, theirs, main } = await fixture()
@@ -793,4 +795,21 @@ for (const [what, ours, main_] of [
   const saved = await again(mine, TRACK)
   assert.equal(saved.status, "committed", JSON.stringify(saved))
   assert.equal(main(TRACK), wanted)
+})
+
+for (const [what, change, says] of [
+  ["took out an entry main has", (text) => text.replace(entry(1, "Seed entry"), ""), /took out "## 2026-01-01 09:00\\nSeed entry"/u],
+  ["added words main has in another entry", (text) => text.replace("Seed entry", "$&\n\nTheir words"), /added "## 2026-01-01 09:00\\nTheir words"/u],
+]) test(`a save of a log is shown, not undone, when the branch ${what}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, LOG, change)
+  await theirs(LOG, (text) => text + entry(2, "Their words"))
+  const before = main(LOG)
+  await fs.appendFile(path.join(mine, LOG), entry(3, "Saved later"))
+  const here = await fs.readFile(path.join(mine, LOG), "utf8")
+  const answer = await again(mine, LOG)
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, says)
+  assert.equal(main(LOG), before)
+  assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), here)
 })

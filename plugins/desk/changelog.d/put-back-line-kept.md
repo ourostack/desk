@@ -1,0 +1,1 @@
+Saving a `track.md` or `log.md` with `desk_save` from another branch no longer drops a line the branch put back after the default branch had put it back and taken it out again. Desk publishes nothing and shows the line.
