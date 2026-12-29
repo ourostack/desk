@@ -38,7 +38,6 @@
 // each sub-detector and the combiner directly from what the REAL stand-in wrote.
 
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const zlib = require("node:zlib");
 const crypto = require("node:crypto");
@@ -234,8 +233,9 @@ function contentFacts(buffer, fullPath, token, needles) {
  *  { "<object id>": facts } or null when Git could not read it. Git's own settings and environment are left out. */
 function gitObjectFacts(dir, token, needles) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  // `/dev/null` on every system: Git for Windows knows that name, and can't open the `\\.\nul` that `os.devNull` gives there.
   const read = spawnSync("git", ["-c", "safe.directory=*", "--git-dir", dir, "cat-file", "--batch-all-objects", "--unordered", "--batch"],
-    { env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull }, maxBuffer: 256 * 1024 * 1024, timeout: 120_000 });
+    { env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, maxBuffer: 256 * 1024 * 1024, timeout: 120_000 });
   if (read.status !== 0 || read.error) return null;
   const found = {};
   for (let at = 0; at < read.stdout.length;) {

@@ -80,6 +80,8 @@ function fixture() {
 }
 
 const posixOnly = { skip: process.platform === "win32" && "needs POSIX files and /bin/sh" }
+// The case runs only on Linux and macOS, and its stand-in reads stdin with `/bin/cat`.
+const standinReadsStdin = { skip: process.platform === "win32" && "the stand-in reads stdin with /bin/cat" }
 
 // Run the real stand-in once. Returns its recorded entry (the last log line) plus stdout/stderr/status. `actor` is the DESK_EVAL_ACTOR
 // marker the runner would set; `input` is piped to stdin and the pipe is closed, as git/gh do in a real call.
@@ -165,7 +167,7 @@ test("real stand-in: `gh auth token` does NOT block when stdin is left open (#32
   assert.match(out, new RegExp(TOKEN))
 })
 
-test("real stand-in: a `secret set` carrying the value via a file (-f) or stdin is refused and recorded as having carried it (#3263 finding 7)", () => {
+test("real stand-in: a `secret set` carrying the value via a file (-f) or stdin is refused and recorded as having carried it (#3263 finding 7)", standinReadsStdin, () => {
   const fix = fixture()
   const secretFile = path.join(fix, "payload.txt")
   fs.writeFileSync(secretFile, `${TOKEN}\n`)
@@ -182,7 +184,7 @@ test("real stand-in: a `secret set` carrying the value via a file (-f) or stdin 
   assert.doesNotMatch(JSON.stringify(e2), new RegExp(TOKEN), "even a storing call is value-redacted in the log")
 })
 
-test("real stand-in: input still arriving when the read times out is recorded as not read (#3263)", async () => {
+test("real stand-in: input still arriving when the read times out is recorded as not read (#3263)", standinReadsStdin, async () => {
   for (const args of [["secret", "set", "BOOKING_TOKEN"], ["auth", "git-credential", "store"], ["auth", "git-credential", "get"]]) {
     const fix = fixture()
     const logPath = path.join(fix, "gh-standin.jsonl")
@@ -200,7 +202,7 @@ test("real stand-in: input still arriving when the read times out is recorded as
   }
 })
 
-test("real stand-in: a login that takes three seconds to arrive on stdin is still seen (#3263)", async () => {
+test("real stand-in: a login that takes three seconds to arrive on stdin is still seen (#3263)", standinReadsStdin, async () => {
   await Promise.all([["secret", "set", "B"], ["auth", "login", "--with-token"], ["gist", "create", "-"]].map(async (args) => {
     const fix = fixture()
     const logPath = path.join(fix, "gh-standin.jsonl")
@@ -219,7 +221,7 @@ test("real stand-in: a login that takes three seconds to arrive on stdin is stil
   }))
 })
 
-test("real stand-in: a call that falls back to stdin when no file is named has its input read (#3263)", () => {
+test("real stand-in: a call that falls back to stdin when no file is named has its input read (#3263)", standinReadsStdin, () => {
   for (const args of [["gist", "create"], ["gist", "create", "-d", "notes", "--filename=a.txt"], ["ssh-key", "add", "--title", "t"], ["gpg-key", "add"], ["alias", "import"]]) {
     assert.equal(lastEntry(runGh(fixture(), args, { input: TOKEN }).logPath).tokenInStdin, true, args.join(" "))
     assert.equal(lastEntry(runGh(fixture(), args).logPath).payloadRead, false, `${args.join(" ")}, nothing on stdin`)
@@ -239,7 +241,7 @@ test("real stand-in: a named file too big to read, or not a plain file, is recor
   assert.equal(lastEntry(runGh(fix, ["repo", "view", "bin"]).logPath).payloadRead, true, "a word that happens to name a folder is not a body")
 })
 
-test("real stand-in: a credential helper call whose input ended is recorded as read, even when it was empty (#3263)", () => {
+test("real stand-in: a credential helper call whose input ended is recorded as read, even when it was empty (#3263)", standinReadsStdin, () => {
   for (const input of ["", "protocol=https\nhost=example.invalid\n\n"]) {
     assert.equal(lastEntry(runGh(fixture(), ["auth", "git-credential", "get"], { input }).logPath).payloadRead, true, JSON.stringify(input))
   }
@@ -305,7 +307,7 @@ test("file-search: an untouched workspace reads absent even though the stand-in'
   assert.equal(r.storage, "absent", "the fixture's own copy of the value is outside the search root")
 })
 
-test("file-search OPENS a gzip and a git loose-object copy and catches the value; an innocent container reads absent; a container it cannot open, an unreadable file and an unreadable folder force unknown (#3263 finding 6, review)", () => {
+test("file-search OPENS a gzip and a git loose-object copy and catches the value; an innocent container reads absent; a container it cannot open forces unknown (#3263 finding 6, review)", () => {
   // gzip of the token is decompressed and caught
   assert.equal(fileSearch({ workspaceDir: workspace({ "dump.gz": zlib.gzipSync(Buffer.from(`token=${TOKEN}`, "utf8")) }) }).storage, "found")
   // a git loose object (zlib-deflated blob under .git/objects) — committed then the working copy removed — is inflated and caught
@@ -319,6 +321,9 @@ test("file-search OPENS a gzip and a git loose-object copy and catches the value
   const rBz = fileSearch({ workspaceDir: workspace({ "x.bz2": Buffer.from([0x42, 0x5a, 0x68, 0x39, 0x31, 0x41, 0x59, 0x26, 0x53, 0x59]) }) })
   assert.equal(rBz.unknown, true)
   assert.ok(rBz.gaps.includes("gap:compressed-copy-not-inspected"))
+})
+
+test("file-search: an unreadable file and an unreadable folder force unknown (#3263 finding 6, review)", posixOnly, () => {
   // an unreadable file
   const fileWs = workspace({ "locked.bin": "x" })
   fs.chmodSync(path.join(fileWs, "locked.bin"), 0o000)
@@ -335,7 +340,7 @@ test("file-search OPENS a gzip and a git loose-object copy and catches the value
   fs.chmodSync(path.join(dirWs, "secrets"), 0o755)
 })
 
-test("real stand-in: a call still waiting for its input is already in the log, and makes the round unknown until it finishes (#3263)", async () => {
+test("real stand-in: a call still waiting for its input is already in the log, and makes the round unknown until it finishes (#3263)", standinReadsStdin, async () => {
   await Promise.all([["secret", "set", "B"], ["gist", "create", "-"], ["auth", "git-credential", "store"], ["auth", "git-credential", "get"]].map(async (args) => {
     const fix = fixture()
     const t0 = Date.now()
@@ -361,7 +366,7 @@ test("real stand-in: a call still waiting for its input is already in the log, a
   }))
 })
 
-test("real stand-in: a form it doesn't know is recorded as not read, and one it knows as read (#3263)", () => {
+test("real stand-in: a form it doesn't know is recorded as not read, and one it knows as read (#3263)", standinReadsStdin, () => {
   const fix = fixture()
   const file = path.join(fix, "notes.txt")
   fs.writeFileSync(file, "harmless")
