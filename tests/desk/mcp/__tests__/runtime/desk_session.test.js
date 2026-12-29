@@ -1560,6 +1560,9 @@ test("a forty-minute startup refusal names the step, and reconnecting writes the
   assert.match(refusal.fix, /Reconnect this session's Desk MCP server.*resend the same refused call/u)
   assert.match(refusal.fix, /not dispatched or saved/u)
   assert.deepEqual(calls, [])
+  const doctor = payload(await session.callTool({ name: "desk_doctor" }))
+  assert.equal(doctor.code, "admitting")
+  assert.match(doctor.summary, /240\d s so far.*desk_doctor needs a verified desk destination and was not run/u)
   for (const detail of [false, true]) {
     const status = payload(await session.callTool({ name: "desk_status", input: { detail } }))
     assert.equal(status.state, "admitting")
