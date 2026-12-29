@@ -1355,6 +1355,8 @@ function loadedKeyLocation(line) {
     .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
     .replace(/ \((where [^()]+)\)/gu, ", $1")
     .replace(/^relay and key are both on /u, "key is on ")
+    // Only as the whole line: "not ..." after a place is read loosely below.
+    .replace(/^relay and (?:loaded )?key are on (?=[a-z]+(?: [a-z]+){0,2}$)/u, "key is on ")
     .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
     .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
   const places = { host: [], key: [], not: [] };
