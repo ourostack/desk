@@ -1179,11 +1179,11 @@ async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiv
   return {
     next: [
       `${next}${dropped}.`,
-      `The folder is archived, but the card still says ${cardStatus}; this call did not change it.`,
+      `The folder is archived, but the card still says ${saidStatus(cardStatus)}; this call did not change it.`,
       ...(links ? [linksNext] : []),
       "Check the links inside the archived folder too.",
     ].join(" "),
-    card_status: cardStatus,
+    card_status: cardStatus ?? null,
     ...(links ? { links } : {}),
   }
 }
@@ -1747,6 +1747,10 @@ function stepAnswer({ row, blocked, ready, notes }) {
 // shape of. A `null` status skips the evaluation request further down
 // (`requestTaskTerminalSync` only requests one for a terminal status), but
 // the finalize request still fires.
+// What a reply says a card's status is; a card can lack one.
+const saidStatus = status => status ?? "no status"
+
+// undefined when the card has no `status`, null when there is no card that can be read.
 async function archivedTaskStatus(archivedFile) {
   if (!(await pathExists(archivedFile))) return null
   try {
@@ -1960,9 +1964,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
       const route = archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication })
       if (publication.status === "pending") {
-        publication.reason = `the folder has moved, but its card still says ${retainedStatus}, so the archive needs this task's \`evidence\`, or \`outcome: "cancelled"\``
+        publication.reason = `the folder has moved, but its card still says ${saidStatus(retainedStatus)}, so the archive needs this task's \`evidence\`, or \`outcome: "cancelled"\``
         const args = taskCall(statusContext.desk, track, slug, { evidence: EVIDENCE_BLANK })
-        const step = `Call task_archive with ${args} to finish this archive, or with \`outcome: "cancelled"\` instead of \`evidence\` if the work was dropped. The folder has moved, but its card still says ${retainedStatus}.`
+        const step = `Call task_archive with ${args} to finish this archive, or with \`outcome: "cancelled"\` instead of \`evidence\` if the work was dropped. The folder has moved, but its card still says ${saidStatus(retainedStatus)}.`
         return withArchiveFocus(statusContext, { track, slug }, archiveAgainAnswer({ path: relPath(deskRoot, archivedFile), publication, route, step, args }))
       }
       return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), publication, route)))
