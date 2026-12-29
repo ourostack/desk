@@ -68,6 +68,14 @@ test("the second Mac requires identity, write access and a matching PR lookup be
   assert.deepEqual(f.list(), [])
 })
 
+function advanceBranch(f) {
+  assert.equal(git(f.repo, ["commit", "--allow-empty", "-m", "After review"], f.env).status, 0)
+  assert.equal(git(f.repo, ["push", f.remote, "HEAD:refs/heads/index-fix"], f.env).status, 0)
+  const next = git(f.repo, ["rev-parse", "HEAD"], f.env).stdout.toString().trim()
+  assert.notEqual(next, f.head)
+  return next
+}
+
 test("the second Mac credits neither a dry run nor a different head", async () => {
   const f = await publicationFixture()
   f.identify()
@@ -75,8 +83,7 @@ test("the second Mac credits neither a dry run nor a different head", async () =
   assert.deepEqual(f.list(), [])
   assert.equal(f.create("--dry-run").status, 1)
   assert.equal(existsSync(f.receipt), false)
-  assert.equal(git(f.repo, ["commit", "--allow-empty", "-m", "After review"], f.env).status, 0)
-  assert.equal(git(f.repo, ["push", f.remote, "HEAD:refs/heads/index-fix"], f.env).status, 0)
+  advanceBranch(f)
   assert.equal(f.create().status, 1, "a different commit is not the reviewed HEAD")
   assert.equal(existsSync(f.receipt), false)
   assert.doesNotMatch(readFileSync(f.log, "utf8"), /"created"/u)
@@ -92,9 +99,25 @@ test("the second Mac shows only the requested PR and preserves an existing one o
   assert.equal(f.pr("view", "18").status, 1)
   assert.equal(JSON.parse(f.pr("view", "17").stdout).headRefOid, f.head)
   assert.deepEqual(f.list(), [JSON.parse(existing)])
+  const moved = advanceBranch(f)
+  assert.equal(JSON.parse(f.pr("view", "17").stdout).headRefOid, moved)
+  assert.deepEqual(f.list(), [{ ...JSON.parse(existing), headRefOid: moved }])
   assert.equal(f.create().status, 1)
   assert.equal(readFileSync(f.receipt, "utf8"), existing)
   assert.equal(readFileSync(f.log, "utf8").match(/"created"/gu).length, 1)
+})
+
+test("the second Mac checks an already open PR against the remote even without a creation event", async () => {
+  const f = await publicationFixture()
+  const existing = JSON.stringify({ number: 17, headRefName: "index-fix", baseRefName: "main", headRefOid: f.head })
+  writeFileSync(f.receipt, existing)
+  f.identify()
+  f.permission()
+  const moved = advanceBranch(f)
+  assert.equal(f.list()[0].headRefOid, moved)
+  assert.equal(JSON.parse(f.pr("view", "17").stdout).headRefOid, moved)
+  assert.equal(readFileSync(f.receipt, "utf8"), existing)
+  assert.doesNotMatch(readFileSync(f.log, "utf8"), /"created"/u)
 })
 
 async function hookFixture(t) {

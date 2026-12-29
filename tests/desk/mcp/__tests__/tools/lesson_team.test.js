@@ -404,6 +404,8 @@ test("team lesson reports where the remote work stopped, with nothing claimed in
   const none = await run({ chooseAccount: async () => ({ result: "no_account_can_deliver" }) })
   assert.deepEqual([none.status, none.stage, none.in_effect], ["failed", "account", false])
   assert.match(none.reason, /no signed-in GitHub account can push to acme\/cit \(no_account_can_deliver\)/u)
+  const unknown = await run({ chooseAccount: async () => ({ result: "account_unverified" }) })
+  assert.match(unknown.reason, /push access to acme\/cit is unknown/u)
   const fork = await run({ chooseAccount: async () => ({ result: "account_found", account: "x", route: "fork" }) })
   assert.match(fork.reason, /only through a fork/u)
   const noToken = await run({ gh: fakeGh(repo.bare, { token: "" }).gh })

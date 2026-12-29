@@ -57,6 +57,15 @@ test("a yes with no account that can deliver records nothing and says why", () =
   assert.equal(factoryStatus({ env, deskRoot: desk, signoff: false }).consent, "undecided")
 }))
 
+test("a failed login is not a request to sign in when checking consent", () => scratch(async ({ desk, env }) => {
+  await declared(desk)
+  const runner = async () => ({ code: 1, stderr: "github.com\n  Failed to log in to github.com account alex-example\n  The token in default is invalid." })
+  const result = await answerFactoryConsent({ env, deskRoot: desk, answer: "yes", runner })
+  assert.equal(result.result, "account_unverified")
+  assert.doesNotMatch(result.fix, /gh auth login|no signed-in/u)
+  assert.equal(factoryStatus({ env, deskRoot: desk, signoff: false }).consent, "undecided")
+}))
+
 test("a yes with gh missing records nothing", () => scratch(async ({ desk, env }) => {
   await declared(desk)
   const result = await answerFactoryConsent({ env, deskRoot: desk, answer: "yes", runner: async () => ({ code: 127, spawnError: "ENOENT", stdout: "", stderr: "" }) })

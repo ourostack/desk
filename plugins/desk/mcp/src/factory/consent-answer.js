@@ -27,6 +27,7 @@ export async function answerFactoryConsent({ env, deskRoot, answer, runner = und
   if (consent !== "undecided") return { status: "refused", code: "factory_already_decided", store, consent, fix: "This store's decision is already recorded. Do not ask the operator again." }
   if (answer === "no") return recorded(store, await setConsent(env, { store, contribute: false }))
   const found = await chooseAccount({ store, runner: runner ?? ghRunner({ env }) })
+  if (found.result === "account_unverified") return { status: "not_recorded", store, ...found, fix: `Check why gh could not verify the accounts in \`accounts\` before retrying. Access to ${store} is unknown.` }
   if (found.result !== "account_found") return { status: "not_recorded", store, result: found.result, ...(Array.isArray(found.accounts) ? { accounts: found.accounts } : {}), fix: NO_ACCOUNT_FIX(store) }
   return recorded(store, await setConsent(env, { store, contribute: true, account: found.account }), found.account)
 }

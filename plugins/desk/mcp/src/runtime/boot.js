@@ -798,12 +798,8 @@ export async function resolvePushAccounts({
     : chooseAccount({ store, runner, deadlineMs: Math.min(remaining, perCallTimeoutMs), now }))))
   const resolved = new Map(stores.map((store, index) => [store, answers[index]]))
   for (const entry of entries) results.push({ ...entry.label, store: entry.store, ...resolved.get(entry.store) })
-  // An account gh could not read has not been checked for push access.
-  for (const entry of results) {
-    if (entry.result !== "no_account_can_deliver") continue
-    if (entry.accounts.length === 0) entry.result = "no_account_found"
-    else if (entry.accounts.some((item) => item.reason === "auth_failed")) entry.result = "token_unavailable"
-  }
+  // With no account listed, nothing was checked: push access is unknown, not refused.
+  for (const entry of results) if (entry.result === "no_account_can_deliver" && entry.accounts.length === 0) entry.result = "no_account_found"
   return results
 }
 

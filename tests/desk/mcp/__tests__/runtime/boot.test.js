@@ -1115,6 +1115,28 @@ test("auth: one hidden repository and one unreadable account leave push access u
   }
 })
 
+test("auth: gh's failed login on maple is unchecked, even when a second account cannot see the repository", async () => {
+  const root = await mkDeskWorkspace()
+  const other = fakeGhRunner({ accounts: [{ login: "other", active: false }], repos: { other: 404 } })
+  const checked = []
+  const gh = async (args, options) => {
+    if (args[1] === "status") return {
+      code: 1, stdout: (await other(args)).stdout,
+      stderr: "github.com\n  Failed to log in to github.com account alex-example\n  The token in default is invalid.",
+    }
+    if (args[1] === "token" && args[2] === "--user") checked.push(args[3])
+    return other(args, options)
+  }
+  const result = await publicationBoot(root, { gh, taskQuery: "publish" })
+  assert.deepEqual(checked, ["other"])
+  for (const output of [formatBootText(result), result.instructions.join("\n")]) {
+    assert.match(output, /push access.*unknown/iu)
+    assert.match(output, /alex-example: .*not (?:check|verify)/iu)
+    assert.match(output, /other: could not see/iu)
+    assert.doesNotMatch(output, /no signed-in account can|ask the operator which account|rejected|refused|gh auth login/iu)
+  }
+})
+
 test("bootOnce: a corrupted task card degrades status and names the task, file location and handle in one action", async () => {
   const root = await mkDeskWorkspace()
   await writeCard(root, "track-a", "corrupted-task", "title: Broken\nrepos:\n  0:\n    name: a/b\n  1:\n    name: c/d\n")

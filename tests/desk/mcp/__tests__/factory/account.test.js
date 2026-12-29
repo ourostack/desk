@@ -87,14 +87,14 @@ test("push beats a fork, and the active account wins among equals", async () => 
   assert.deepEqual((await chooseAccount({ store: STORE, runner: gh.runner })).account, "active")
 })
 
-test("when no signed-in account can deliver, the result names each account's reason", async () => {
+test("when one token cannot be read, delivery stays unverified and the result names each account's reason", async () => {
   const gh = fakeGh({
     accounts: [{ login: "worker_corp", active: true }, { login: "hidden", active: false }, { login: "expired", active: false }],
     repos: { worker_corp: PUBLIC_READ, hidden: 404 },
     tokens: { expired: "" },
   })
   assert.deepEqual(await chooseAccount({ store: STORE, runner: gh.runner }), {
-    result: "no_account_can_deliver",
+    result: "account_unverified",
     accounts: [{ account: "worker_corp", reason: "managed_account" }, { account: "hidden", reason: "store_not_visible" }, { account: "expired", reason: "auth_failed" }],
   })
   assert.deepEqual(await chooseAccount({ store: STORE, runner: fakeGh({ accounts: [], repos: {} }).runner }), { result: "no_account_can_deliver", accounts: [] })
@@ -140,6 +140,19 @@ test("a flush whose recorded account cannot fork the store stops with account_ca
   assert.deepEqual(await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup }), { result: "account_cannot_deliver" })
   assert.equal(forks(github), 0, "no fork is attempted")
 }))
+
+test("a failed login is not signed in and cannot displace a working push route", async () => {
+  const failed = "github.com\n  ✗ Failed to log in to github.com account missing (default)\n  - The token in default is invalid.\n"
+  const status = failed + authStatus([{ login: "working", active: true }])
+  assert.deepEqual(signedInAccounts(status), ["working"])
+  const gh = fakeGh({ accounts: [], repos: { working: PUBLIC_PUSH } })
+  const runner = (args, options) => args[1] === "status" ? { code: 1, stderr: status } : gh.runner(args, options)
+  const result = await chooseAccount({ store: STORE, runner })
+  assert.equal(result.account, "working")
+  assert.equal(result.route, "direct")
+  assert.deepEqual(result.accounts, [{ account: "working", route: "direct" }, { account: "missing", reason: "auth_unverified" }])
+  assert.ok(!gh.calls.some(({ args }) => args.includes("missing")))
+})
 
 test("an interrupted account search retains a refused token from an earlier request", async () => {
   for (const [status, result] of [[429, "rate_limited"], [500, "unexpected"], [0, "deadline"]]) {

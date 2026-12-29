@@ -1648,23 +1648,30 @@ export async function finalize(env, {
 // ---------------------------------------------------------------------------
 
 /** Every result `chooseAccount` can return. */
-export const ACCOUNT_RESULTS = Object.freeze(["account_found", "no_account_can_deliver", "gh_missing", "gh_too_old", "rate_limited", "offline", "deadline", "unexpected"])
+export const ACCOUNT_RESULTS = Object.freeze(["account_found", "account_unverified", "no_account_can_deliver", "gh_missing", "gh_too_old", "rate_limited", "offline", "deadline", "unexpected"])
 
 /** The github.com logins in `gh auth status` output, the active one first. */
 export function signedInAccounts(text) {
-  const accounts = []
+  return statusAccounts(text).filter((entry) => !entry.failed).map((entry) => entry.login)
+}
+
+// A failed account is evidence of a gap in the check, never an identity to act as.
+function statusAccounts(text) {
+  const accounts = new Map()
   let current = null
   for (const line of String(text).split("\n")) {
-    const login = /Logged in to github\.com account ([A-Za-z0-9][A-Za-z0-9_-]{0,38})(?:\s|$)/u.exec(line)
+    const login = /(Logged in|Failed to log in) to github\.com account ([A-Za-z0-9][A-Za-z0-9_-]{0,38})(?:\s|$)/u.exec(line)
     if (login) {
-      current = { login: login[1], active: false }
-      if (!accounts.some((entry) => entry.login === current.login)) accounts.push(current)
+      const key = login[2].toLowerCase()
+      current = accounts.get(key) ?? { login: login[2], active: false, failed: false }
+      if (login[1] === "Failed to log in") current.failed = true
+      accounts.set(key, current)
       continue
     }
     if (/^\S/u.test(line)) current = null
     else if (current !== null && /Active account:\s*true/u.test(line)) current.active = true
   }
-  return [...accounts.filter((entry) => entry.active), ...accounts.filter((entry) => !entry.active)].map((entry) => entry.login)
+  return [...accounts.values()].sort((a, b) => Number(b.active) - Number(a.active))
 }
 
 /**
@@ -1673,7 +1680,8 @@ export function signedInAccounts(text) {
  * with its own token; one with push permission is preferred, then one that can fork, the active account first among
  * equals. Returns `{ result: "account_found", account, route, accounts }`, or `{ result: "no_account_can_deliver",
  * accounts }` where each account carries its `route` or the reason it cannot deliver (`store_not_visible`,
- * `auth_failed`, `token_refused`, `forking_disabled`, `managed_account`), or another of `ACCOUNT_RESULTS` when gh cannot be asked.
+ * `token_refused`, `forking_disabled`, `managed_account`). If no route was found and a sign-in or token read failed
+ * (`auth_unverified` or `auth_failed`), access is `account_unverified`. An interrupted search keeps the completed checks.
  * Tokens stay in memory and reach gh only as `GH_TOKEN`.
  */
 export async function chooseAccount({ store, runner, deadlineMs = 60000, now = Date.now }) {
@@ -1683,7 +1691,11 @@ export async function chooseAccount({ store, runner, deadlineMs = 60000, now = D
   try {
     const status = await createClient({ runner, deadline, now }).call(["auth", "status", "--hostname", "github.com"])
     if (status.spawnError === "ENOENT" || status.code === 127) stop("gh_missing")
-    for (const account of signedInAccounts(`${status.stdout ?? ""}\n${status.stderr ?? ""}`)) {
+    for (const { login: account, failed } of statusAccounts(`${status.stdout ?? ""}\n${status.stderr ?? ""}`)) {
+      if (failed) {
+        accounts.push({ account, reason: "auth_unverified" })
+        continue
+      }
       const client = createClient({ runner, deadline, now })
       let tokenRead = false
       try {
@@ -1704,7 +1716,9 @@ export async function chooseAccount({ store, runner, deadlineMs = 60000, now = D
       }
     }
     const chosen = accounts.find((entry) => entry.route === "direct") ?? accounts.find((entry) => entry.route === "fork")
-    return chosen ? { result: "account_found", account: chosen.account, route: chosen.route, accounts } : { result: "no_account_can_deliver", accounts }
+    if (chosen) return { result: "account_found", account: chosen.account, route: chosen.route, accounts }
+    const unchecked = accounts.some(({ reason }) => reason === "auth_failed" || reason === "auth_unverified")
+    return { result: unchecked ? "account_unverified" : "no_account_can_deliver", accounts }
   } catch (error) {
     return { result: error instanceof Stop ? error.code : "unexpected", ...(accounts.length > 0 ? { accounts } : {}) }
   }
