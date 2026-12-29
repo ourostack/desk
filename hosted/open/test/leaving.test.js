@@ -96,6 +96,36 @@ test("A sign-in that is used for anything else stays", async () => {
   assert.deepEqual(w.rows("SELECT person FROM kept"), []);
 });
 
+test("A sign-in that never made a desk goes too, two days after its last use", async () => {
+  const w = world();
+  const [stopped, back, made, other] = [w.leaver({ left: 0 }), w.leaver({ left: 0 }), w.leaver({ left: 0 }), w.leaver({ left: 0, app: "another Ouro app" })];
+  w.db.exec("DELETE FROM leaving");
+  w.desk(made);
+  await w.run();
+  assert.equal(w.deleted.size, 0);
+  assert.deepEqual(w.rows("SELECT person FROM leaving").map(({ person }) => person).sort(), [stopped, back].sort());
+  // They tried again a day later, and stopped again.
+  w.signIns.push({ person: back, app: "desk", at: w.now + DAY });
+  await w.run(DAY + HOUR);
+  await w.run(2 * DAY + HOUR);
+  assert.deepEqual([...w.deleted], [stopped]);
+  await w.run(3 * DAY + HOUR);
+  assert.deepEqual([...w.deleted], [stopped, back]);
+  await w.run(4 * DAY);
+  assert.ok(![made, other].some((id) => w.deleted.has(id)));
+  assert.deepEqual(w.rows("SELECT * FROM leaving UNION SELECT person, at, 0 FROM kept"), []);
+});
+
+test("Nothing here names someone once Microsoft can't bring them back", async () => {
+  const w = world();
+  const id = w.leaver();
+  const named = () => w.rows(`SELECT person FROM seen WHERE person = '${id}' UNION ALL SELECT person FROM removed WHERE person = '${id}'`).length;
+  await w.run();
+  assert.equal(named(), 2);
+  await w.run(31 * DAY);
+  assert.equal(named(), 0);
+});
+
 test("Another app is remembered after Microsoft has forgotten it", async () => {
   const w = world();
   const id = w.leaver({ left: -7 * DAY, app: "another Ouro app" });
