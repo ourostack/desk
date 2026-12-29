@@ -69,21 +69,6 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   ...Object.fromEntries(Object.entries(ACTION_TOOLS).map(([name, tool]) => [name, tool.description])),
 })
 
-const READ_ONLY = new Set(["desk_search", "desk_recall", "desk_status", "desk_skill"])
-// Tools that can remove or overwrite what was there: archive relocates a task and desk_save replaces files.
-const DESTRUCTIVE = new Set(["task_archive", "desk_save"])
-// Tools that carry what the caller gives them beyond the desk's own repository: friction_add can file a GitHub issue,
-// lesson_add and note can open a pull request, and an improvement card's fields are copied to its GitHub issue.
-// Syncing the desk with its own remote, or reading GitHub to check a card's evidence, doesn't count.
-const OPEN_WORLD = new Set(["friction_add", "lesson_add", "note", "improvement_open", "improvement_update"])
-
-// The MCP annotations every tools/list serves, by tool name; the Ouro AX census reads read-only evidence here too
-// (ax/walkers/mcp.mts). A tool declared in actions/ serves its generated annotations, so the declaration is the one
-// truth; the lists above cover only tools without one. desk_doctor is not read-only even though a read-only session
-// may call it: its repairs change state.
-export const TOOL_ANNOTATIONS = Object.freeze(Object.fromEntries(TOOL_NAMES.map((name) => [
-  name,
-  ACTION_TOOLS[name]?.annotations ?? Object.freeze({
-    readOnlyHint: READ_ONLY.has(name), destructiveHint: DESTRUCTIVE.has(name), openWorldHint: OPEN_WORLD.has(name),
-  }),
-])))
+// The MCP annotations tools/list serves with each tool (readOnlyHint and the rest), by tool name: today the ones the
+// declarations in actions/ generate. The Ouro AX census reads a tool's read-only evidence here (ax/walkers/mcp.mts).
+export const TOOL_ANNOTATIONS = Object.freeze(Object.fromEntries(Object.entries(ACTION_TOOLS).map(([name, tool]) => [name, tool.annotations])))

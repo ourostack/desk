@@ -6,8 +6,7 @@ import { PassThrough } from "node:stream"
 import { readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { DOCTOR_REPAIRS, FRONT_DOOR_TOOLS, startFrontDoor } from "../../../../../plugins/desk/mcp/src/runtime/front-door.js"
-import { ACTION_TOOLS } from "../../../../../plugins/desk/mcp/src/actions/served.js"
-import { TOOL_NAMES } from "../../../../../plugins/desk/mcp/src/tool-names.js"
+import { TOOL_ANNOTATIONS as ADMITTED_ANNOTATIONS, TOOL_NAMES } from "../../../../../plugins/desk/mcp/src/tool-names.js"
 
 function serve(options = {}) {
   const input = new PassThrough()
@@ -205,7 +204,7 @@ test("tools/list serves the declared annotations before and after the handshake:
     assert.equal(list.desk_doctor.readOnlyHint, false)
     assert.equal(list.task_archive.destructiveHint, true)
     assert.equal(list.desk_save.destructiveHint, true)
-    for (const [name, { annotations }] of Object.entries(ACTION_TOOLS)) assert.deepEqual(list[name], annotations, name)
+    for (const [name, annotations] of Object.entries(ADMITTED_ANNOTATIONS)) assert.deepEqual(list[name], annotations, name)
   }
 })
 

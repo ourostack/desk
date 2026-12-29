@@ -6,9 +6,10 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import * as path from "node:path"
+import { ACTION_TOOLS } from "../actions/served.js"
 import { readCrewRoster } from "../desk/crew-roster.js"
+import { TOOL_NAMES } from "../tool-names.js"
 import { readAgentsMd } from "./agents-md.js"
-export { TOOL_ANNOTATIONS } from "../tool-names.js"
 
 /** True when `env.DESK_HOSTED` is set and is neither empty nor `0`, compared exactly as given (no trimming). */
 export function isHosted(env) {
@@ -45,6 +46,21 @@ export function hostedRefusal(name, input, env) {
   const reason = HOSTED_UNAVAILABLE[name]
   return reason === undefined ? null : { status: "refused", code: "hosted_unavailable", tool: name, reason }
 }
+
+const READ_ONLY = new Set(["desk_search", "desk_recall", "desk_status", "desk_skill"])
+// Tools that can remove or overwrite what was there: archive relocates a task and desk_save replaces files.
+const DESTRUCTIVE = new Set(["task_archive", "desk_save"])
+// Tools that carry what the caller gives them beyond the desk's own repository: friction_add can file a GitHub issue,
+// lesson_add and note can open a pull request, and an improvement card's fields are copied to its GitHub issue.
+// Syncing the desk with its own remote, or reading GitHub to check a card's evidence, doesn't count.
+const OPEN_WORLD = new Set(["friction_add", "lesson_add", "note", "improvement_open", "improvement_update"])
+
+// A tool declared in actions/ serves its generated annotations, so the declaration is the one truth; the lists above
+// cover only tools without one. desk_doctor is not read-only even though a read-only session may call it: its repairs change state.
+export const TOOL_ANNOTATIONS = Object.freeze(Object.fromEntries(TOOL_NAMES.map((name) => [
+  name,
+  ACTION_TOOLS[name]?.annotations ?? Object.freeze({ readOnlyHint: READ_ONLY.has(name), destructiveHint: DESTRUCTIVE.has(name), openWorldHint: OPEN_WORLD.has(name) }),
+])))
 
 // A hosted client's own memory (claude.ai's, ChatGPT's) would split durable context between the client and the desk.
 const CLIENT_MEMORY = "Don't use this client's built-in memory. Durable context, preferences and task state live in the desk, written through Desk's tools, and the desk wins over anything the client's memory recalls. Never save to that memory. If the client lets you turn its memory off, do so. If it doesn't and its memory is on, tell the user once that Desk keeps their memory in the desk and that they can turn the client's memory off in its settings."
