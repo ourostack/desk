@@ -81,7 +81,12 @@ function publishesTo(top, spawnGit) {
 function knownVersions(top, file, spawnGit, { sure = false } = {}) {
   const onto = publishesTo(top, spawnGit)
   const commits = onto === null ? ["HEAD"] : ["HEAD", textMadeFrom({ top, file, onto, spawnGit }), onto]
-  return commits.map((commit) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]) ?? (sure ? missingFrom(top, commit, file, spawnGit) : null))
+  return commits.map((commit) => textIn(top, commit, file, spawnGit, { sure }))
+}
+
+// The text of `file` in `commit`, or in Git's index when `commit` is "", as a checkout would write it. Null when it isn't there.
+function textIn(top, commit, file, spawnGit, { sure }) {
+  return logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]) ?? (sure ? missingFrom(top, commit, file, spawnGit) : null)
 }
 
 // Thrown when Git gave no answer. It has no text, because `otherTextState` turns it into null and nobody reads it.
@@ -264,8 +269,8 @@ function ignoredLogs(top, files, spawnGit) {
   return each.includes(null) ? null : new Set(each.flatMap((found) => [...found]))
 }
 
-/** Whether the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries. Null when that cannot be told. */
-export function otherTextState(root, rel, spawnGit) {
+/** Whether the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries: in the file, or with `staged` in the version Git's index holds, which can differ. Null when that cannot be told. */
+export function otherTextState(root, rel, spawnGit, { staged = false } = {}) {
   // Text looks like somebody else's when Git can't say where it came from, so that answer counts only when no call was cut off.
   let cutOff = false
   const asked = (command, args, options) => {
@@ -276,27 +281,27 @@ export function otherTextState(root, rel, spawnGit) {
   try {
     const checkout = checkoutOf(root)
     const place = placeInCheckout(checkout, root, rel)
-    const other = place !== null && otherTextIn(checkout, place, asked)
+    const other = place !== null && otherTextIn(checkout, place, asked, staged)
     return other === true && cutOff ? null : other
   } catch {
     return null
   }
 }
 
-function otherTextIn(checkout, place, spawnGit) {
+function otherTextIn(checkout, place, spawnGit, staged) {
   const records = [...readLogRecords(checkout), ...(unrecorded.get(checkout.dir) ?? [])]
   const spell = gitSpelling(checkout.top, [place, ...records.map((record) => record.path)], spawnGit)
   if (spell === null) return null
   const file = spell(place)
-  const disk = logOnDisk(checkout.top, file)
-  if (disk === null) return false
+  const text = staged ? textIn(checkout.top, "", file, spawnGit, { sure: true }) : logOnDisk(checkout.top, file)
+  if (text === null) return false
   const versions = knownVersions(checkout.top, file, spawnGit, { sure: true })
   const own = (...places) => records.filter((record) => places.includes(spell(record.path))).flatMap((record) => record.texts)
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
-  if (!addsOtherText(versions, disk, own(file))) return false
+  if (!addsOtherText(versions, text, own(file))) return false
   // A log an earlier step moved without committing is compared with the one it was.
   const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
-  return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), disk, own(file, was)))
+  return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), text, own(file, was)))
 }
 
 // Where the staged file at `file` may have been in HEAD. The whole index is compared, because Git sees a move only with both places. A wrong match hides nothing: the text would still differ from it.

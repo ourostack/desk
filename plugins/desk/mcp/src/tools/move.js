@@ -319,7 +319,7 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
   if (allowDirty || !isGitRepository(root, spawnGit)) return
   if (hasUnstagedWork(root, paths.map((p) => relPath(root, p)), spawnGit)) {
-    const logs = unstagedLogs(root, paths, spawnGit).map((rel) => `, in ${shown(rel)}`).join("")
+    const logs = unstagedLogs(root, paths, spawnGit).map((rel) => `, in ${shown(rel)}${stagedApart(root, rel, spawnGit)}`).join("")
     throw Object.assign(new Error(
       `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files${logs}, so another session may be working there; ` +
         "commit or finish that work first, or pass allow_dirty: true to move it anyway"), { code: "move_commit_or_finish_that_work" })
@@ -337,6 +337,11 @@ function unstagedLogs(root, paths, spawnGit) {
   const listed = spawnGit("git", ["-C", root, "--literal-pathspecs", "ls-files", "--modified", "--others", "--exclude-standard", "-z", "--", ...paths.map((p) => relPath(root, p))],
     { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
   return listed.status === 0 ? listed.stdout.split("\0").filter((rel) => path.posix.basename(rel) === "log.md") : []
+}
+
+// Saving the file would replace a draft that is only staged, so the refusal says where to look first.
+function stagedApart(root, rel, spawnGit) {
+  return otherTextState(root, rel, spawnGit, { staged: true }) === true ? " (its staged version holds text Desk did not write, so look at git diff --cached before you save the file)" : ""
 }
 
 // The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,

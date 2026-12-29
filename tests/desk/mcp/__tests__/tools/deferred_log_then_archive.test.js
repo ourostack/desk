@@ -392,6 +392,23 @@ for (const [when, prepare] of [
   assert.match(readFileSync(log, "utf8"), /person's draft/u)
 })
 
+for (const [when, between] of [["still waiting", () => {}], ["already committed by the worker", (root) => assert.equal(commitWaitingLogs(root), "committed")]]) test(`a move keeps a draft that is only staged, with Desk's entry ${when}`, async () => {
+  const { root } = await fixture()
+  const { log, draft } = await draftLog(root)
+  draft()
+  git(root, ["add", "."])
+  await fs.writeFile(log, "# Log\n\nseed\n")
+  assert.equal((await update(root, { log: "Desk entry." }, ordinaryEnv)).commit, "queued")
+  between(root)
+  const [head, staged, file] = [git(root, ["rev-parse", "HEAD"]), git(root, ["show", ":track/existing/log.md"]), readFileSync(log, "utf8")]
+  assert.match(staged, /person's draft/u)
+  assert.doesNotMatch(file, /person's draft/u)
+  await assert.rejects(rename(root, ordinaryEnv), (error) => error.code === "move_commit_or_finish_that_work" && /track\/existing\/log\.md \(its staged version holds text Desk did not write/u.test(error.message))
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  assert.equal(git(root, ["show", ":track/existing/log.md"]), staged)
+  assert.equal(readFileSync(log, "utf8"), file)
+})
+
 test("renaming a track never commits a staged draft in one of its logs", async () => {
   const { root } = await fixture()
   writeFileSync(path.join(root, "track/track.md"), "---\nschema_version: 1\ntitle: Track\nstatus: active\n---\n\n# Track\n\n## Tasks\n")
