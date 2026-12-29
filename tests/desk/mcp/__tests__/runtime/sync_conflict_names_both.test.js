@@ -81,6 +81,7 @@ test("#4284: status names an ignored file that keeps the checkout from updating"
   const { desk, elsewhere } = await mkShared()
   await commit(elsewhere, "cache/clash.md", "incoming\n", "incoming")
   git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q", "origin"])
   await write(desk, ".git/info/exclude", "/cache/\n")
   await write(desk, "cache/clash.md", "personal\n")
   assert.match(await syncCommand(desk), /uncommitted changes to cache\/clash\.md/u)
