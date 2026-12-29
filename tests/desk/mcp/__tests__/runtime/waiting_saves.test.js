@@ -16,7 +16,7 @@ import { markLogsPending, retrySaves, runPushWorker } from "../../../../../plugi
 import { finishWaitingSaves, hasWaitingSaves, patientGit, savesStillWaiting } from "../../../../../plugins/desk/mcp/src/runtime/waiting-saves.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
-import * as deskServer from "../../../../../plugins/desk/mcp/src/server.js"
+import { callTool, logConflictFields, savesStillWaiting as savesFromServer, waitForStatusInspection } from "../../../../../plugins/desk/mcp/src/server.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitFailure } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
@@ -172,12 +172,12 @@ test("a save Git cut off says what it holds up, is named by desk_status, and is 
 // A session on `root` with the real tools. While `slow.on` is set, its status detail never arrives, as on a busy machine.
 async function sessionOn(t, root, slow, { worktree, verified = () => {} } = {}) {
   const base = await mkTempRoot("desk-waiting-session-")
-  const callTool = (request) => (slow.on && request.name === "desk_status" ? new Promise(() => {}) : deskServer.callTool(request))
+  const slowCall = (request) => (slow.on && request.name === "desk_status" ? new Promise(() => {}) : callTool(request))
   const session = createDeskSession({
     args: { person: null }, env: process.env, deskStateDir: path.join(base, "state"), readinessStateHome: path.join(base, "readiness"),
     resolveInputs: async () => (await verified(), { root: { root, source: "explicit-root", ...(worktree ? { worktree } : {}) }, activation: { activationStatus: null,
       readinessPolicy: { lexical: "required", semantic: "unsupported", write_authority: "workspace", authority_provider: null, root: "workspace" }, stateBranch: null } }),
-    loadRuntime: async () => ({ runtimeServer: { ...deskServer, callTool, createSearchEngine: () => ({ warm() {}, searchStatus: () => ({ state: "idle" }), async close() {} }) }, runtimeStatus: { state: "ready" } }),
+    loadRuntime: async () => ({ runtimeServer: { callTool: slowCall, logConflictFields, savesStillWaiting: savesFromServer, waitForStatusInspection, createSearchEngine: () => ({ warm() {}, searchStatus: () => ({ state: "idle" }), async close() {} }) }, runtimeStatus: { state: "ready" } }),
   })
   const keepAlive = setInterval(() => {}, 1000)
   t.after(async () => {
