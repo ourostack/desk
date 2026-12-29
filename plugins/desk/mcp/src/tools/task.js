@@ -2114,8 +2114,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
     search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
     // A linked card's text is in the file it names. One outside the folder is still read and written through the link.
-    const card = (await pathExists(path.join(archiveDir, "task.md")) ? await cardName(archiveDir) : null) ?? "task.md"
-    if (linkPlan) await relinkArchiveLinks({ plan: linkPlan, prepared, archiveDir, card, noteChange: (file) => search?.noteChange(relPath(deskRoot, file)) })
+    const inside = await pathExists(path.join(archiveDir, "task.md")) ? await cardName(archiveDir) : undefined
+    const card = inside ?? "task.md", linkedCard = inside === null ? await fs.realpath(path.join(archiveDir, "task.md")) : null
+    if (linkPlan) await relinkArchiveLinks({ plan: linkPlan, prepared, archiveDir, card, linkedCard, noteChange: (file) => search?.noteChange(relPath(deskRoot, file)) })
 
     const filePath = await target([track, "_archive", slug, "task.md"])
     let finalStatus = null
@@ -2165,7 +2166,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
           expected = head + finished.body
         }
       }
-      if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/${card}`, readable: cardReadable })
+      // A card kept outside the folder didn't move, so its links are worked out from where its file is.
+      const cardRel = linkedCard === null ? `${track}/_archive/${slug}/${card}` : relPath(await fs.realpath(effectiveRoot), linkedCard)
+      if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel, readable: cardReadable })
       if (expected !== raw) {
         const takeBack = await prepared.cardWriting(expected)
         try {

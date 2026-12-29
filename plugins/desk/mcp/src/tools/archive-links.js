@@ -289,9 +289,10 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
 
 /**
  * Applies a plan after the folder has moved: the task's Markdown files other than `card`, which holds its card, are rewritten in place, and inbound files go through
- * `prepared.relinkInbound`, which also stages them into the archive commit. Never throws.
+ * `prepared.relinkInbound`, which also stages them into the archive commit. `linkedCard` is the real path of a card kept outside the folder, which
+ * `relinkedCardText` writes, so it is left out of both. Never throws.
  */
-export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, noteChange }) {
+export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, linkedCard, noteChange }) {
   const { state, sourcePrefix, destinationPrefix } = plan
   for (const name of plan.outbound) {
     // The card's own text, wherever it is kept, is rewritten once, together with its status.
@@ -336,6 +337,8 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, not
     }
   }
   for (const candidate of plan.inbound) {
+    // The card's text can link into the task from outside it, which makes its file look inbound.
+    if (linkedCard !== null && await fs.realpath(candidate.file).catch(() => null) === linkedCard) continue
     noteUnresolved(state, candidate.rel, candidate.unresolved)
     if (candidate.rewritten === 0) continue
     let reason = null
@@ -352,7 +355,7 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, not
   }
 }
 
-/** The task card's text, `text`, with its own links rewritten for the move. A card that isn't UTF-8 (`readable` false) stays as it is. */
+/** The task card's text, `text`, with its own links rewritten for the move; `cardRel` is where its file is. A card that isn't UTF-8 (`readable` false) stays as it is. */
 export function relinkedCardText({ plan, text, cardRel, readable }) {
   if (!readable) {
     noteMiss(plan.state, { file: cardRel, reason: NOT_UTF8 })

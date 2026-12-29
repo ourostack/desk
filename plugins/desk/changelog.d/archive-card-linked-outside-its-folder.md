@@ -1,0 +1,1 @@
+Archiving a task whose `task.md` is a link to a file elsewhere in the desk now finishes on the first call. That file doesn't move, so its links are worked out from where it is, and only the ones into the archived task change, once. It stays out of the archive commit.
