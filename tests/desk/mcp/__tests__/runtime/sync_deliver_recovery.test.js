@@ -324,18 +324,19 @@ test("a hook that refuses the rebuilt tree too is what stopped the push (#1680, 
   assert.equal(subjectsOnOrigin(origin).includes("desk: card update"), false)
 })
 
-test("when the full checkout of the rebuilt tree cannot be made, the hook's refusal is what is reported (#1680)", async () => {
-  for (const step of ["add", "read-tree"]) {
+test("when the full copy of the rebuilt tree cannot be made, the hook's refusal is what is reported (#1680)", async () => {
+  for (const step of ["core.fsmonitor", "update-ref"]) {
     const { desk, elsewhere } = await mkShared()
     await commit(elsewhere, "notes/shared.md", "trimmed\n", "trim shared notes")
     git(elsewhere, ["push", "-q", "origin", "main"])
     writeFileSync(path.join(desk, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
     await commit(desk, "tasks/other.md", card({ status: "doing", updated: "2026-10-28T21:04:00Z", progress: ["new card"] }), "desk: card update")
     let seen = 0
-    const broken = intercept((args) => args.includes(step) && (step === "add" ? args.includes("worktree") : true) && ++seen === 2, () => ({ status: 128, stdout: "", stderr: "fatal: boom\n" }))
+    const broken = intercept((args) => args.includes(step) && ++seen > 0, () => ({ status: 128, stdout: "", stderr: "fatal: boom\n" }))
 
     const result = deliver({ root: desk, spawnGit: broken })
     assert.equal(result.reason, "hook_refused", step)
+    assert.ok(seen > 0, step)
     assert.equal(result.hook_refusal, undefined, "only the rebuilt tree's refusal is remembered")
   }
 })

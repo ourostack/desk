@@ -1,0 +1,82 @@
+// Settings, tools and remotes found by where the desk is, when Desk asks a refusing hook somewhere else (#4247).
+
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
+import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
+import { hookOn, counting, work, status, bad, REFUSE_BAD, put, decides, settingsFor } from "./_hook_refused.js"
+
+test("a setting or tool found by where the desk is still decides about the saves", async () => {
+  const ownHooks = (desk) => {
+    renameSync(path.join(desk, ".git", "hooks"), path.join(desk, ".git", "own-hooks"))
+    settingsFor(desk, "[core]\n\thooksPath = .git/own-hooks\n")
+    put(desk, ".git/hooks/pre-push", "#!/bin/sh\nexit 0\n")
+  }
+  const beside = (desk) => {
+    const dir = `${desk}-checks`
+    mkdirSync(dir)
+    writeFileSync(path.join(dir, "run"), `#!/bin/sh\n${REFUSE_BAD}\n`, { mode: 0o755 })
+    return dir
+  }
+  for (const [label, body, prepare] of [
+    ["a hook set for this folder", REFUSE_BAD, ownHooks],
+    ["a check set for this folder", `[ "$(git config --bool desk.check)" = true ] || exit 0\n${REFUSE_BAD}`, (desk) => settingsFor(desk, "[desk]\n\tcheck\n")],
+    ["a check with several values", `[ "$(git config --get-all desk.check | tr '\\n' ,)" = one,two, ] || exit 0\n${REFUSE_BAD}`, (desk) => {
+      git(desk, ["config", "desk.check", "one"])
+      settingsFor(desk, "[desk]\n\tcheck = two\n")
+    }],
+    ["settings by a relative path", `[ "$(git config desk.check)" = true ] || exit 0\n${REFUSE_BAD}`, (desk) => {
+      writeFileSync(`${desk}-relative`, "[desk]\n\tcheck = true\n")
+      git(desk, ["config", "include.path", `../../${path.basename(desk)}-relative`])
+    }],
+  ]) for (const behind of prepare === ownHooks ? [true, false] : [true]) await decides({ label, body, prepare, behind })
+  let dir
+  await decides({
+    label: "a tool beside the desk", behind: false, prepare: (desk) => { dir = beside(desk) },
+    body: "top=$(basename \"$PWD\")\n[ -x \"../$top-checks/run\" ] || exit 0\nexec \"../$top-checks/run\"",
+  })
+  assert.ok(existsSync(dir))
+})
+
+test("a check that is skipped in the copy holds the saves when it is what refused them beside an unsaved edit", async () => {
+  const { origin, desk } = await mkShared()
+  await bad(desk)
+  mkdirSync(`${desk}-checks`)
+  writeFileSync(path.join(`${desk}-checks`, "run"), `#!/bin/sh\n${REFUSE_BAD}\n`, { mode: 0o755 })
+  await hookOn(desk, "[ -x \"../$(basename \"$PWD\")-checks/run\" ] || exit 0\nexec \"../$(basename \"$PWD\")-checks/run\"")
+  writeFileSync(path.join(desk, "notes", "shared.md"), "being written\n")
+  await work(desk)
+  assert.equal(status(desk).reason, "hook_refused")
+  assert.equal(subjectsOnOrigin(origin).includes("mine"), false)
+  const again = counting()
+  await work(desk, { spawnGit: again.spawnGit })
+  assert.equal(again.seen.pushes, 0)
+})
+
+test("a remote whose address depends on where the desk is can be reached from the copy", async () => {
+  for (const [label, prepare] of [
+    ["rewritten for this folder", (desk, { origin }) => {
+      settingsFor(desk, `[url "${origin.replaceAll("\\", "/")}"]\n\tinsteadOf = desk-remote:x\n`)
+      git(desk, ["remote", "set-url", "origin", "desk-remote:x"])
+    }],
+    ["relative", (desk, { origin }) => git(desk, ["remote", "set-url", "origin", path.relative(realpathSync(desk), realpathSync(origin)).replaceAll("\\", "/")])],
+  ]) for (const behind of [true, false]) await decides({ label, prepare, body: REFUSE_BAD, behind })
+})
+
+test("a tracked tool put back by hand outside a sparse checkout decides about the saves", async () => {
+  const { origin, desk } = await mkShared()
+  const tool = `#!/bin/sh\n${REFUSE_BAD}\n`
+  put(desk, "checks/run", tool)
+  git(desk, ["add", "checks/run"])
+  git(desk, ["commit", "-q", "-m", "a tool"])
+  git(desk, ["push", "-q", "origin", "HEAD:main"])
+  git(desk, ["sparse-checkout", "set", "--no-cone", "/*", "!/checks/"])
+  assert.equal(existsSync(path.join(desk, "checks", "run")), false)
+  put(desk, "checks/run", tool)
+  await hookOn(desk, "[ -x checks/run ] || exit 0\nexec checks/run")
+  await bad(desk)
+  await work(desk)
+  assert.equal(status(desk).reason, "hook_refused")
+  assert.equal(subjectsOnOrigin(origin).includes("mine"), false)
+})

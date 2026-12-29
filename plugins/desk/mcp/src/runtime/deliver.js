@@ -23,7 +23,7 @@
 
 import { spawn, spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
@@ -755,7 +755,9 @@ export function deliveryPaths({ root, env, pid = process.pid }) {
 }
 
 // A copy can hold links to the checkout's own files. They go first, so that nothing removing the copy can follow one, as Windows tools may.
+// A hook can leave a folder there that nobody may read or change.
 function dropLinks(dir) {
+  chmodSync(dir, 0o700)
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const at = path.join(dir, entry.name)
     if (entry.isSymbolicLink()) unlinkSync(at)
@@ -1162,9 +1164,6 @@ function hookSnapshot(git, top) {
   return unsaved === null ? null : { hook: hash.digest("hex"), unsaved }
 }
 
-// A hook that names its log for the time or its process writes a new name each run.
-const withoutNumbers = (file) => file.replace(/\d+/gu, "#")
-
 // When the hook named the paths it objects to, no other file Git doesn't track counts.
 const countedEdits = (snapshot, paths) => snapshot.unsaved.filter(([row]) => paths.length === 0 || !row.startsWith("??") || paths.includes(row.slice(3)))
 
@@ -1174,11 +1173,12 @@ function refusalKey({ upstream, onto, base, commits, snapshot, paths = [] }) {
   return createHash("sha256").update(JSON.stringify([upstream.remote, upstream.merge, onto, base, commits, snapshot.hook, countedEdits(snapshot, paths)])).digest("hex")
 }
 
-// The files whose unsaved state differs between two snapshots.
+// What differs between two snapshots: the files that are in both by name, and how many came and went, since a hook can give its log a new name
+// each run.
 function changedFiles(before, after, paths) {
-  const rows = [before, after].map((snapshot) => new Set(countedEdits(snapshot, paths).map((row) => JSON.stringify(row))))
-  const changed = [...rows[0]].filter((row) => !rows[1].has(row)).concat([...rows[1]].filter((row) => !rows[0].has(row)))
-  return [...new Set(changed.map((row) => withoutNumbers(JSON.parse(row)[0].slice(3))))]
+  const [was, is] = [before, after].map((snapshot) => new Map(countedEdits(snapshot, paths).map((row) => [row[0].slice(3), JSON.stringify(row)])))
+  const count = (from, other, what) => { const only = [...from.keys()].filter((file) => !other.has(file)).length; return only ? [`${only} ${what}`] : [] }
+  return [...[...was.keys()].filter((file) => is.has(file) && is.get(file) !== was.get(file)), ...count(is, was, "new"), ...count(was, is, "gone")]
 }
 
 // The outcome of a refusal, told again as it was the first time while nothing it depended on has changed.
@@ -1226,65 +1226,139 @@ function requiresLinearHistory(pushed, refspec) {
 }
 
 // How many files a private copy gets one by one. The folders left after that are linked, which is quick, though a tool in one then finds
-// the shared checkout when it looks for the repository around it.
+// the shared checkout when it looks for the repository around it. A file that can't get a second name is a full copy, and counts for more.
 const COPIED_FILES = 50_000
+const FULL_COPY = 100
 
 /**
- * Pushes the saves as they would land from a private repository that is otherwise like the checkout, so that a pre-push hook which refused
- * them there is asked about the saves alone. It stands on the same branch with the same upstream, settings and hooks, and has the files no
- * commit holds: a hook that misses any of these may skip its check and let through what it refused (#4247). Neither a checkout that is
- * behind nor a tracked file somebody is still editing has a say. Its `.git` is a copy that borrows only the objects, so a hook that stashes
- * or moves a branch doesn't touch the person's. With `alone`, the files no commit holds are left out. Null when it can't be made. Always
- * removes it before returning.
+ * Asks a hook that refused these saves in the checkout about the saves alone, and pushes them if that is what it accepts. A checkout that is
+ * behind, or a tracked file somebody is still editing, has no say. But a hook can also accept them because the copy it is asked in lacks
+ * something it needs, and skips its check (#4247). So its yes counts only when it also refuses in a copy that stands where the checkout does:
+ * then what changed its mind is the difference between the two, which is only what isn't in the saves.
+ * Returns the push that decides, or `{ unjudged }` when Desk couldn't ask and `{ unsure }` when it can't tell.
  */
-function pushAsLanded({ git, spawnGit, paths, candidateHead, push, alone = false }) {
+function pushAsLanded({ git, spawnGit, paths, candidateHead, push }) {
+  // Then the checkout is the saves as they would land, and it has answered.
+  if (git(["rev-parse", "HEAD"]).stdout.trim() === candidateHead && git(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules"], undefined, { GIT_OPTIONAL_LOCKS: "0" }).stdout === "") return { unsure: true }
+  const ask = (as, dry) => inPrivateCopy({ git, spawnGit, paths, candidateHead, as }, (run) => push(run, dry))
+  const asked = ask("landed", true)
+  if (asked?.status !== 0) return asked ? { pushed: asked } : { unjudged: true }
+  const control = ask("checkout", true)
+  if (control?.status === 0) return { unsure: true }
+  if (!control?.hookRefused) return control ? { pushed: control } : { unjudged: true }
+  const pushed = ask("landed", false)
+  return pushed ? { pushed } : { unjudged: true }
+}
+
+/**
+ * Calls `then` with Git in a private repository that is like the checkout: the same branch, upstream, settings and hooks, and the files no
+ * commit holds. It stands at the saves as they would land, or with `as: "checkout"` where the checkout does, unsaved edits included. With
+ * `as: "alone"` it leaves out the files no commit holds. Its `.git` is a copy that borrows only the objects, so a hook that stashes or
+ * moves a branch doesn't touch the person's. Returns null when it can't be made. Always removes it before returning.
+ */
+function inPrivateCopy({ git, spawnGit, paths, candidateHead, as }, then) {
   const where = (run, ...args) => run(["rev-parse", "--path-format=absolute", ...args]).stdout.replace(/\r?\n$/u, "")
   const [top, gitDir, objects] = [["--show-toplevel"], ["--absolute-git-dir"], ["--git-path", "objects"]].map((args) => where(git, ...args))
   const inTree = runner(spawnGit, paths.tree)
   const quiet = ["-c", `core.hooksPath=${paths.hooks}`]
   try {
     removeWorktree(git, paths)
-    copyGitDir(gitDir, objects, path.join(paths.tree, ".git"))
+    mkdirSync(paths.tree, { recursive: true })
+    const state = { top, tree: realpathSync(paths.tree), left: COPIED_FILES }
+    copyGitDir(gitDir, objects, path.join(paths.tree, ".git"), state)
     const settings = path.join(paths.tree, ".git", "config")
     for (const file of [settings, `${settings}.worktree`]) if (existsSync(file)) inTree(["config", "--file", file, "--unset-all", "core.worktree"])
     for (const args of [["core.bare", "false"], ["core.fsmonitor", "false"]]) if (inTree(["config", "--file", settings, ...args]).status !== 0) return null
     // Whatever else the settings say, nothing below may act on the checkout itself.
-    if (realpathSync(where(inTree, "--show-toplevel")) !== realpathSync(paths.tree)) return null
-    for (const args of [
-      [...quiet, "update-ref", "HEAD", candidateHead],
-      [...quiet, "read-tree", "-mu", "HEAD"],
-    ]) if (inTree(args, CHECKOUT_TIMEOUT_MS).status !== 0) return null
-    if (!alone && !shareUncommitted(git, top, paths.tree)) return null
-    // Settings can depend on where the repository is, and name the hooks folder only there.
-    const [own, shared] = [inTree, git].map((run) => where(run, "--git-path", "hooks"))
-    if (shared === "" || existsSync(path.join(own, "pre-push"))) return push(inTree)
-    return push((args, ...rest) => inTree(["-c", `core.hooksPath=${shared}`, ...args], ...rest))
+    if (realpathSync(where(inTree, "--show-toplevel")) !== state.tree) return null
+    sameSettings(git, inTree, top, settings)
+    if (as === "checkout") {
+      copyFileSync(path.join(gitDir, "index"), path.join(paths.tree, ".git", "index"))
+      if (inTree([...quiet, "checkout-index", "--all", "--force", "--index"], CHECKOUT_TIMEOUT_MS).status !== 0 || !copyEdits(git, state)) return null
+    } else {
+      for (const args of [
+        [...quiet, "update-ref", "HEAD", candidateHead],
+        [...quiet, "read-tree", "-mu", "HEAD"],
+      ]) if (inTree(args, CHECKOUT_TIMEOUT_MS).status !== 0) return null
+    }
+    if (!shareUncommitted(git, state, as === "alone")) return null
+    return then(inTree)
   } catch { return null } finally {
     removeWorktree(git, paths)
   }
 }
 
-// What a Git folder holds that a private copy must not take: the objects are borrowed, the index is made anew, and the rest belongs to the
-// checkout or to a process using it.
-const NOT_COPIED = /^(?:objects|worktrees|index)$|\.lock$/u
+// Settings can depend on where the repository is: a file included for one folder, or by a relative path, and a remote beside the checkout.
+// Those the copy would lack are written into its own settings.
+function sameSettings(git, inTree, top, file) {
+  const read = (run) => {
+    const all = new Map()
+    for (const row of run(["config", "--list", "-z"]).stdout.split("\0").filter(Boolean)) {
+      const [key, ...value] = row.split("\n")
+      all.set(key, [...all.get(key) ?? [], value.length ? value.join("\n") : "true"])
+    }
+    return all
+  }
+  const beside = (key, value) => /^remote\..*\.(?:push)?url$/u.test(key) && !path.isAbsolute(value) && existsSync(path.resolve(top, value)) ? path.resolve(top, value) : value
+  const has = read(inTree)
+  const differ = [...read(git)].map(([key, values]) => [key, values.map((value) => beside(key, value))])
+    .filter(([key, values]) => !/^(?:include|includeif\..*|core)\.(?:path|worktree|bare|fsmonitor)$/u.test(key) && JSON.stringify(values) !== JSON.stringify(has.get(key)))
+  if (differ.length === 0) return
+  for (const [key] of differ) inTree(["config", "--file", file, "--unset-all", key])
+  const left = read(inTree)
+  for (const [key, values] of differ) {
+    const from = left.get(key) ?? []
+    for (const value of from.every((one, at) => one === values[at]) ? values.slice(from.length) : values) inTree(["config", "--file", file, "--add", key, value])
+  }
+}
 
-function copyGitDir(gitDir, objects, to) {
-  copyInto(gitDir, to, (name) => NOT_COPIED.test(name))
+// Gives the copy, which stands where the checkout does, the edits to tracked files that nobody has staged.
+function copyEdits(git, { top, tree }) {
+  const read = git(["-C", top, "diff", "--name-only", "--no-renames", "--ignore-submodules", "-z"], undefined, { GIT_OPTIONAL_LOCKS: "0" })
+  if (read.status !== 0) return false
+  for (const name of new Set(read.stdout.split("\0").filter(Boolean))) {
+    const [from, to] = [path.join(top, name), path.join(tree, name)]
+    rmSync(to, { force: true, recursive: true })
+    const found = entryAt(from)
+    if (found?.isSymbolicLink()) copyLink(from, to, { top, tree })
+    else if (found?.isFile()) { mkdirSync(path.dirname(to), { recursive: true }); copyFileSync(from, to, constants.COPYFILE_FICLONE) }
+  }
+  return true
+}
+
+// What the checkout's Git folder holds that a private copy must not take: the objects are borrowed, the index is made anew, and the rest
+// belongs to the checkout.
+const NOT_COPIED = new Set(["objects", "worktrees", "index"])
+
+function copyGitDir(gitDir, objects, to, state) {
+  copyInto(gitDir, to, state, (name) => NOT_COPIED.has(name))
   mkdirSync(path.join(to, "objects", "info"), { recursive: true })
   writeFileSync(path.join(to, "objects", "info", "alternates"), `${objects.replaceAll("\\", "/")}\n`)
 }
 
-// Real copies, because a hook's own Git commands may change these. Objects, a submodule's or Git LFS's, never change and get a second name.
-function copyInto(from, to, skip = () => false, objects = false) {
+const isGitDir = (names) => ["HEAD", "objects", "refs"].every((name) => names.includes(name))
+
+// Copies a Git folder and those of the submodules in it. They are real copies, because a hook's own Git commands write to these files. Only
+// objects never change, and get a second name. A branch can be called `objects` too, so nothing below `refs` or `logs` is taken for one.
+function copyInto(from, to, state, skip = () => false, kind = "git") {
   mkdirSync(to, { recursive: true })
+  const names = readdirSync(from)
+  const inside = kind === "objects" && isGitDir(names) ? "git" : kind
   // Git writes a ref to the packed ones before it removes the ref's own file, so those are copied last.
-  for (const name of readdirSync(from).sort((a, b) => (a === "packed-refs") - (b === "packed-refs"))) {
+  for (const name of names.sort((a, b) => (a === "packed-refs") - (b === "packed-refs"))) {
     const [source, target] = [path.join(from, name), path.join(to, name)]
-    const found = skip(name) ? undefined : entryAt(source)
-    if (found?.isDirectory()) copyInto(source, target, undefined, objects || name === "objects" || name === "lfs")
-    else if (found?.isSymbolicLink()) copyLink(source, target, path.dirname(from))
-    else if (found?.isFile() && !(objects && secondName(source, target))) {
-      try { copyFileSync(source, target, constants.COPYFILE_FICLONE) } catch (error) { if (error.code !== "ENOENT") throw error }
+    // A lock belongs to a process using the checkout.
+    const found = skip(name) || name.endsWith(".lock") ? undefined : entryAt(source)
+    try {
+      if (found?.isDirectory()) copyInto(source, target, state, undefined, inside !== "git" ? inside : name === "objects" ? "objects" : /^(?:refs|logs)$/u.test(name) ? "records" : "git")
+      else if (found?.isSymbolicLink()) copyLink(source, target, state)
+      else if (found?.isFile() && /^config(?:\.worktree)?$/u.test(name)) {
+        // A submodule's settings can name its folder in the checkout.
+        writeFileSync(target, readFileSync(source, "utf8").replace(/^\s*worktree\s*=.*$/gmu, (line) => line.replace(state.top, () => state.tree.replaceAll("\\", "/"))))
+      } else if (found?.isFile() && !(inside === "objects" && secondName(source, target))) copyFileSync(source, target, constants.COPYFILE_FICLONE)
+    } catch (error) {
+      // What this person can't read, their hook couldn't either.
+      if (!["ENOENT", "EACCES", "EPERM"].includes(error.code)) throw error
     }
   }
 }
@@ -1294,45 +1368,50 @@ function secondName(from, to) {
   return true
 }
 
-// A link that stays within `top` leads to the same place in the copy; any other keeps its target.
-function copyLink(from, to, top) {
-  const target = readlinkSync(from)
-  const inside = path.relative(top, path.resolve(path.dirname(from), target))
-  const stays = !path.isAbsolute(target) && !path.isAbsolute(inside) && inside.split(path.sep)[0] !== ".."
-  let folder = false
-  try { folder = statSync(from).isDirectory() } catch { /* It leads nowhere, or to itself. */ }
-  symlinkSync(stays ? target : path.resolve(path.dirname(from), target), to, folder ? "junction" : "file")
+const within = (top, file) => {
+  const inside = path.relative(top, file)
+  return path.isAbsolute(inside) || inside.split(path.sep)[0] === ".." ? null : inside
 }
 
-// Gives `tree` the files in the checkout at `top` that no commit holds: untracked ones, ignored ones included, those only staged, and what
-// is in submodules. What the copy already has stays. Returns false when that can't be done.
-function shareUncommitted(git, top, tree) {
+// A link that stays within the checkout leads to the same place in the copy; any other keeps its target.
+function copyLink(from, to, { top, tree }) {
+  const target = readlinkSync(from)
+  const leads = path.resolve(path.dirname(from), target)
+  const inside = within(top, leads)
+  let folder = false
+  try { folder = statSync(from).isDirectory() } catch { /* It leads nowhere, or to itself. */ }
+  symlinkSync(inside === null ? leads : path.isAbsolute(target) ? path.join(tree, inside) : target, to, folder ? "junction" : "file")
+}
+
+// Gives the copy the files in the checkout that no commit holds: untracked ones, ignored ones included, those only staged, and what is in
+// submodules, which is all it gets with `alone`. What the copy already has stays. Returns false when that can't be done.
+function shareUncommitted(git, state, alone) {
+  const { top, tree } = state
   const list = (...args) => git(["-C", top, ...args], undefined, { GIT_OPTIONAL_LOCKS: "0" })
   const reads = [
-    list("ls-files", "--others", "--directory", "-z"),
-    list("diff", "--name-only", "--no-renames", "--diff-filter=A", "--ignore-submodules", "-z", "HEAD"),
     list("ls-files", "--stage", "-z"),
+    ...(alone ? [] : [
+      list("ls-files", "--others", "--directory", "-z"),
+      list("diff", "--name-only", "--no-renames", "--diff-filter=A", "--ignore-submodules", "-z", "HEAD"),
+    ]),
   ]
   if (reads.some((read) => read.status !== 0)) return false
-  const [untracked, staged, tracked] = reads.map((read) => read.stdout.split("\0").filter(Boolean))
+  const [tracked, ...loose] = reads.map((read) => read.stdout.split("\0").filter(Boolean))
   const submodules = tracked.filter((row) => row.startsWith("160000 ")).map((row) => row.slice(row.indexOf("\t") + 1))
-  const state = { top, tree: realpathSync(tree), left: COPIED_FILES }
-  try {
-    for (const name of [...untracked, ...staged, ...submodules]) {
-      const parts = name.split("/").filter(Boolean)
-      // Writing below a link the saves hold would leave the copy.
-      const parents = parts.slice(0, -1).map((_, at) => path.join(tree, ...parts.slice(0, at + 1)))
-      if (parents.every((dir) => entryAt(dir) === undefined || entryAt(dir).isDirectory())) {
-        mkdirSync(path.join(tree, ...parts.slice(0, -1)), { recursive: true })
-        share(path.join(top, ...parts), path.join(tree, ...parts), state)
-      }
+  for (const name of [...loose.flat(), ...submodules]) {
+    const parts = name.split("/").filter(Boolean)
+    // Writing below a link the saves hold would leave the copy.
+    const parents = parts.slice(0, -1).map((_, at) => path.join(tree, ...parts.slice(0, at + 1)))
+    if (parents.every((dir) => entryAt(dir) === undefined || entryAt(dir).isDirectory())) {
+      mkdirSync(path.join(tree, ...parts.slice(0, -1)), { recursive: true })
+      share(path.join(top, ...parts), path.join(tree, ...parts), state)
     }
-    return true
-  } catch { return false }
+  }
+  return true
 }
 
 // Folders are made and files get a second name, so that a tool which looks for the repository around it finds the copy. What can't be read
-// or named twice is linked, and is then as readable to the hook as it was in the checkout.
+// is linked, and is then as readable to the hook as it was in the checkout. A repository in the checkout gets its own copy.
 function share(from, to, state) {
   const found = entryAt(from)
   const there = entryAt(to)
@@ -1340,19 +1419,32 @@ function share(from, to, state) {
     if (realpathSync(from) === state.tree) return // Desk's own folder can be inside the checkout.
     let names = null
     if (state.left > 0 || there) try { names = readdirSync(from) } catch { /* Linked below. */ }
-    if (names) {
+    if (names && isGitDir(names)) {
+      state.left -= names.length
+      copyInto(from, to, state)
+    } else if (names) {
       mkdirSync(to, { recursive: true })
       for (const name of names) share(path.join(from, name), path.join(to, name), state)
     } else if (!there) symlinkSync(from, to, "junction")
   } else if (found === undefined || there) return
-  else if (found.isSymbolicLink()) copyLink(from, to, state.top)
+  else if (path.basename(from) === ".git" && leadsOut(from, found, state.top)) return
+  else if (found.isSymbolicLink()) copyLink(from, to, state)
   else if (!found.isFile()) symlinkSync(from, to, "file")
   else {
     state.left -= 1
     if (secondName(from, to)) return
-    state.left = 0 // On another disk every file would be a full copy.
-    try { copyFileSync(from, to, constants.COPYFILE_FICLONE) } catch { symlinkSync(from, to, "file") }
+    state.left -= FULL_COPY
+    // Not a clone, which would keep a flag that stops Desk from removing it.
+    try { writeFileSync(to, readFileSync(from), { mode: found.mode & 0o777 }) } catch { symlinkSync(from, to, "file") }
   }
+}
+
+// Whether a `.git` that isn't a folder leads to a Git folder the copy doesn't have. A hook's Git commands would then change the person's own.
+function leadsOut(file, found, top) {
+  let to
+  try { to = found.isSymbolicLink() ? readlinkSync(file) : /^gitdir: (.*)$/mu.exec(readFileSync(file, "utf8"))[1].trim() } catch { return true }
+  const inside = within(top, path.resolve(path.dirname(file), to))
+  return path.isAbsolute(to) || inside === null || /^\.git[\\/]worktrees(?:[\\/]|$)/u.test(inside)
 }
 
 /**
@@ -1369,10 +1461,11 @@ export function showHookRefusal({ root, env = process.env, spawnGit = spawnSync,
   const candidateHead = kept ? refusal.candidate : git(["rev-parse", "HEAD"]).stdout.trim()
   const push = (run) => tracedPush(paths, run, ["push", "--dry-run", "--force", upstream.remote, `${candidateHead}:${refusal?.to ?? upstream.merge}`],
     NETWORK_TIMEOUT_MS, lfsSkipEnv(git, upstream.tracking, candidateHead))
-  const landed = (alone) => pushAsLanded({ git, spawnGit, paths, candidateHead, push, alone })
-  const shown = kept && !refusal.checkout ? landed(false) : null
-  const { hookRefused, status, stdout, stderr } = shown ?? push(git)
-  return { hookRefused, status, needsUntracked: shown?.hookRefused === true && landed(true)?.status === 0, output: `${stdout}${stderr}`.trim() }
+  const ask = (as) => inPrivateCopy({ git, spawnGit, paths, candidateHead, as }, push)
+  const landed = kept && !refusal.checkout ? ask("landed") : null
+  const { hookRefused, status, stdout, stderr } = landed ?? push(git)
+  const needsUntracked = kept && hookRefused === true && (landed ?? ask("landed"))?.hookRefused === true && ask("alone")?.status === 0
+  return { hookRefused, status, needsUntracked, output: `${stdout}${stderr}`.trim() }
 }
 
 export function upstreamOf(git) {
@@ -1959,8 +2052,8 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   const refspec = `${candidateHead}:${upstream.merge}`
   const flags = merged || reserved ? ["--porcelain"] : []
   const pushEnv = { ...lfsSkipEnv(git, onto, candidateHead), ...(merged || reserved ? { LC_ALL: "C" } : {}) }
-  const push = run => {
-    const result = tracedPush(paths, run, ["push", "--quiet", ...flags, upstream.remote, refspec], NETWORK_TIMEOUT_MS, pushEnv)
+  const push = (run, dry = false) => {
+    const result = tracedPush(paths, run, ["push", "--quiet", ...(dry ? ["--dry-run"] : []), ...flags, upstream.remote, refspec], NETWORK_TIMEOUT_MS, pushEnv)
     return (merged || reserved) && (result.signal || result.error) ? { ...result, status: null } : result
   }
   let pushed = push(git)
@@ -1974,8 +2067,8 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   let judged = {}
   if (!structuredRefusal && (pushed.hookRefused || (pushed.status !== 0 && !fastForward && !refRace && !pushed.hookStopped && refusedByHook(pushed)))) {
     const landed = pushAsLanded({ git, spawnGit, paths, candidateHead, push })
-    judged = landed === null ? { unjudged: true } : { rebuilt: true }
-    const retry = landed ?? pushed
+    judged = landed.pushed ? { rebuilt: true } : { unjudged: landed.unjudged === true }
+    const retry = landed.pushed ?? pushed
     // A refusal on the second connection says nothing about the first, unless the hook ended that one before anything was sent.
     if (reserved && retry.status !== 0) {
       const answer = pushed.hookRefused ? { pushed: retry, hookRefused: retry.hookRefused, pushCandidate: candidateHead } : { pushed, hookRefused: false }
