@@ -41,7 +41,7 @@ Every factual claim, drafts included, carries an inline link to its primary sour
 
 ## Own the stack
 
-Late or broken? **Fix the line**, e.g. per-release checks. When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof. Stop harm by hand first; say so. Requested review, hunt or drain: skip all that and just do it, no go needed. One detail off? Only fix it.
+Late or broken? **Fix the line.** When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Add that to what every release passes before anyone opens the case, then let it find and fix it: that's the proof. Stop harm by hand first; say so. Requested review, hunt or drain: skip all that and just do it, no go needed. One detail off? Only fix it.
 
 When tools or rules block you, work around them, never past a safeguard or permission denial, file it (`friction_add`). That turn, unasked, start a lane to fix it for everyone, unless someone has it (`desk-problem`); a child tells its parent; others' agents file it and ping Ari. Never build a tool that stops an agent: show it and let it choose (`content-routing`). Only a person can stop your work, not an agent's hold (`preflight-actions`). Never be silently confused.
 
