@@ -145,6 +145,11 @@ contract("git hygiene description names ref changes, failures and proof reuse", 
     /after every ref change[\s\S]+required check fails[\s\S]+validation proof may be reused/iu,
   );
 });
+contract("git hygiene leaves new work without a go to start-task", () => {
+  const frontmatter = text("plugins/desk/skills/git-hygiene/SKILL.md").split("---", 3)[1];
+  assert.match(frontmatter, /before the first write in a repo once the work has a go \(new work starts with `start-task`\)/u);
+  assert.doesNotMatch(frontmatter, /before work in a repo|Use at session start,/u);
+});
 contract("git hygiene attributes failures only after they occur", () => {
   assert.match(
     subsection("plugins/desk/skills/git-hygiene/SKILL.md", "Attribute failures after they happen"),
@@ -1776,8 +1781,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["pr-feedback-on-own-pr", /Treat every review item[\s\S]+as a claim to test[\s\S]+A dismissal needs evidence at least as strong as an acceptance[\s\S]+bound the set, check every member[\s\S]+a thread is resolved only when the evidence supports its outcome/u, "Each review item is a hypothesis"],
     ["content-routing", /## Discoverability vs\. mutability — thin front-door skills over a paired context repo\n\n[\s\S]+\*\*Discoverability\*\*[\s\S]+\*\*Mutability\*\*[\s\S]+_shared\/[\s\S]+_meta\/[\s\S]+checked: YYYY-MM-DD[\s\S]+\*\*Self-heal on contact \(no calendar review cadence\)\.\*\*/u],
     ["work-orchestration", /\*\*Cross-session feedback requires an ownership ACK; misrouted recipients forward instead of dropping\.\*\*[\s\S]+ownership ACK[\s\S]+`taken`[\s\S]+`wrong owner`[\s\S]+Never treat queue acceptance[\s\S]+forward/u, "Choosing and briefing agents"],
-    ["start-task", /\n6\. \*\*New work without a go: ask for it and stop\.\*\*[^\n]+After the completion checks, end with `Say go and I'll start on <outcome>\.`, then stop, with no code or tests written\. A request to "get this started" or permission over a target repository is not go\.[^\n]+Work that already has a go skips this step\./u, "Path A — operator-described"],
-    ["using-superpowers-with-desk", /present all returned `alignment_packet` contents together, ending with `Say go and I'll start on <outcome>\.` Existing go remains valid\./u],
+    ["start-task", /Settled choices need no invented question, though unapproved new work still requires explicit go: a request to "get this started" or permission over a target repository is not go, and no production or test implementation starts before go[\s\S]+end the final reply itself with `Say go and I'll start on <outcome>\.` after the completion checks/u, "Path A — operator-described"],
   ];
   const failures = [];
   if (/Near a usage limit, run fewer children/u.test(text(skill("work-orchestration")))) {

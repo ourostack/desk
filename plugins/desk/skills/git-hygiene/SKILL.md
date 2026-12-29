@@ -1,6 +1,6 @@
 ---
 name: git-hygiene
-description: Use at session start, before work in a repo, after every ref change, when a required check fails or validation proof may be reused, before every push, and when a task, assignment or session ends.
+description: Use when picking work back up or finding leftover branches or changes at session start, before the first write in a repo once the work has a go (new work starts with `start-task`), after every ref change, when a required check fails or validation proof may be reused, before every push, and when a task, assignment or session ends.
 ---
 
 # Git hygiene
