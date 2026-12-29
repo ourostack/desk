@@ -71,6 +71,10 @@ desk_text='To fix this, '"$desk_install"'. Then the person must open a new termi
 if [ -n "$desk_node" ]; then
   desk_text="To fix this, restart the app or background service that started this session, or open a new terminal and start the session from there; there is nothing to install. Desk needs Node.js 22.18 or newer. It is installed at $desk_node, but it is not on this session's PATH, because the app or service that started this session was started before Node was installed (or with an older PATH), so the Desk tool servers (desk, desk-web) cannot run and Desk tools do not work in this session."
 fi
+# Before a tool call (pre-tool-failed.sh) the session needs less: it has already heard the rest, and this repeats on every checked call.
+if [ -n "$desk_lead" ]; then
+  desk_text="${desk_lead}there is no \`node\` on this session's PATH. To fix this, ${desk_install:-restart the app that started this session}, then start a new session."
+fi
 if [ "$desk_host" = claude ]; then
   printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$desk_text"
 else
