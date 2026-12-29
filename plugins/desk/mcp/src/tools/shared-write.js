@@ -15,7 +15,7 @@ import { promises as fs, existsSync } from "node:fs"
 import * as path from "node:path"
 import { normalizeRemote } from "../factory/binding.js"
 import { tokenRefusalEvidence } from "../factory/flush.js"
-import { publicationDeferred } from "../runtime/publication-mode.js"
+import { liftHoldHint, publicationDeferred } from "../runtime/publication-mode.js"
 import { pullRequestRoute } from "../util/route-around.js"
 
 const GIT_TIMEOUT_MS = 60_000
@@ -35,7 +35,7 @@ const SPARSE = ["-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone
 
 export function requireSharedPublication(env = process.env) {
   if (publicationDeferred(env)) {
-    throw Object.assign(new Error("Keep the draft locally until you have permission to publish. Sending a note or a team lesson requires a pull request, and this session defers publication. Nothing was sent or saved."), { code: "deferred_shared_write" })
+    throw Object.assign(new Error(`Keep the draft locally until you have permission to publish. Sending a note or a team lesson requires a pull request, and this session defers publication. Nothing was sent or saved.${liftHoldHint(env)}`), { code: "deferred_shared_write" })
   }
 }
 

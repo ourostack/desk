@@ -23,8 +23,11 @@ import { fileURLToPath } from "node:url"
 import { resolveDeskStateDir } from "./last-start.js"
 import { sessionHost } from "./other-sessions.js"
 import { publicationArgs } from "./publication-mode.js"
+import { bootKey, serverBootKey } from "./session-key.js"
 import { assertNotRealStateUnderTest, looksLikeNodeTestRunner } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
+
+export { bootKey, serverBootKey }
 
 const BOOT_RESULT_DIR = "boot-results"
 const AUTO_BOOT_SWITCH = "DESK_AUTO_BOOT"
@@ -38,20 +41,6 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The session script this module starts: `<plugin>/mcp/scripts/session-boot.js`, found from this file's own place in the plugin. */
 const BOOT_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "session-boot.js")
-
-/**
- * The session's key, or null when there is nothing to key on. A Copilot session id wins; Claude has no id the server shares with
- * its hook, so the project folder stands in (a new session in a folder starts a new boot, see `startBoot`'s `fresh`).
- */
-export function bootKey({ sessionId, folder }) {
-  if (hasText(sessionId)) return `s:${sessionId}`
-  return hasText(folder) && path.isAbsolute(folder) ? `f:${path.resolve(folder)}` : null
-}
-
-/** The key the Desk server computes from its own environment; it must equal the one the hook computed. */
-export function serverBootKey(env) {
-  return bootKey({ sessionId: env.COPILOT_AGENT_SESSION_ID, folder: env.CLAUDE_PROJECT_DIR })
-}
 
 /** False when the operator turned automatic boots off (`DESK_AUTO_BOOT=0`), for a headless evaluator session, or inside a node:test run that did not ask for one. */
 export function autoBootEnabled(env, { allowInTest = false } = {}) {
