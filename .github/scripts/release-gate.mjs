@@ -12,8 +12,11 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
+// A pull request runs both suites in one run of this workflow, with the Windows verdict in a job of this name.
+const PR_WORKFLOW = "desk-mcp-tests.yml"
+const WINDOWS_CHECK = "Windows suite"
 export const CI_WORKFLOWS = ["desk-mcp-tests.yml", "desk-windows-suite.yml"]
-// Runs both suites for a push to main, in one run on one commit. Each suite's own file has only pull request and dispatched runs.
+// Runs both suites for a push to main, in one run on one commit. The suites' own files have only pull request and dispatched runs.
 export const MAIN_WORKFLOW = "main-tests.yml"
 
 function newest(runs) {
@@ -52,11 +55,21 @@ function testedMerge(repo, head, api) {
   const commit = api(`repos/${repo}/commits/${head}`)
   const parent = commit.parents?.[0]?.sha
   if (commit.sha !== head || !/^[a-f0-9]{40}$/u.test(parent)) return false
-  return CI_WORKFLOWS.every((workflow) => {
-    const run = newest(api(`repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=30`).workflow_runs)
-    return run?.event === "pull_request" && run.head_sha === pr.head.sha && run.status === "completed" && run.conclusion === "success" &&
-      run.pull_requests?.some((item) => item.number === pr.number && item.head?.sha === pr.head.sha && item.base?.ref === "main" && item.base.sha === parent)
-  })
+  const run = newest(api(`repos/${repo}/actions/workflows/${PR_WORKFLOW}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=30`).workflow_runs)
+  return run?.event === "pull_request" && run.head_sha === pr.head.sha && run.status === "completed" && run.conclusion === "success" &&
+    run.pull_requests?.some((item) => item.number === pr.number && item.head?.sha === pr.head.sha && item.base?.ref === "main" && item.base.sha === parent) &&
+    ranWindows(repo, run.id, api)
+}
+
+// A draft's run passes without the Windows suite, and so did every run before the suite joined this workflow (#4067).
+function ranWindows(repo, id, api) {
+  for (let page = 1; page <= 5; page += 1) {
+    const { jobs } = api(`repos/${repo}/actions/runs/${id}/jobs?per_page=100&page=${page}`)
+    const verdict = jobs.find((job) => job.name === WINDOWS_CHECK)
+    if (verdict) return verdict.conclusion === "success"
+    if (jobs.length < 100) return false
+  }
+  return false
 }
 
 // For each suite, only the latest full run on this exact main commit counts: main's shared run or one dispatched by hand.
@@ -142,7 +155,7 @@ export function gate({ repo, head, releases = [], event, api, redMain, candidate
   if (!verified.waiting) return { red, stale, release: false, reason: verified.reason }
 
   if (event === "push" && testedMerge(repo, head, api)) {
-    return { red, stale, release: true, sha: head, pr: true, reason: "Both pull request runs passed against the parent of this merge" }
+    return { red, stale, release: true, sha: head, pr: true, reason: "the pull request's run passed both suites against the parent of this merge" }
   }
 
   // Batch a burst of merges into one page per workflow. A full page can hide older runs.

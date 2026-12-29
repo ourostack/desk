@@ -6,6 +6,8 @@ const REQUIRED_WORKFLOW_PATH_FILTER = "scripts/*.cjs"
 const REQUIRED_WORKFLOW_EVENTS = ["pull_request", "push"]
 // A pull_request trigger with any of these can skip a pull request, so a required check from it could stop reporting.
 const EVENT_LIMITS = new Set(["paths", "paths-ignore", "branches", "branches-ignore", "types"])
+// The events GitHub uses when `types` is left out. A `types` list on one line that keeps all three still runs on every commit of a pull request.
+const DEFAULT_PULL_REQUEST_TYPES = ["opened", "synchronize", "reopened"]
 const REQUIRED_ROOT_VALIDATION_SCRIPTS = new Set([
   "scripts/test-desk-docs.cjs",
   "scripts/test-desk-generated-artifacts.cjs",
@@ -262,9 +264,14 @@ function extractWorkflowPathFilters(workflow) {
     while (stack.length && stack.at(-1).indent >= indent) stack.pop()
     stack.push({ indent, key: keyMatch[2] })
     if (stack.length === 2 && stack[0].key === "on") declared.add(keyMatch[2])
-    if (stack.length === 3 && stack[0].key === "on" && EVENT_LIMITS.has(keyMatch[2])) limited.add(stack[1].key)
+    if (stack.length === 3 && stack[0].key === "on" && EVENT_LIMITS.has(keyMatch[2]) && !keepsDefaultTypes(trimmed)) limited.add(stack[1].key)
   }
   return { filters, ignores, declared, limited }
+}
+
+function keepsDefaultTypes(line) {
+  const types = line.match(/^types:\s*\[(.*)\]$/u)?.[1].split(",").map((type) => unquoteYamlScalar(type.trim()))
+  return types !== undefined && DEFAULT_PULL_REQUEST_TYPES.every((type) => types.includes(type))
 }
 
 function collectFiles(dir, extension) {
