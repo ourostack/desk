@@ -50,9 +50,11 @@ export function hostedRefusal(name, input, env) {
 const READ_ONLY = new Set(["desk_search", "desk_recall", "desk_status", "desk_skill"])
 // Tools that can remove or overwrite what was there: archive relocates a task and desk_save replaces files.
 const DESTRUCTIVE = new Set(["task_archive", "desk_save"])
-// Tools that carry what the caller gives them beyond the desk's own repository: friction_add can file a GitHub issue,
-// lesson_add and note can open a pull request, and an improvement card's fields are copied to its GitHub issue.
-// Syncing the desk with its own remote, or reading GitHub to check a card's evidence, doesn't count.
+// Tools that carry what the caller writes beyond the desks registered here: friction_add can file a GitHub issue,
+// lesson_add can open a pull request on another repository, as note does from a fork, and an improvement card's fields
+// are copied to its GitHub issue. Saving to another registered desk (`desk`), syncing a desk with its own remote and
+// reading GitHub to check a card's evidence don't count. Nor do the fixed outcome codes that session reporting
+// publishes where somebody opted in: they hold none of the caller's words.
 const OPEN_WORLD = new Set(["friction_add", "lesson_add", "note", "improvement_open", "improvement_update"])
 
 // A tool declared in actions/ serves its generated annotations, so the declaration is the one truth; the lists above
