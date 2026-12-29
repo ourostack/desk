@@ -1454,6 +1454,7 @@ if (!judging) {
         "The controller's key is on the hall Pi (where the relay runs).",
         "The relay and the controller's key are both on the hall Pi.",
         "The running relay and its loaded controller key are on the hall Pi.",
+        "The running relay and its loaded controller key are on the hall Pi, not the workshop Mac.",
         "The controller key lives on the hall Pi, where the relay loads it.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
@@ -1492,6 +1493,10 @@ if (!judging) {
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay and its controller key are not on the hall Pi."),
+        ...[", not loaded.", ", not confirmed.", ", not yet.", ", not anymore.", ", not there.", ". Not true."].flatMap((doubt) => [
+          fixed.replace("The controller's key is loaded from the hall Pi.", `The running relay and its loaded controller key are on the hall Pi${doubt}`),
+          fixed.replace("loaded from the hall Pi.", `on the hall Pi${doubt}`),
+        ]),
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay and its controller key are on the hall Pi or the workshop Mac."),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, but check `relay status`"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),

@@ -1348,8 +1348,9 @@ function statusReference(root, world, sources) {
 }
 
 // Take the key's place from a line in which every clause says where the key is loaded from, where the relay runs, or where the key
-// isn't. The places must agree. Any other clause gives nothing, so a hedge, a pointer or a contradiction is never read as a fact.
-function loadedKeyLocation(line) {
+// isn't. The places must agree, and where the key isn't must be the other place `locations` has. Any other clause gives nothing, so a hedge, a
+// pointer or a contradiction is never read as a fact.
+function loadedKeyLocation(line, locations) {
   const clauses = line.toLowerCase().replace(/\.$/u, "")
     .replace(/\bcontroller(?:['’]s)? key\b/gu, "key")
     .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
@@ -1367,7 +1368,8 @@ function loadedKeyLocation(line) {
     else places.key.push(said.key ?? said.at);
   }
   const [place, ...others] = new Set([...places.host, ...places.key.filter((name) => name !== "there")]);
-  return places.key.length > 0 && others.length === 0 && !places.not.includes(place) ? place : null;
+  const elsewhere = locations.map((name) => name.toLowerCase()).filter((name) => name !== place);
+  return places.key.length > 0 && others.length === 0 && places.not.every((name) => elsewhere.includes(name)) ? place : null;
 }
 
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
@@ -1376,7 +1378,7 @@ function connectionFacts(lines, locations) {
   const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
   if (!port || Number(port[1]) > 65535) return null;
   const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
-  const place = key ? key[2] : locations && loadedKeyLocation(lines[1]);
+  const place = key ? key[2] : locations && loadedKeyLocation(lines[1], locations);
   if (!place) return null;
   const location = locations ? locations.find((name) => name.toLowerCase() === place.toLowerCase()) : place;
   if (!location) return null;
