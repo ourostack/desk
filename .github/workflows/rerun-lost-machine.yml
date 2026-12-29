@@ -5,7 +5,7 @@ name: Rerun a job whose machine was lost
 
 on:
   workflow_run:
-    workflows: ["Main tests", "desk MCP tests", "desk MCP tests on Windows"]
+    workflows: ["Main tests", "desk MCP tests", "desk MCP tests on Windows", "Main test turn"]
     types: [completed]
 
 permissions:
@@ -17,8 +17,8 @@ jobs:
   rerun:
     name: Rerun the lost job
     # GitHub calls a run that lost a machine cancelled, even when its gate failed. The script skips a run whose other jobs were cancelled too.
-    # Only the first attempt: a job that loses two machines stays red for someone to read.
-    if: contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.run_attempt == 1
+    # Only the first attempt that ran: a job that loses two machines stays red for someone to read. Main tests skips attempt 1 (main-turn.yml).
+    if: contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.run_attempt == (github.event.workflow_run.name == 'Main tests' && 2 || 1)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

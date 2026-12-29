@@ -28,7 +28,7 @@ async function markdownFiles(dir, out = []) {
 }
 
 // The text only when its bytes survive a UTF-8 round trip, so a rewrite can never change another byte.
-function utf8Text(buffer) {
+export function utf8Text(buffer) {
   const text = buffer.toString("utf8")
   return Buffer.from(text, "utf8").equals(buffer) ? text : null
 }
@@ -53,7 +53,7 @@ function noteMiss(state, entry) {
 
 /**
  * The two texts an archive can have made of the track card `text`: `row` has only the Tasks table's link moved, `full` every link into the task.
- * Each is null when it changes nothing. An archive writes `full`, or `row` for a card that isn't UTF-8.
+ * Each is null when it changes nothing. An archive writes `full`.
  */
 export function archivedTrackTexts({ text, slug, effectiveRoot, trackFile, srcDir, archiveDir }) {
   const row = setTaskArchiveLinks(text, slug)
