@@ -403,6 +403,62 @@ test("a second timeout anywhere in the same replay leaves the entire batch pendi
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
 })
 
+// `git commit-tree` can miss its deadline after writing the merge or before, and Node reports that with exit 0 (#4181) or as killed (#4195).
+const LATE = { "exit 0": { status: 0, signal: null, error: { code: "ETIMEDOUT" } }, SIGTERM: { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } } }
+for (const ending of Object.keys(LATE)) for (const written of [true, false]) {
+  const lateMerge = (times) => {
+    const seen = { commits: [], limits: [], pushes: 0 }
+    const spawnGit = (cmd, args, opts) => {
+      if (args.includes("push")) seen.pushes++
+      if (!args.includes("commit-tree")) return spawnSync(cmd, args, opts)
+      seen.limits.push(opts.timeout)
+      const late = seen.limits.length <= times
+      const result = late && !written ? { stdout: "", stderr: "" } : spawnSync(cmd, args, opts)
+      if (result.stdout) seen.commits.push(result.stdout.trim())
+      return late ? { ...result, ...LATE[ending] } : result
+    }
+    return { seen, spawnGit }
+  }
+  const named = `${ending}, ${written ? "after" : "before"} writing the commit`
+
+  test(`a merge commit that times out once (${named}) is made again and every save is published once`, async () => {
+    const { origin, desk } = await mkDiverged()
+    await commit(desk, "tasks/more.md", "more\n", "second")
+    const { seen, spawnGit } = lateMerge(1)
+    const reports = []
+    const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
+    assert.deepEqual([result, reports], [{ result: "ok" }, []])
+    assert.equal(seen.limits.length, 2)
+    assert.ok(seen.limits[1] > seen.limits[0], "the second try has more room")
+    assert.equal(new Set(seen.commits).size, 1, "both tries name the same commit")
+    assert.equal(seen.pushes, 1)
+    assert.equal(bare(origin, ["rev-parse", "main"]).trim(), seen.commits[0])
+    assert.deepEqual(subjectsOnOrigin(origin), ["second", "desk: local change", "elsewhere: remote change", "seed notes", "seed card"])
+    assert.deepEqual(undeliveredCommits({ root: desk }), [])
+  })
+
+  test(`a merge commit that times out twice (${named}) publishes nothing, and the next sync publishes every save once`, async () => {
+    const { origin, desk } = await mkDiverged()
+    await commit(desk, "tasks/more.md", "more\n", "second")
+    const before = bare(origin, ["rev-parse", "main"])
+    const pending = undeliveredCommits({ root: desk })
+    const { seen, spawnGit } = lateMerge(2)
+    const reports = []
+    const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
+    assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 2 })
+    assert.deepEqual([seen.limits.length, seen.pushes, reports.length], [2, 0, 1])
+    assert.match(reports[0], /^replay_failed: git commit-tree .*ETIMEDOUT.*retried once/u)
+    assert.equal(bare(origin, ["rev-parse", "main"]), before)
+    assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+
+    assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, fileProblem() {} }), { result: "ok" })
+    assert.deepEqual(subjectsOnOrigin(origin), ["second", "desk: local change", "elsewhere: remote change", "seed notes", "seed card"])
+    assert.deepEqual(undeliveredCommits({ root: desk }), [])
+    assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+    assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  })
+}
+
 test("a refused pick with no operation to clean up leaves earlier saves pending", async () => {
   const { origin, desk } = await mkDiverged()
   await commit(desk, "tasks/more.md", "more\n", "second")

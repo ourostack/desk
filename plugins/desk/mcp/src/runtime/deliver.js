@@ -1049,7 +1049,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
   if (!base?.startsWith("-") || !OBJECT_ID.test(base.slice(1)) || !isDeepStrictEqual(local, replayed)) return built
 
   // Use the resolutions and archive checks above, but leave the private cherry-picks out of the published graph.
-  const merged = resolving(["commit-tree", `${head}^{tree}`, "-p", onto, "-p", mergeHead, "-m", "desk: merge local changes with upstream"], undefined, { GIT_AUTHOR_DATE: date })
+  const merged = commitTree(resolving, [`${head}^{tree}`, "-p", onto, "-p", mergeHead, "-m", "desk: merge local changes with upstream"], { GIT_AUTHOR_DATE: date })
   if (merged.status !== 0 || merged.error) return { error: scrubGitFailureDetail({ command: "git commit-tree", ...readFailureOf(merged) }) }
   return { ...built, head: merged.stdout.trim(), merged: true }
 }
@@ -1573,10 +1573,18 @@ function buildTreeWithOverrides({ topGit, gitDir, baseCommit, overrides }) {
   }
 }
 
+// Making a commit moves no branch, so one that timed out is asked for again with a checkout's room instead of dropping the whole
+// replay (#4181, #4195). Git can write the commit and still miss the deadline, even with exit 0. With both dates pinned the
+// second try names that same commit; without them the first is only an unused object.
+function commitTree(git, args, env) {
+  const first = git(["commit-tree", ...args], undefined, env)
+  return first.error?.code === "ETIMEDOUT" ? { ...git(["commit-tree", ...args], CHECKOUT_TIMEOUT_MS, env), retried: true } : first
+}
+
 function commitTreeOn({ topGit, tree, parent, subject, source, unread }) {
   const date = sourceDate(topGit, parent, source, unread)
   // Node leaves an undefined variable out, so Git then uses the time now.
-  const created = topGit(["commit-tree", tree, "-p", parent, "-m", subject], undefined, { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
+  const created = commitTree(topGit, [tree, "-p", parent, "-m", subject], { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
   const sha = created.stdout.trim()
   return created.status === 0 && OBJECT_ID.test(sha) ? sha : null
 }
