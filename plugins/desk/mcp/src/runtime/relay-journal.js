@@ -45,8 +45,8 @@ const unreachable = () => Object.assign(new Error("Let the next poll try again: 
 
 /** What Git says when the journal's server broke off or failed inside an answer. Never add these to the pattern delivery shares: a push hook may print the same words, and its refusal would read as an outage. */
 const SERVER_FAILED = /Internal Server Error|fatal error in commit_refs|expected flush after ref listing|expected '(?:acknowledgments|packfile)'|bad pack header|early EOF|remote end hung up/iu
-/** When the far side's Git ran and couldn't use the repository, its own "fatal:" line comes before one of these. That is damage, not an outage. */
-const REPOSITORY_UNUSABLE = /fatal: (?!the remote end hung up|early EOF).*\n(?:.*\n)*fatal: (?:Could not read from remote|expected flush after ref listing|expected 'packfile'|protocol error: bad pack header|early EOF|the remote end hung up)/iu
+/** When the far side's Git ran and couldn't use the repository, it says the repository may be corrupt, or its own "fatal:" line comes before one of these. That is damage, not an outage. */
+const REPOSITORY_UNUSABLE = /possible repository corruption|fatal: (?!the remote end hung up|early EOF).*\n(?:.*\n)*fatal: (?:Could not read from remote|expected flush after ref listing|expected 'packfile'|protocol error: bad pack header|early EOF|the remote end hung up)/iu
 
 /** The journal's own failure when Git was refused at the remote or got no answer, or undefined for any other. Git's words stay out: they can quote a URL with credentials. */
 export function journalGitFailure(error) {
