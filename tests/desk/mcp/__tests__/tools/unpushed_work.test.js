@@ -3,7 +3,7 @@
 import { test, after } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -150,7 +150,7 @@ test("the command follows where the branch is set to push, and there is none whe
   git(dir, "remote", "add", "fork", `${remote}/../remote.git`)
   const [entry] = await look(dir)
   assert.deepEqual([entry.branch, entry.push_command, entry.held], ["from-parent", undefined, undefined])
-  assert.match(unpushedLines([entry]).join("\n"), /machine only:\n.*It could go to several places/u)
+  assert.match(unpushedLines([entry]).join("\n"), /machine only:\n.*Desk can't tell which repository takes it/u)
   git(dir, "config", "remote.pushDefault", "fork")
   assert.equal(await command(), `git -C ${shellQuote(dir)} push -u fork HEAD`)
   git(dir, "config", "branch.from-parent.pushRemote", "origin")
@@ -192,7 +192,7 @@ test("an address Git rewrites is rewritten once", async () => {
   assert.equal(command, `git -C ${shellQuote(dir)} push -u origin HEAD`)
 })
 
-test("quiet when Git would rewrite the push address a second time, so another repository would be read", async () => {
+test("commits are named without a command when Git would rewrite the push address a second time, so another repository would be read", async () => {
   const { remote, dir } = clone()
   const at = path.dirname(remote)
   for (const name of ["pushed", "elsewhere"]) execFileSync("git", ["init", "-q", "--bare", "-b", "main", path.join(at, `${name}.git`)])
@@ -200,7 +200,8 @@ test("quiet when Git would rewrite the push address a second time, so another re
   const [{ push_command: command }] = await look(dir)
   assert.equal(command, `git -C ${shellQuote(dir)} push -u origin HEAD`)
   git(dir, "config", `url.${at}/elsewhere.insteadOf`, `${at}/pushed`)
-  assert.deepEqual(await look(dir), [])
+  const [entry] = await look(dir)
+  assert.deepEqual([entry.commits, entry.push_command], [1, undefined])
 })
 
 test("a relative remote address is read from each worktree", async () => {
@@ -250,8 +251,10 @@ test("a card that says not to push is quoted and gets no command", async () => {
 })
 
 test("only lines that keep the work local count as told not to push", () => {
-  for (const line of ["No push until the read is done", "Do not push.", "Commit without pushing", "Local-only for now", "Keep this branch local.", "Finish as a local handoff", "Do not commit or push", "Do not merge or push yet", "Do not open a PR or push", "Do not `git push`", "Do not **push**", "Hold the push until Thursday", "Hold off on pushing", "Wait to push until Ari reads it", "This must not be pushed", "You should not push", "We can't push", "no commits, pushes or comments", "Don't push to main or anywhere else until Ari says", "Pushing is on hold", "Do not force-push or push", "Do not push to main or to any other branch.", "Never push to main or any other protected branch until Ari says", "Never push to main or any other protected branch, or to `work`", "Don't push to main, work or release", "Never push to main and don't push `work`", "Never push to main or work"]) assert.equal(pushHold(line), line)
-  for (const line of ["Never push to main", "Don't push straight to `main`", "Never push --force", "do not push directly to the default branch", "Not pushed yet", "Keep the local copy of the log", "Push at the first commit", "Never force-push", "Never push by force", "Never force-push or push to main", "Never push to main or any other protected branch", "Never push to main or force-push", "Never push to main, master or any protected branch", "Don't push to `main` or other protected branches", "Hold: no new pull requests until the release is out", "No pull request yet. Push the branch.", "No pull request yet, but push the branch", "A waiting pull request doesn't hold up the push", "Don't wait to push"]) assert.equal(pushHold(line), null, line)
+  for (const line of ["No push until the read is done", "Do not push.", "Commit without pushing", "Local-only for now", "Keep this branch local.", "Finish as a local handoff", "Do not commit or push", "Do not merge or push yet", "Do not open a PR or push", "Do not `git push`", "Do not **push**", "Hold the push until Thursday", "Hold off on pushing", "Wait to push until Ari reads it", "This must not be pushed", "You should not push", "We can't push", "no commits, pushes or comments", "Don't push to main or anywhere else until Ari says", "Pushing is on hold", "Do not force-push or push", "Do not push to main or to any other branch.", "Never push to main or any other protected branch until Ari says", "Never push to main or any other protected branch, or to `work`", "Don't push to main, work or release", "Never push to main and don't push `work`", "Never push to main or work",
+    "The branch is finished and reviewed and everything on it passes, but this must not go anywhere, so please don't push it", "Nothing gets pushed until Ari says so", "Nobody pushes this branch until Thursday", "Pushing is forbidden until Thursday", "Not pushing this until Ari reads it", "We won't push this until Thursday", "This isn't to be pushed", "Push is blocked until Ari approves", "Push after Ari approves", "Ask Ari before pushing", "Push: not yet", "Never push to main; nor to `work`.", "Never push to main, but not to `work` either.", "No commit, push/PR or release", "| worktree:/w | t | — | keep | — | retained-with-trigger: don't push until Ari says |"]) assert.equal(pushHold(line), line, line)
+  assert.equal(pushHold("Do not\npush this branch."), "Do not push this branch.")
+  for (const line of ["Never push to main", "Don't push straight to `main`", "Never push --force", "do not push directly to the default branch", "Not pushed yet", "Keep the local copy of the log", "Push at the first commit", "Never force-push", "Never push by force", "Never force-push or push to main", "Never push to main or any other protected branch", "Never push to main or force-push", "Never push to main, master or any protected branch", "Don't push to `main` or other protected branches", "Hold: no new pull requests until the release is out", "No pull request yet. Push the branch.", "No pull request yet, but push the branch", "A waiting pull request doesn't hold up the push", "Don't wait to push", "Never push to main directly.", "Never push to main: open a pull request.", "Never push to main (it's protected).", "Never push to main, it deploys on merge.", "Push after every commit", "Ari has push access, not Slugger", "The no-push branch is not merged", "No hooks bypass or force pushes", "It pushes local commits first, so nothing is lost", "Pushed; it can't merge yet", "| branch:o/r#x | t | — | local only | — | removed-and-absent: gone |"]) assert.equal(pushHold(line), null, line)
 })
 
 test("a long line that says not to push is shortened", () => {
@@ -332,4 +335,62 @@ test("session start says it for an open card", async () => {
 
   git(dir, "push", "-q", "-u", "origin", "HEAD")
   assert.doesNotMatch(formatBootText(await start()), /Commits on this machine only/u)
+})
+
+test("no command goes to a branch other people share", async () => {
+  const { dir } = clone()
+  const target = async (options) => (await look(dir, options))[0].push_command.match(/ (HEAD\S*?)'?$/u)[1]
+  // `work` tracks a shared branch, which says where it was cut from.
+  for (const shared of ["release/2.0", "develop", "staging"]) {
+    git(dir, "push", "-q", "origin", `origin/main:refs/heads/${shared}`)
+    git(dir, "fetch", "-q")
+    git(dir, "branch", "-q", `--set-upstream-to=origin/${shared}`)
+    assert.equal(await target({ note: "Never push to main or any other protected branch." }), "HEAD")
+  }
+  // `main` is shared where the default is another branch, and so is a release branch checked out here.
+  git(path.join(dir, "..", "remote.git"), "symbolic-ref", "HEAD", "refs/heads/develop")
+  for (const name of ["main", "release/2.0"]) {
+    git(dir, "checkout", "-q", "-B", name, "work")
+    assert.match(await target({ note: "Never push to main." }), /^HEAD:refs\/heads\/fix-[0-9a-f]{8}$/u)
+  }
+})
+
+test("a tag with the branch's name and an upstream that is a pull request don't change where the push goes", async () => {
+  const { dir } = clone()
+  const expected = `git -C ${shellQuote(dir)} push -u origin HEAD`
+  git(dir, "tag", "work")
+  const [tagged] = await look(dir)
+  assert.deepEqual([tagged.branch, tagged.push_command], ["work", expected])
+  git(dir, "config", "branch.work.remote", "origin")
+  git(dir, "config", "branch.work.merge", "refs/pull/12/head")
+  assert.equal((await look(dir))[0].push_command, expected)
+})
+
+test("a branch set up by a fork's address is read there, and gets no command", async () => {
+  const { dir } = clone()
+  const fork = path.join(path.dirname(dir), "fork.git")
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", fork])
+  git(dir, "config", "branch.work.remote", fork)
+  git(dir, "config", "branch.work.merge", "refs/heads/theirs")
+  const [entry] = await look(dir)
+  assert.deepEqual([entry.commits, entry.push_command], [1, undefined])
+  git(dir, "push", "-q", fork, "HEAD:refs/heads/theirs")
+  assert.deepEqual(await look(dir), [])
+  git(dir, "config", "branch.work.remote", path.join(path.dirname(dir), "gone.git"))
+  assert.deepEqual(await look(dir), [])
+})
+
+test("a remote reached over SSH is read with the ssh the repository or the environment names", { skip: process.platform === "win32" }, async () => {
+  const { remote, dir } = clone()
+  const log = path.join(path.dirname(dir), "ssh.log")
+  const script = path.join(path.dirname(dir), "own ssh")
+  writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${shellQuote(log)}\nexec git-upload-pack ${shellQuote(remote)}\n`, { mode: 0o755 })
+  git(dir, "remote", "set-url", "origin", "git@example.invalid:o/r.git")
+  const run = async (env) => (await unpushedWork([{ name: "t/fix", slug: "fix", body: body([dir]) }], { ...BUDGET, env: { ...process.env, ...env } }))[0]?.commits
+  assert.equal(await run({ GIT_SSH_COMMAND: "", GIT_SSH: script }), 1)
+  git(dir, "config", "core.sshCommand", `${shellQuote(script)} -F own`)
+  assert.equal(await run({ GIT_SSH_COMMAND: "", GIT_SSH: "/nonexistent/ssh" }), 1)
+  assert.equal(await run({ GIT_SSH_COMMAND: `${shellQuote(script)} -F env` }), 1)
+  const calls = readFileSync(log, "utf8")
+  for (const part of ["-o BatchMode=yes", "-F own -o BatchMode=yes", "-F env -o BatchMode=yes"]) assert.ok(calls.includes(part), `${part} in ${calls}`)
 })
