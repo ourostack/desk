@@ -12,6 +12,8 @@ import * as path from "node:path"
 import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { textMadeFrom } from "../util/newer-text.js"
+import { archiveWrites } from "../util/capture-record.js"
+import { resolveDeskStateDir } from "./last-start.js"
 
 const FOLDER = "desk-log-entries"
 const GIT_TIMEOUT_MS = 10_000
@@ -162,22 +164,22 @@ const queued = new AsyncLocalStorage()
 /** Track only the records this call created, never a later entry at the same path. */
 export const withQueuedLogs = (ids, run) => queued.run(ids, run)
 
-/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that takes the record back. Null when it could not be recorded. A log in another repository needs no record. */
+/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that says whether Desk has finished with that record, which right after a commit means the commit holds the texts. Null when it could not be recorded. A log in another repository needs no record. */
 export function recordLogEntry(root, rel, texts) {
   try {
     const checkout = checkoutOf(root)
     const log = placeInCheckout(checkout, root, rel)
     const folder = path.join(checkout.dir, FOLDER)
     const name = path.join(folder, `${Date.now()}-${randomBytes(8).toString("hex")}`)
-    const takeBack = () => rmSync(`${name}.json`, { force: true })
-    if (log === null) return takeBack
+    const finished = () => !existsSync(`${name}.json`)
+    if (log === null) return finished
     mkdirSync(folder, { recursive: true })
     // An identical entry can be withdrawn and replaced within one minute. Timestamps alone cannot identify its writer.
     const offset = lstatSync(path.join(checkout.top, log), { throwIfNoEntry: false })?.size ?? 0
     writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), offset, texts }))
     renameSync(`${name}.new`, `${name}.json`)
     queued.getStore()?.add(path.basename(`${name}.json`))
-    return takeBack
+    return finished
   } catch {
     return null
   }
@@ -225,6 +227,12 @@ export function readLogRecords({ dir }, { strict = false } = {}) {
       return []
     }
   })
+}
+
+/** The files of the records for the log at `rel` (relative to `root`). A record names its log as this function finds it, before Git's spelling is applied. */
+export function recordsOf(checkout, root, rel) {
+  const log = placeInCheckout(checkout, root, rel)
+  return new Set(readLogRecords(checkout).filter((record) => record.path === log).map((record) => record.file))
 }
 
 // Git may store or check out a log with other line endings than Desk wrote.
@@ -564,9 +572,23 @@ function otherTextIn(checkout, place, spawnGit, staged) {
   const own = (...places) => records.filter((record) => places.includes(spell(record.path))).flatMap((record) => record.texts)
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
   if (!addsOtherText(versions, text, own(file))) return false
+  if (archivedLogs(checkout.top, file, versions[0] !== null, spawnGit).some(({ was, wrote }) => !addsOtherText([wrote], text, own(file, was)))) return false
   // A log an earlier step moved without committing is compared with the one it was.
   const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
   return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), text, own(file, was)))
+}
+
+// The log at `file` as an archive that stopped before its commit recorded writing it, with its links updated (#4178): the archived task's log, which HEAD has only at its
+// old place, or another task's, which HEAD has where it is. An archive changes only a committed log, so that text holds nobody's draft. It counts only while HEAD's log is still the one the archive read: otherwise a line committed since would be lost.
+function archivedLogs(top, file, inHead, spawnGit) {
+  const git = logGit(top, spawnGit)
+  // With no answer from Git this throws, which the caller reads as "can't tell".
+  const root = Buffer.from(git(["rev-parse", "--show-toplevel"]), "latin1").toString("utf8").trim()
+  return archiveWrites({ stateDir: resolveDeskStateDir(), root, file }).filter(({ was }) => (was === file) === inHead).flatMap(({ was, before, sha }) => {
+    const [then, now] = (git(["rev-parse", `${before}:${was}`, `HEAD:${was}`]) ?? "").split("\n")
+    const wrote = then && then === now ? logText(git, file, { sha }) : null
+    return wrote === null ? [] : [{ was, wrote }]
+  })
 }
 
 // Where the staged file at `file` may have been in HEAD. The whole index is compared, because Git sees a move only with both places. A wrong match hides nothing: the text would still differ from it.

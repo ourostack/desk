@@ -111,3 +111,11 @@ test("a desk with no _shared or pages folder moves as before", async () => {
   const result = await moveTask({ deskRoot: root, input: { track: "t", slug: "book-flights", to_track: "u" }, ...NO_PUSH })
   assert.equal(result.citations_not_repointed, undefined)
 })
+
+test("a move names a shared record it can't read and repoints the others", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const root = await desk({ gitDesk: false })
+  await fs.chmod(path.join(root, "_shared/weekly/2026-w45.json"), 0o000)
+  const result = await moveTask({ deskRoot: root, input: { track: "t", slug: "book-flights", to_track: "u" }, ...NO_PUSH })
+  assert.match(JSON.stringify(result), /2026-w45\.json[^}]*EACCES/u)
+  assert.equal(JSON.parse(await read(root, "pages/lab/exp.json")).path, "u/book-flights/task.md")
+})
