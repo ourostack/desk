@@ -65,6 +65,9 @@ export function copyIndex(from, to, flags) {
 
 // Keep the original target and branch on the first two lines. A resumed move
 // that stops partway can leave some paths at each later target, one per line.
+// Each `From: <commit> <target>` is where the branch still was when a dead repair's lock was cleared, and where that repair was going.
+// It becomes `Landed:` once the branch is seen to have got there. Its files are then settled, so its target says nothing about
+// what is on disk any more, and only its index may still need finishing.
 export const unfinishedFile = index => `${index}.desk-unfinished`
 
 export function readMove(index) {
@@ -75,7 +78,23 @@ export function readMove(index) {
     throw error
   }
   const [first, branch, ...later] = text.trim().split("\n")
-  return { file, text, branch, targets: [first, ...later].filter(id => OBJECT_ID.test(id)) }
+  const repairs = later.filter(line => /^(?:From|Landed): /u.test(line)).map(line => {
+    const [kind, from, to] = line.split(" ")
+    return { from, to, landed: kind === "Landed:" }
+  })
+  const settled = new Set(repairs.filter(({ landed }) => landed).flatMap(({ from, to }) => [from, to]))
+  return { file, text, branch, repairs, targets: [first, ...later].filter(id => OBJECT_ID.test(id) && !settled.has(id)) }
+}
+
+/**
+ * The text of a note. Its first line is always a commit. With no target left that is where a landed repair started: an older
+ * version of Desk judges files on disk by that line, and the checkout holds this commit already.
+ */
+export function moveText({ branch, targets, repairs }) {
+  const ids = [...targets]
+  const [first, ...later] = ids.length ? ids : [repairs[0].from]
+  const lines = repairs.map(({ from, to, landed }) => `${landed ? "Landed" : "From"}: ${from} ${to}`)
+  return [first, branch, ...later, ...new Set(lines), ""].join("\n")
 }
 
 export function writeMove(file, text) {
@@ -89,14 +108,15 @@ export function writeMove(file, text) {
   }
 }
 
-export function recordUnfinished(index, { target, branch }) {
+export function recordUnfinished(index, { target, branch, from }) {
   const file = unfinishedFile(index)
   // A legacy note has only the first target, without a branch.
   const previous = readMove(index)
-  const targets = new Set(previous && (!previous.branch || previous.branch === branch) ? previous.targets : [])
+  const same = previous && (!previous.branch || previous.branch === branch) ? previous : { targets: [], repairs: [] }
+  const targets = new Set(same.targets)
+  const repairs = [...same.repairs, ...(from ? [{ from, to: target }] : [])]
   targets.add(target)
-  const [first, ...later] = targets
-  const text = branch ? [first, branch, ...later, ""].join("\n") : `${target}\n`
+  const text = branch ? moveText({ branch, targets, repairs }) : `${target}\n`
   writeMove(file, text)
   return { file, text, previous }
 }
@@ -136,13 +156,15 @@ function claimClearing(claim) {
 // Before a repair moves the branch, and at any point of an ordinary move, the index
 // in place is the right one and files already written match what is coming in. Once a
 // repair's branch did move, its prepared index is the right one, and nobody could
-// change the old one under the lock, so finish installing it.
+// change the old one under the lock, so finish installing it. The dead repair's Git
+// can still move the branch after this looks, so the note says where the branch was.
 export function clearDeadLock(git, index) {
   const lock = `${index}.lock`
   if (!existsSync(lock)) return
   const held = deskLock(index)
   if (!held || holderIsAlive(held) || writingUntil(held)) return
-  const reached = held.kind === "repairing" ? git(["merge-base", "--is-ancestor", held.target, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status : 1
+  const from = held.kind === "repairing" ? git(["rev-parse", "HEAD"]).stdout?.trim() : null
+  const reached = from === null ? 1 : from && git(["merge-base", "--is-ancestor", held.target, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status
   if (reached !== 0 && reached !== 1) return
   const claim = `${held.prepared}-clearing`
   if (!claimClearing(claim)) return
@@ -152,7 +174,7 @@ export function clearDeadLock(git, index) {
     if (deskLock(index)?.text !== held.text) return
     // An archive never moved the checkout, and the index in place is whole on either side of its rename.
     if (held.kind !== "archiving") {
-      if (reached === 1) recordUnfinished(index, held)
+      if (reached === 1) recordUnfinished(index, { ...held, from })
       else if (existsSync(held.prepared)) renameWithRetry(held.prepared, index)
     }
     renameWithRetry(lock, taken)

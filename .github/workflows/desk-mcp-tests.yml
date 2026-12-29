@@ -45,7 +45,7 @@ jobs:
   checkout-copy:
     name: Keep a copy of the code
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 7
     permissions:
       contents: read
     steps:
@@ -58,12 +58,22 @@ jobs:
           path: checkout-copy
           fetch-depth: 0
           persist-credentials: false
-      - name: Bundle the copy
-        id: copy-bundle
-        if: steps.copy-checkout.outcome == 'success'
+      - name: Retry the checkout for the copy
+        id: copy-checkout-retry
+        if: steps.copy-checkout.outcome == 'failure'
         timeout-minutes: 1
         continue-on-error: true
-        working-directory: checkout-copy
+        uses: actions/checkout@v4
+        with:
+          path: checkout-copy-retry
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bundle the copy
+        id: copy-bundle
+        if: steps.copy-checkout.outcome == 'success' || steps.copy-checkout-retry.outcome == 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        working-directory: ${{ steps.copy-checkout.outcome == 'success' && 'checkout-copy' || 'checkout-copy-retry' }}
         run: |
           set -euo pipefail
           mkdir "$GITHUB_WORKSPACE/bundles"
@@ -116,11 +126,13 @@ jobs:
     outputs:
       code: ${{ steps.scope.outputs.code }}
       evals: ${{ steps.scope.outputs.evals }}
+      shard-list: ${{ steps.shards.outputs.shard-list }}
     steps:
       # One fetch from the Git server took all 10 of this job's minutes, and turned main red (#4077). Stop a stalled checkout, then restore the
       # copy the checkout-copy job keeps: asking the server again from the same machine can stall too (#3966). Every job here recovers with the
       # steps below. A job that starts beside the copy job first waits for the copy, which may still be queued: a macOS machine once came 19
-      # minutes before a Linux one. Only a stalled checkout ever waits.
+      # minutes before a Linux one. A later job waits a few minutes, because a copy whose own first checkout stalled comes late (#4222). Only a
+      # stalled checkout ever waits.
       - name: Check out repository
         id: checkout
         timeout-minutes: 2
@@ -135,9 +147,9 @@ jobs:
         continue-on-error: true
         timeout-minutes: 30
         shell: bash
-        env:
+        env: &await-copy-env
           GH_TOKEN: ${{ github.token }}
-        run: |
+        run: &await-copy-run |
           until [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=desk-mcp-tests-checkout-copy" --jq .total_count)" -gt 0 ] 2> /dev/null; do
             echo "The copy isn't there yet."
             sleep 15
@@ -194,6 +206,10 @@ jobs:
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Count the coverage shards the measured test times need
+        id: shards
+        run: node tools/desk-build/scripts/count-coverage-shards.js >> "$GITHUB_OUTPUT"
+
       - name: Set up Node
         if: steps.scope.outputs.code == 'true'
         uses: actions/setup-node@v4
@@ -244,8 +260,9 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -257,6 +274,14 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/checkout@v4
+      - &await-late-copy
+        name: Wait for a late copy after a stalled checkout
+        if: ${{ !cancelled() && (steps.checkout.outcome == 'failure' || steps.shepherd.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        env: *await-copy-env
+        run: *await-copy-run
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -282,8 +307,9 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -303,6 +329,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -338,8 +365,9 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Check out repository
@@ -359,6 +387,7 @@ jobs:
           ref: *shepherd-commit
           path: paired-shepherd
           persist-credentials: false
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -412,8 +441,9 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -430,6 +460,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -494,18 +525,17 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # A shard job takes 3 to 4 minutes. Its stuck-shard watchdog fires at 7, so 15 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 7 of them.
-    timeout-minutes: 15
+    # A shard job takes 3 to 4 minutes. Its stuck-shard watchdog fires at 7, so 20 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 12 of them.
+    timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        # The split size is strategy.job-total, so adding or removing a shard here is the only change needed. Twenty-five shards (a step takes
-        # its weights' sum, about 3.5 minutes at most, balanced by tools/desk-build/config/coverage-shards.json; coverage_shards.test.js holds the
-        # slowest under 4 minutes, so the 7-minute watchdog has real headroom): a pull request waits for the slowest shard, and its whole run, release included, has to
-        # fit in 10 minutes. Twelve shards ran 4 to 6 minutes (run 44651529125, 2026-11-20), and one hit the watchdog; sixteen reached the 4-minute limit once the skill eval tests were weighed at their measured time (2026-12-22), eighteen once the Crew tests were (2026-12-27), twenty once the times were measured again (2026-12-28), twenty-two once the tests of a stopped archive came (2026-12-29), and twenty-four the same day, when any new test file went over it.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from tools/desk-build/config/coverage-shards.json. A step
+        # takes about the sum of its files' weights, so the 7-minute watchdog has twice that. The split size is strategy.job-total.
+        shard: ${{ fromJSON(needs.quick-checks.outputs.shard-list) }}
     steps:
       # Checkout once took 567 seconds of this job's time, so a stalled one stops after a minute.
       - name: Check out repository
@@ -516,6 +546,7 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:limit=2m
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -630,8 +661,9 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.evals == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -645,6 +677,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -676,8 +709,9 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.evals == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Check out repository
@@ -687,6 +721,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -717,8 +752,9 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -733,6 +769,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -762,8 +799,9 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Check out repository
@@ -773,6 +811,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -895,6 +934,7 @@ jobs:
     # Public, read-only and credential-free. This job carries no secret, no Microsoft or private Desk record and no
     # model access, so it can publish a relevant-revision request and status but can never mint a scored evaluation.
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Check out repository
@@ -904,6 +944,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -1126,8 +1167,9 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Check out repository
@@ -1137,6 +1179,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
@@ -1304,7 +1347,7 @@ jobs:
     needs: ci-gate
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
@@ -1318,6 +1361,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
+      - *await-late-copy
       - *download-copy
       - *clean-partial-copy
       - *download-copy-again
