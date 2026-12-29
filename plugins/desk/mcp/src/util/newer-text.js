@@ -206,6 +206,9 @@ function ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, ful
   const both = read(head, main, entries.get(pair))
   if (unread(both)) return failed(unread(both))
   const [mine, published, paired] = both.map((answer) => answer.out)
+  const { lines, removed } = changeIn({ git, scratch }, published, mine)
+  // Only blank lines or the `updated` date differ, so there is nothing to show.
+  if (lines.length + removed.length === 0) return { kept: true }
   const said = tellingLines(mine).map(({ line }) => line)
   const holds = (text) => {
     const here = keysOf(linesUnder(text))
@@ -213,8 +216,11 @@ function ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, ful
   }
   // Git also pairs two short logs that share only Desk's header, as when one is deleted and another task's is new. A log is the same one when its task's card went along, or
   // with a line in common, or when it says nothing.
-  const cardWent = () => path.posix.dirname(moved.get(`${path.posix.dirname(file)}/task.md`) ?? "") === path.posix.dirname(pair)
-  const kept = pair !== undefined && (path.posix.basename(file) !== "log.md" || said.length === 0 || holds(paired) || cardWent() || ownLines(mine, published, paired, { placed: true }).length > 0)
+  const card = moved.get(`${path.posix.dirname(file)}/task.md`)
+  const beside = card && `${path.posix.dirname(card)}/log.md`
+  const kept = pair !== undefined && (path.posix.basename(file) !== "log.md" || said.length === 0 || holds(paired) || beside === pair || ownLines(mine, published, paired, { placed: true }).length > 0)
+  // Git sees no move once much was added to a log, but its task's card says where it went. That is enough to ask, never to join the two.
+  if (!kept && path.posix.basename(file) === "log.md" && entries.has(beside) && !theirs.has(beside)) return { target: beside, own: lines, cut: removed }
   if (said.length === 0) return { kept }
   // Git searches what is staged, so nothing but a file with one of the lines is read here. `-a`, because `.gitattributes` can call a log binary.
   const found = git(["--literal-pathspecs", "grep", "--cached", "--no-color", "-a", "-l", "-z", "-F", "--full-name", "-f", "-", "--", ...full], Buffer.from(said.map((line) => `${line}\n`).join(""), "latin1"))
@@ -229,10 +235,7 @@ function ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, ful
       // Another log can say the same words in an entry of its own.
       const own = ownLines(mine, `${published}\n${there}\n${paired}`, text, { placed: path.posix.basename(target) === "log.md" })
       if (own.length > 0) return { target, own, cut: [] }
-    } else if (holds(text)) {
-      const { lines, removed } = changeIn({ git, scratch }, published, mine)
-      if (lines.length + removed.length > 0) return { target, own: lines, cut: removed }
-    }
+    } else if (holds(text)) return { target, own: lines, cut: removed }
   }
   return { kept }
 }
@@ -574,12 +577,6 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   const brought = []
   // The files this save takes out of their place here, and those as the default branch had them when this branch last took it in.
   const gone = [...theirs.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && held.has(file) && !entries.has(file) && !found.includes(file))
-  // Git sees no move once much was added to a log, but its task's card says where it went.
-  for (const file of gone.filter((name) => path.posix.basename(name) === "log.md" && !moved.has(name))) {
-    const card = moved.get(`${path.posix.dirname(file)}/task.md`)
-    const log = card && `${path.posix.dirname(card)}/log.md`
-    if (entries.has(log) && !theirs.has(log)) moved.set(file, log)
-  }
   const shared = gone.length === 0 ? null : filesAt(spawnGit, top, git(["merge-base", "HEAD", onto]).out.trim(), gone)
   try {
     for (const [file, main] of theirs) {

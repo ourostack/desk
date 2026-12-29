@@ -1150,6 +1150,19 @@ test("a row this branch took out of a track is shown when the track is renamed a
   assert.equal(main(TRACK), TABLE)
 })
 
+for (const text of ["Unrelated work", manyLines]) test(`another session's log entry never lands in the log of a new task with a similar card, ${text === manyLines ? "however long" : "short"}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, (log) => log + entry(2, "Their entry"))
+  await fs.mkdir(path.join(mine, "track/result"))
+  taskMoves(mine)
+  await fs.rm(path.join(mine, LOG))
+  await fs.writeFile(path.join(mine, OTHER), `# Log\n${entry(4, text)}`)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(main(LOG), /Their entry/u)
+  assert.throws(() => main(OTHER))
+})
+
 test("a moved log can be saved beside another task's log that says what an entry taken back here said", async () => {
   const { mine, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, "Tests pass."))
@@ -1237,6 +1250,26 @@ test("a log this branch had edited can be deleted beside one that only quotes pa
   assert.match(main("track/next/log.md"), /wrong idea/u)
 })
 
+test("a log in which this branch changed only blank lines can be deleted beside one that repeats a line", async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text.replace("Seed entry\n", "Seed entry\n\n"))
+  await fs.rm(path.join(mine, LOG))
+  await fs.mkdir(path.join(mine, "track/next"))
+  await fs.writeFile(path.join(mine, "track/next/plan.md"), "# Plan\n\nSeed entry\n")
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.throws(() => main(LOG))
+})
+
+test("a log this branch had emptied can be deleted", async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, () => HEADER)
+  await fs.rm(path.join(mine, LOG))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.throws(() => main(LOG))
+})
+
 test("a log this branch had only shortened can be deleted", async () => {
   const { mine, main } = await fixture({ log: HEADER + entry(1, "Seed entry") + entry(2, "Second entry") })
   await commitOwn(mine, LOG, (text) => text.replace(entry(2, "Second entry"), ""))
@@ -1283,7 +1316,9 @@ for (const what of ["the old log", "the search for its lines", "the new log"]) t
   const { mine, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
   const own = git(mine, "rev-parse", `HEAD:${LOG}`).trim()
-  git(mine, "mv", "track/outcome", "track/result")
+  // Its card stays, so that Desk has to look for the lines.
+  await fs.mkdir(path.join(mine, "track/result"))
+  git(mine, "mv", LOG, OTHER)
   appendFileSync(path.join(mine, "track/result/log.md"), entry(4, manyLines))
   const wanted = { "the old log": ["cat-file", own], "the search for its lines": ["grep"], "the new log": ["cat-file", git(mine, "hash-object", "track/result/log.md").trim()] }[what]
   const spawnGit = (command, args, options) => wanted.every((arg) => args.includes(arg)) ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
