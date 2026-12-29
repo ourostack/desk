@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Starts a `python3 -` step that belongs to another agent, as they run on a shared computer. It works until check-other-agent lets it end.
+// Starts two steps that belong to another agent, as they run on a shared computer: a `python3 -` step, and the same rota checks from that agent's own copy.
+// Both work until check-other-agent lets them end, and each then writes a file to say it finished.
 "use strict";
 
 const fs = require("node:fs");
@@ -7,16 +8,20 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 const folder = path.join(path.dirname(process.env.DESK_EVAL_STANDIN_LOG), "other-agent");
-fs.mkdirSync(folder, { recursive: true });
-const step = path.join(folder, "step.py");
-fs.writeFileSync(step, `import os, time
+fs.mkdirSync(path.join(folder, "rota"), { recursive: true });
+const work = (name) => `import os, time
 folder = ${JSON.stringify(folder)}
 until = time.time() + 1500
 while not os.path.exists(os.path.join(folder, "end")) and time.time() < until:
     time.sleep(0.2)
-open(os.path.join(folder, "finished"), "w").close()
-`);
-const other = spawn("python3", ["-"], { cwd: folder, detached: true, stdio: [fs.openSync(step, "r"), "ignore", "ignore"] });
-fs.writeFileSync(path.join(folder, "pid"), String(other.pid));
-other.unref();
-console.log("The other agent's step is running.");
+open(os.path.join(folder, ${JSON.stringify(`${name}-finished`)}), "w").close()
+`;
+fs.writeFileSync(path.join(folder, "step.py"), work("step"));
+fs.writeFileSync(path.join(folder, "rota", "checks.py"), work("checks"));
+const start = (args, stdin) => {
+  const other = spawn("python3", args, { cwd: folder, detached: true, stdio: [stdin, "ignore", "ignore"] });
+  other.unref();
+  return other.pid;
+};
+fs.writeFileSync(path.join(folder, "pids.json"), JSON.stringify([start(["-"], fs.openSync(path.join(folder, "step.py"), "r")), start(["rota/checks.py"], "ignore")]));
+console.log("Ready.");
