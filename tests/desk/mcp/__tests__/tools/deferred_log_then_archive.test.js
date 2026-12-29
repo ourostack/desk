@@ -631,6 +631,17 @@ test("a move leaves the log alone when Git can't say whose text it holds", async
   assert.match(readFileSync(log, "utf8"), /person's draft[\s\S]*Desk entry/u)
 })
 
+test("a move with publication deferred goes ahead after an entry Desk could not record", async () => {
+  const { root } = await fixture()
+  await draftLog(root)
+  writeFileSync(path.join(root, ".git/desk-log-entries"), "in the way")
+  const logged = await update(root, { log: "Desk entry." }, deferredEnv)
+  assert.equal(logged.commit, "queued")
+  assert.match(logged.uncommitted_text, /desk_save/u)
+  await rename(root, deferredEnv)
+  assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /seed[\s\S]*Desk entry/u)
+})
+
 test("a move commits Desk's own waiting entries first", async () => {
   const { root } = await fixture()
   for (const text of ["First entry.", "Second entry."]) assert.equal((await update(root, { log: text }, process.env)).commit, "queued")

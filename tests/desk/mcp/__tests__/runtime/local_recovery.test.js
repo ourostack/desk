@@ -409,7 +409,7 @@ for (const file of [undefined, "notes.md"]) for (const [other, change, expected]
   ["replaces it", (root, to) => writeFileSync(path.join(root, to), "an unrelated card\n"), "unknown"],
   ["moves it away", (root, to) => renameSync(path.join(root, to), path.join(root, "work/elsewhere.md")), "unknown"],
   ["puts it back", (root, to, from) => { mkdirSync(path.dirname(path.join(root, from)), { recursive: true }); renameSync(path.join(root, to), path.join(root, from)) }, "unknown"],
-]) test(`an archived ${file ? "file" : "task"} reads ${expected} when another session then another entry`, async () => {
+]) test(`an archived ${file ? "file" : "task"} reads ${expected} when another session then ${other}`, async () => {
   const root = fixture()
   writeFileSync(path.join(root, "work/one/notes.md"), "notes\n")
   git(root, "add", ".")
@@ -1355,7 +1355,7 @@ test("an entry added to a log that already held a draft is reported committed, a
   assert.equal(result.report.code, "tool_completed")
   assert.equal(result.exitCode, 0)
   assert.equal(result.report.queued, undefined)
-  assert.match(result.report.readback, /committed locally.*The other text in that file is still uncommitted/u)
+  assert.match(result.report.readback, /committed locally.*That file may also hold other text that is still uncommitted/u)
   assert.notEqual(git(root, "rev-parse", "HEAD"), headBefore)
   const committed = git(root, "show", "HEAD:work/one/log.md")
   assert.match(committed, /stale index/u)
@@ -1382,7 +1382,12 @@ for (const [name, value, draft] of [
   })
 }
 
-for (const [name, earlier] of [["another entry", ""], ["the same words from an earlier entry", `\n## 2026-01-01 00:00\n\n${logOnly.log}\n`]]) {
+for (const [name, earlier, other = "another entry"] of [
+  ["another entry", ""],
+  ["the same words from an earlier entry", `\n## 2026-01-01 00:00\n\n${logOnly.log}\n`],
+  ["another entry that quotes the words", "", `The report says:\n\n${logOnly.log}`],
+  ["another entry that starts with the words", "", `${logOnly.log} That was wrong.`],
+]) {
   test(`a committed-log claim is unknown when the new HEAD holds only ${name}`, async () => {
     const answer = { status: "logged", path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" }
     const commitLog = (root, text) => {
@@ -1391,8 +1396,8 @@ for (const [name, earlier] of [["another entry", ""], ["the same words from an e
       git(root, "commit", "-m", "log")
     }
     const { report, exitCode } = await mixed((root) => {
-      commitLog(root, `# Log\n${earlier}\n## 2026-01-01 00:00\n\nanother entry\n`)
-      writeFileSync(path.join(root, "work/one/log.md"), `# Log\n${earlier}\n## 2026-01-01 00:00\n\nanother entry\n\n## 2026-01-01 00:00\n\n${logOnly.log}\n`)
+      commitLog(root, `# Log\n${earlier}\n## 2026-01-01 00:00\n\n${other}\n`)
+      writeFileSync(path.join(root, "work/one/log.md"), `# Log\n${earlier}\n## 2026-01-01 00:00\n\n${other}\n\n## 2026-01-01 00:00\n\n${logOnly.log}\n`)
     }, answer, ["--publication", "deferred"], (root) => commitLog(root, `# Log\n${earlier}`))
     assert.equal(report.effects.log, "unknown", JSON.stringify(report))
     assert.equal(exitCode, 2)

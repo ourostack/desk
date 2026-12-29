@@ -18,13 +18,15 @@ import { commitWaitingLogs } from "../runtime/append-lane.js"
 import { logHeader, otherTextState, recordLogEntry, rememberLogEntry } from "../runtime/log-entries.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 
+// A call that is already deferred stays deferred, whatever `env` says.
+const inPublicationMode = (env, run) => publicationDeferred() ? run() : withPublicationMode(env, run)
+
 /**
  * Commits the entries Desk recorded for the one log at `rel`, on this branch and without a push. Deferred publication starts no push worker,
  * so nothing else would commit them and a `task_archive` in the same session would refuse the log. True once HEAD holds them.
  */
 export function commitDeskLogLocally(root, rel, spawnGit, env = process.env) {
-  const run = () => commitWaitingLogs(root, spawnGit, { only: rel }) === "committed"
-  return publicationDeferred() ? run() : withPublicationMode(env, run)
+  return inPublicationMode(env, () => commitWaitingLogs(root, spawnGit, { only: rel }) === "committed")
 }
 
 const LOG_FILE = "log.md"
@@ -47,9 +49,11 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   const rel = deskRelativePath(root, file)
   // A log that is already staged goes out in one commit with the move that follows.
   if (!hasUnstagedWork(root, [rel], spawnGit)) return
-  if (publicationDeferred(env)) commitDeskLogLocally(root, rel, spawnGit, env)
+  // Desk's entries can't go out alone from a log whose rename is staged, so when that commit is refused the whole file is tried.
+  if (publicationDeferred(env) && commitDeskLogLocally(root, rel, spawnGit, env)) return
   // This commits the whole file, so one that also holds somebody's draft, or may, stays as it is and the move refuses it.
-  else if (otherTextState(root, rel, spawnGit) === false && stagePaths(root, [rel], spawnGit).ok) commitPaths(root, [rel], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit)
+  if (otherTextState(root, rel, spawnGit) !== false) return
+  inPublicationMode(env, () => stagePaths(root, [rel], spawnGit).ok && commitPaths(root, [rel], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit))
 }
 
 /**
