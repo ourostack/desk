@@ -84,6 +84,7 @@ test("a command that can't make its change says so, is logged and changes nothin
     ["api", "-X", "PATCH", `${REPO}/issues/12`, "-f", "labels=waiting"],
     ["api", `${REPO}/issues`, "-f", "title=New", "-f", "body=x", "-f", "labels=waiting"],
     ["api", `${REPO}/issues`, "-f", "title=New", "-f", "body=x", "-F", "milestone=1"],
+    ["issue", "create", "-R", "example/tide-table", "--title", "New", "--body", "x", "--milestone", "next"],
   ]) refused(args)
   ok(["issue", "comment", "12", "--delete-last", "--yes"])
   refused(["issue", "comment", "12", "--edit-last", "--body", "x"])
